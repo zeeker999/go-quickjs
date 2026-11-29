@@ -4342,6 +4342,9 @@ it, a constant folded into its user, a fused step and branch V8's step,
 test and JumpLoop -- fitted to V8 14.6's lengths for the functions of Are
 We Fast Yet, Octane and the micro-benchmarks, half of which it has
 within 7%; a typed callee is measured by its function's ordinary code.
+The ordinary and typed opcode estimates are immutable lookup tables, made
+from the size rules once. Lowering builds the prefix of instruction sizes
+once and takes the program's total size from its last entry.
 The calls get the budget in the order of what they save for what they
 spend, a call's frequency over its callee's size -- its own and its code's
 inlined bytes, V8's `total_size` -- the largest first, as V8 orders its
