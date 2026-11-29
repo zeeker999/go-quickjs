@@ -2262,10 +2262,20 @@ total from the prefix it makes for peeling; exit descriptions fill their
 inlined-frame runs without temporary pointer lists. On an Apple M5 Max
 against b2a17e33, DeltaBlue's compiles allocate about 9% fewer objects,
 Box2D's about 3%, and a 1,024-instruction size scan takes about 275 ns
-instead of 1,230 ns. Total compile time is approximately level on this
-host; these savings do not close the compile-time regressions measured
+instead of 1,230 ns. These bookkeeping changes leave total compile CPU
+time approximately level on this host.
+
+After optimization, surviving SSA values now have dense IDs in the same
+relative order. The backend no longer scans or represents the dead IDs'
+holes. In two paired runs on the same host, Box2D's liveness phase falls
+from 0.95-0.98 to 0.75-0.76 ms and its total compile time from 20.88-20.94
+to 20.52-20.55 ms; the other four reported workloads change by about a
+percent. The compile-work record is regenerated because its SSA value
+bound now counts surviving values, rather than the build's high-water
+mark. These savings do not close the compile-time regressions measured
 against 47c56870d. The five reported Octane workloads' 258 compiles keep
-the same native code (3,665,240 bytes, modulo addresses).
+the same SSA graph after normalizing IDs and the same native code
+(3,665,244 bytes in the dense-ID build, modulo addresses).
 
 ### Stage 5: the baseline tier
 

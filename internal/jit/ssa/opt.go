@@ -249,7 +249,49 @@ rounds:
 		checkKeeps(f)
 	}
 	recount(f)
+	compactValues(f)
 	f.checkPass("fuseKeepRefs")
+}
+
+// compactValues removes the holes dead values left in the ID space before
+// the backend makes its tables. Keep the original ordering of IDs, which
+// register allocation uses to break ties, and remap the cached origins.
+func compactValues(f *Func) {
+	n := 0
+	for _, b := range f.Blocks {
+		n += len(b.Values)
+	}
+	if n == f.nextID {
+		return
+	}
+	sc := f.scr()
+	byID := idTable(sc.ordered, f.nextID)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			byID[v.ID] = v
+		}
+	}
+	origins, oldOrigins := f.origins.of, f.origins.of
+	n = 0
+	for id, v := range byID {
+		if v == nil {
+			continue
+		}
+		o := originAbsent
+		if id < len(oldOrigins) {
+			o = oldOrigins[id]
+		}
+		if n < len(origins) {
+			origins[n] = o
+		} else {
+			origins = append(origins, o)
+		}
+		v.ID = n
+		n++
+	}
+	f.nextID, f.origins.of = n, origins[:n]
+	clear(byID)
+	sc.ordered = byID[:0]
 }
 
 // idTable returns t cleared and n long, reusing its storage.

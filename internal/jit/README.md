@@ -1620,6 +1620,13 @@ linear in the blocks, as a function of 65,600 statements needs. The builder
 reads only the IR and the feedback: `ssa` and `mir` do not import
 `internal/bytecode`.
 
+Once the passes finish, `compactValues` closes the holes dead values left
+in the value IDs, preserving their relative order, which the allocator
+uses to break ties. It remaps the cached origins too. The backend's
+tables and liveness sets then cover only surviving values, rather than
+the highest ID the build and optimization ever allocated; the graph,
+its block order and its operands stay the same.
+
 **States and entries.** A state's PC is its origin's register pc, its depth
 0, and it holds the registers live there: the builder leaves every slot past
 `Regs` out of every frame state (`stateSlots`), so no entry loads a scratch
