@@ -4335,11 +4335,10 @@ longer fits made natively from its frame. The plan takes the calls to
 inline from one queue (`inlineQueue`), the root's and its callees' at every
 depth, as V8's JSInliningHeuristic keeps one set of candidates: the root's
 calls first; each callee inlined offers the calls in it (`planCall`), as
-the calls of what V8 inlines become candidates beside the others. A small
+the calls of what V8 inlines become candidates beside the others. The
 table by PC holds only loop nesting; feedback answers belong to the queue's
 candidates, so instructions that offer no call need no inline-site record.
-A small
-callee is inlined at once, as V8's is; a call that may be made natively
+A small callee is inlined at once, as V8's is; a call that may be made natively
 from its frame waits in the queue, made so until it is taken; a call that
 may not -- a forward, a call of Go -- is inlined with its callee or the
 callee is not. The queue gives the budget to the call that saves the most

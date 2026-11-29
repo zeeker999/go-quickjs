@@ -2267,15 +2267,48 @@ time approximately level on this host.
 
 After optimization, surviving SSA values now have dense IDs in the same
 relative order. The backend no longer scans or represents the dead IDs'
-holes. In two paired runs on the same host, Box2D's liveness phase falls
-from 0.95-0.98 to 0.75-0.76 ms and its total compile time from 20.88-20.94
-to 20.52-20.55 ms; the other four reported workloads change by about a
-percent. The compile-work record is regenerated because its SSA value
+holes. The compile-work record is regenerated because its SSA value
 bound now counts surviving values, rather than the build's high-water
-mark. These savings do not close the compile-time regressions measured
-against 47c56870d. The five reported Octane workloads' 258 compiles keep
-the same SSA graph after normalizing IDs and the same native code
-(3,665,244 bytes in the dense-ID build, modulo addresses).
+mark.
+
+The final comparison against b2a17e33, on the same M5 Max with Go 1.27.3,
+runs each binary in a fresh process in before/after/after/before order,
+with no tests or builds running alongside. Both have `GOMAXPROCS=1`,
+`GOMEMLIMIT=16GiB` and `-jitheld`: clocks held and collection off to keep
+the compiles the same. The first five workloads use `-n 3 -jitcompile 300`,
+the larger five `-n 1 -jitcompile 20`. The means of the two processes per
+side, in milliseconds per run's compiles:
+
+| Octane workload | b2a17e33 | Changed | Change |
+| --- | ---: | ---: | ---: |
+| Box2D | 21.98 | 21.25 | -3.3% |
+| EarleyBoyer | 3.85 | 3.84 | -0.1% |
+| DeltaBlue | 4.00 | 3.89 | -2.6% |
+| NavierStokes | 2.07 | 2.07 | 0.0% |
+| RegExp | 2.94 | 2.91 | -1.0% |
+| Typescript | 159.76 | 155.63 | -2.6% |
+| Mandreel | 28.18 | 27.61 | -2.0% |
+| zlib | 29.98 | 29.34 | -2.2% |
+| PdfJS | 22.11 | 21.86 | -1.1% |
+| Gameboy | 30.20 | 29.39 | -2.7% |
+
+Box2D's liveness phase falls from 0.985 to 0.780 ms; Typescript's from
+8.085 to 7.015 ms. No phase grows by a tenth on these workloads; the
+largest growth is optimization's 2.5%. These modest savings do not close
+the compile-time regressions measured against 47c56870d on another
+machine. The ten workloads' 2,524 compile records keep the same SSA graph
+after normalizing IDs and equivalent arm64 native code (56,880,632 bytes,
+allowing addresses and the length of their materialization).
+
+Background compilation passes the full VM and public API suites under
+`QJS_JIT_STRESS=threshold,budget=3,deopt=7,background=3`, and background,
+snapshot and differential tests with the race detector. Full test262 in
+each of plain, debugger, forced JIT and forced background JIT modes passes
+100,277 variants with zero failures and the existing 42 skips. The
+callee-profitability test waits for workers to finish before measuring
+their installed code, using `bgDone` as the adjacent background-install
+test does; its original Go-call limit is kept. Without that wait the
+starting build also intermittently exceeded the limit under contention.
 
 ### Stage 5: the baseline tier
 
