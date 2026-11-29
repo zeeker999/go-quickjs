@@ -1863,7 +1863,9 @@ a value after the loop takes -- a sum stored or returned (`sinkLoopBoxes`).
 **Loop peeling.** The builder builds each leaf loop it peels twice, the
 first time as the loop's first turn; the file is ssa's `peel.go`. A callee's
 copied frame shares its original frame's cached property feedback answers,
-including answers first asked while either turn is built. Its
+including answers first asked while either turn is built. Planning reads
+these records in place; translation copies a record where it adjusts a
+shape, leaving the shared answer unchanged. Its
 planning copies the loop's blocks over the same instructions (the
 builder's `roleCopy`): every edge into the loop from outside it goes to
 the copy, the copy's edges within the loop to its own blocks, its edges
@@ -4567,6 +4569,10 @@ references' sources, checked against the state. A list of each
 description's every slot would make a function of n values live at once and
 an exit at each of its n instructions take n² entries, and give up a
 description past 65,535 slots for code that writes the frame.
+The inlined frames are written from the innermost state's parent chain
+backwards into their outermost-first run, without a temporary list of
+frame pointers. Consecutive exits compare their frames with the previous
+run before appending, sharing it where it is the same.
 
 **Rebuilding the register frame.** An exit's records write the registers
 live at its register pc, in the window, natively as the code leaves (or Go,

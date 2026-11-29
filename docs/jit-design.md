@@ -2254,6 +2254,19 @@ compile headroom.
   but compiles grow (`-jitcompile 10`: Typescript 458.8 to 468.8 ms,
   Gameboy 92.2 to 94.5).
 
+The compiler's bookkeeping now keeps inline-site answers only on call
+candidates, a pointer-free loop-nesting table by PC, and property answers
+shared between a peeled callee and its original frame. Planning inspects
+property records in place; lowering looks up opcode sizes and takes the
+total from the prefix it makes for peeling; exit descriptions fill their
+inlined-frame runs without temporary pointer lists. On an Apple M5 Max
+against b2a17e33, DeltaBlue's compiles allocate about 9% fewer objects,
+Box2D's about 3%, and a 1,024-instruction size scan takes about 275 ns
+instead of 1,230 ns. Total compile time is approximately level on this
+host; these savings do not close the compile-time regressions measured
+against 47c56870d. The five reported Octane workloads' 258 compiles keep
+the same native code (3,665,240 bytes, modulo addresses).
+
 ### Stage 5: the baseline tier
 
 10 to 14 weeks, 12,000 to 18,000 lines, high risk. Depends on stages 1
