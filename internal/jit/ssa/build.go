@@ -4763,6 +4763,9 @@ type frame struct {
 	// answers found again.
 	answers  []siteAnswer
 	answerAt []int
+	// answerOwner is the original frame of a peeled copy. Both ask the
+	// same feedback at the same PCs, so their property answers are shared.
+	answerOwner *frame
 	// literals are the literals the frame's code makes natively, by PC,
 	// each with the keep cell planning gave it (literal): an inlined
 	// callee's too, from its own code's pools.
@@ -4829,6 +4832,9 @@ type siteAnswer struct {
 // answer is pc's entry in the frame's answers, made if need be.
 func (b *builder) answer(pc int) *siteAnswer {
 	fr := b.cur
+	if fr.answerOwner != nil {
+		fr = fr.answerOwner
+	}
 	if fr.answerAt == nil {
 		// Room for an answer at each property site, made once: an entry
 		// is 312 bytes, and a list grown by doubling had left each

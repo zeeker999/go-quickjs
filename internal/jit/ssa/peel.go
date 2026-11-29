@@ -321,9 +321,11 @@ func (b *builder) cloneOne(fr, parent *frame) *frame {
 	// A call of several's check of this callee and the function's object
 	// it compares, the copy's own (planInlined, inlineWindowCall).
 	cl.dispatch, cl.object = nil, nil
-	// The site answers its build asks for, each a list and the index of
-	// its entries: asked again.
-	cl.answers, cl.answerAt = nil, nil
+	// Feedback is unchanged by copying the frame: share even answers
+	// that neither build has asked for yet.
+	if cl.answerOwner == nil {
+		cl.answerOwner = fr
+	}
 	cl.readCalls = slices.Clone(fr.readCalls)
 	cl.copyInlined = nil
 	if fr.inlined != nil {

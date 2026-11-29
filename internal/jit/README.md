@@ -1861,7 +1861,9 @@ the loop read is made after it, as a phi's box is, and so is the box of one
 a value after the loop takes -- a sum stored or returned (`sinkLoopBoxes`).
 
 **Loop peeling.** The builder builds each leaf loop it peels twice, the
-first time as the loop's first turn; the file is ssa's `peel.go`. Its
+first time as the loop's first turn; the file is ssa's `peel.go`. A callee's
+copied frame shares its original frame's cached property feedback answers,
+including answers first asked while either turn is built. Its
 planning copies the loop's blocks over the same instructions (the
 builder's `roleCopy`): every edge into the loop from outside it goes to
 the copy, the copy's edges within the loop to its own blocks, its edges
