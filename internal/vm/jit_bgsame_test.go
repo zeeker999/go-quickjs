@@ -214,6 +214,9 @@ func TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// Count the calls caused by profitability judgments, independently of
+	// how long the shared workers take to finish the callee's compile.
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.bgDone = true })
 	src := `
 		class Vec {
 			constructor() { this.s = []; this.n = 0 }
