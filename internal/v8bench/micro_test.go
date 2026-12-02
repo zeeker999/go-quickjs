@@ -484,3 +484,12 @@ func TestMapFromEntriesMicrobenchmark(t *testing.T) {
 		t.Fatalf("Map from entries: got %v, %v", v, err)
 	}
 }
+
+func TestSetFromValuesMicrobenchmark(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\nset_from_values(257) + ':' + global_res")
+	if err != nil || v.String() != "65792:49537" {
+		t.Fatalf("Set from values: got %v, %v", v, err)
+	}
+}
