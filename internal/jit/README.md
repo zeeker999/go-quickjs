@@ -2694,9 +2694,10 @@ back as the product is made.
 
 When arithmetic converts a tagged operand to a number, both backends read
 flat ASCII strings of up to fifteen bytes directly. The string may contain
-one decimal point followed by digits. Its integer significand and its
+an initial plus or minus sign and one decimal point followed by digits.
+A minus sign also negates a zero result. Its integer significand and its
 power-of-ten divisor are exactly representable as doubles, so one division
-gives the rounded result. Signs, exponents, and longer strings use the
+gives the rounded result. Exponents and longer strings use the
 general conversion.
 
 ### Typed arrays and elements
