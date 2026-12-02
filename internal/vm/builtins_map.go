@@ -678,7 +678,10 @@ func (r *Runtime) initSetBuiltins() {
 		v := canonicalKey(arg(args, 0))
 		// A Set stores the value as both key and value, which is what its
 		// entries iterator reports.
-		m.set(rt, v, v)
+		h := keyHash(v)
+		if j, slot := m.find(v, h); j < 0 {
+			m.add(v, v, h, slot)
+		}
 		return this, nil
 	})
 	r.defMethod(p, "has", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {

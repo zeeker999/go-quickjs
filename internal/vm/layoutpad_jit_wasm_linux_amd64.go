@@ -141,10 +141,10 @@ const (
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 959
-	layoutPadNHJ  = 3672
+	layoutPadNHJ  = 3669
 	layoutPadNH   = 82
 	layoutPadNHT  = 88
-	layoutPadNDH  = 3
+	layoutPadNDH  = 0
 	layoutPadNDW  = 2
 	layoutPadNDG  = 0
 )
