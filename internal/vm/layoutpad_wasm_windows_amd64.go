@@ -8,7 +8,7 @@ package vm
 // stores (the assembly pad's 32-byte slots), -1 for a pad left out, or a
 // data lever's variables.
 const (
-	layoutPadNA   = 285
+	layoutPadNA   = 239
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
 	layoutPadNI   = 229
@@ -47,7 +47,7 @@ const (
 	layoutPadNF   = 445
 	layoutPadNGF  = -1
 	layoutPadNMF  = -1
-	layoutPadNIN  = 485
+	layoutPadNIN  = 476
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
 	layoutPadNL   = 682
@@ -83,13 +83,13 @@ const (
 	layoutPadNN   = 606
 	layoutPadNGN  = -1
 	layoutPadNMN  = -1
-	layoutPadNBU  = 585
+	layoutPadNBU  = 686
 	layoutPadNGBU = -1
 	layoutPadNMBU = -1
 	layoutPadNCN  = 585
 	layoutPadNGCN = -1
 	layoutPadNMCN = -1
-	layoutPadNP   = 556
+	layoutPadNP   = 386
 	layoutPadNGP  = -1
 	layoutPadNMP  = -1
 	layoutPadNQ   = 128
@@ -98,7 +98,7 @@ const (
 	layoutPadNW   = 361
 	layoutPadNGW  = -1
 	layoutPadNMW  = -1
-	layoutPadNWE  = 585
+	layoutPadNWE  = 541
 	layoutPadNGWE = -1
 	layoutPadNMWE = -1
 	layoutPadNLR  = 0
@@ -113,7 +113,7 @@ const (
 	layoutPadNV   = 5
 	layoutPadNGV  = -1
 	layoutPadNMV  = -1
-	layoutPadNVT  = 619
+	layoutPadNVT  = 624
 	layoutPadNGVT = -1
 	layoutPadNMVT = 508
 	layoutPadNK   = 709
@@ -140,10 +140,10 @@ const (
 	layoutPadNZ   = 344
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
-	layoutPadNCZ  = 1733
+	layoutPadNCZ  = 1737
 	layoutPadNHJ  = -1
 	layoutPadNH   = 312
-	layoutPadNHT  = 129
+	layoutPadNHT  = 647
 	layoutPadNDH  = 4
 	layoutPadNDW  = 1
 	layoutPadNDG  = 0
