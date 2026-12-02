@@ -218,6 +218,7 @@ var stringBuiltinCases = []struct{ src, want string }{
 	{`"a".concat("b", 1, true, null, undefined)`, `"ab1truenullundefined"`},
 	{`"a".concat(1.5, -0, NaN, 1e21, 2 ** 40)`, `"a1.50NaN1e+211099511627776"`},
 	{`"\ud83d".concat("\ude00") === "\ud83d\ude00"`, `boolean true`},
+	{`"\ud83d".concat("", "", "\ude00") === "\ud83d\ude00"`, `boolean true`},
 	{`"\ud83d".concat("\ude00").length`, `number 2`},
 	{`"x\ud83d".concat("\ude00", "\ud83d", "\ude00y") === "x\ud83d\ude00\ud83d\ude00y"`, `boolean true`},
 	{`"x\ud83d".concat("\ude00", "\ud83d", "\ude00y").codePointAt(3)`, `number 128512`},
