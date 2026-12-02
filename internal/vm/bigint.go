@@ -89,7 +89,8 @@ func (r *Runtime) bigInPlace(n int) (*BigInt, []uint) {
 	}
 	if bits.UintSize == 64 && n == 3 && r.meter == nil {
 		if len(r.bigRooms) == 0 {
-			r.bigRooms = make([][4]uint, 8)
+			// One pointer-free KiB, with each result handed out once.
+			r.bigRooms = make([][4]uint, 32)
 		}
 		room := &r.bigRooms[0]
 		r.bigRooms = r.bigRooms[1:]
