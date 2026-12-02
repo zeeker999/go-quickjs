@@ -1579,3 +1579,13 @@ func TestRegCallbackSort(t *testing.T) {
 		out.push(tot, s)
 		out.join("\n")`, "")
 }
+
+func TestRegNativeAppend(t *testing.T) {
+	const fast = `function build() {
+		var s = "x".repeat(80)
+		for (var i = 0; i < 100; i++) s += i & 1 ? "y" : "z"
+		return s
+	}
+	build()`
+	nativeCheck(t, fast, fast, bytecode.RAppend)
+}

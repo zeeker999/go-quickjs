@@ -2,7 +2,7 @@
 
 #include "textflag.h"
 
-// regNativeHandlers is the register interpreter's native handlers, 90476
+// regNativeHandlers is the register interpreter's native handlers, 90700
 // bytes of position-independent machine code made by armEmit: every
 // address it needs is in the context it is given in R25. Its handlers, in
 // order:
@@ -141,6 +141,7 @@
 //	83360  define_index
 //	89420  get_global_instanceof
 //	90328  args_len
+//	90476  append
 TEXT ·regNativeHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	PCALIGN $32
 	WORD $0x14005081; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
@@ -5797,6 +5798,20 @@ TEXT ·regNativeHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	WORD $0xf9001b37; WORD $0x10000070; WORD $0xf9404331; WORD $0xd61f0220
 	WORD $0xf9400333; WORD $0xf9400f34; WORD $0xf9401335; WORD $0xf9401736
 	WORD $0xf9401b37; WORD $0xf9402338; WORD $0x91002273; WORD $0xf9400260
+	WORD $0xd3401c10; WORD $0xf8707ab0; WORD $0xd61f0200; WORD $0xf9405f23
+	WORD $0xf9403861; WORD $0xb5f4f5a1; WORD $0xd3507c02; WORD $0x8b021282
+	WORD $0xf9400045; WORD $0xf9407726; WORD $0xeb0600bf; WORD $0x54f4f4e1
+	WORD $0xf9400443; WORD $0xf9400861; WORD $0xb4f4f481; WORD $0x3940ac61
+	WORD $0x34f4f441; WORD $0x3940b861; WORD $0x34f4f401; WORD $0x3940a061
+	WORD $0x34f4f3c1; WORD $0xf9401061; WORD $0xd29ffd02; WORD $0xf2a3ffe2
+	WORD $0xeb02003f; WORD $0x54f4f322; WORD $0xd360bc02; WORD $0x8b021282
+	WORD $0xf9400045; WORD $0xf9407726; WORD $0xeb0600bf; WORD $0x54f4f261
+	WORD $0xf9400442; WORD $0xf9400446; WORD $0xf10004df; WORD $0x54f4f1e1
+	WORD $0xf9400845; WORD $0xb5f4f1a5; WORD $0xf9400042; WORD $0x39400042
+	WORD $0xf9400c64; WORD $0xf9401c81; WORD $0xf9402086; WORD $0xeb06003f
+	WORD $0x54f4f0c2; WORD $0xf9401885; WORD $0x382168a2; WORD $0x91000421
+	WORD $0xf9001c81; WORD $0xf9000481; WORD $0xf9001081; WORD $0xf9401066
+	WORD $0x910004c6; WORD $0xf9001066; WORD $0x91002273; WORD $0xf9400260
 	WORD $0xd3401c10; WORD $0xf8707ab0; WORD $0xd61f0200
 
 // regNativeTable is the native table: each operation's handler's address,
@@ -5923,7 +5938,7 @@ DATA ·regNativeTable+944(SB)/8, $·regNativeHandlers+58404(SB)
 DATA ·regNativeTable+952(SB)/8, $·regNativeHandlers+21800(SB)
 DATA ·regNativeTable+960(SB)/8, $·regNativeHandlers+40(SB)
 DATA ·regNativeTable+968(SB)/8, $·regNativeHandlers+58140(SB)
-DATA ·regNativeTable+976(SB)/8, $·regNativeHandlers+40(SB)
+DATA ·regNativeTable+976(SB)/8, $·regNativeHandlers+90476(SB)
 DATA ·regNativeTable+984(SB)/8, $·regNativeHandlers+58332(SB)
 DATA ·regNativeTable+992(SB)/8, $·regNativeHandlers+49368(SB)
 DATA ·regNativeTable+1000(SB)/8, $·regNativeHandlers+40(SB)
