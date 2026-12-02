@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 )
 
 // The register interpreter's handlers (docs/register-interpreter.md, "The
@@ -1068,6 +1069,10 @@ func rsAndI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 func rsOrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
 		x := int32(a.num)
+		regs[w.A()] = Int32(x | w.SC())
+		return pc + 1
+	} else if a.IsString() {
+		x := jsnum.ToInt32(jsnum.ToNumber(a.String().Go()))
 		regs[w.A()] = Int32(x | w.SC())
 		return pc + 1
 	}
