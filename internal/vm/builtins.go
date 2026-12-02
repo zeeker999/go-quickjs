@@ -845,6 +845,20 @@ func (r *Runtime) callArgumentList(target, this, list Value) (Value, error) {
 	if o := r.plainArray(list); o != nil && r.meter == nil {
 		elems := o.elemsOf()
 		n := len(elems)
+		// A successful ASCII join reads only primitive strings and calls
+		// no user code. Charge the element reads and the call together
+		// only when neither an interrupt nor a frame limit can intervene.
+		if n >= 8 && n <= len(r.stack)-r.stackTop && n+1 < r.interruptCounter &&
+			r.frameDepth < r.maxFrames && target.IsObject() && this.IsString() {
+			fd := target.Object().fn()
+			s := this.String()
+			if fd != nil && fd.elemOp == elemStrConcat && !fd.bound && s.ascii && s.left == nil {
+				if out := joinASCII(s.s, elems, ""); out != nil {
+					r.interruptCounter -= n + 1
+					return Str(out), nil
+				}
+			}
+		}
 		if n <= len(r.stack)-r.stackTop &&
 			n < r.interruptCounter && !slices.ContainsFunc(elems, isHole) {
 			r.interruptCounter -= n

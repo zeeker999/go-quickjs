@@ -40,3 +40,16 @@ func TestJoinAndSplit(t *testing.T) {
 		checkEval(t, tc.src, tc.want)
 	}
 }
+
+func TestAppliedConcatSnapshots(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `var concat = String.prototype.concat
+		function parts() { return ["a","b","c","d","e","f","g","h"] }
+		var a = parts(), b = parts()
+		a[5] = { toString() { a[7] = "changed"; return "f" } }
+		var receiver = { toString() { b[0] = "changed"; return "!" } }
+		var proxy = new Proxy(concat, { apply() { return "proxy" } });
+		[concat.apply("", a), Reflect.apply(concat, receiver, b),
+		 proxy.apply("", parts()), concat.bind("!").apply("", parts())].join("/")`,
+		"abcdefgh/!abcdefgh/proxy/!abcdefgh")
+}
