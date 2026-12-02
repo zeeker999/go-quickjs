@@ -475,3 +475,12 @@ func TestIntegerMapInsertionMicrobenchmarks(t *testing.T) {
 		t.Fatalf("integer Map workloads: got %v, %v", v, err)
 	}
 }
+
+func TestMapFromEntriesMicrobenchmark(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\nmap_from_entries(257) + ':' + global_res")
+	if err != nil || v.String() != "65792:98689" {
+		t.Fatalf("Map from entries: got %v, %v", v, err)
+	}
+}
