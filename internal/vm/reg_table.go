@@ -862,7 +862,7 @@ func rsSub(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		regs[w.A()] = regNum(a.Number() - b.Number())
 		return pc + 1
 	} else if a.IsNumber() && b.IsString() {
-		regs[w.A()] = regNum(a.Number() - jsnum.ToNumber(b.String().Go()))
+		regs[w.A()] = regNum(a.Number() - jsnum.ToNumber(numericText(b.String())))
 		return pc + 1
 	}
 	st.at(pc)
@@ -1069,13 +1069,21 @@ func rsAndI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	return rsBinImm(regs, w, pc, st)
 }
 
+// numericText reads the flat operand directly in register arithmetic.
+func numericText(s *String) string {
+	if s.left != nil {
+		s.flatten()
+	}
+	return s.s
+}
+
 func rsOrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a := regs[w.B()]; a.IsNumber() && regIsInt32(a.num) {
 		x := int32(a.num)
 		regs[w.A()] = Int32(x | w.SC())
 		return pc + 1
 	} else if a.IsString() {
-		x := jsnum.StringToInt32(a.String().Go())
+		x := jsnum.StringToInt32(numericText(a.String()))
 		regs[w.A()] = Int32(x | w.SC())
 		return pc + 1
 	}

@@ -47,6 +47,7 @@ var intendedInlining = []string{
 	"(*Runtime).tick",
 	"(*Runtime).intString",
 	"copyJoinPart",
+	"numericText",
 	"(*Runtime).jitOn",
 	"Value.IsObject",
 	"Value.Object",

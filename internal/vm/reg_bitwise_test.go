@@ -41,3 +41,11 @@ const regBitwiseWant = "3,-3,0,0,-2147483648,5,2147483647,-1486618624,1486618624
 	" 12,-3,-15,-2147483648,0,0,12,12,96,6" +
 	" 0,2,2,2,2,2,2,2,16,1" +
 	" true"
+
+func TestRegNumericRope(t *testing.T) {
+	const src = `function padded(n) { return " ".repeat(80) + n }
+		function integer(s) { return s | 0 }
+		function subtract(s) { return 10 - s }
+		[integer(padded("4294967297")), subtract(padded("2.75"))].join(",")`
+	regRunBoth(t, src, "1,7.25", 3)
+}
