@@ -99,3 +99,7 @@ var libc_sys_icache_invalidate_trampoline_addr uintptr
 //
 //go:noescape
 func flushInstructionCache(start *byte, size uintptr)
+
+// prefaults says the process keeps spare chunks (chunkpool.go), filled
+// in a window of the pool's goroutine's thread.
+const prefaults = true

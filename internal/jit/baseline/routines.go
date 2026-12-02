@@ -2,7 +2,10 @@
 
 package baseline
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // The routines: the code every compile's templates share -- the
 // barrier's store, the write-back and the misses' way into their
@@ -144,13 +147,23 @@ func (c *Compiler) routine(id int) Label {
 	c.rlab[id], c.rword[id] = l, c.a.NewLabel()
 	c.rused = append(c.rused, uint8(id))
 	if n := int(l) + 1; len(c.rof) < n {
-		if cap(c.rof) < n {
-			c.rof = append(c.rof[:cap(c.rof)], make([]uint8, n-cap(c.rof)+n/2)...)
-		}
-		c.rof = c.rof[:n]
+		// Grown at once, the labels since the last routine's none's.
+		m := len(c.rof)
+		c.rof = slices.Grow(c.rof, n-m)[:n]
+		clear(c.rof[m:])
 	}
 	c.rof[l] = uint8(id) + 1
 	return l
+}
+
+// ctxRoutine is the offset of routine id's word in the context, which a
+// compile's code jumps to it through, and whether the context has one: not
+// in the routines' own laying (blob), whose jumps to each other are theirs.
+func (c *Compiler) ctxRoutine(id int) (int32, bool) {
+	if c.l.CtxRoutines == 0 || c.blob {
+		return 0, false
+	}
+	return c.l.CtxRoutines + 8*int32(id), true
 }
 
 // routineOf is the routine whose jump l is, or -1.

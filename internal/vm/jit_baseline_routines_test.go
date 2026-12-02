@@ -6,11 +6,16 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unsafe"
+	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
 	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
 	"github.com/go-quickjs/go-quickjs/internal/vm/internal/baselinegen"
@@ -225,5 +230,128 @@ func TestBaselineCompilersHoldNoRuntime(t *testing.T) {
 			t.Errorf("compiler %d holds its last compile's template", i)
 		}
 		blCompilers <- c
+	}
+}
+
+// TestBaselineCompileOffHeap compiles a large function's baseline code
+// with a compiler made for it, and again: its buffers are a zone's,
+// outside the collected heap, so that the compile allocates no more of the
+// Go heap than its maps' few entries and the pc map it returns -- not the
+// hundreds of kilobytes its buffers take, which had started a collection
+// in a page's first render and had it pay the collector's assists.
+func TestBaselineCompileOffHeap(t *testing.T) {
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	baselineTierForTest(t)
+	defer holdCollectorNow(t)()
+	const n = 300
+	var b strings.Builder
+	b.WriteString("function big(a, rounds) {\nvar s = 0, o = {p: 1, q: 2};\n")
+	for i := range n {
+		fmt.Fprintf(&b, "s = s + a.p * %d; o.q = s; s = s - o.p + %d;\n", i, i)
+	}
+	b.WriteString("return s;\n}\n")
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	if _, err := r.Run(compileForTest(t, b.String())); err != nil {
+		t.Fatal(err)
+	}
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("big"))
+	r.RegNativeCall(fn, []Value{Obj(r.Global()), Int32(2)}, false)
+	cl := fn.Object().fn().closure
+	in, ok := r.jitBLInput(cl.closureCode, cl.reg)
+	if !ok {
+		t.Fatal("no input")
+	}
+	insns := len(cl.reg.rc.Code)
+	c := new(baseline.Compiler)
+	defer c.Release()
+	var ms runtime.MemStats
+	for round := range 2 {
+		runtime.ReadMemStats(&ms)
+		before := ms.TotalAlloc
+		code, offs, _, err := c.Compile(blLayout, &in.t)
+		runtime.ReadMemStats(&ms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ms.TotalAlloc - before
+		// The maps' entries and their growth, a few kilobytes: far below
+		// the buffers', which the zone holds.
+		if limit := uint64(32 << 10); got > limit {
+			t.Errorf("round %d: %d instructions' compile allocated %d bytes of the Go heap, more than %d (%d bytes of code, the zone %d)", round, insns, got, limit, len(code), c.ZoneBytes())
+		}
+		if len(offs) != insns || c.ZoneBytes() < len(code) {
+			t.Fatalf("round %d: %d offsets of %d instructions, a zone of %d bytes for %d of code", round, len(offs), insns, c.ZoneBytes(), len(code))
+		}
+		t.Logf("round %d: %d instructions, %d bytes of code, %d of the heap, a zone of %d", round, insns, len(code), got, c.ZoneBytes())
+	}
+}
+
+// TestBaselineStampsSame runs the micro suite in baseline code with each
+// compile made again with every stamped sequence emitted itself: the same
+// code, byte for byte.
+func TestBaselineStampsSame(t *testing.T) {
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	setTestSwitch(t, func(c *testConfig) { c.jit.blCheckStamps = true })
+	checks, bad := baseline.StampChecks.Load(), baseline.StampMismatches.Load()
+	baselineMicroSuite(t)
+	if n := baseline.StampChecks.Load() - checks; n == 0 {
+		t.Fatal("no compile checked")
+	}
+	if n := baseline.StampMismatches.Load() - bad; n != 0 {
+		t.Fatalf("%d compiles' code differs from the code made without stamps", n)
+	}
+}
+
+// TestBaselineAbandonedRuntimesGiveBackCode makes runtimes that place
+// baseline code, closes and drops them: once they are collected, the
+// process's code mappings are back where they were but for the spare
+// chunks it keeps (jit's chunk pool, at most four), and an idle flush
+// gives those back too.
+func TestBaselineAbandonedRuntimesGiveBackCode(t *testing.T) {
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	baselineForTest(t, false)
+	jit.DropIdleSpares()
+	jit.DropIdleSpares()
+	before := jit.MappedBytes()
+	peak := before
+	var gone []weak.Pointer[Runtime]
+	for range 20 {
+		_, r := baselineRunSrc(t, blRoutinesSrc)
+		if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+			t.Fatal("no baseline code made")
+		}
+		peak = max(peak, jit.MappedBytes())
+		r.Close()
+		r.ReleaseClosed()
+		gone = append(gone, weak.Make(r))
+	}
+	var after int64
+	for range 50 {
+		runtime.GC()
+		time.Sleep(2 * time.Millisecond)
+		left := 0
+		for _, w := range gone {
+			if w.Value() != nil {
+				left++
+			}
+		}
+		if after = jit.MappedBytes(); left == 0 && after <= before+jit.MaxSpareBytes {
+			break
+		}
+	}
+	t.Logf("code mappings: %d bytes before, %d at most with 20 runtimes, %d once they were collected", before, peak, after)
+	if after > before+jit.MaxSpareBytes {
+		t.Fatalf("%d bytes still mapped of abandoned runtimes' code, past the spares' %d", after-before, jit.MaxSpareBytes)
+	}
+	jit.DropIdleSpares()
+	jit.DropIdleSpares()
+	if now := jit.MappedBytes(); now > before {
+		t.Fatalf("%d bytes mapped after idle flushes, %d before", now, before)
 	}
 }

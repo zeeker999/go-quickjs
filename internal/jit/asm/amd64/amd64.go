@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
 
 // Reg is a general-purpose register, in the hardware's numbering.
@@ -185,19 +188,32 @@ func (a *Asm) Reset() {
 
 // Reserve makes room, where there is less, for code of n bytes, labels
 // labels and fixups fixups, which a function about to be emitted is
-// known to need about: its buffers made at once, not grown a doubling at
-// a time, each a copy and an allocation more.
+// known to need about: each buffer made at once, of that or of twice what
+// it was, not grown a doubling at a time by its appends.
 func (a *Asm) Reserve(n, labels, fixups int) {
 	if cap(a.buf) < n {
-		a.buf = append(make([]byte, 0, n), a.buf...)
+		a.buf = append(make([]byte, 0, max(n, 2*cap(a.buf))), a.buf...)
 	}
 	if cap(a.labels) < labels {
-		a.labels = append(make([]label, 0, labels), a.labels...)
+		a.labels = append(make([]label, 0, max(labels, 2*cap(a.labels))), a.labels...)
 	}
 	if cap(a.fixups) < fixups {
-		a.fixups = append(make([]fixup, 0, fixups), a.fixups...)
+		a.fixups = append(make([]fixup, 0, max(fixups, 2*cap(a.fixups))), a.fixups...)
 	}
 }
+
+// ReserveIn is Reserve with the buffers taken from z, made anew from it
+// for each function, which must not outlive z's next Reset: memory the
+// collector neither counts nor scans (zone). A buffer that outgrows them
+// is made again in the Go heap.
+func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
+	a.buf = zone.Alloc[byte](z, n)
+	a.labels = zone.Alloc[label](z, labels)
+	a.fixups = zone.Alloc[fixup](z, fixups)
+}
+
+// Drop lets go of the assembler's buffers, a zone's memory given back.
+func (a *Asm) Drop() { a.buf, a.labels, a.fixups = nil, nil, nil }
 
 // Bytes is the memory the assembler keeps for the next function.
 func (a *Asm) Bytes() int {
@@ -217,6 +233,16 @@ func (a *Asm) Used() int {
 func (a *Asm) NewLabel() Label {
 	a.labels = append(a.labels, label{pos: -1})
 	return Label(len(a.labels) - 1)
+}
+
+// NewLabels makes n unbound labels, numbered from the one it returns.
+func (a *Asm) NewLabels(n int) Label {
+	first := len(a.labels)
+	a.labels = slices.Grow(a.labels, n)[:first+n]
+	for i := first; i < first+n; i++ {
+		a.labels[i] = label{pos: -1}
+	}
+	return Label(first)
 }
 
 // Bind places l at the current position.
@@ -296,12 +322,12 @@ func (a *Asm) Finish() ([]byte, error) {
 		// within otherwise.
 		return nil, fmt.Errorf("amd64: %d bytes of code, past a rel32's reach", len(a.buf))
 	}
-	n := len(a.fixups)
-	a.short = grow(a.short, n)
-	a.removed = grow(a.removed, n)
 	if a.Sized && !a.aligned {
 		return a.finishSized()
 	}
+	n := len(a.fixups)
+	a.short = grow(a.short, n)
+	a.removed = grow(a.removed, n)
 	// Each label's index of the first fixup at or past it -- what the
 	// jumps before that remove moves it by -- is noted as it is bound
 	// (Bind), where a walk of the labels and the fixups had found it.
@@ -536,7 +562,9 @@ func (a *Asm) after(at int) int {
 // i the index of the first fixup at or past it: a position is never inside
 // a jump, so it moves back by what the jumps before it remove.
 func (a *Asm) movedPast(at, i int) int {
-	if i == 0 {
+	if i == 0 || len(a.removed) == 0 {
+		// Before the first jump, or in Sized code, whose jumps Finish
+		// never shortens: where it was.
 		return at
 	}
 	return at - a.removed[i-1]

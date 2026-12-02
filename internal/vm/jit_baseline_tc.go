@@ -19,6 +19,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
 )
 
@@ -43,6 +44,7 @@ var blLayout = func() *baseline.Layout {
 		CtxRegs:            int32(unsafe.Offsetof(ctx.regs)),
 		CtxCodeBase:        int32(unsafe.Offsetof(ctx.codeBase)),
 		CtxPlainTable:      int32(unsafe.Offsetof(ctx.plainTable)),
+		CtxRoutines:        int32(unsafe.Offsetof(ctx.blRoutines)),
 		CtxTable:           int32(unsafe.Offsetof(ctx.table)),
 		CtxIC:              int32(unsafe.Offsetof(ctx.ic)),
 		CtxBudget:          int32(unsafe.Offsetof(ctx.budget)),
@@ -480,8 +482,9 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 		}
 		tm.Stress, tm.StressAddr = n, uintptr(unsafe.Pointer(&blStressCount))
 	}
+	tm.CheckStamps = r.jitTest.blCheckStamps
 	out := blOutGet(len(t.rc.Code))
-	b, ok := blCompile(&blInput{t: tm, cc: tw.closureCode, c: t, serial: s.blSerial}, &out)
+	b, ok := blCompile(&blInput{t: tm, cc: tw.closureCode, c: t, serial: s.blSerial}, &out.b)
 	defer func() { blOutPut(out) }()
 	s.blSerial++
 	if !ok || !s.makeRoom(len(b.code)+4*len(b.pcmap)) {
@@ -525,7 +528,7 @@ func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
 	s := r.jit
 	t1 := clock()
 	out := blOutGet(len(c.rc.Code))
-	b, ok := blCompile(&in, &out)
+	b, ok := blCompile(&in, &out.b)
 	defer func() { blOutPut(out) }()
 	if !ok {
 		return false
@@ -586,12 +589,16 @@ func blArch() bool {
 // builtins are: none is laid at run time. Where the binary holds none, or holds ones of
 // another count, each compile lays its own.
 func blRoutinesUse() {
+	if baseline.NumRoutines > blRoutineSlots {
+		panic("vm: the context has no room for every baseline routine (blRoutineSlots)")
+	}
 	addr, _, off := baselineroutines.Code()
 	if addr == 0 || len(off) != baseline.NumRoutines {
 		return
 	}
 	for i, o := range off {
 		blLayout.Routines[i] = uint64(addr) + uint64(o)
+		blRoutineAddrs[i] = addr + uintptr(o)
 	}
 }
 
@@ -631,6 +638,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		}
 		t.Stress, t.StressAddr = n, uintptr(unsafe.Pointer(&blStressCount))
 	}
+	t.CheckStamps = r.jitTest.blCheckStamps
 	if len(cc.ic) > 0 {
 		t.ICAddr = uintptr(unsafe.Pointer(&cc.ic[0]))
 		kinds := make([]uint8, len(cc.ic))
@@ -725,17 +733,18 @@ func blCompile(in *blInput, out *[]byte) (blBuilt, bool) {
 	select {
 	case blc = <-blCompilers:
 	default:
-		// The process's compilers made ready, as it makes them, for the
-		// functions most are no larger than: a compile then grows no
-		// buffer of its own, which the first large function's had done all
-		// at once, on the runtime's goroutine while the collector marked.
+		// A compiler made with nothing, which grows to what its compiles
+		// need (baseline.Compiler's reserve).
 		blc = new(baseline.Compiler)
-		blc.Prepare(blPrepared)
 	}
 	defer func() {
+		// Its buffers' memory (its zone) given back past a large
+		// function's, or where the pool has no room for it.
+		blc.Trim()
 		select {
 		case blCompilers <- blc:
 		default:
+			blc.Release()
 		}
 	}()
 	t := &in.t
@@ -775,34 +784,88 @@ func blCompile(in *blInput, out *[]byte) (blBuilt, bool) {
 	return blBuilt{cc: in.cc, c: in.c, code: code, pcmap: pcmap, st: st}, true
 }
 
-// blPrepared is how many instructions a compiler the process makes is
-// made ready for (blCompile, baseline.Compiler.Prepare).
-const blPrepared = 1024
+// blOut is a batch buffer (blCompile's out), its memory a zone's,
+// outside the collected heap, as the compilers' buffers are.
+type blOut struct {
+	z zone.Zone
+	b []byte
+	// used says a batch took it since the last idle look (blDropIdle).
+	used bool
+}
 
-// blOutBufs are the process's batch buffers (blCompile's out) that no
-// batch is using, kept as the compilers are: a runtime made for each
-// request takes one rather than growing its own.
-var blOutBufs = make(chan []byte, 4)
+// blOutBufs are the process's batch buffers that no batch is using, kept
+// as the compilers are: a runtime made for each request takes one rather
+// than growing its own.
+var blOutBufs = make(chan *blOut, 4)
+
+// blOutKept is the most memory a batch buffer keeps past its batch.
+const blOutKept = 4 << 20
 
 // blOutGet is a batch buffer empty, with room for about n instructions'
 // code: the process's where it has one.
-func blOutGet(n int) []byte {
-	var b []byte
+func blOutGet(n int) *blOut {
+	var o *blOut
 	select {
-	case b = <-blOutBufs:
+	case o = <-blOutBufs:
 	default:
+		o = new(blOut)
 	}
-	if cap(b) < 160*n {
-		b = make([]byte, 0, 160*max(n, blPrepared))
-	}
-	return b[:0]
+	o.z.Reset()
+	o.b = zone.Alloc[byte](&o.z, 160*n)
+	o.used = true
+	return o
 }
 
-// blOutPut gives b back to the process once its code is placed.
-func blOutPut(b []byte) {
+// blOutPut gives o back to the process once its code is placed: its
+// memory given back past blOutKept, or where the pool has no room for it.
+func blOutPut(o *blOut) {
+	o.b = nil
+	if o.z.Bytes() > blOutKept {
+		o.z.Release()
+	}
 	select {
-	case blOutBufs <- b[:0]:
+	case blOutBufs <- o:
 	default:
+		o.z.Release()
+	}
+}
+
+// blDropIdle gives back the memory of the process's baseline compilers
+// and batch buffers that no compile used since the last look, a flush's
+// (flush): a process that compiled once and went quiet keeps none of it.
+func blDropIdle() {
+	for range len(blCompilers) {
+		var c *baseline.Compiler
+		select {
+		case c = <-blCompilers:
+		default:
+			return
+		}
+		if c.Idle() {
+			c.Release()
+		}
+		select {
+		case blCompilers <- c:
+		default:
+			c.Release()
+		}
+	}
+	for range len(blOutBufs) {
+		var o *blOut
+		select {
+		case o = <-blOutBufs:
+		default:
+			return
+		}
+		if !o.used {
+			o.z.Release()
+		}
+		o.used = false
+		select {
+		case blOutBufs <- o:
+		default:
+			o.z.Release()
+		}
 	}
 }
 
@@ -952,7 +1015,7 @@ func (r *Runtime) jitBLCompileBatch() {
 	out := blOutGet(s.blBatchInsns(ins))
 	defer func() { blOutPut(out) }()
 	for i := range ins {
-		b, ok := blCompile(&ins[i], &out)
+		b, ok := blCompile(&ins[i], &out.b)
 		if !ok {
 			continue
 		}
@@ -1026,7 +1089,7 @@ func (j *blJob) run() {
 		if j.state.Load() == blJobAbandoned {
 			return
 		}
-		b, ok := blCompile(&j.ins[i], &out)
+		b, ok := blCompile(&j.ins[i], &out.b)
 		if !ok {
 			continue
 		}

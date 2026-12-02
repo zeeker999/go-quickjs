@@ -1120,7 +1120,7 @@ func (c *Compiler) storeNumPtr(A uint16) {
 	a.Jcc(CondNE, marking)
 	a.Store(R12, off, R8)
 	a.Bind(done)
-	c.stub(stub{kind: stubLink, at: marking, back: done, to: c.immTramp(c.slotStoreRoutine(), uint64(off))})
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(off)})
 }
 
 // slotStoreRoutine is the compile's store of R8 at [R12+RAX], a frame
@@ -1297,7 +1297,7 @@ func (c *Compiler) storeAt() {
 	a.Jcc(CondNE, marking)
 	a.Store(RAX, 8, R8)
 	a.Bind(done)
-	c.stub(stub{kind: stubStoreAt, at: marking, back: done, to: c.barrierRoutine()})
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
 }
 
 // upvalAddr puts in RSI the address of the Value of the frame closure's
@@ -1636,7 +1636,7 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	a.CmpMemImm8(R12, slotOff(A)+8, 0)
 	a.Jcc(CondNE, clr)
 	a.Bind(back)
-	c.stub(stub{kind: stubLea, at: clr, back: back, to: c.clearRoutine(), off: slotOff(A) + 8})
+	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
 }
 
 // equality is ==, !=, === or !== that branches, of two numbers -- equal

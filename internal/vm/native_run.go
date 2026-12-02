@@ -511,6 +511,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	}
 	ctx.slowTable = uintptr(unsafe.Pointer(&regSlowTable[0]))
 	ctx.plainTable = nativePlain.addr
+	ctx.blRoutines = blRoutineAddrs
 	ctx.callH = nativeCallHAddr()
 	ctx.protoStr = unsafe.Offsetof(Realm{}.proto) + unsafe.Offsetof(intrinsics{}.str)
 	ctx.protoNum = unsafe.Offsetof(Realm{}.proto) + unsafe.Offsetof(intrinsics{}.number)

@@ -185,8 +185,9 @@ func (c *Compiler) archFinish() {}
 func (c *Compiler) archCode() ([]byte, error) { return c.a.Finish() }
 
 // archReserve makes the assembler's buffers ready for n instructions'
-// code (reserve).
-func (c *Compiler) archReserve(n int) { c.a.Reserve(160*n+1024, 12*n+64, 6*n+64) }
+// code (reserve): about the most a large function of the suites needs an
+// instruction, 171 bytes, 9 labels and 11 fixups.
+func (c *Compiler) archReserve(n int) { c.a.ReserveIn(&c.z, 176*n+1024, 10*n+64, 12*n+64) }
 
 // nearMissed reports whether err is Finish's of a near jump past its
 // reach.
@@ -226,5 +227,4 @@ func init() {
 	coldFns[ckToHandler] = (*Compiler).layToHandler
 	coldFns[ckWide32] = (*Compiler).layWide32
 	coldFns[ckWord] = (*Compiler).layWord
-	coldFns[ckImmTramp] = (*Compiler).layImmTramp
 }

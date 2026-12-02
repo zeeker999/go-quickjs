@@ -3,6 +3,7 @@
 package baseline
 
 import (
+	"errors"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	a64 "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
@@ -39,34 +40,34 @@ func (c *Compiler) toExit(pc int, w bytecode.RInstr) {
 // layStub lays s's code.
 func (c *Compiler) layStub(s stub) {
 	a := &c.a
-	a.Bind(s.at)
+	a.Bind(s.stubAt())
 	switch s.kind {
 	case stubNaN:
 		a.LoadF(s.x, ctx, c.l.CtxNaN)
-		a.B(s.back)
+		a.B(s.stubBack())
 	case stubLea:
 		a.AddImm(x0, rgs, int64(s.off), true)
-		c.link(s.back)
-		c.jmpTo(s.to)
+		c.link(s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubLink:
-		c.link(s.back)
-		c.jmpTo(s.to)
+		c.link(s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubImm:
 		a.MovImm(x0, s.imm)
-		c.link(s.back)
-		c.jmpTo(s.to)
+		c.link(s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubStoreAt:
 		a.AddImm(x0, x0, 8, true)
 		a.Load(x6, x0, 0)
 		a.Cmp(x4, x6, true)
-		a.BCond(EQ, s.back)
+		a.BCond(EQ, s.stubBack())
 		a.MovRR(x1, x4)
-		c.link(s.back)
-		c.jmpTo(s.to)
+		c.link(s.stubBack())
+		c.jmpTo(s.stubTo())
 	case stubMiss:
 		c.count(c.t.Misses, s.op)
 		a.MovImm(x1, s.imm)
-		c.jmpTo(s.to)
+		c.jmpTo(s.stubTo())
 	}
 }
 
@@ -80,13 +81,14 @@ func (c *Compiler) spillOf(desc Label) Label {
 	if desc == c.lastSpill.desc {
 		return c.lastSpill.l
 	}
-	if l, ok := c.spills[desc]; ok {
+	hs := hash64(uint64(desc))
+	if l, ok := c.spills.get(desc, hs); ok {
 		c.lastSpill.desc, c.lastSpill.l = desc, l
 		return l
 	}
 	a := &c.a
 	l := a.NewLabel()
-	c.spills[desc] = l
+	c.spills.put(desc, hs, l)
 	c.lastSpill.desc, c.lastSpill.l = desc, l
 	spill := c.spillRoutine(true)
 	c.later(func() {
@@ -233,7 +235,7 @@ func (c *Compiler) count(counts uintptr, op bytecode.ROp) {
 // and where one is not, the instruction run by its handler. The fall
 // through from the instruction before goes on past it.
 func (c *Compiler) entryStub(pc int) {
-	load := c.loaderOf(c.cache.e[:c.cache.n])
+	load := c.cacheLoader()
 	word, ok := c.missWord(pc, c.t.Code[pc])
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
@@ -285,13 +287,14 @@ func (c *Compiler) loaderOf(snap []centry) Label {
 		// A block's entries one after another, holding the same.
 		return c.lastLoad.l
 	}
-	if l, ok := c.loaders[key]; ok {
+	hk := key.hash()
+	if l, ok := c.loaders.get(key, hk); ok {
 		c.lastLoad.key, c.lastLoad.l = key, l
 		return l
 	}
 	a := &c.a
 	l := a.NewLabel()
-	c.loaders[key] = l
+	c.loaders.put(key, hk, l)
 	c.lastLoad.key, c.lastLoad.l = key, l
 	e := snap[len(snap)-1]
 	next := c.loaderOf(snap[:len(snap)-1])
@@ -338,27 +341,16 @@ func (c *Compiler) loadFailRoutine() Label {
 // plainAddr is never asked for on arm64, whose templates load a plain
 // handler's address as a literal (lit).
 
-// nearMissed reports whether err is a near jump's past its reach: arm64's
-// assembler sizes none.
-func (c *Compiler) nearMissed(err error) bool { return false }
+// nearMissed reports whether err is Finish's of a branch past its reach
+// in code emitted without pools (archReset).
+func (c *Compiler) nearMissed(err error) bool { return errors.Is(err, a64.ErrOutOfRange) }
 
-// layImmTramp is immTramp's way: x0 k.n, and the routine k.l[1].
-func (c *Compiler) layImmTramp(k *coldItem) {
-	c.a.Bind(k.lab(0))
-	c.a.MovImm(x0, k.n)
-	c.jmpTo(k.lab(1))
-}
-
-// jmpTo jumps to l: where l is a routine's jump (routine), to the routine
-// itself, by its address in x16.
-func (c *Compiler) jmpTo(l Label) {
-	if id := c.routineOf(l); id >= 0 {
-		c.lit(x16, c.l.Routines[id])
-		c.a.Br(x16)
-		return
-	}
-	c.a.B(l)
-}
+// jmpTo jumps to l: a routine's jump (routine) as any label, the compile's
+// one load of its address and jump to it (layRoutineJumps) shared by
+// every stub and cold piece that goes there, rather than a load of its
+// own each -- a cold path's one branch more, a literal's table and fixup
+// fewer at each.
+func (c *Compiler) jmpTo(l Label) { c.a.B(l) }
 
 // layRoutineJumps lays the compile's jumps to the routines it asked for
 // (routine), each a load of the routine's address and a jump to it.
@@ -366,7 +358,11 @@ func (c *Compiler) layRoutineJumps() {
 	a := &c.a
 	for _, id := range c.rused {
 		a.Bind(c.rlab[id])
-		c.lit(x16, c.l.Routines[id])
+		if off, ok := c.ctxRoutine(int(id)); ok {
+			a.Load(x16, ctx, off)
+		} else {
+			c.lit(x16, c.l.Routines[id])
+		}
 		a.Br(x16)
 	}
 }

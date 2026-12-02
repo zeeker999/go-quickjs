@@ -1199,14 +1199,19 @@ func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
 // storeNumPtr stores a Value to register A in the frame, its number word
 // in x5 and its pointer word in x4, as storeValue stores one.
 func (c *Compiler) storeNumPtr(A uint16) {
+	marking, done := c.a.NewLabel(), c.a.NewLabel()
+	c.storeNumPtrHot(A, marking, done)
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+}
+
+// storeNumPtrHot is storeNumPtr's hot code, its stub's labels marking and
+// done.
+func (c *Compiler) storeNumPtrHot(A uint16, marking, done Label) {
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
-	off := slotOff(A) + 8
 	a.Store(rgs, slotOff(A), x5)
 	c.testMarking(marking)
-	a.Store(rgs, off, x4)
+	a.Store(rgs, slotOff(A)+8, x4)
 	a.Bind(done)
-	c.stub(stub{kind: stubLink, at: marking, back: done, to: c.immTramp(c.slotStoreRoutine(), uint64(off))})
 }
 
 // slotStoreRoutine is the compile's store of x4 at [x20+x0], a frame
@@ -1249,5 +1254,5 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	c.ldPtr(x6, A)
 	a.Cbnz(x6, clr, true)
 	a.Bind(back)
-	c.stub(stub{kind: stubLea, at: clr, back: back, to: c.clearRoutine(), off: slotOff(A) + 8})
+	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
 }

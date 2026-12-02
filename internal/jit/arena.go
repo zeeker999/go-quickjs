@@ -226,7 +226,7 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	if o := a.open; o != nil && o.used+gap+n <= len(o.mem) {
 		c = o
 	} else {
-		mem, err := mapCode(alignUp(n, chunkBytes))
+		mem, err := mapChunk(alignUp(n, chunkBytes))
 		if err != nil {
 			return nil, fmt.Errorf("allocate code: %w", err)
 		}
@@ -300,6 +300,16 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		first    int
 	}
 	var segs []segment
+	// apart is where a batch may begin past a chunk's code at used: the
+	// next page, which no thread runs code in -- or, where code is written
+	// in a thread's window (writeWindows), which makes no page unexecutable
+	// for the other threads, right after it.
+	apart := func(used int) int {
+		if writeWindows {
+			return used
+		}
+		return alignUp(used, page)
+	}
 	out := make([][]byte, len(list))
 	undo := func() error {
 		var errs []error
@@ -327,9 +337,9 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		if k := len(segs); k > 0 && !segs[k-1].c.own && segs[k-1].c.used+n <= len(segs[k-1].c.mem) {
 			c = segs[k-1].c
 			start = c.used
-		} else if o := a.open; o != nil && alignUp(o.used, page)+a.apartPad(n, len(o.mem)-alignUp(o.used, page))+n <= len(o.mem) {
+		} else if o := a.open; o != nil && apart(o.used)+a.apartPad(n, len(o.mem)-apart(o.used))+n <= len(o.mem) {
 			c = o
-			start = alignUp(c.used, page)
+			start = apart(c.used)
 			start += a.apartPad(n, len(c.mem)-start)
 			if a.reuse && start > c.used {
 				// The rest of the page before, for code placed later.
@@ -337,7 +347,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			}
 			segs = append(segs, segment{c: c, from: start, first: i})
 		} else {
-			mem, err := mapCode(alignUp(n, chunkBytes))
+			mem, err := mapChunk(alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, errors.Join(fmt.Errorf("allocate code: %w", err), undo())
 			}
@@ -452,7 +462,7 @@ func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 			}
 		}
 		if c == nil {
-			mem, err := mapCode(alignUp(n, chunkBytes))
+			mem, err := mapChunk(alignUp(n, chunkBytes))
 			if err != nil {
 				return nil, fmt.Errorf("allocate code: %w", err)
 			}
@@ -519,7 +529,7 @@ func (a *Arena) write(c *chunk, pages, code, instructions []byte) error {
 
 // unmap gives c back to the OS and drops it.
 func (a *Arena) unmap(c *chunk) error {
-	if err := unmapCode(c.mem); err != nil {
+	if err := unmapChunk(c.mem); err != nil {
 		return err
 	}
 	for i := range a.chunks {

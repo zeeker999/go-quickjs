@@ -22,6 +22,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -137,6 +138,9 @@ type jitTestConfig struct {
 	// blStress is the runtime's QJS_BLSTRESS (baseline.Template's
 	// Stress).
 	blStress int32
+	// blCheckStamps has each baseline compile checked against one made
+	// without stamps (baseline.Template's CheckStamps).
+	blCheckStamps bool
 	// blCount is the runtime's JITBaselineCount.
 	blCount bool
 	// marking, if set, is the flag the runtime's compiles read for the
@@ -1773,6 +1777,13 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64) {
 		r.jitTest = t.jit
 	}
 	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !r.jitTest.baselineOnly
+	if r.jitEnabled {
+		// The process's spare memory for compiles and their code made in
+		// the background, ahead of the first compile (zone.Prefill,
+		// jit.Prefill): a compile writes no page the first time.
+		zone.Prefill()
+		jit.Prefill()
+	}
 	if r.jitStress.threshold {
 		r.jitCallThreshold, r.jitICThreshold = 1, 1
 	}
@@ -2184,8 +2195,13 @@ func (s *jitState) flush() {
 	}
 	s.flushedAt = tick
 	// The process's workspaces no compile has given back since the last
-	// such look go, a flush age idle as the code the flush lets go of.
+	// such look go, a flush age idle as the code the flush lets go of, and
+	// the memory of the baseline compilers and batch buffers no compile
+	// used since, and the spare chunks no compile or placing took since.
 	jit.DropIdleWorkspaces()
+	blDropIdle()
+	jit.DropIdleSpares()
+	zone.DropIdleSpares()
 	s.workLooks++
 	s.jitShrinkContexts()
 	s.regFlush(tick, s.epoch())
@@ -2418,6 +2434,14 @@ func (r *Runtime) releaseJIT() {
 	}
 	r.jit.abandonJobs()
 	r.jit.dropRegCode()
+	// The baseline code, whose chunks are unmapped (or kept as the
+	// process's spares) once no code is left in them: a closed runtime's
+	// had stayed mapped for the process's life.
+	for cc := range r.jit.blCodes {
+		if !r.jit.blOnStack(cc) {
+			r.jit.jitBLDrop(cc)
+		}
+	}
 	// Not while a native run is under way, suspended in a call of Go that
 	// released it: it goes on with the state its contexts and pins are in.
 	if len(r.jit.regCache) == 0 && r.jit.ctxTop == 0 {

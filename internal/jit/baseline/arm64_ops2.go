@@ -85,6 +85,10 @@ func (c *Compiler) getProp(pc int, w bytecode.RInstr) bool {
 	}
 	c.room(1)
 	miss := c.miss(pc, w)
+	if c.getPropOwn(A, B, C, miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.object(B, miss)
 	c.icEntry(C)
 	c.readSlot(miss, goMiss, C)
@@ -124,7 +128,7 @@ func (c *Compiler) storeAt() {
 	c.testMarking(marking)
 	a.Store(x0, 8, x4)
 	a.Bind(done)
-	c.stub(stub{kind: stubStoreAt, at: marking, back: done, to: c.barrierRoutine()})
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
 }
 
 // upvalAddr puts in x3 the address of the Value of the frame closure's

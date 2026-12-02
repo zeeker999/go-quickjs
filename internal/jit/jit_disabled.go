@@ -19,3 +19,6 @@ const writeWindows = false
 
 // chunkBytes is arena.go's, in a build that maps none.
 const chunkBytes = 64 << 10
+
+// prefaults is false: no code is placed in this build.
+const prefaults = false
