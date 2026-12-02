@@ -2690,6 +2690,15 @@ instruction the analysis does not know has the function none. The
 temporaries are fresh: `t = t * x` of a temporary gives the old one's block
 back as the product is made.
 
+### Short decimal operands
+
+When arithmetic converts a tagged operand to a number, both backends read
+flat ASCII strings of up to fifteen bytes directly. The string may contain
+one decimal point followed by digits. Its integer significand and its
+power-of-ten divisor are exactly representable as doubles, so one division
+gives the rounded result. Signs, exponents, and longer strings use the
+general conversion.
+
 ### Typed arrays and elements
 
 An element read or write of a number whose site has met typed arrays of one

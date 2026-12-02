@@ -11557,7 +11557,7 @@ func (c *compiler) oddball(v *ssa.Value, fail guardTo) {
 // among them and a digit after it, which ToNumber reads as the number
 // they spell, leading zeros and all; and jumps to other for anything
 // else -- another string, a rope, a sign, a space, an exponent, an object
-// -- which Go converts. The digits make an integer m below 10^9, and k
+// -- which Go converts. The digits make an integer m below 10^15, and k
 // after the point make the number m / 10^k, both exact doubles, whose
 // quotient the division rounds correctly (Clinger's fast path). It reads
 // the string where it is, as strictConst does: its pointer word from its
@@ -11640,11 +11640,9 @@ func (c *compiler) digits(x *ssa.Value, other amd64.Label) {
 	c.a.Bind(end)
 }
 
-// maxDigits is the most bytes digits converts natively: nine, of which
-// the digits make an integer below 10^9, which an int32 holds -- what
-// s | 0 wants -- and a double exactly, as it does 10^8, the most a point
-// among them divides by.
-const maxDigits = 9
+// With at most fifteen bytes the integer significand and the power of ten
+// used as its divisor are both exactly representable in float64.
+const maxDigits = 15
 
 // freeze is ssa.OpFreeze: the building byte of the string v's operand is,
 // if it is one and the byte is set, cleared; nothing else is touched. A read
