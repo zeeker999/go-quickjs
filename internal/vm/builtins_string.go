@@ -1305,10 +1305,6 @@ func stringReceiver(rt *Runtime, this Value) (*String, error) {
 	switch {
 	case this.IsString():
 		return this.String(), nil
-	case this.IsObject() && this.Object().class == ClassStringWrapper:
-		if s, ok := this.Object().dataOf().(*String); ok {
-			return s, nil
-		}
 	case this.IsNullish():
 		return nil, rt.throwTypeError("String.prototype method called on %s", this.Kind())
 	}
@@ -1337,8 +1333,13 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 	if float64(s.Len())*n > maxStringLength {
 		return Undefined, rt.throwStringLength()
 	}
-	if err := rt.reserveMemory(stringBytes(s) * int(n)); err != nil {
-		return Undefined, err
+	if rt.meter != nil {
+		if err := rt.reserveMemory(stringBytes(s) * int(n)); err != nil {
+			return Undefined, err
+		}
+	}
+	if n == 1 {
+		return Str(s), nil
 	}
 	if s.endsHigh && s.startsLow {
 		// Each copy's high half meets the next one's low half, which
@@ -1349,17 +1350,26 @@ func stringRepeat(rt *Runtime, this Value, args []Value) (Value, error) {
 		}
 		return rt.builtString(sb.String())
 	}
-	if n == 1 {
-		return Str(s), nil
-	}
 	// The copies are written once, into the String's own allocation
 	// where they are short, with what the String knows of itself from
 	// s's: a copy's ends are s's, and no two that meet make a pair.
 	g := s.Go()
+	var slot **String
+	if rt.meter == nil && s.ascii && n <= float64(len(rt.repeats)+1) && len(g)*int(n) < ropeThreshold {
+		// Each slot has a fixed copy count. Equal total lengths and equal
+		// first copies imply the whole result is equal.
+		slot = &rt.repeats[int(n)-2]
+		if prev := *slot; prev != nil && len(prev.s) == len(g)*int(n) && prev.s[:len(g)] == g {
+			return Str(prev), nil
+		}
+	}
 	out, b := newFlatBytes(len(g) * int(n))
 	fillRepeat(b, g)
 	out.setBytes(b)
 	out.length, out.ascii = s.length*int(n), s.ascii
 	out.endsHigh, out.startsLow = s.endsHigh, s.startsLow
+	if slot != nil {
+		*slot = out
+	}
 	return Str(out), nil
 }

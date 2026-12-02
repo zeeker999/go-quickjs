@@ -424,9 +424,11 @@ type Runtime struct {
 	emptySamples map[*propCache]*Object
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
-	// a build with the tier moves none of their offsets, and before the last
-	// field, so that an empty one adds no padding.
+	// a build with the tier moves none of their offsets, and before nonempty
+	// fields, so that an empty one adds no padding.
 	jitFields
+	// repeats holds short ASCII repeat results by their copy count.
+	repeats [7]*String
 	// jobHead is where the microtasks still to run begin: those before it
 	// have run. The queue is reused from its start once it empties, rather
 	// than each job taken from the front of the slice, which made an append

@@ -5805,3 +5805,13 @@ func TestSetRandomSource(t *testing.T) {
 		}()
 	}
 }
+
+func TestRepeatReceiverAndContents(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `const events = [], boxed = new String("unused");
+		boxed[Symbol.toPrimitive] = hint => { events.push(hint); return "xy" };
+		const count = {valueOf() { events.push("count"); return 3 }};
+		const out = [boxed.repeat(count), "yz".repeat(3), "xy".repeat(3),
+			"😀".repeat(2), String.prototype.valueOf.call(boxed)];
+		out.concat(events).join("|")`, "xyxyxy|yzyzyz|xyxyxy|😀😀|unused|string|count")
+}
