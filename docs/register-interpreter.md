@@ -676,7 +676,7 @@ unwinds to it.
 **What is native.** 134 of the 245 operations have a native handler
 (nativegen's `handlerOps`); the rest go straight to the exit stub. Native
 are the numbers' arithmetic and bitwise operators (immediate OR also reads
-a flat string of one to nine ASCII digits, including leading zeros), the int32 forms,
+a flat string of one to fifteen ASCII digits, including leading zeros), the int32 forms,
 increments, the compare-and-branches and step-and-branches, truthiness,
 `==`, `!=`, `===`, `!==` (two flat strings compared eight bytes at a time up
 to 1,024 bytes; a longer text is Go's, so that a loop comparing it each turn

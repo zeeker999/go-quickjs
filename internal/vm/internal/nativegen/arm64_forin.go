@@ -144,7 +144,7 @@ func (g *armGen) decimalInt(addr Reg, canonical bool) {
 	a.Load(r9, addr, 8)
 	a.Load(rC, r9, offStrLen)
 	a.Cbz(rC, g.exit, true)
-	a.CmpImm(rC, 9, true)
+	a.CmpImm(rC, int64(decimalDigitLimit(canonical)), true)
 	a.BCond(HI, g.exit)
 	a.Load(rD, r9, offStrLeft)
 	a.Cbnz(rD, g.exit, true)

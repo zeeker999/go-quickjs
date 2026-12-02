@@ -1624,11 +1624,13 @@ func TestRegNativeAppend(t *testing.T) {
 func TestRegNativeDecimalOr(t *testing.T) {
 	nativeCounting(t)
 	const src = `function bits(x) { return x | -256 }
-        [bits("0"), bits("00000257"), bits("999999999")].join(",")`
+        function low(x) { return x | 0 }
+        [bits("0"), bits("00000257"), bits("999999999"), low("2147483648"),
+         low("4294967295"), low("4294967296"), low("999999999999999")].join(",")`
 	for _, marking := range []bool{false, true} {
 		nativeMarking(t, marking)
 		before := nativeExitOps(t)
-		if got := nativeRunSrc(t, src, true); got != "-256,-255,-1" {
+		if got := nativeRunSrc(t, src, true); got != "-256,-255,-1,-2147483648,-1,0,-1530494977" {
 			t.Fatalf("marking %v: got %s", marking, got)
 		}
 		after := nativeExitOps(t)

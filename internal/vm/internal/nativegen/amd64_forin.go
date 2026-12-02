@@ -174,7 +174,7 @@ func (g *nativeGen) decimalInt(off Reg, canonical bool) {
 	a.Load(RCX, R9, offStrLen)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, g.exit)
-	a.OpImm(Cmp, RCX, 9, true)
+	a.OpImm(Cmp, RCX, decimalDigitLimit(canonical), true)
 	a.Jcc(CondA, g.exit)
 	a.CmpMemImm8(R9, offStrLeft, 0)
 	a.Jcc(CondNE, g.exit)
