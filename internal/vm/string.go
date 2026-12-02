@@ -161,25 +161,27 @@ func (s *String) Go() string {
 
 // flatten collapses a rope into a single contiguous string.
 //
-// The tree is walked iteratively rather than recursively, because a rope built
-// by repeated appends is a left-leaning chain as deep as the number of appends,
-// and recursion would overflow the goroutine stack on a long enough loop. Such
-// a chain is walked down its left spine, its buffer filled from the end, each
-// node's right side written before its left: a stack of the nodes still to be
-// written, which held every right side the spine had passed, had cost 40
-// bytes a character of a string built a character at a time, and byteLen's
-// as much again. Only a right side that is a rope itself is walked with one.
+// Walk a chain of prepends from the front of the buffer and a chain of
+// appends from the back. Only a node with two rope children needs writeTo
+// to copy a subtree.
 func (s *String) flatten() {
 	if s.left == nil {
 		return
 	}
 	b := make([]byte, s.byteLen())
-	end := len(b)
+	room := b
 	n := s
-	for ; n.left != nil; n = n.left {
-		end -= n.rightSide().writeTo(b[:end])
+	for n.left != nil {
+		left, right := n.left, n.rightSide()
+		if left.left == nil {
+			room = room[copy(room, left.s):]
+			n = right
+		} else {
+			room = room[:len(room)-right.writeTo(room)]
+			n = left
+		}
 	}
-	copy(b, n.s)
+	copy(room, n.s)
 	s.s = unsafe.String(unsafe.SliceData(b), len(b))
 	s.left, s.aux = nil, nil
 }
@@ -206,11 +208,12 @@ func (s *String) writeTo(b []byte) int {
 	return len(b) - end
 }
 
-// byteLen returns the number of UTF-8 bytes the string occupies, walking a rope
-// without flattening it so that flatten can size its buffer exactly: down its
-// left spine, a right side that is a rope itself walked with a stack
-// (flatten).
+// byteLen sizes the flattening buffer. ASCII has one byte per code unit;
+// other strings need the byte lengths of their leaves.
 func (s *String) byteLen() int {
+	if s.ascii {
+		return s.length
+	}
 	total := 0
 	n := s
 	for ; n.left != nil; n = n.left {
