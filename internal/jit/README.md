@@ -94,7 +94,8 @@ register interpreter --(samples)--> jitRegFor
 | `verify` | A module of its own that checks the code `mir` makes for both targets against `golang.org/x/arch`'s disassemblers, and `jitprof`, which joins a CPU profile with the code. |
 | `entry_amd64.s`, `entry_arm64.s` | Entry from Go (`enterSSA`, `enterRaw`), the calls of Go native code makes (`callGo`), and the barrier's store (`storeRef`). |
 | `memory_unix.go`, `memory_windows.go`, `memory_windows_amd64.s` | Executable memory: `mmap` and `mprotect`, `VirtualAlloc` and `VirtualProtect`. |
-| `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance. |
+| `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance (darwin's by `sys_icache_invalidate`, `memory_darwin.go`). |
+| `memory_darwin.go`, `libsystem_darwin_arm64.s` | darwin's code in MAP_JIT memory, written in a thread's window (`pthread_jit_write_protect_np`), reached without cgo; a megabyte a chunk. An ad-hoc-signed binary needs no entitlement; a hardened-runtime app needs `com.apple.security.cs.allow-jit`. |
 | `policy_darwin.go`, `policy_linux_arm64.go` | Each OS's policy for executable memory. |
 | `jit_disabled.go` | The stubs for builds and targets without the tier. |
 | `internal/vm/jit_tier.go` | Tier-up from the register interpreter: sampling, entry at calls and by on-stack replacement, invalidation, what exits teach. |

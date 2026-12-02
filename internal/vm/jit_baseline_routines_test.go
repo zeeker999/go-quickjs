@@ -3,10 +3,17 @@
 package vm
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
+	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
+	"github.com/go-quickjs/go-quickjs/internal/vm/internal/baselinegen"
 )
 
 // blRoutinesSrc stores pointers by every routine of the process's that
@@ -129,5 +136,94 @@ func TestBaselineRoutinesConcurrent(t *testing.T) {
 			t.Errorf("runtime %d: no baseline code made", i)
 		}
 		fns[i].Close()
+	}
+}
+
+// TestBaselineRoutinesLinked checks that the routines the binary holds
+// (baselineroutines) are what baseline.BuildRoutines lays from this
+// build's layout, byte for byte, and that the layout gives their addresses: the
+// build's own variant of the generated files.
+func TestBaselineRoutinesLinked(t *testing.T) {
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	addr, n, off := baselineroutines.Code()
+	if addr == 0 {
+		t.Fatal("the binary holds no routines: go generate ./internal/vm")
+	}
+	l := *blLayout
+	l.Routines = [baseline.NumRoutines]uint64{}
+	r, err := baseline.BuildRoutines(&l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := unsafe.Slice((*byte)(nativePtr(&addr)), n); !bytes.Equal(got, r.Code) {
+		t.Fatalf("the binary's routines (%d bytes) are not what BuildRoutines lays (%d bytes): go generate ./internal/vm", n, len(r.Code))
+	}
+	for i, o := range off {
+		if o != r.Off[i] || blLayout.Routines[i] != uint64(addr)+uint64(o) {
+			t.Fatalf("routine %d at %d (layout %#x), laid at %d", i, o, blLayout.Routines[i], r.Off[i])
+		}
+	}
+}
+
+// TestBaselineRoutinesGenerated fails while internal/vm/baselineroutines'
+// files for the host's architecture are not what baselinegen makes from
+// package vm's layout in each of the JIT's tag sets (go generate
+// ./internal/vm), as TestRegNativeGenerated fails for nativegen's. A host
+// checks its own architecture's: the routines are the compiler's code,
+// which only a build for the architecture has.
+func TestBaselineRoutinesGenerated(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the package to read its routines")
+	}
+	files, err := baselinegen.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		old, err := os.ReadFile(f.Name)
+		if err != nil {
+			t.Fatalf("%v: go generate ./internal/vm", err)
+		}
+		if !bytes.Equal(bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n")), f.Data) {
+			t.Errorf("%s is not what baselinegen makes: go generate ./internal/vm", f.Name)
+		}
+	}
+}
+
+// TestBaselineCompilersHoldNoRuntime checks that the compilers the process
+// keeps between compiles (blCompilers) hold nothing of the templates they
+// compiled -- whose functions and addresses are a runtime's -- once their
+// compiles are done, so that a runtime made and closed for each request
+// is collected while the process keeps its compilers.
+func TestBaselineCompilersHoldNoRuntime(t *testing.T) {
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	baselineForTest(t, false)
+	_, r := baselineRunSrc(t, blRoutinesSrc)
+	if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+		t.Fatal("no baseline code made")
+	}
+	r.Close()
+	var kept []*baseline.Compiler
+	for {
+		select {
+		case c := <-blCompilers:
+			kept = append(kept, c)
+			continue
+		default:
+		}
+		break
+	}
+	if len(kept) == 0 {
+		t.Fatal("the process kept no compiler")
+	}
+	for i, c := range kept {
+		if c.Holds() {
+			t.Errorf("compiler %d holds its last compile's template", i)
+		}
+		blCompilers <- c
 	}
 }

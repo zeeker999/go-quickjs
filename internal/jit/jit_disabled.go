@@ -16,3 +16,6 @@ func unmapCode([]byte) error { return nil }
 
 // writeWindows is false: no code is written in this build.
 const writeWindows = false
+
+// chunkBytes is arena.go's, in a build that maps none.
+const chunkBytes = 64 << 10

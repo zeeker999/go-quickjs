@@ -31,6 +31,11 @@ import (
 // executable false opens it), pages as mapped included.
 const writeWindows = true
 
+// chunkBytes is a megabyte: a placing rarely maps memory anew, each map a
+// call of the kernel's, and the 16 KB pages a chunk is made of are
+// touched only where code is placed.
+const chunkBytes = 1 << 20
+
 // mapCode maps size bytes, zeroed, as MAP_JIT memory for an Arena.
 func mapCode(size int) ([]byte, error) {
 	return unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_JIT)

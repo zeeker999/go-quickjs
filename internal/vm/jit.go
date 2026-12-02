@@ -1367,10 +1367,7 @@ type jitState struct {
 	// blTime what the compiles made and took.
 	blFirst, blOnly, blTier bool
 	blHot, blCold           []byte
-	// blOut is the runtime's baseline compiles' buffer of code made and
-	// not yet placed (blCompile), reused from one batch to the next.
-	blOut []byte
-	blFix []blFixup
+	blFix                   []blFixup
 	// blCodes are the templates with baseline code and when each was
 	// last seen used (jitBLUsed): the flush's tick and the cache's epoch.
 	blCodes map[*closureCode]*blUse

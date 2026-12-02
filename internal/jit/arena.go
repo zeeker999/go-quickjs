@@ -67,10 +67,11 @@ type chunk struct {
 type span struct{ off, n int }
 
 const (
-	// chunkBytes is a chunk's size: Windows' allocation granularity, and a
-	// whole number of pages everywhere. A larger function gets a mapping
-	// of its own, rounded up to a multiple of it.
-	chunkBytes = 64 << 10
+	// chunkBytes is a chunk's size (memory_*.go): Windows' allocation
+	// granularity, and a whole number of pages everywhere; darwin's a
+	// megabyte of MAP_JIT memory, which a batch of baseline code rarely
+	// maps anew. A larger function gets a mapping of its own, rounded up
+	// to a multiple of it.
 	// codeAlign aligns each function to a cache line, and to the 64 bytes
 	// arm64's instruction cache maintenance works in.
 	codeAlign = 64

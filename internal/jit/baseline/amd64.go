@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build (amd64 && !quickjs_blgen_arm64) || quickjs_blgen_amd64
 
 package baseline
 
@@ -7,6 +7,11 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
+
+// Arch is the architecture the compiler makes code for: amd64's, the
+// build's own or, with the quickjs_blgen_amd64 tag, another host's, whose
+// generator lays amd64's routines (internal/vm/internal/baselinegen).
+const Arch = "amd64"
 
 // The amd64 compiler's assembler and its names: the templates of
 // amd64_ops.go, amd64_typed.go, amd64_cache.go and amd64_routines.go

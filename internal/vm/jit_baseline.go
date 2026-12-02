@@ -182,7 +182,6 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 	}
 	s.blOnly = s.blOnly || JITBaselineOnly
 	s.blTier = s.blTier || JITBaselineTier
-	blRoutinesStart()
 	if s.blOnly {
 		// The optimizing tier compiles nothing: no budget of its counted,
 		// no call of the template sent to Go for one (jitRegCallTier's

@@ -247,6 +247,10 @@ type Layout struct {
 	// CtxCodeBase is the context's word of the top frame's code's first
 	// instruction.
 	CtxCodeBase int32
+	// CtxPlainTable is the context's word of the plain dispatcher's
+	// table, which the spill routine of a runtime that records no feedback
+	// dispatches by (Template's Plain).
+	CtxPlainTable int32
 	// Routines are the addresses of the process's routines
 	// (BuildRoutines), by their numbers, all 0 where a compile lays its
 	// own.
@@ -474,8 +478,24 @@ func (c *Compiler) Compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		c.unsized = false
 		NearRetries.Add(1)
 	}
+	c.release()
 	return code, offs, st, err
 }
+
+// release lets go of what the compile held of its template -- the
+// template, whose functions and addresses are its runtime's, and the cold
+// code's closures -- so that a compiler a process keeps for its next
+// compile keeps no runtime alive.
+func (c *Compiler) release() {
+	c.t = nil
+	clear(c.closures)
+	c.closures = c.closures[:0]
+}
+
+// Holds reports whether the compiler holds anything of a compile's
+// template, which it lets go of at the compile's end: a test's check that
+// a compiler kept between compiles keeps no runtime alive.
+func (c *Compiler) Holds() bool { return c.t != nil || len(c.closures) != 0 }
 
 // NearRetries counts the compiles made again with every jump's length
 // Finish's (Compile), which a test reads: a template's near jump that is

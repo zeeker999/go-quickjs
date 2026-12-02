@@ -16,6 +16,7 @@ import (
 // layoutpad's (z_layoutpad.go), which measures what they make.
 //
 //go:generate go run ./internal/nativegen/cmd
+//go:generate go run ./internal/baselinegen/cmd
 
 // The register interpreter's native threaded handlers on amd64 and arm64
 // (docs/register-interpreter.md, "Native handlers"): machine code for the
@@ -509,6 +510,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 		ctx.goTable = uintptr(unsafe.Pointer(&t.exits[0]))
 	}
 	ctx.slowTable = uintptr(unsafe.Pointer(&regSlowTable[0]))
+	ctx.plainTable = nativePlain.addr
 	ctx.callH = nativeCallHAddr()
 	ctx.protoStr = unsafe.Offsetof(Realm{}.proto) + unsafe.Offsetof(intrinsics{}.str)
 	ctx.protoNum = unsafe.Offsetof(Realm{}.proto) + unsafe.Offsetof(intrinsics{}.number)

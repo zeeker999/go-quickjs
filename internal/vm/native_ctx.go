@@ -263,6 +263,11 @@ type nativeCtx struct {
 	// (nativeBridgeFor), nativeBridgeNo, which sends every call to Go, in
 	// every other.
 	bridge, bridgeIn uintptr
+	// plainTable is the plain dispatcher's table, which baseline code
+	// whose runtime records no feedback runs an instruction's plain
+	// handler from at a miss (the baseline routines' spill, which the
+	// binary holds and so holds no address).
+	plainTable uintptr
 }
 
 // jitBridgeSample is how many calls of a code in a row the bridge

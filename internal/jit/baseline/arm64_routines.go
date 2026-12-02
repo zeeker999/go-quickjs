@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -116,7 +116,7 @@ func (c *Compiler) spillRoutine(wb bool) Label {
 	if c.spill[0] < 0 {
 		c.spill[0], c.spill[1] = a.NewLabel(), a.NewLabel()
 		routine := c.wbRoutine()
-		plain := c.t.Plain && c.l.PlainTable != 0
+		plain := c.t.Plain && c.l.CtxPlainTable != 0
 		l0, l1 := c.spill[0], c.spill[1]
 		c.later(func() {
 			a.Bind(l1)
@@ -136,7 +136,7 @@ func (c *Compiler) spillRoutine(wb bool) Label {
 				// The instruction's plain handler, by its operation, as
 				// the plain dispatcher dispatches it.
 				a.Ubfx(x2, x0, 0, 8)
-				c.lit(x1, uint64(c.l.PlainTable))
+				a.Load(x1, ctx, c.l.CtxPlainTable)
 				a.LoadIdx(x16, x1, x2, true)
 			} else {
 				a.LoadIdx(x16, tab, x2, true)

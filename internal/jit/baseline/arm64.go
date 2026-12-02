@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build (arm64 && !quickjs_blgen_amd64) || quickjs_blgen_arm64
 
 package baseline
 
@@ -37,6 +37,11 @@ import (
 // The code never touches x18, x26, x27 (the encoder's temporary for large
 // offsets and immediates), x28, x29 or x30. D0 to D3 are the templates'
 // scratch, D4 to D15 the register cache's.
+
+// Arch is the architecture the compiler makes code for: arm64's, the
+// build's own or, with the quickjs_blgen_arm64 tag, another host's, whose
+// generator lays arm64's routines (internal/vm/internal/baselinegen).
+const Arch = "arm64"
 
 type (
 	// Asm is the assembler.
