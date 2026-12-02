@@ -5656,8 +5656,10 @@ table switches.
 
 **When.** A template is given baseline code when it has spent its
 baseline budget, 8 runs of its length in its runs or its back edges
-(`jitBLRuns`, `jitBLDue`), in batches of about 256 instructions placed
-together (`jitBLEnqueue`, `jitBLCompileBatch`), in the background where
+(`jitBLRuns`, `jitBLDue`), in batches of about 1,024 instructions placed
+together (`jitBLEnqueue`, `jitBLCompileBatch`; V8-like: V8 batches about
+4 KB of bytecode, some 1,000 to 1,300 bytecodes, and 1,024 register
+instructions are 8 KB), in the background where
 the runtime compiles there (`blJob`), installed at a check
 (`jitBLDrain`). `JITBaselineFirst` compiles at a template's first run.
 With the optimizing tier on (`JITBaselineTier` beside it) the optimizing

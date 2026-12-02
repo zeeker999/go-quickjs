@@ -19,6 +19,11 @@ func init() {
 	// A compile's refusal by a failed check is a bug in the tests: the
 	// interpreter would run the template and hide it.
 	baseline.PanicOnRefusal = true
+	// The package's tests' runtimes batch 256 instructions, the batch the
+	// tests were written for, where the default's 1,024 would leave a small
+	// program's templates queued at its end (TestBaselineBatch tests the
+	// default).
+	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.blBatch = 256 })
 }
 
 // baselineForTest has the runtimes t makes from now on give every
@@ -1541,4 +1546,35 @@ func TestBaselineBigIntBlocks(t *testing.T) {
 	src := `function f(n) { var m = (1n << 521n) - 1n, b = (m >> 3n) + 5n + BigInt(n), r = 1n, e; for (e = 0xc0ffee1234567891n; e > 0n; e >>= 1n) { if (e & 1n) r = r * b % m; b = b * b % m } return String(r % 1000000007n) }
 	var o = []; for (var i = 0; i < 16; i++) o.push(f(i & 3)); o.join()`
 	baselineSameMarking(t, src)
+}
+
+// TestBaselineBatch checks the default batch (jitBLBatch, 1,024
+// instructions): a template due its baseline code waits in the queue,
+// counted each time it is due, and is compiled with its batch once the
+// batch is full -- a small program's template, due a few times, not at
+// all.
+func TestBaselineBatch(t *testing.T) {
+	if !blArch() || nativeBaselineTable == 0 {
+		t.Skip("no baseline code in this build")
+	}
+	baselineTierForTest(t)
+	setTestSwitch(t, func(c *testConfig) { c.jit.blBatch = 0 })
+	small := `function f(a, b) { return a + b; }
+	var s = 0;
+	for (var i = 0; i < 300; i++) s = f(s, i);
+	String(s)`
+	if _, r := baselineRunSrc(t, small); r.jit.blQueued == 0 {
+		t.Errorf("a small program's template not queued")
+	} else if n, _, _, _, _ := r.jitBLStats(); n != 0 {
+		t.Errorf("a small program's template compiled before its batch of %d was full: %d compiles", jitBLBatch, n)
+	}
+	long := `function f(a, b) { return a + b; }
+	var s = 0;
+	for (var i = 0; i < 200000; i++) s = f(s, i) | 0;
+	String(s)`
+	if _, r := baselineRunSrc(t, long); r.jit.blQueued >= jitBLBatch {
+		t.Errorf("the queue holds %d instructions, past its batch of %d", r.jit.blQueued, jitBLBatch)
+	} else if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+		t.Errorf("a template due again and again not compiled")
+	}
 }

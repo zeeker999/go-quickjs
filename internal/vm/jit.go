@@ -143,6 +143,9 @@ type jitTestConfig struct {
 	blCheckStamps bool
 	// blCount is the runtime's JITBaselineCount.
 	blCount bool
+	// blBatch, where not 0, is the runtime's baseline batch, in
+	// instructions, in place of jitBLBatch's (QJS_BLBATCH).
+	blBatch int
 	// marking, if set, is the flag the runtime's compiles read for the
 	// collector's (abi.Encoding's WriteBarrier), and storeRef and callGo
 	// the routines its code stores pointers and calls Go through

@@ -923,12 +923,18 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 // jitBLBatch is how many instructions of templates due their baseline
 // code the tier compiles together, placing their code at once: a
 // placing makes the arena's pages writable and executable again, which
-// costs more than compiling a small template.
+// costs more than compiling a small template, and a batch's compiles
+// find the compiler's code and data warm where the interpreter's run
+// between two batches had made them cold. V8-like: V8 batches about
+// 4 KB of bytecode (--baseline-batch-compilation-threshold), some 1,000
+// to 1,300 bytecodes; this is 1,024 register instructions, 8 KB at 8
+// bytes each. Against 256, the five first runs the compile gate times
+// were 3 to 10% faster and their whole runs no slower.
 var jitBLBatch = func() int {
 	if v, err := strconv.Atoi(os.Getenv("QJS_BLBATCH")); err == nil {
 		return v
 	}
-	return 256
+	return 1024
 }()
 
 // jitBLEnqueue has cc's template, due its baseline code, compiled with
@@ -937,7 +943,11 @@ var jitBLBatch = func() int {
 // and again compiles the batch itself.
 func (r *Runtime) jitBLEnqueue(cc *closureCode, c *regCode) {
 	s := r.jitState()
-	if jitBLBatch <= 0 || s.blFirst || JITBaselineFirst || JITBaselineStencils {
+	batch := jitBLBatch
+	if r.jitTest.blBatch != 0 {
+		batch = r.jitTest.blBatch
+	}
+	if batch <= 0 || s.blFirst || JITBaselineFirst || JITBaselineStencils {
 		r.jitBLCompile(cc, c)
 		return
 	}
@@ -956,7 +966,7 @@ func (r *Runtime) jitBLEnqueue(cc *closureCode, c *regCode) {
 		s.blQueue = append(s.blQueue, blBuilt{cc: cc, c: c})
 	}
 	s.blQueued += len(c.rc.Code)
-	if s.blQueued >= jitBLBatch {
+	if s.blQueued >= batch {
 		r.jitBLCompileBatch()
 	}
 }
