@@ -167,10 +167,10 @@ func (r *Runtime) numberString(f float64) *String {
 	// ASCII, with nothing to scan for.
 	if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
 		if r.meter == nil && i > -10_000_000 && i < 100_000_000 {
-			// Each slot is handed out once. A surviving short string keeps
-			// at most seven other slots from the allocation alive.
+			// Eighteen 56-byte slots and the allocator header fit in 1 KiB
+			// on 64-bit systems. Each slot is handed out once.
 			if len(r.intRooms) == 0 {
-				r.intRooms = make([]integerStringRoom, 8)
+				r.intRooms = make([]integerStringRoom, 18)
 			}
 			room := &r.intRooms[0]
 			r.intRooms = r.intRooms[1:]
