@@ -162,8 +162,10 @@ func (r *Runtime) nextStringSlot() *shortStringSlot {
 	if len(r.stringSlots) == 0 {
 		r.stringSlots = make([]shortStringSlot, 18)
 	}
-	room := &r.stringSlots[0]
-	r.stringSlots = r.stringSlots[1:]
+	// Take slots from the end so consuming one updates only the length.
+	last := len(r.stringSlots) - 1
+	room := &r.stringSlots[last]
+	r.stringSlots = r.stringSlots[:last]
 	return room
 }
 
