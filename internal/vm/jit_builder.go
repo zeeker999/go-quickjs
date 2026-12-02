@@ -56,7 +56,12 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 				if b.tail.endsHigh && x.startsLow {
 					return nil, false
 				}
-				b.buf = append(b.buf, x.Go()...)
+				text := x.Go()
+				if len(text) > cap(b.buf)-len(b.buf) {
+					b.buf = growStringBuffer(b.buf, text)
+				} else {
+					b.buf = append(b.buf, text...)
+				}
 				t := b.tail
 				t.s = unsafe.String(unsafe.SliceData(b.buf), len(b.buf))
 				t.length += x.length

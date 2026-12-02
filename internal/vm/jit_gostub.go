@@ -28,7 +28,7 @@ const (
 	appendYield     = unsafe.Offsetof(Runtime{}.gcYield) + unsafe.Offsetof(gcYieldState{}.on)
 	appendHook      = unsafe.Offsetof(Runtime{}.jitTest) + unsafe.Offsetof(jitTestConfig{}.goCallWork)
 	appendTag       = tagBase | uint64(KindString)
-	appendCeiling   = maxStringLength - 65
+	appendCeiling   = maxStringLength - 64 - nativeAppendMax + 1
 )
 
 // A call of Go from native code that has a routine of its own

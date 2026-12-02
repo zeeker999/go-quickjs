@@ -115,7 +115,7 @@ TEXT name(SB), NOSPLIT|NOFRAME, $0-0; \
 	ADD $48, RSP; \
 	JMP (R15)
 
-// Extend the most recent flat builder when its keep cell already roots it.
+// Extend the most recent ASCII builder when its keep cell already roots it.
 TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD const_appendHost(R0), R1
 	MOVBU const_appendSetsPC(R17), R2
@@ -127,7 +127,7 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD Runtime_meter(R1), R2
 	CBNZ R2, slow
 	// Both operands are strings. The left is an owned ASCII builder,
-	// the right a flat, one-byte string.
+	// the right a short flat ASCII string.
 	MOVD $const_appendTag, R3
 	MOVD const_appendArgs(R0), R2
 	CMP R2, R3
@@ -147,9 +147,12 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD const_appendArgs+24(R0), R5
 	MOVD String_left(R5), R2
 	CBNZ R2, slow
-	MOVD String_s+8(R5), R2
-	CMP $1, R2
-	BNE slow
+	MOVBU String_ascii(R5), R2
+	CBZ R2, slow
+	MOVD String_s+8(R5), R10
+	SUB $1, R10, R2
+	CMP $(const_nativeAppendMax-1), R2
+	BHI slow
 	// The result already roots the left operand. Match it against the
 	// runtime's last builder and its flat tail before touching the buffer.
 	MOVD const_appendSiteKeep(R17), R6
@@ -168,22 +171,29 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVD jitBuilder_s(R8), R2
 	CMP R4, R2
 	BNE slow
-	MOVD jitBuilder_tail(R8), R2
-	CMP R4, R2
-	BNE slow
 	MOVD jitBuilder_buf+8(R8), R2
 	MOVD jitBuilder_buf+16(R8), R9
-	CMP R9, R2
-	BHS slow
+	ADD R2, R10, R10
+	CMP R9, R10
+	BHI slow
 	// All guards passed. Only scalar stores follow.
 	MOVD String_s(R5), R5
-	MOVBU (R5), R5
 	MOVD jitBuilder_buf(R8), R9
-	MOVB R5, (R9)(R2)
+copyByte:
+	MOVBU.P 1(R5), R12
+	MOVB R12, (R9)(R2)
 	ADD $1, R2
+	CMP R10, R2
+	BNE copyByte
+	MOVD jitBuilder_buf+8(R8), R9
+	SUB R9, R2, R10
+	MOVD String_length(R4), R9
+	ADD R10, R9
+	MOVD R9, String_length(R4)
 	MOVD R2, jitBuilder_buf+8(R8)
-	MOVD R2, String_s+8(R4)
-	MOVD R2, String_length(R4)
+	MOVD jitBuilder_tail(R8), R10
+	MOVD R2, String_s+8(R10)
+	MOVD R2, String_length(R10)
 	MOVD jitState_appended(R1), R2
 	ADD $1, R2
 	MOVD R2, jitState_appended(R1)

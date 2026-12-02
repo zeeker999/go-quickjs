@@ -116,6 +116,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"heapBigBits":     heapBigBits,
 
 		"maxStringLength": maxStringLength,
+		"nativeAppendMax": nativeAppendMax,
 
 		"KindUndefined": uint64(KindUndefined),
 		"KindNull":      uint64(KindNull),

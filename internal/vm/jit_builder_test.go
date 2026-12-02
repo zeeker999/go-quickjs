@@ -478,13 +478,16 @@ func TestJITAppendStub(t *testing.T) {
 				}
 			}
 			jitNativeForTest(t, r, "build")
-			calls, appends := r.jit.goStub, r.jit.appended
-			v, err := r.Run(call)
-			if err != nil || v.String().Go() != strings.Repeat("q", 1000) {
-				t.Fatalf("unexpected builder result: %v", err)
-			}
-			if grew, crossed := r.jit.appended-appends, r.jit.goStub-calls; grew < 990 || crossed > 32 {
-				t.Fatalf("1000 additions grew the builder %d times and called Go %d times", grew, crossed)
+			for _, piece := range []string{"q", "xy", strings.Repeat("abc", 21), strings.Repeat("abcd", 16)} {
+				call := compileForTest(t, fmt.Sprintf("build(1000, %q)", piece))
+				calls, appends := r.jit.goStub, r.jit.appended
+				v, err := r.Run(call)
+				if err != nil || v.String().Go() != strings.Repeat(piece, 1000) {
+					t.Fatalf("unexpected builder result for %q: %v", piece, err)
+				}
+				if grew, crossed := r.jit.appended-appends, r.jit.goStub-calls; grew < 990 || crossed > 32 {
+					t.Fatalf("1000 additions of %q grew the builder %d times and called Go %d times", piece, grew, crossed)
+				}
 			}
 		})
 	}

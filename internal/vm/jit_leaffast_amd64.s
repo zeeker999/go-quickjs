@@ -114,7 +114,7 @@ TEXT name(SB), NOSPLIT|NOFRAME, $0-0; \
 	ADJSP $-40; \
 	JMP AX
 
-// Extend the most recent flat builder when its keep cell already roots it.
+// Extend the most recent ASCII builder when its keep cell already roots it.
 TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ const_appendHost(DI), SI
 	CMPB const_appendSetsPC(CX), $0
@@ -126,7 +126,7 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	CMPQ Runtime_meter(SI), $0
 	JNE slow
 	// Both operands are strings. The left is an owned ASCII builder,
-	// the right a flat, one-byte string.
+	// the right a short flat ASCII string.
 	MOVQ $const_appendTag, R8
 	CMPQ const_appendArgs(DI), R8
 	JNE slow
@@ -142,8 +142,13 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ const_appendArgs+24(DI), R10
 	CMPQ String_left(R10), $0
 	JNE slow
-	CMPQ String_s+8(R10), $1
-	JNE slow
+	CMPB String_ascii(R10), $0
+	JE slow
+	MOVQ String_s+8(R10), R13
+	DECQ R13
+	CMPQ R13, $(const_nativeAppendMax-1)
+	JA slow
+	INCQ R13
 	// The result already roots the left operand. Match it against the
 	// runtime's last builder and its flat tail before touching the buffer.
 	MOVQ const_appendSiteKeep(CX), R11
@@ -160,20 +165,28 @@ TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
 	ADDQ jitState_builders(SI), DX
 	CMPQ jitBuilder_s(DX), R9
 	JNE slow
-	CMPQ jitBuilder_tail(DX), R9
-	JNE slow
 	MOVQ jitBuilder_buf+8(DX), BX
-	CMPQ BX, jitBuilder_buf+16(DX)
-	JAE slow
+	ADDQ BX, R13
+	CMPQ R13, jitBuilder_buf+16(DX)
+	JA slow
 	// All guards passed. Only scalar stores follow.
 	MOVQ String_s(R10), R10
-	MOVBLZX (R10), R10
 	MOVQ jitBuilder_buf(DX), R12
-	MOVB R10, (R12)(BX*1)
+copyByte:
+	MOVBLZX (R10), R8
+	MOVB R8, (R12)(BX*1)
+	INCQ R10
 	INCQ BX
+	CMPQ BX, R13
+	JNE copyByte
+	MOVQ $const_appendTag, R8
+	MOVQ BX, R10
+	SUBQ jitBuilder_buf+8(DX), R10
+	ADDQ R10, String_length(R9)
 	MOVQ BX, jitBuilder_buf+8(DX)
-	MOVQ BX, String_s+8(R9)
-	MOVQ BX, String_length(R9)
+	MOVQ jitBuilder_tail(DX), R10
+	MOVQ BX, String_s+8(R10)
+	MOVQ BX, String_length(R10)
 	INCQ jitState_appended(SI)
 	MOVQ R8, (R11)
 	MOVQ CX, const_appendLast(DI)

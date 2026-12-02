@@ -2,7 +2,7 @@
 
 #include "textflag.h"
 
-// regNativeHandlers is the register interpreter's native handlers, 90700
+// regNativeHandlers is the register interpreter's native handlers, 90732
 // bytes of position-independent machine code made by armEmit: every
 // address it needs is in the context it is given in R25. Its handlers, in
 // order:
@@ -5803,15 +5803,17 @@ TEXT ·regNativeHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	WORD $0xf9400045; WORD $0xf9407726; WORD $0xeb0600bf; WORD $0x54f4f4e1
 	WORD $0xf9400443; WORD $0xf9400861; WORD $0xb4f4f481; WORD $0x3940ac61
 	WORD $0x34f4f441; WORD $0x3940b861; WORD $0x34f4f401; WORD $0x3940a061
-	WORD $0x34f4f3c1; WORD $0xf9401061; WORD $0xd29ffd02; WORD $0xf2a3ffe2
+	WORD $0x34f4f3c1; WORD $0xf9401061; WORD $0xd29ff522; WORD $0xf2a3ffe2
 	WORD $0xeb02003f; WORD $0x54f4f322; WORD $0xd360bc02; WORD $0x8b021282
 	WORD $0xf9400045; WORD $0xf9407726; WORD $0xeb0600bf; WORD $0x54f4f261
-	WORD $0xf9400442; WORD $0xf9400446; WORD $0xf10004df; WORD $0x54f4f1e1
-	WORD $0xf9400845; WORD $0xb5f4f1a5; WORD $0xf9400042; WORD $0x39400042
-	WORD $0xf9400c64; WORD $0xf9401c81; WORD $0xf9402086; WORD $0xeb06003f
-	WORD $0x54f4f0c2; WORD $0xf9401885; WORD $0x382168a2; WORD $0x91000421
-	WORD $0xf9001c81; WORD $0xf9000481; WORD $0xf9001081; WORD $0xf9401066
-	WORD $0x910004c6; WORD $0xf9001066; WORD $0x91002273; WORD $0xf9400260
+	WORD $0xf9400442; WORD $0xf9400845; WORD $0xb5f4f205; WORD $0x3940a045
+	WORD $0x34f4f1c5; WORD $0xf9400445; WORD $0xd10004a1; WORD $0xf100fc3f
+	WORD $0x54f4f148; WORD $0xf9400c64; WORD $0xf9401c81; WORD $0x8b0100a5
+	WORD $0xf9402086; WORD $0xeb0600bf; WORD $0x54f4f088; WORD $0xf9001c85
+	WORD $0xf9000485; WORD $0xf9001085; WORD $0xf9401066; WORD $0xf9400450
+	WORD $0x8b1000c6; WORD $0xf9001066; WORD $0xf9400042; WORD $0xf9401883
+	WORD $0x39400046; WORD $0x38216866; WORD $0x91000442; WORD $0x91000421
+	WORD $0xeb05003f; WORD $0x54ffff61; WORD $0x91002273; WORD $0xf9400260
 	WORD $0xd3401c10; WORD $0xf8707ab0; WORD $0xd61f0200
 
 // regNativeTable is the native table: each operation's handler's address,
