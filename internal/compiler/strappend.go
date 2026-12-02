@@ -230,10 +230,17 @@ func (c *compiler) localAppend(e ast.Expr) ast.Expr {
 			return nil
 		}
 		left, ok := sum.Left.(*ast.Ident)
-		if !ok || left.Name != id.Name {
-			return nil
+		if ok && left.Name == id.Name {
+			operand = sum.Right
+		} else {
+			// A literal prefix is evaluated before the binding is read
+			// and can neither run code nor change it.
+			right, ok := sum.Right.(*ast.Ident)
+			if _, literal := sum.Left.(*ast.StringLit); !literal || !ok || right.Name != id.Name {
+				return nil
+			}
+			operand = sum.Left
 		}
-		operand = sum.Right
 	default:
 		return nil
 	}
@@ -270,7 +277,12 @@ func (c *compiler) compileLocalAppend(n *ast.Assign, operand ast.Expr) {
 	l, _ := c.resolveLocal(id.Name)
 	read := id
 	if n.Op == "=" {
-		read = n.Value.(*ast.Binary).Left.(*ast.Ident)
+		sum := n.Value.(*ast.Binary)
+		if sum.Left == operand {
+			read = sum.Right.(*ast.Ident)
+		} else {
+			read = sum.Left.(*ast.Ident)
+		}
 	}
 	res := regcomp.Res{Kind: regcomp.ResLocal, Index: l.slot}
 	c.reg.NoteRead(read, res)

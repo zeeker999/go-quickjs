@@ -365,7 +365,20 @@ func (r *Runtime) regAppend(f *frame, c *regCode, k *regKept, regs *[1 << 16]Val
 	pc := k.pc - 1
 	w := regAt(c.code, pc)
 	f.pc = uint32(pc) + 1
-	v, err := strAppendOp[struct{}](r, regs[w.A()], regs[w.B()])
+	var v Value
+	var err error
+	if w.X() == bytecode.RAppendPrefix {
+		prefix, suffix := regs[w.B()], regs[w.A()]
+		if prefix.IsString() && suffix.IsString() {
+			var s *String
+			s, err = r.prependString(prefix.String(), suffix.String())
+			v = Str(s)
+		} else {
+			v, err = r.add(prefix, suffix)
+		}
+	} else {
+		v, err = strAppendOp[struct{}](r, regs[w.A()], regs[w.B()])
+	}
 	if err == nil {
 		regs[w.A()] = v
 	}

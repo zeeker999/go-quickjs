@@ -79,7 +79,7 @@ func strAppend[_ any](r *Runtime, a, b *String) (*String, error) {
 	// native code's builder makes (jitAppend), which building alone does not
 	// tell from a rope.
 	long := b.left != nil || len(b.s) > strTailLongest
-	if long || !a.building || a.left == nil || !a.tailed && a.ropes < strAppendRopes-1 {
+	if long || !a.building || a.left == nil || !a.tailed && (a.ropes < strAppendRopes-1 || a.ropes == strPrefixMark) {
 		// A short string is copied, and has nothing to grow.
 		if a.byteLenShallow()+b.byteLenShallow() < ropeThreshold {
 			return r.concatShort(a, b), nil
@@ -91,7 +91,7 @@ func strAppend[_ any](r *Runtime, a, b *String) (*String, error) {
 		s := &String{length: a.length + b.length, ascii: a.ascii && b.ascii,
 			endsHigh: b.endsHigh, startsLow: a.startsLow, building: true}
 		if a.building && !long {
-			s.ropes = a.ropes + 1
+			s.ropes = min(a.ropes, strAppendRopes-2) + 1
 		}
 		s.left, s.aux = a, unsafe.Pointer(b)
 		return s, nil
@@ -120,6 +120,57 @@ func strAppend[_ any](r *Runtime, a, b *String) (*String, error) {
 	a.ascii = a.ascii && b.ascii
 	a.endsHigh = b.endsHigh
 	return a, nil
+}
+
+// A prepended rope has a flat left child in a buffer filled from its end.
+// Its right child is the original suffix, whose bytes need never move.
+// Ordinary append counts saturate below this mark, and cuts use strRooted.
+const strPrefixMark = 0x40
+
+type strPrefix struct {
+	String
+	buf []byte
+}
+
+func (r *Runtime) prependString(prefix, s *String) (*String, error) {
+	if r.meter != nil || !prefix.ascii || !s.ascii || prefix.left != nil ||
+		prefix.length == 0 || s.length == 0 || prefix.length > strTailLongest ||
+		prefix.length+s.length > maxStringLength {
+		strFreeze[struct{}](Str(s))
+		return r.concat(prefix, s)
+	}
+	if s.building && !s.tailed && s.ropes == strPrefixMark && s.left != nil {
+		head := (*strPrefix)(unsafe.Pointer(s.left))
+		n := head.length + prefix.length
+		if n > len(head.buf) {
+			buf := make([]byte, max(n, 2*len(head.buf)))
+			copy(buf[len(buf)-head.length:], head.s)
+			head.buf = buf
+		}
+		start := len(head.buf) - n
+		copy(head.buf[start:], prefix.s)
+		head.s = unsafe.String(&head.buf[start], n)
+		head.length = n
+		s.length += prefix.length
+		return s, nil
+	}
+	if prefix.length+s.length < ropeThreshold {
+		return r.concatShort(prefix, s), nil
+	}
+	strFreeze[struct{}](Str(s))
+	p := new(struct {
+		root String
+		head strPrefix
+	})
+	head := &p.head
+	head.buf = make([]byte, max(64, 2*prefix.length))
+	start := len(head.buf) - prefix.length
+	copy(head.buf[start:], prefix.s)
+	head.s = unsafe.String(&head.buf[start], prefix.length)
+	head.length, head.ascii = prefix.length, true
+	p.root = String{left: &head.String, aux: unsafe.Pointer(s), ascii: true,
+		length: prefix.length + s.length, building: true, ropes: strPrefixMark}
+	return &p.root, nil
 }
 
 // strTailGrow appends text to a tail that needs room. Large tails double

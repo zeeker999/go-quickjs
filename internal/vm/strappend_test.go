@@ -1065,3 +1065,26 @@ func TestStrAppendMetered(t *testing.T) {
 		t.Fatal("a metered runtime's append was marked")
 	}
 }
+
+func TestOwnedPrefixAnswers(t *testing.T) {
+	for _, cfg := range []Config{{}, {MemoryLimit: 1 << 30}} {
+		r := newTestRuntime(t, cfg)
+		v, err := r.Run(compileForTest(t, `(function () {
+			let s = "end", saved;
+			for (let i = 0; i < 300; i++) {
+				s = "ab" + s;
+				if (i === 99) saved = s;
+			}
+			s += "!";
+			s = "XY" + s;
+			let x = {valueOf() { return 42 }};
+			x = "ab" + x;
+			return saved === "ab".repeat(100) + "end" &&
+				s === "XY" + "ab".repeat(300) + "end!" && x === "ab42";
+		})()`))
+		r.Close()
+		if err != nil || !v.IsBool() || !v.BoolValue() {
+			t.Fatalf("got %v, %v", v, err)
+		}
+	}
+}
