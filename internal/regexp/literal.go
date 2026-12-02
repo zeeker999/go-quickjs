@@ -1,5 +1,7 @@
 package regexp
 
+import "bytes"
+
 // A pattern's required literal is a run of characters every match contains,
 // at a distance from where the match begins that has bounds: the "Qngr(" in
 // (^|[^\\])"\/Qngr\(, which is 0 or 1 characters in. A search looks for the
@@ -268,11 +270,22 @@ func hasUnits(s []uint16, l *literal, pos int) bool {
 }
 
 // indexUnits is the first position at or after from where lit occurs in s, or
-// -1. Its rare unit (rareUnit) is looked for, four units at a time, where
-// it would be in an occurrence from each position on, and the literal
-// compared where it is found.
+// -1. Long searches start with a bytewise search in native order. Short
+// searches and candidates following an unaligned byte match use the rare
+// unit to locate possible matches.
 func indexUnits(s []uint16, l *literal, from int) int {
 	lit := l.units
+	if len(lit) >= 4 && len(s)-from >= 64 {
+		at := bytes.Index(unitBytes(s[from:]), unitBytes(lit))
+		if at < 0 {
+			return -1
+		}
+		if at%2 == 0 {
+			return from + at/2
+		}
+		// The bytes straddle code units. Resume at the next unit.
+		from += at/2 + 1
+	}
 	k, last := l.rare, len(s)-len(lit)
 	u := lit[k]
 	for i := from; i <= last; {

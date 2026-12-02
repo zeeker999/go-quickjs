@@ -28,7 +28,7 @@ func indexUnit(s []uint16, pos int, u uint16) int {
 		return pos
 	}
 	if n := len(s) - pos; n >= 8 {
-		b := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(s))), 2*len(s))
+		b := unitBytes(s)
 		want := uint64(u) * laneOnes
 		for ; pos+4 <= len(s); pos += 4 {
 			w := binary.NativeEndian.Uint64(b[2*pos:]) ^ want
@@ -43,4 +43,9 @@ func indexUnit(s []uint16, pos int, u uint16) int {
 		}
 	}
 	return len(s)
+}
+
+// unitBytes views UTF-16 units in native byte order for a bytewise search.
+func unitBytes(s []uint16) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(s))), 2*len(s))
 }

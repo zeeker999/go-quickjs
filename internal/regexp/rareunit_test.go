@@ -82,3 +82,16 @@ func TestIndexUnitsRare(t *testing.T) {
 		t.Errorf("the search from 24: %v, want none", got)
 	}
 }
+
+func TestIndexUnitsAlignment(t *testing.T) {
+	lit := newLiteral([]uint16{'n', 'e', 'e', 'd', 'l', 'e'})
+	s := make([]uint16, 128)
+	copy(unitBytes(s)[3:], unitBytes(lit.units))
+	if got := indexUnits(s, lit, 1); got != -1 {
+		t.Fatalf("unaligned byte match at unit %d", got)
+	}
+	copy(s[90:], lit.units)
+	if got := indexUnits(s, lit, 1); got != 90 {
+		t.Fatalf("match after unaligned bytes at %d, want 90", got)
+	}
+}
