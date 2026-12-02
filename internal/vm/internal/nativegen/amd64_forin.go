@@ -159,7 +159,7 @@ func (g *nativeGen) keyFind(set, s Reg, miss Label) {
 	a.Bind(found)
 }
 
-// decimalInt reads a flat unsigned decimal into RCX. Index keys also require canonical spelling.
+// decimalInt reads a flat decimal into RCX. Index keys also require canonical spelling.
 func (g *nativeGen) decimalInt(off Reg, canonical bool) {
 	a := g.a
 	loop := a.NewLabel()
@@ -174,8 +174,10 @@ func (g *nativeGen) decimalInt(off Reg, canonical bool) {
 	a.Load(RCX, R9, offStrLen)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, g.exit)
-	a.OpImm(Cmp, RCX, decimalDigitLimit(canonical), true)
-	a.Jcc(CondA, g.exit)
+	if canonical {
+		a.OpImm(Cmp, RCX, 9, true)
+		a.Jcc(CondA, g.exit)
+	}
 	a.CmpMemImm8(R9, offStrLeft, 0)
 	a.Jcc(CondNE, g.exit)
 	a.LoadU8(RDX, R9, offStrASCII)
@@ -191,6 +193,17 @@ func (g *nativeGen) decimalInt(off Reg, canonical bool) {
 		a.OpImm(Cmp, RCX, 1, true)
 		a.Jcc(CondNE, g.exit)
 		a.Bind(digits)
+	} else {
+		digits := a.NewLabel()
+		a.LoadU8(RSI, R8, 0)
+		a.OpImm(Cmp, RSI, '-', false)
+		a.Jcc(CondNE, digits)
+		a.Lea(R8, R8, 1)
+		a.OpImm(Sub, RCX, 1, true)
+		a.Jcc(CondE, g.exit)
+		a.Bind(digits)
+		a.OpImm(Cmp, RCX, maxBitwiseDigits, true)
+		a.Jcc(CondA, g.exit)
 	}
 	a.Op(Xor, RDX, RDX, false)
 	a.Bind(loop)
@@ -204,4 +217,12 @@ func (g *nativeGen) decimalInt(off Reg, canonical bool) {
 	a.OpImm(Sub, RCX, 1, true)
 	a.Jcc(CondNE, loop)
 	a.MovRR(RCX, RDX)
+	if !canonical {
+		done := a.NewLabel()
+		a.OpImm(Cmp, RSI, '-', false)
+		a.Jcc(CondNE, done)
+		a.Op(Xor, RCX, RCX, false)
+		a.Op(Sub, RCX, RDX, true)
+		a.Bind(done)
+	}
 }

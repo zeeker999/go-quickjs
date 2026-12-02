@@ -136,7 +136,7 @@ func (g *armGen) keyFind(set, s Reg, miss Label) {
 	a.Bind(found)
 }
 
-// decimalInt reads a flat unsigned decimal into rC. Index keys also require canonical spelling.
+// decimalInt reads a flat decimal into rC. Index keys also require canonical spelling.
 func (g *armGen) decimalInt(addr Reg, canonical bool) {
 	a := g.a
 	loop := a.NewLabel()
@@ -144,8 +144,10 @@ func (g *armGen) decimalInt(addr Reg, canonical bool) {
 	a.Load(r9, addr, 8)
 	a.Load(rC, r9, offStrLen)
 	a.Cbz(rC, g.exit, true)
-	a.CmpImm(rC, int64(decimalDigitLimit(canonical)), true)
-	a.BCond(HI, g.exit)
+	if canonical {
+		a.CmpImm(rC, 9, true)
+		a.BCond(HI, g.exit)
+	}
 	a.Load(rD, r9, offStrLeft)
 	a.Cbnz(rD, g.exit, true)
 	a.LoadU8(rD, r9, offStrASCII)
@@ -160,6 +162,17 @@ func (g *armGen) decimalInt(addr Reg, canonical bool) {
 		a.CmpImm(rC, 1, true)
 		a.BCond(NE, g.exit)
 		a.Bind(digits)
+	} else {
+		digits := a.NewLabel()
+		a.LoadU8(rS, r8, 0)
+		a.CmpImm(rS, '-', false)
+		a.BCond(NE, digits)
+		a.AddImm(r8, r8, 1, true)
+		a.SubsImm(rC, rC, 1, true)
+		a.BCond(EQ, g.exit)
+		a.Bind(digits)
+		a.CmpImm(rC, maxBitwiseDigits, true)
+		a.BCond(HI, g.exit)
 	}
 	a.MovImm(rD, 0)
 	a.Bind(loop)
@@ -173,4 +186,11 @@ func (g *armGen) decimalInt(addr Reg, canonical bool) {
 	a.SubsImm(rC, rC, 1, true)
 	a.BCond(NE, loop)
 	a.MovRR(rC, rD)
+	if !canonical {
+		done := a.NewLabel()
+		a.CmpImm(rS, '-', false)
+		a.BCond(NE, done)
+		a.Neg(rC, rC, true)
+		a.Bind(done)
+	}
 }

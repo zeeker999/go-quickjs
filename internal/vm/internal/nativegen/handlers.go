@@ -95,12 +95,5 @@ func handlerOrder(arch string, order []bytecode.ROp) error {
 	return nil
 }
 
-// decimalDigitLimit keeps an index in signed 32-bit range. For bitwise
-// conversion every integer through fifteen digits is exact as a Number,
-// and the operator takes the low 32 bits.
-func decimalDigitLimit(canonicalIndex bool) int32 {
-	if canonicalIndex {
-		return 9
-	}
-	return 15
-}
+// Every integer of at most fifteen decimal digits is exact as a Number.
+const maxBitwiseDigits = 15

@@ -2,7 +2,7 @@
 
 #include "textflag.h"
 
-// regNativeHandlers is the register interpreter's native handlers, 91832
+// regNativeHandlers is the register interpreter's native handlers, 91868
 // bytes of position-independent machine code made by armEmit: every
 // address it needs is in the context it is given in R25. Its handlers, in
 // order:
@@ -5878,12 +5878,14 @@ TEXT ·regNativeHandlers(SB), NOSPLIT|NOFRAME, $0-0
 	WORD $0x91002273; WORD $0xf9400260; WORD $0xd3401c10; WORD $0xf8707ab0
 	WORD $0xd61f0200; WORD $0xca1800a1; WORD $0xd350fc21; WORD $0xb5f4cee1
 	WORD $0xd3401ca1; WORD $0x7100103f; WORD $0x54f4ce81; WORD $0xf9400465
-	WORD $0xf94010a1; WORD $0xb4f4ce21; WORD $0xf1003c3f; WORD $0x54f4cde8
-	WORD $0xf94008a2; WORD $0xb5f4cda2; WORD $0x3940a0a2; WORD $0x34f4cd62
-	WORD $0xf94000a4; WORD $0xd2800002; WORD $0x39400085; WORD $0xf100c0a5
-	WORD $0xf10024bf; WORD $0x54f4cca8; WORD $0x8b020842; WORD $0x8b0204a2
-	WORD $0x91000484; WORD $0xf1000421; WORD $0x54ffff01; WORD $0xaa0203e1
-	WORD $0xaa0103e5; WORD $0x17ffaeaf
+	WORD $0xf94010a1; WORD $0xb4f4ce21; WORD $0xf94008a2; WORD $0xb5f4cde2
+	WORD $0x3940a0a2; WORD $0x34f4cda2; WORD $0xf94000a4; WORD $0x39400083
+	WORD $0x7100b47f; WORD $0x54000081; WORD $0x91000484; WORD $0xf1000421
+	WORD $0x54f4ccc0; WORD $0xf1003c3f; WORD $0x54f4cc88; WORD $0xd2800002
+	WORD $0x39400085; WORD $0xf100c0a5; WORD $0xf10024bf; WORD $0x54f4cbe8
+	WORD $0x8b020842; WORD $0x8b0204a2; WORD $0x91000484; WORD $0xf1000421
+	WORD $0x54ffff01; WORD $0xaa0203e1; WORD $0x7100b47f; WORD $0x54000041
+	WORD $0xcb0103e1; WORD $0xaa0103e5; WORD $0x17ffaea6
 
 // regNativeTable is the native table: each operation's handler's address,
 // the exit stub's where it has none.
