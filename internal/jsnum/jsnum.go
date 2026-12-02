@@ -428,18 +428,48 @@ func parsePow2(s string, k int) float64 {
 	return math.Ldexp(float64(keep), extra+int(shift))
 }
 
+// fourDigits reads the first four bytes as one decimal group.
+func fourDigits(s string) (uint32, bool) {
+	word := binary.LittleEndian.Uint32([]byte(s[:4]))
+	// A decimal byte has high nibble 3, including after adding 6.
+	if word&0xf0f0f0f0 != 0x30303030 || (word+0x06060606)&0xf0f0f0f0 != 0x30303030 {
+		return 0, false
+	}
+	digits := word - 0x30303030
+	pairs := (digits*10 + digits>>8) & 0x00ff00ff
+	return (pairs&255)*100 + pairs>>16, true
+}
+
 // StringToInt32 converts a string operand of a bitwise operation.
 func StringToInt32(s string) int32 {
-	if len(s) <= 9 {
-		var n int32
-		for i := 0; i < len(s); i++ {
-			d := s[i] - '0'
+	digits := s
+	negative := len(s) > 0 && s[0] == '-'
+	if negative {
+		digits = s[1:]
+	}
+	// Every decimal integer of up to fifteen digits is exactly
+	// representable as a Number. ToInt32 keeps its low 32 bits.
+	if len(digits) <= 15 {
+		var n uint32
+		for len(digits) >= 4 {
+			group, ok := fourDigits(digits)
+			if !ok {
+				return ToInt32(ToNumber(s))
+			}
+			n = n*10000 + group
+			digits = digits[4:]
+		}
+		for i := 0; i < len(digits); i++ {
+			d := digits[i] - '0'
 			if d > 9 {
 				return ToInt32(ToNumber(s))
 			}
-			n = n*10 + int32(d)
+			n = n*10 + uint32(d)
 		}
-		return n
+		if negative {
+			n = -n
+		}
+		return int32(n)
 	}
 	return ToInt32(ToNumber(s))
 }
@@ -518,14 +548,11 @@ func plainDecimal(s string) (float64, bool) {
 	canHavePoint := len(t) > 1
 	var n int64
 	for len(t) >= 4 {
-		word := binary.LittleEndian.Uint32([]byte(t[:4]))
-		// A decimal byte has high nibble 3, including after adding 6.
-		if word&0xf0f0f0f0 != 0x30303030 || (word+0x06060606)&0xf0f0f0f0 != 0x30303030 {
+		group, ok := fourDigits(t)
+		if !ok {
 			break
 		}
-		digits := word - 0x30303030
-		pairs := (digits*10 + digits>>8) & 0x00ff00ff
-		n = n*10000 + int64((pairs&255)*100+pairs>>16)
+		n = n*10000 + int64(group)
 		t = t[4:]
 	}
 	for i := 0; i < len(t); i++ {

@@ -378,7 +378,7 @@ func TestPlainDecimalDigitGroups(t *testing.T) {
 }
 
 func TestStringToInt32(t *testing.T) {
-	for _, s := range []string{"", "0", "000012345", "999999999", "1000000000", "4294967295", "4294967296", "-1.9", "1e3", "0xff", " 42 ", "1/3", "１２", "12345\x006"} {
+	for _, s := range []string{"", "0", "000012345", "999999999", "1000000000", "4294967295", "4294967296", "-4294967295", "999999999999999", "-999999999999999", "9007199254740993", "-9007199254740993", "-", "12.34", "12345e2", "-1.9", "1e3", "0xff", " 42 ", "1/3", "１２", "12345\x006"} {
 		if got, want := StringToInt32(s), ToInt32(ToNumber(s)); got != want {
 			t.Errorf("StringToInt32(%q) = %d, want %d", s, got, want)
 		}
