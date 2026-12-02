@@ -87,6 +87,16 @@ func (r *Runtime) bigInPlace(n int) (*BigInt, []uint) {
 	if b := r.bigTake(n); b != nil {
 		return b, b.words()
 	}
+	if bits.UintSize == 64 && n == 3 && r.meter == nil {
+		if len(r.bigRooms) == 0 {
+			r.bigRooms = make([][4]uint, 8)
+		}
+		room := &r.bigRooms[0]
+		r.bigRooms = r.bigRooms[1:]
+		b := (*BigInt)(unsafe.Pointer(room))
+		b.hdr = uint(n) | uint(n)<<bigCapShift
+		return b, room[1:]
+	}
 	b := newBigWords(n, false)
 	return b, b.words()
 }
