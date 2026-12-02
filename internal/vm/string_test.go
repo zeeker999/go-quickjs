@@ -3,11 +3,28 @@ package vm
 import (
 	"math/rand"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
 	"unsafe"
 )
+
+func TestRecurringDecimalStrings(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	// These keys share a slot. Keep the results live across replacements.
+	inputs := []int{1024, 1024, -1024, 1056, 1024, -1024, -1024, 1056, 1056, 1024, 0}
+	var results []*String
+	for _, i := range inputs {
+		results = append(results, r.numberString(float64(i)))
+	}
+	for j, s := range results {
+		if got, want := s.s, strconv.Itoa(inputs[j]); got != want {
+			t.Fatalf("conversion %d: got %q, want %q", j, got, want)
+		}
+	}
+}
 
 func TestStringLengthIsInCodeUnits(t *testing.T) {
 	t.Parallel()

@@ -41,7 +41,7 @@ const (
 	layoutPadNC   = 395
 	layoutPadNGC  = -1
 	layoutPadNMC  = -1
-	layoutPadND   = 62
+	layoutPadND   = 21
 	layoutPadNGD  = -1
 	layoutPadNMD  = -1
 	layoutPadNF   = 458
@@ -144,7 +144,7 @@ const (
 	layoutPadNHJ  = 1672
 	layoutPadNH   = 54
 	layoutPadNHT  = 94
-	layoutPadNDH  = 4
+	layoutPadNDH  = 0
 	layoutPadNDW  = 6
 	layoutPadNDG  = 0
 )

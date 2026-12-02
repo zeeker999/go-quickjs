@@ -187,11 +187,7 @@ func (r *Runtime) numberString(f float64) *String {
 	// ASCII, with nothing to scan for.
 	if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
 		if r.meter == nil && i > -10_000_000 && i < 100_000_000 {
-			room := r.nextStringSlot()
-			b := jsnum.IntDigits(room.bytes[:], i)
-			room.text.setBytes(b)
-			room.text.length, room.text.ascii = len(b), true
-			return &room.text
+			return r.shortDecimalString(i)
 		}
 		// A safe integer has at most sixteen digits and a sign.
 		// Format it directly into the bytes beside its string header.
@@ -208,6 +204,34 @@ func (r *Runtime) numberString(f float64) *String {
 	// Anything else is written the same way, into the String's own room.
 	var buf [32]byte
 	return asciiString(jsnum.AppendFloat(buf[:0], f))
+}
+
+// Each slot admits a recurring integer on its second visit. A stream of new
+// integers thus leaves the cached strings in place.
+type decimalStringEntry struct {
+	candidate, key int32
+	text           *String
+}
+
+func (r *Runtime) shortDecimalString(i int64) *String {
+	if r.decimalStrings == nil {
+		r.decimalStrings = new([32]decimalStringEntry)
+	}
+	entry := &r.decimalStrings[uint32(i)%uint32(len(r.decimalStrings))]
+	// Zero already has a permanent small-integer string.
+	if entry.key == int32(i) {
+		return entry.text
+	}
+	room := r.nextStringSlot()
+	b := jsnum.IntDigits(room.bytes[:], i)
+	room.text.setBytes(b)
+	room.text.length, room.text.ascii = len(b), true
+	if entry.candidate == int32(i) {
+		entry.key, entry.text = int32(i), &room.text
+	} else {
+		entry.candidate = int32(i)
+	}
+	return &room.text
 }
 
 // asciiString is a String of ASCII bytes, which are copied: into the String's
