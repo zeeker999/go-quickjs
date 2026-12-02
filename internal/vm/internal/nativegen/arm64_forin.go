@@ -136,13 +136,10 @@ func (g *armGen) keyFind(set, s Reg, miss Label) {
 	a.Bind(found)
 }
 
-// keyIndex puts in rC the index the string at the register address addr
-// names, its num word in r9, as amd64's: a flat ASCII string of up to
-// nine digits in canonical form, read digit by digit; anything else
-// exits. rS is kept.
-func (g *armGen) keyIndex(addr Reg) {
+// decimalInt reads a flat unsigned decimal into rC. Index keys also require canonical spelling.
+func (g *armGen) decimalInt(addr Reg, canonical bool) {
 	a := g.a
-	digits, loop := a.NewLabel(), a.NewLabel()
+	loop := a.NewLabel()
 	g.kindIs(r9, KindString)
 	a.Load(r9, addr, 8)
 	a.Load(rC, r9, offStrLen)
@@ -154,13 +151,16 @@ func (g *armGen) keyIndex(addr Reg) {
 	a.LoadU8(rD, r9, offStrASCII)
 	a.Cbz(rD, g.exit, false)
 	a.Load(r8, r9, offStrS)
-	// No leading zero but "0" itself.
-	a.LoadU8(r9, r8, 0)
-	a.CmpImm(r9, '0', false)
-	a.BCond(NE, digits)
-	a.CmpImm(rC, 1, true)
-	a.BCond(NE, g.exit)
-	a.Bind(digits)
+	if canonical {
+		digits := a.NewLabel()
+		// No leading zero but "0" itself.
+		a.LoadU8(r9, r8, 0)
+		a.CmpImm(r9, '0', false)
+		a.BCond(NE, digits)
+		a.CmpImm(rC, 1, true)
+		a.BCond(NE, g.exit)
+		a.Bind(digits)
+	}
 	a.MovImm(rD, 0)
 	a.Bind(loop)
 	a.LoadU8(r9, r8, 0)

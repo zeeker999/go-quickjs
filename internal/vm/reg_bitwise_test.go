@@ -49,3 +49,9 @@ func TestRegNumericRope(t *testing.T) {
 		[integer(padded("4294967297")), subtract(padded("2.75"))].join(",")`
 	regRunBoth(t, src, "1,7.25", 3)
 }
+
+func TestRegDecimalOrFallback(t *testing.T) {
+	const src = `function bits(x) { return x | 2 }
+		["", "12x", "1.5", "-12", " 16 ", "0xff", "１２", "4294967297"].map(bits).join(",")`
+	regRunBoth(t, src, "2,2,3,-10,18,255,2,3", 2)
+}

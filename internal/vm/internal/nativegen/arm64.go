@@ -987,9 +987,13 @@ func (g *armGen) bitImm(emit func(), unsigned ...bool) {
 	g.regB(rS)
 	g.numMem(0, rS, g.exit)
 	g.toInt32(r9, 0)
+	g.bitImmResult(emit, len(unsigned) > 0)
+}
+
+func (g *armGen) bitImmResult(emit func(), unsigned bool) {
 	g.immSC(rC)
 	emit()
-	g.int32Out(0, r9, len(unsigned) > 0)
+	g.int32Out(0, r9, unsigned)
 	g.storeA(0)
 }
 

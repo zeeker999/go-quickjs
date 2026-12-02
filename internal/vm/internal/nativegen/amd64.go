@@ -966,15 +966,19 @@ func (g *nativeGen) bigStoreA() {
 
 // bitImm is R[A] = int32 R[B] op SC, a shift's count in CL.
 func (g *nativeGen) bitImm(emit func(), unsigned ...bool) {
-	a := g.a
 	g.decB(RSI)
 	g.numMem(0, RSI, g.exit)
 	g.toInt32(R9, 0)
+	g.bitImmResult(emit, len(unsigned) > 0)
+}
+
+func (g *nativeGen) bitImmResult(emit func(), unsigned bool) {
+	a := g.a
 	g.immSC(RCX)
 	emit()
 	// A 32-bit operation has cleared R9's upper half: an unsigned
 	// result converts as the 64-bit integer it is.
-	a.Cvtsi2sd(0, R9, len(unsigned) > 0)
+	a.Cvtsi2sd(0, R9, unsigned)
 	g.storeA(0)
 }
 

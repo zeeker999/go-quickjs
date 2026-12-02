@@ -1342,14 +1342,14 @@ func TestRegNativeInIndex(t *testing.T) {
 // TestRegNativeForIn runs for-in's steps natively -- an array's index
 // keys, walked by index, and an object's snapshot of keys while it keeps
 // its shape -- and the element read by a key string the loop handed out
-// (keyIndex): holes, elements deleted and added while the loop runs,
+// (decimalInt): holes, elements deleted and added while the loop runs,
 // indices past the strings the runtime keeps, keys of the prototype
 // chain, an object whose keys were deleted, keys read from another
 // array, and the same strings read as keys after the loop.
 func TestRegNativeForIn(t *testing.T) {
 	// The first loop over an array makes its keys' strings, a step's exit
 	// each (keyString), which later loops hand out natively. A key is read
-	// by its text (keyIndex), wherever it lies, so that a read long after
+	// by its text (decimalInt), wherever it lies, so that a read long after
 	// its step, or of a snapshot's key, exits alike in every run.
 	was := nativeWarmExits
 	nativeWarmExits += 8
@@ -1387,7 +1387,7 @@ func TestRegNativeForIn(t *testing.T) {
 // heaps laid out differently -- strings allocated before each run, a
 // collection between runs, as while it marks and not -- and fails where
 // get_index's exits differ: which key strings it reads by depends on their
-// text alone (keyIndex), never on where they were allocated, which the
+// text alone (decimalInt), never on where they were allocated, which the
 // runtime's keyAtoms, by address, would make it.
 func TestRegNativeForInKeysAnyHeap(t *testing.T) {
 	nativeCounting(t)
@@ -1619,4 +1619,21 @@ func TestRegNativeAppend(t *testing.T) {
 	["", "x", "yz", "a".repeat(63), "bc".repeat(32), "d".repeat(65),
 	 "é", "日", "😀"].map(build).join("|")`
 	nativeCheck(t, boundaries, fast, bytecode.RAppend)
+}
+
+func TestRegNativeDecimalOr(t *testing.T) {
+	nativeCounting(t)
+	const src = `function bits(x) { return x | -256 }
+        [bits("0"), bits("00000257"), bits("999999999")].join(",")`
+	for _, marking := range []bool{false, true} {
+		nativeMarking(t, marking)
+		before := nativeExitOps(t)
+		if got := nativeRunSrc(t, src, true); got != "-256,-255,-1" {
+			t.Fatalf("marking %v: got %s", marking, got)
+		}
+		after := nativeExitOps(t)
+		if n := after[bytecode.ROrI] - before[bytecode.ROrI]; n != 0 {
+			t.Fatalf("marking %v: %d exits from or_i", marking, n)
+		}
+	}
 }

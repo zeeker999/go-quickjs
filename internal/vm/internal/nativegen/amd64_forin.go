@@ -159,16 +159,10 @@ func (g *nativeGen) keyFind(set, s Reg, miss Label) {
 	a.Bind(found)
 }
 
-// keyIndex puts in RCX the index that the string whose words are R9 (num)
-// and at the window's offset off+8 names: a flat ASCII string of up to
-// nine digits, the first not 0 but in "0" itself -- the canonical form of
-// an array index, whose property key is that index, as a for-in's key is
-// -- read digit by digit, so that the answer depends on the string's text
-// alone, never on where it lies (keyAtoms is by address). Anything else
-// exits. RDX, R8 and R9 are its scratch; RSI is kept.
-func (g *nativeGen) keyIndex(off Reg) {
+// decimalInt reads a flat unsigned decimal into RCX. Index keys also require canonical spelling.
+func (g *nativeGen) decimalInt(off Reg, canonical bool) {
 	a := g.a
-	digits, loop := a.NewLabel(), a.NewLabel()
+	loop := a.NewLabel()
 	a.MovRR(RCX, R9)
 	a.Op(Xor, RCX, R10, true)
 	a.ShiftImm(Shr, RCX, 16, true)
@@ -188,13 +182,16 @@ func (g *nativeGen) keyIndex(off Reg) {
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, g.exit)
 	a.Load(R8, R9, offStrS)
-	// No leading zero but "0" itself.
-	a.LoadU8(R9, R8, 0)
-	a.OpImm(Cmp, R9, '0', false)
-	a.Jcc(CondNE, digits)
-	a.OpImm(Cmp, RCX, 1, true)
-	a.Jcc(CondNE, g.exit)
-	a.Bind(digits)
+	if canonical {
+		digits := a.NewLabel()
+		// No leading zero but "0" itself.
+		a.LoadU8(R9, R8, 0)
+		a.OpImm(Cmp, R9, '0', false)
+		a.Jcc(CondNE, digits)
+		a.OpImm(Cmp, RCX, 1, true)
+		a.Jcc(CondNE, g.exit)
+		a.Bind(digits)
+	}
 	a.Op(Xor, RDX, RDX, false)
 	a.Bind(loop)
 	a.LoadU8(R9, R8, 0)

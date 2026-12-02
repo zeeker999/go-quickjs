@@ -221,7 +221,21 @@ func armEmit(v *variant) (*block, error) {
 	h(bytecode.RDec, func() { g.arith(FSub, 2) })
 	h(bytecode.RPostInc, func() { g.postStep(FAdd) })
 	h(bytecode.RAndI, func() { g.bitImm(func() { a.Op(And, r9, r9, rC, false) }) })
-	h(bytecode.ROrI, func() { g.bitImm(func() { a.Op(Orr, r9, r9, rC, false) }) })
+	var decimalOr func()
+	h(bytecode.ROrI, func() {
+		text, ready := a.NewLabel(), a.NewLabel()
+		g.regB(rS)
+		g.numMem(0, rS, text)
+		g.toInt32(r9, 0)
+		a.Bind(ready)
+		g.bitImmResult(func() { a.Op(Orr, r9, r9, rC, false) }, false)
+		decimalOr = func() {
+			a.Bind(text)
+			g.decimalInt(rS, false)
+			a.MovRR(r9, rC)
+			a.B(ready)
+		}
+	})
 	h(bytecode.RShlI, func() { g.bitImm(func() { a.ShiftReg(Lsl, r9, r9, rC, false) }) })
 	h(bytecode.RShrI, func() { g.bitImm(func() { a.ShiftReg(Asr, r9, r9, rC, false) }) })
 	h(bytecode.RBitAnd, func() { g.bitReg(func() { a.Op(And, r9, r9, rC, false) }) })
@@ -576,7 +590,7 @@ func armEmit(v *variant) (*block, error) {
 		g.typedBigRead()
 	}
 	h(bytecode.RGetIndex, func() {
-		// A key string a for-in handed out names its index (keyIndex).
+		// A key string a for-in handed out names its index (decimalInt).
 		miss, str, have := a.NewLabel(), a.NewLabel(), a.NewLabel()
 		g.regB(rS)
 		g.object(rS, rS)
@@ -586,7 +600,7 @@ func armEmit(v *variant) (*block, error) {
 		a.Bind(have)
 		getElem(miss)
 		a.Bind(str)
-		g.keyIndex(r8)
+		g.decimalInt(r8, true)
 		g.dense(rC, rS, objMappedArguments, g.exit)
 		a.B(have)
 	})
@@ -1275,6 +1289,9 @@ func armEmit(v *variant) (*block, error) {
 	})
 	for _, emit := range g.counterLeaves {
 		emit()
+	}
+	if decimalOr != nil {
+		decimalOr()
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
