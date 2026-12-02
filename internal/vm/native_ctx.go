@@ -215,6 +215,10 @@ type nativeCtx struct {
 	// (the native initializer): words the collector does not read, for
 	// values the forwarder's window or code holds while they are here.
 	fwdArgs [2 * 8]uint64
+	// blX is where baseline code keeps the XMM registers its blocks hold
+	// numbers in while the barrier's routine (storeRef), which keeps
+	// none, runs.
+	blX [12]uint64
 }
 
 // nativeTypedCtx is a typed code entry's context (native_typed.go):

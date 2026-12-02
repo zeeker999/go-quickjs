@@ -60,6 +60,10 @@ type nativeGen struct {
 	// handlers once one has asked for it (initMade).
 	initL    Label
 	initMade bool
+	// s, where not nil, is the stencils' emission (amd64_stencil.go): the
+	// handlers emitted again as the baseline tier's stencils, which next,
+	// taken and the operands' decoding make otherwise.
+	s *stencilGen
 }
 
 // ex is the call handler's exit number n.
@@ -78,6 +82,10 @@ func (g *nativeGen) dispatch() {
 }
 
 func (g *nativeGen) next() {
+	if g.s != nil {
+		g.s.next(g)
+		return
+	}
 	g.a.OpImm(Add, RBX, 8, true)
 	g.dispatch()
 }
@@ -85,6 +93,10 @@ func (g *nativeGen) next() {
 // decA, decB and decC are the operand's register times 16, its offset in
 // the window.
 func (g *nativeGen) decA(r Reg) {
+	if g.s != nil {
+		g.s.imm(g, r, holeA16)
+		return
+	}
 	a := g.a
 	a.MovRR32(r, RAX)
 	a.ShiftImm(Shr, r, 12, false)
@@ -92,6 +104,10 @@ func (g *nativeGen) decA(r Reg) {
 }
 
 func (g *nativeGen) decB(r Reg) {
+	if g.s != nil {
+		g.s.imm(g, r, holeB16)
+		return
+	}
 	a := g.a
 	a.MovRR(r, RAX)
 	a.ShiftImm(Shr, r, 28, true)
@@ -99,6 +115,10 @@ func (g *nativeGen) decB(r Reg) {
 }
 
 func (g *nativeGen) decC(r Reg) {
+	if g.s != nil {
+		g.s.imm(g, r, holeC16)
+		return
+	}
 	a := g.a
 	a.MovRR(r, RAX)
 	a.ShiftImm(Shr, r, 44, true)
@@ -310,6 +330,10 @@ func (g *nativeGen) storeA(x XReg) {
 	g.decA(RDX)
 	a.StoreSDIdx(R12, RDX, 1, 0, x)
 	a.CmpIdxImm8(R12, RDX, 1, 8, 0)
+	if g.s != nil {
+		g.clearPtrCold(done)
+		return
+	}
 	a.Jcc(CondE, done)
 	// The register held a pointer: its word cleared as any pointer store.
 	a.LeaIdx(RAX, R12, RDX, 1, 8)
@@ -319,6 +343,24 @@ func (g *nativeGen) storeA(x XReg) {
 	g.next()
 }
 
+// clearPtrCold is storeA's and storeB's end in a stencil: the register's
+// pointer word, where it held one, cleared out of the stencil's own path,
+// in its cold part. The flags are the compare of the word with 0.
+func (g *nativeGen) clearPtrCold(done Label) {
+	a := g.a
+	ptr := a.NewLabel()
+	a.Jcc(CondNE, ptr)
+	a.Bind(done)
+	g.next()
+	g.s.cold = append(g.s.cold, func() {
+		a.Bind(ptr)
+		a.LeaIdx(RAX, R12, RDX, 1, 8)
+		a.Op(Xor, RCX, RCX, false)
+		g.ptrStore()
+		a.Jmp(done)
+	})
+}
+
 // storeB is storeA's of register B.
 func (g *nativeGen) storeB(x XReg) {
 	a := g.a
@@ -326,6 +368,10 @@ func (g *nativeGen) storeB(x XReg) {
 	g.decB(RDX)
 	a.StoreSDIdx(R12, RDX, 1, 0, x)
 	a.CmpIdxImm8(R12, RDX, 1, 8, 0)
+	if g.s != nil {
+		g.clearPtrCold(done)
+		return
+	}
 	a.Jcc(CondE, done)
 	a.LeaIdx(RAX, R12, RDX, 1, 8)
 	a.Op(Xor, RCX, RCX, false)
@@ -371,6 +417,10 @@ func (g *nativeGen) loadValue(base Reg) {
 
 // immSB and immSC put the signed 16-bit operand B or C in r.
 func (g *nativeGen) immSB(r Reg) {
+	if g.s != nil {
+		g.s.imm(g, r, holeSB)
+		return
+	}
 	a := g.a
 	a.MovRR(r, RAX)
 	a.ShiftImm(Shl, r, 16, true)
@@ -378,9 +428,32 @@ func (g *nativeGen) immSB(r Reg) {
 }
 
 func (g *nativeGen) immSC(r Reg) {
+	if g.s != nil {
+		g.s.imm(g, r, holeSC)
+		g.s.field(r, holeBranchSC)
+		return
+	}
 	a := g.a
 	a.MovRR(r, RAX)
 	a.ShiftImm(Sar, r, 48, true)
+	if g.s != nil {
+		g.s.field(r, holeBranchSC)
+	}
+}
+
+// immBC is r = int32(BC), a jump's offset.
+func (g *nativeGen) immBC(r Reg) {
+	if g.s != nil {
+		g.s.imm(g, r, holeBC)
+		g.s.field(r, holeBranchBC)
+		return
+	}
+	a := g.a
+	a.MovRR(r, RAX)
+	a.ShiftImm(Sar, r, 32, true)
+	if g.s != nil {
+		g.s.field(r, holeBranchBC)
+	}
 }
 
 // taken jumps by the instruction count in off, counting a backward one
@@ -394,6 +467,10 @@ func (g *nativeGen) taken(off Reg) {
 	a.Jcc(CondLE, g.exit)
 	a.OpImm(Sub, R11, 1, true)
 	a.Bind(fwd)
+	if g.s != nil {
+		g.s.taken(g, off)
+		return
+	}
 	a.LeaIdx(RBX, RBX, off, 8, 8)
 	g.dispatch()
 }
@@ -1546,6 +1623,24 @@ func (g *nativeGen) typedBigWrite(obj, idx Reg) {
 func (g *nativeGen) ptrStore() {
 	a := g.a
 	barrier, cont := a.NewLabel(), a.NewLabel()
+	if g.s != nil {
+		// A stencil's: the barrier's call out of its own path.
+		done := a.NewLabel()
+		g.wbTest(barrier, RSI)
+		a.Store(RAX, 0, RCX)
+		a.Bind(done)
+		g.s.cold = append(g.s.cold, func() {
+			a.Bind(barrier)
+			a.Store(RDI, ncIP, RBX)
+			a.Store(RDI, ncBudget, R11)
+			a.LeaLabel(R11, cont)
+			a.JmpMem(RDI, ncStore)
+			a.Bind(cont)
+			g.reload()
+			a.Jmp(done)
+		})
+		return
+	}
 	g.wbTest(barrier, RSI)
 	a.Store(RAX, 0, RCX)
 	done := a.NewLabel()
@@ -1563,10 +1658,12 @@ func (g *nativeGen) ptrStore() {
 // wbTest reads the flag in R10's low bit. Its other low 32 bits are zero.
 // Keep the replaced loads' space so later native code stays put.
 func (g *nativeGen) wbTest(marking Label, scratch Reg) {
-	if ncWB > 127 {
-		g.a.Nop(3)
+	if g.s == nil {
+		if ncWB > 127 {
+			g.a.Nop(3)
+		}
+		g.a.Nop(5)
 	}
-	g.a.Nop(5)
 	g.a.MovRR32(scratch, R10)
 	g.a.Op(Test, scratch, scratch, false)
 	g.a.Jcc(CondNE, marking)
@@ -1579,7 +1676,9 @@ func (g *nativeGen) tagTest(x Reg) {
 	g.a.MovRR(RCX, x)
 	g.a.Op(Xor, RCX, R10, true)
 	g.a.ShiftImm(Shr, RCX, 16, true)
-	g.a.Nop(1)
+	if g.s == nil {
+		g.a.Nop(1)
+	}
 	g.a.Op(Test, RCX, RCX, true)
 }
 

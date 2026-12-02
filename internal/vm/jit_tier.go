@@ -116,6 +116,14 @@ func regEdgeTick(st *regState, off int32) {
 //
 //go:noinline
 func (r *Runtime) regBackEdgeJIT(st *regState, target int) int {
+	if s := r.jit; s != nil && s.blTier {
+		// The baseline tier's budget, spent by the frame's loop.
+		r.jitBLDue(st.f.cl, st.c)
+		if s.blOnly {
+			// No other tier: the budget as jitBLDue left it.
+			return target
+		}
+	}
 	if r.jitOn() {
 		return r.jitRegLoop(st, target)
 	}
@@ -226,7 +234,7 @@ func regTickRet(cc *closureCode) {
 // function warming up through Go until its budget is spent
 // (jitRegLongWarming), called it through Go for good.
 func (r *Runtime) regTickTail(cc *closureCode) {
-	if cc == nil || !r.jitOn() {
+	if cc == nil || !r.jitCounting() {
 		// A runtime that runs no JIT, whose dispatchers count no budget.
 		return
 	}
@@ -512,6 +520,14 @@ func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 // none yet.
 func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 	cc := cl.closureCode
+	if s := r.jit; s != nil && s.blTier {
+		// The baseline tier's budget, spent by the function's runs.
+		r.jitBLDue(cl, c)
+		if s.blOnly {
+			// No other tier: the budget as jitBLDue left it.
+			return nil
+		}
+	}
 	if !r.jitEnabled || cc.jitRegRefused || !jitRegCalled(cl, c) {
 		// Never compiled for its calls: they count nothing more.
 		cc.jitRegTick, cc.jitRegTickSet = math.MaxInt64, math.MaxInt64
