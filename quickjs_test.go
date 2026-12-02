@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -5749,5 +5750,40 @@ func TestStringPadOrder(t *testing.T) {
 		out.join(",")`
 	if got := evalString(t, rt, src); got != "abc,abc,RangeError1,RangeError2" {
 		t.Errorf("StringPad's order: %s, want abc,abc,RangeError1,RangeError2", got)
+	}
+}
+
+func TestSetRandomSource(t *testing.T) {
+	for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
+		rt := quickjs.New(opts...)
+		func() {
+			defer rt.Close()
+			evalString(t, rt, `function draw() { return Math.random() }
+				for (let i = 0; i < 500; i++) draw()`)
+			for _, seed := range []uint64{17, 42} {
+				rt.SetRandomSource(rand.NewPCG(seed, 1))
+				want := rand.New(rand.NewPCG(seed, 1))
+				v, err := rt.Eval(`Array.from({length: 130}, draw)`)
+				var got []float64
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := v.Decode(&got); err != nil {
+					t.Fatal(err)
+				}
+				if len(got) != 130 {
+					t.Fatal(len(got))
+				}
+				for i, n := range got {
+					if w := want.Float64(); n != w {
+						t.Fatalf("draw %d = %g, want %g", i, n, w)
+					}
+				}
+			}
+			rt.SetRandomSource(nil)
+			if got := evalString(t, rt, `let n = draw(); n >= 0 && n < 1`); got != "true" {
+				t.Fatal(got)
+			}
+		}()
 	}
 }
