@@ -46,7 +46,7 @@ const RAddAppend uint8 = 1
 // RCallSpreadIterable marks a single spread argument in R[A+2].
 const RCallSpreadIterable uint8 = 1
 
-// RAppendPrefix puts the literal in R[B] before the owned binding in R[A].
+// RAppendPrefix puts the prefix in R[B] before the owned binding in R[A].
 const RAppendPrefix uint8 = 1
 
 // WithPushEvalScope is with_push's B for the body's scope of its own for

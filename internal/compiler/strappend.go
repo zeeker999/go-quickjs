@@ -167,13 +167,16 @@ func (c *compiler) ownedAppend(e ast.Expr) bool {
 }
 
 // stringly reports whether e is a string by what the source shows: a string
-// literal, a template, or an addition with one of those on a side.
+// literal, a template, a conditional with two string arms, or an addition
+// with a string operand.
 func stringly(e ast.Expr) bool {
 	switch v := e.(type) {
 	case *ast.StringLit:
 		return true
 	case *ast.TemplateLit:
 		return true
+	case *ast.Conditional:
+		return stringly(v.Cons) && stringly(v.Alt)
 	case *ast.Binary:
 		return v.Op == "+" && (stringly(v.Left) || stringly(v.Right))
 	}
@@ -233,10 +236,10 @@ func (c *compiler) localAppend(e ast.Expr) ast.Expr {
 		if ok && left.Name == id.Name {
 			operand = sum.Right
 		} else {
-			// A literal prefix is evaluated before the binding is read
-			// and can neither run code nor change it.
+			// The prefix is evaluated before the binding is read. The
+			// ownership checks below exclude access to the binding.
 			right, ok := sum.Right.(*ast.Ident)
-			if _, literal := sum.Left.(*ast.StringLit); !literal || !ok || right.Name != id.Name {
+			if !ok || right.Name != id.Name || !stringly(sum.Left) {
 				return nil
 			}
 			operand = sum.Left

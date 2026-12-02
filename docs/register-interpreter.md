@@ -1777,7 +1777,7 @@ generated files' staleness tests.
   native handlers are the interpreter's machine code, and a baseline
   compiler would pay only if it almost never fell back to the interpreter.
 
-For an owned local assigned `s = "literal" + s`, the prefix flag on
+For an owned local assigned `s = prefix + s` with a statically string-valued prefix, the prefix flag on
 `RAppend` preserves addition's operand order. Repeated short ASCII
 prefixes fill a rope's left child backwards. Its right child retains the
 original suffix. Reading the local for another use freezes the rope.
