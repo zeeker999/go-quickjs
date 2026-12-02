@@ -493,3 +493,12 @@ func TestSetFromValuesMicrobenchmark(t *testing.T) {
 		t.Fatalf("Set from values: got %v, %v", v, err)
 	}
 }
+
+func TestWeakMapDeleteLiveMicrobenchmark(t *testing.T) {
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\nweak_map_delete_live(3) + ':' + global_res")
+	if err != nil || v.String() != "3000:3000" {
+		t.Fatalf("WeakMap live deletion: got %v, %v", v, err)
+	}
+}
