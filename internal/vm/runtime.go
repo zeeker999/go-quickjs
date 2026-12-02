@@ -422,6 +422,7 @@ type Runtime struct {
 	// or the turn's end (emptySamplesLetGo), nil when none is held. After
 	// every field the interpreter and the native code read, as test is.
 	emptySamples map[*propCache]*Object
+	intRooms     []integerStringRoom
 	// repeats holds short ASCII repeat results by their copy count.
 	repeats [7]*String
 	// jitFields is the optional native tier's state, empty in builds

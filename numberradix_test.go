@@ -27,3 +27,11 @@ func TestNumberToStringRadix(t *testing.T) {
 		for (var k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619);
 		out.length + " " + s.length + " " + (h >>> 0)`, "20000 791166 3877061381")
 }
+
+func TestRetainedDecimalStrings(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `let held = [-10000000, -9999999, 1023, 1024, 99999999, 100000000].map(String);
+		for (let i = 2000; i < 2200; i++) held.push(String(i));
+		[...held.slice(0, 6), held[6], held[13], held[14], held[205]].join(" ")`,
+		"-10000000 -9999999 1023 1024 99999999 100000000 2000 2007 2008 2199")
+}

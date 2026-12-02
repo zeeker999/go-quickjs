@@ -149,7 +149,13 @@ func (r *Runtime) toNumeric(v Value) (Value, error) {
 	return Float(n), nil
 }
 
-// toString implements the ToString abstract operation.
+// integerStringRoom keeps a short decimal string and its bytes together.
+type integerStringRoom struct {
+	_      [0]func()
+	text   String
+	digits [8]byte
+}
+
 // numberString is ToString of a number.
 func (r *Runtime) numberString(f float64) *String {
 	// -0 is "0" as much as 0 is, so it may take 0's string.
@@ -160,6 +166,19 @@ func (r *Runtime) numberString(f float64) *String {
 	// else is formatted as a Go string, which the String keeps; either is
 	// ASCII, with nothing to scan for.
 	if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
+		if r.meter == nil && i > -10_000_000 && i < 100_000_000 {
+			// Each slot is handed out once. A surviving short string keeps
+			// at most seven other slots from the allocation alive.
+			if len(r.intRooms) == 0 {
+				r.intRooms = make([]integerStringRoom, 8)
+			}
+			room := &r.intRooms[0]
+			r.intRooms = r.intRooms[1:]
+			b := strconv.AppendInt(room.digits[:0], i, 10)
+			room.text.setBytes(b)
+			room.text.length, room.text.ascii = len(b), true
+			return &room.text
+		}
 		// A safe integer has at most sixteen digits and a sign.
 		// Format it directly into the bytes beside its string header.
 		roomSize := 16
