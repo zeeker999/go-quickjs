@@ -219,7 +219,7 @@ func (c *Compiler) lightCall(pc int, w bytecode.RInstr, fn uint64, fail, end Lab
 	for x := cacheRegs[0]; x <= c.maxX; x++ {
 		a.StoreF(ctx, l.CtxBLX+8*int32(x-cacheRegs[0]), x)
 	}
-	c.lit(ip, uint64(c.t.CodeAddr)+uint64(pc)*8)
+	c.litOff(ip, uint64(c.t.CodeAddr), uint64(pc)*8)
 	a.Store(ctx, l.CtxIP, ip)
 	a.Store(ctx, l.CtxBudget, bud)
 	a.Adr(x4, after)

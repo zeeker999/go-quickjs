@@ -153,7 +153,7 @@ func (c *Compiler) room(k int) {
 // kept in the context meanwhile. It is laid last (layBarrier), once the
 // compile knows which those are.
 func (c *Compiler) barrierRoutine() Label {
-	if c.barrier < 0 {
+	if c.barrier < 0 && !c.sharedRoutine(&c.barrier, rBarrier) {
 		c.barrier = c.a.NewLabel()
 	}
 	return c.barrier

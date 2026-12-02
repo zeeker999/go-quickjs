@@ -102,7 +102,7 @@ func poolProgram(t *testing.T, seed int64, n, every int, narrow uint) {
 			if len(tables) == 0 || rng.Intn(4) == 0 {
 				var l Label
 				l = a.Table(make([]byte, 12))
-				b := a.tables[l]
+				b, _ := a.table(l)
 				for i, w := range table(l) {
 					binary.LittleEndian.PutUint32(b[4*i:], w)
 				}

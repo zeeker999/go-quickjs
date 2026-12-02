@@ -3,6 +3,8 @@
 package baseline
 
 import (
+	"errors"
+
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
 
@@ -170,5 +172,54 @@ func (c *Compiler) words(l Label, v ...uint64) {
 // beyond the shared state.
 type archState struct{}
 
-func (c *Compiler) archReset()  {}
+func (c *Compiler) archReset() { c.a.Sized = !c.unsized }
+
 func (c *Compiler) archFinish() {}
+
+// archCode is the assembler's code, Finish's (the assembler's own).
+func (c *Compiler) archCode() ([]byte, error) { return c.a.Finish() }
+
+// archReserve makes the assembler's buffers ready for n instructions'
+// code (reserve).
+func (c *Compiler) archReserve(n int) { c.a.Reserve(160*n+1024, 12*n+64, 6*n+64) }
+
+// nearMissed reports whether err is Finish's of a near jump past its
+// reach.
+func (c *Compiler) nearMissed(err error) bool { return errors.Is(err, amd64.ErrNearJump) }
+
+// jmpNear is a jump to l, which the template knows to be within a byte's
+// displacement of it once bound: its short form where the compile sizes
+// jumps as it emits them.
+func (c *Compiler) jmpNear(l Label) {
+	if c.a.Sized {
+		c.a.JmpNear(l)
+		return
+	}
+	c.a.Jmp(l)
+}
+
+// jccNear is jmpNear's conditional jump.
+func (c *Compiler) jccNear(cc Cond, l Label) {
+	if c.a.Sized {
+		c.a.JccNear(cc, l)
+		return
+	}
+	c.a.Jcc(cc, l)
+}
+
+func init() {
+	coldFns[ckEntry] = (*Compiler).layEntry
+	coldFns[ckLearn] = (*Compiler).layLearn
+	coldFns[ckLoader] = (*Compiler).layLoader
+	coldFns[ckMegaRead] = (*Compiler).layMegaRead
+	coldFns[ckNaNWord] = (*Compiler).layNaNWord
+	coldFns[ckOwnedCont] = (*Compiler).layOwnedCont
+	coldFns[ckPrimMethod] = (*Compiler).layPrimMethod
+	coldFns[ckRecvStore] = (*Compiler).layRecvStore
+	coldFns[ckRoutine2] = (*Compiler).layRoutine2
+	coldFns[ckSpent] = (*Compiler).laySpent
+	coldFns[ckToHandler] = (*Compiler).layToHandler
+	coldFns[ckWide32] = (*Compiler).layWide32
+	coldFns[ckWord] = (*Compiler).layWord
+	coldFns[ckImmTramp] = (*Compiler).layImmTramp
+}

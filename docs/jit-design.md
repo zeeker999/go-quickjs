@@ -2488,6 +2488,11 @@ and 2.
   first measurement; templates that do less than the handlers -- the
   fast path of the kinds the feedback says, a miss into the handler for
   the rest -- compile at 0.3 to 0.45 us an instruction in 83 to 124 bytes.
+  The tier's whole time on a first run, an instruction, on a Ryzen 5 3600
+  (`-jit -jitbaselineonly`, four padded placements): Typescript 0.481
+  us, Box2D 0.567, PdfJS 0.538, RayTrace 0.519, FirstRender 0.487 --
+  three over the kill gate, a follow-up; an Apple M5 Max at GOMAXPROCS=1
+  0.17 to 0.24.
   A compiler for each architecture, amd64's and arm64's, from one list
   of templates. Calls and returns are the code's own, by the owned
   handlers and the entry word (docs/calls.md, "Calls baseline code

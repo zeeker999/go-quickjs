@@ -216,6 +216,11 @@ func TestBaselineStress(t *testing.T) {
 			baselineMicroSuite(t)
 		})
 	}
+	if n := baseline.NearRetries.Load(); n != 0 {
+		// A template's jump made near (jmpNear, jccNear) that was not:
+		// its compile made twice.
+		t.Errorf("%d compiles made again for a near jump past its reach", n)
+	}
 }
 
 func baselineMicroSuite(t *testing.T) { baselineMicroSuiteWith(t, nil) }

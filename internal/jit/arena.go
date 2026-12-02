@@ -364,10 +364,12 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			last = segs[k+1].first
 		}
 		pages := s.c.mem[s.from/page*page : min(alignUp(s.to, page), len(s.c.mem))]
-		if a.reuse {
+		if a.reuse || writeWindows {
 			// Pages a reusing arena hands out again may have been sealed.
 			// Any other arena's are as mapped, writable: a segment begins
-			// at a page past everything placed in its chunk.
+			// at a page past everything placed in its chunk. Where code is
+			// written by a thread's window (writeWindows), the window is
+			// opened.
 			if err := protectCode(pages, false); err != nil {
 				return nil, errors.Join(fmt.Errorf("open code: %w", err), undo())
 			}

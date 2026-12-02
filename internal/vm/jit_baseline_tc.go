@@ -40,6 +40,7 @@ var blLayout = func() *baseline.Layout {
 	l := &baseline.Layout{
 		CtxIP:              int32(unsafe.Offsetof(ctx.ip)),
 		CtxRegs:            int32(unsafe.Offsetof(ctx.regs)),
+		CtxCodeBase:        int32(unsafe.Offsetof(ctx.codeBase)),
 		CtxTable:           int32(unsafe.Offsetof(ctx.table)),
 		CtxIC:              int32(unsafe.Offsetof(ctx.ic)),
 		CtxBudget:          int32(unsafe.Offsetof(ctx.budget)),
@@ -476,7 +477,9 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 		}
 		tm.Stress, tm.StressAddr = n, uintptr(unsafe.Pointer(&blStressCount))
 	}
-	b, ok := blCompile(&blInput{t: tm, cc: tw.closureCode, c: t, serial: s.blSerial})
+	out := s.blOutBuf()
+	b, ok := blCompile(&blInput{t: tm, cc: tw.closureCode, c: t, serial: s.blSerial}, &out)
+	s.blOut = out[:0]
 	s.blSerial++
 	if !ok || !s.makeRoom(len(b.code)+4*len(b.pcmap)) {
 		return false
@@ -518,7 +521,9 @@ func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
 	}
 	s := r.jit
 	t1 := clock()
-	b, ok := blCompile(&in)
+	out := s.blOutBuf()
+	b, ok := blCompile(&in, &out)
+	s.blOut = out[:0]
 	if !ok {
 		return false
 	}
@@ -570,7 +575,88 @@ type blInput struct {
 // architecture, whose feedback dispatcher has the baseline table and its
 // resume stub: amd64's and arm64's.
 func blArch() bool {
-	return nativeBaselineTable != 0 && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+	if nativeBaselineTable == 0 || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		return false
+	}
+	blRoutinesOnce.Do(blPlaceRoutines)
+	return true
+}
+
+// blRoutines are the process's baseline routines (baseline.BuildRoutines):
+// laid and placed once, at the first compile's check of blArch, in an
+// arena of their own that no runtime's budget or flush sees, and kept for
+// the process, every runtime's baseline code reaching them by their
+// addresses, blLayout's Routines. Where they could not be placed, each
+// compile lays its own.
+var (
+	blRoutinesOnce sync.Once
+	blRoutines     *jit.RawCode
+)
+
+// blRoutinesStarted says the routines' laying has been started on a
+// thread of its own (blRoutinesStart).
+var blRoutinesStarted atomic.Bool
+
+// blRoutinesStart starts laying the routines on another thread, where the
+// process has one to spare, at the baseline tier's first sight of a
+// template: its first compile, a budget of runs later, finds them laid
+// rather than laying them (blArch waits for them where they are not).
+func blRoutinesStart() {
+	if !blRoutinesStarted.Load() && blRoutinesStarted.CompareAndSwap(false, true) && runtime.GOMAXPROCS(0) > 1 && nativeBaselineTable != 0 {
+		go blRoutinesOnce.Do(blPlaceRoutines)
+	}
+}
+
+// blPlaceRoutines lays and places the routines and gives the layout their
+// addresses.
+func blPlaceRoutines() {
+	r, err := baseline.BuildRoutines(blLayout)
+	if err != nil {
+		return
+	}
+	placed, err := jit.PlaceRaw(jit.NewArena(), r.Code)
+	if err != nil {
+		return
+	}
+	blRoutines = placed
+	for i, off := range r.Off {
+		blLayout.Routines[i] = uint64(placed.Base()) + uint64(off)
+	}
+	// A compiler and a batch's buffer made ready ahead, for the process's
+	// first compiles: made here, where the routines are laid -- on a
+	// thread of its own most often -- rather than grown by the first large
+	// compile.
+	blc := new(baseline.Compiler)
+	blc.Prepare(blPrepared)
+	select {
+	case blCompilers <- blc:
+	default:
+	}
+	select {
+	case blOutBufs <- make([]byte, 0, 160*blPrepared):
+	default:
+	}
+}
+
+// blPrepared is how many instructions the compiler and the buffer made
+// ready ahead are ready for (blPlaceRoutines): more than most functions
+// and batches have.
+const blPrepared = 1024
+
+// blOutBufs are batch buffers made ready ahead (blPlaceRoutines), which a
+// runtime's first batch takes.
+var blOutBufs = make(chan []byte, 1)
+
+// blOutBuf is the runtime's batch buffer, out emptied: the one made ready
+// ahead at its first batch where there is one.
+func (s *jitState) blOutBuf() []byte {
+	if s.blOut == nil {
+		select {
+		case s.blOut = <-blOutBufs:
+		default:
+		}
+	}
+	return s.blOut[:0]
 }
 
 // jitBLInput is cc's template's input to its baseline compile of c, or
@@ -690,9 +776,11 @@ func blICKind(e *propCache) int {
 	return baseline.ICOwn
 }
 
-// blCompile compiles in's baseline code, the code a copy of its own. It
-// reads nothing of the runtime's but in, and runs on any goroutine.
-func blCompile(in *blInput) (blBuilt, bool) {
+// blCompile compiles in's baseline code, the code appended to *out, where
+// it stays until it is placed: the batch's code in one buffer, which its
+// owner reuses, rather than a copy of each compile's. It reads nothing of
+// the runtime's but in and out, and runs on any goroutine.
+func blCompile(in *blInput, out *[]byte) (blBuilt, bool) {
 	// The process's compilers, each reusing its memory from one compile to
 	// the next whichever runtime asks: a runtime made for each request
 	// compiles its templates anew, and a compiler of its own grew its
@@ -730,7 +818,9 @@ func blCompile(in *blInput) (blBuilt, bool) {
 		os.WriteFile(name+".map", m, 0o644)
 	}
 	// The code the compiler's, until its next compile.
-	code = append([]byte(nil), code...)
+	at := len(*out)
+	*out = append(*out, code...)
+	code = (*out)[at:len(*out):len(*out)]
 	pcmap := make([]uint32, 2+len(in.c.rc.Code))
 	copy(pcmap[2:], offs)
 	if blDebugRepeat > 0 {
@@ -885,8 +975,15 @@ func (r *Runtime) jitBLCompileBatch() {
 	built := make([]blBuilt, 0, len(ins))
 	codes := make([][]byte, 0, len(ins))
 	size := 0
+	// The batch's code in one buffer, the runtime's, which the next batch
+	// reuses once this one is placed.
+	out := s.blOutBuf()
+	if n := 160 * s.blBatchInsns(ins); cap(out) < n {
+		out = make([]byte, 0, n)
+	}
+	defer func() { s.blOut = out[:0] }()
 	for i := range ins {
-		b, ok := blCompile(&ins[i])
+		b, ok := blCompile(&ins[i], &out)
 		if !ok {
 			continue
 		}
@@ -911,6 +1008,15 @@ func (r *Runtime) jitBLCompileBatch() {
 	s.blPhases[1] += t2 - t1
 	s.blPhases[2] += t3 - t2
 	s.blPhases[3] += t4 - t3
+}
+
+// blBatchInsns is how many instructions the batch ins compiles.
+func (*jitState) blBatchInsns(ins []blInput) int {
+	n := 0
+	for i := range ins {
+		n += len(ins[i].t.Code)
+	}
+	return n
 }
 
 // blJob is a batch of baseline compiles in the background: a worker
@@ -943,11 +1049,14 @@ func (j *blJob) run() {
 	clock := jitBLClock()
 	t0 := clock()
 	var codes [][]byte
+	// The batch's code in one buffer of the job's, as large as such code
+	// most often is, so that it rarely grows.
+	out := make([]byte, 0, 160*(*jitState)(nil).blBatchInsns(j.ins))
 	for i := range j.ins {
 		if j.state.Load() == blJobAbandoned {
 			return
 		}
-		b, ok := blCompile(&j.ins[i])
+		b, ok := blCompile(&j.ins[i], &out)
 		if !ok {
 			continue
 		}

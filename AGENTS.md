@@ -157,7 +157,8 @@ concurrently.
   change moves around it: generated pads, dead code and data, put the
   anchors of `internal/vm/layoutlock.txt` -- the built-ins, the call path,
   `runReg` and `rhCallW`, the JIT's leaf calls, the regular expression
-  matcher (a pad of its own in internal/regexp), the register
+  matcher (a pad of its own in internal/regexp), the baseline tier's
+  routines (one in internal/vm/baselineroutines), the register
   interpreter's native handlers' block (`regNativeHandlers`, by an
   assembly pad sorted before it: package vm's assembly is laid out after
   its closures, so that any closure's growth had moved it), and the Go
@@ -306,10 +307,12 @@ Do not manually edit generated files or their binary companions:
   `internal/vm/native_a_layoutpad_*.s`, `internal/vm/native_ta_layoutpad_*.s`,
   `internal/vm/jit_l_layoutpad_*.s`,
   `internal/regexp/aa_layoutpad.go`, `internal/regexp/layoutpad_*.go`,
-  `internal/jit/aa_layoutpad.go` and `internal/jit/layoutpad_*.go`,
-  the layout lock's pads and the constants that size them for each
-  configuration -- plain, with the JIT, with the WebAssembly engine and
-  with both, on Windows and Linux amd64 --
+  `internal/jit/aa_layoutpad.go`, `internal/jit/layoutpad_*.go`,
+  `internal/vm/baselineroutines/aa_layoutpad.go` and
+  `internal/vm/baselineroutines/layoutpad_*.go`, the layout lock's pads
+  and the constants that size them for each configuration -- plain,
+  with the JIT, with the WebAssembly engine and with both, on Windows and
+  Linux amd64 --
   written by `internal/cmd/layoutpad` from `layoutlock.txt`'s targets.
   `go generate ./internal/vm` runs it last, after the generators above,
   since it measures what they write; `TestLayoutLock` fails while an anchor

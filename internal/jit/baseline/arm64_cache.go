@@ -74,6 +74,9 @@ func (c *Compiler) clearRoutine() Label {
 	if c.clear >= 0 {
 		return c.clear
 	}
+	if c.sharedRoutine(&c.clear, rClear) {
+		return c.clear
+	}
 	a := &c.a
 	c.clear = a.NewLabel()
 	barrier := c.barrierRoutine()

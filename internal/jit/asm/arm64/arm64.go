@@ -110,9 +110,14 @@ type Asm struct {
 	due, blocked int
 	// veneers is a pool's veneer of each label it took a branch to.
 	veneers map[Label]Label
-	// tables is the data of each label Table made, which a pool or
-	// Tables places; tableOrder is their labels in the order made.
-	tables     map[Label][]byte
+	// tableOf is, by label, its Table's place in tableRefs plus one, or
+	// 0 for a label no Table made, and tableRefs each table's data in
+	// tableBytes, which a pool or Tables places; tableOrder is their labels
+	// in the order made. Slices, not a map: a compile that makes a table
+	// for each of its literals had spent a fifth of its time hashing.
+	tableOf    []int32
+	tableRefs  []tableRef
+	tableBytes []byte
 	tableOrder []Label
 	// narrow, which a test sets, narrows the branches' reaches by so many
 	// bits.
@@ -164,8 +169,24 @@ func (a *Asm) Len() int { return 4 * len(a.buf) }
 func (a *Asm) Reset() {
 	a.buf, a.labels, a.fixups = a.buf[:0], a.labels[:0], a.fixups[:0]
 	a.near, a.far, a.nearAt, a.farAt, a.due, a.blocked = a.near[:0], a.far[:0], 0, 0, 0, 0
-	clear(a.tables)
+	a.tableOf, a.tableRefs, a.tableBytes = a.tableOf[:0], a.tableRefs[:0], a.tableBytes[:0]
 	a.tableOrder = a.tableOrder[:0]
+}
+
+// Reserve makes room, where there is less, for code of n bytes, labels
+// labels and fixups fixups, which a function about to be emitted is
+// known to need about: its buffers made at once, not grown a doubling at
+// a time.
+func (a *Asm) Reserve(n, labels, fixups int) {
+	if cap(a.buf) < n/4 {
+		a.buf = append(make([]uint32, 0, n/4), a.buf...)
+	}
+	if cap(a.labels) < labels {
+		a.labels = append(make([]int, 0, labels), a.labels...)
+	}
+	if cap(a.fixups) < fixups {
+		a.fixups = append(make([]fixup, 0, fixups), a.fixups...)
+	}
 }
 
 // Bytes is the memory the assembler keeps for the next function.
@@ -204,36 +225,65 @@ func (a *Asm) Finish() ([]byte, error) {
 
 // FinishInto is Finish using dst's backing array when it has room. The
 // returned code belongs to the caller and is overwritten if dst is reused.
-func (a *Asm) FinishInto(dst []byte) ([]byte, error) {
+// resolve patches every fixup's displacement into its instruction.
+func (a *Asm) resolve() error {
 	for _, f := range a.fixups {
 		to := a.labels[f.label]
 		if to < 0 {
-			return nil, fmt.Errorf("arm64: label %d not bound", f.label)
+			return fmt.Errorf("arm64: label %d not bound", f.label)
 		}
 		d := to - f.at
 		switch f.kind {
 		case fixB:
 			if d < -a.farReach() || d >= a.farReach() {
-				return nil, fmt.Errorf("arm64: branch out of range")
+				return fmt.Errorf("arm64: branch out of range")
 			}
 			a.buf[f.at] |= uint32(d) & (1<<26 - 1)
 		case fixCond:
 			if d < -a.nearReach() || d >= a.nearReach() {
-				return nil, fmt.Errorf("arm64: conditional branch out of range")
+				return fmt.Errorf("arm64: conditional branch out of range")
 			}
 			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 		case fixAdr, fixAdrJump:
 			// d instructions are 4d bytes: immlo is 0, immhi d.
 			if d < -a.nearReach() || d >= a.nearReach() {
-				return nil, fmt.Errorf("arm64: address out of range")
+				return fmt.Errorf("arm64: address out of range")
 			}
 			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 		case fixLit:
 			if d < -a.nearReach() || d >= a.nearReach() {
-				return nil, fmt.Errorf("arm64: literal out of range")
+				return fmt.Errorf("arm64: literal out of range")
 			}
 			a.buf[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 		}
+	}
+	return nil
+}
+
+// FinishView is Finish, the code a view of the assembler's own buffer,
+// not a copy: the assembler's until its next Reset, for a caller that
+// copies it on anyway (the baseline tier's batches). The words are laid
+// out as the code's bytes on a little-endian host, as every arm64 host
+// and amd64 is; elsewhere it copies, as Finish does.
+func (a *Asm) FinishView() ([]byte, error) {
+	if !littleEndian {
+		return a.Finish()
+	}
+	if err := a.resolve(); err != nil {
+		return nil, err
+	}
+	if len(a.buf) == 0 {
+		return nil, nil
+	}
+	return unsafe.Slice((*byte)(unsafe.Pointer(&a.buf[0])), 4*len(a.buf)), nil
+}
+
+// littleEndian says the host lays a word's bytes least significant first.
+var littleEndian = func() bool { w := uint32(1); return *(*byte)(unsafe.Pointer(&w)) == 1 }()
+
+func (a *Asm) FinishInto(dst []byte) ([]byte, error) {
+	if err := a.resolve(); err != nil {
+		return nil, err
 	}
 	out := slices.Grow(dst[:0], 4*len(a.buf))[:4*len(a.buf)]
 	for i, w := range a.buf {
@@ -301,26 +351,41 @@ func (a *Asm) Table(b []byte) Label {
 		panic("arm64: table not a whole number of words")
 	}
 	l := a.NewLabel()
-	if a.tables == nil {
-		a.tables = map[Label][]byte{}
+	if n := len(a.labels); len(a.tableOf) < n {
+		// Grown at once, the new part cleared: the labels since the last
+		// table no table's.
+		m := len(a.tableOf)
+		a.tableOf = slices.Grow(a.tableOf, n-m)[:n]
+		clear(a.tableOf[m:])
 	}
-	a.tables[l] = b
+	a.tableRefs = append(a.tableRefs, tableRef{int32(len(a.tableBytes)), int32(len(b))})
+	a.tableBytes = append(a.tableBytes, b...)
+	a.tableOf[l] = int32(len(a.tableRefs))
 	a.tableOrder = append(a.tableOrder, l)
 	return l
 }
 
-// isTable reports whether l is a Table's.
-func (a *Asm) isTable(l Label) bool {
-	_, ok := a.tables[l]
-	return ok
+// tableRef is a table's data's place in tableBytes.
+type tableRef struct{ off, n int32 }
+
+// table is l's Table's data, and whether Table made l.
+func (a *Asm) table(l Label) ([]byte, bool) {
+	if int(l) >= len(a.tableOf) || a.tableOf[l] == 0 {
+		return nil, false
+	}
+	r := a.tableRefs[a.tableOf[l]-1]
+	return a.tableBytes[r.off : r.off+r.n], true
 }
+
+// isTable reports whether l is a Table's.
+func (a *Asm) isTable(l Label) bool { return int(l) < len(a.tableOf) && a.tableOf[l] != 0 }
 
 // Tables places, here and in the order Table made them, the tables no pool
 // has placed.
 func (a *Asm) Tables() {
 	for _, l := range a.tableOrder {
 		if a.labels[l] < 0 {
-			b := a.tables[l]
+			b, _ := a.table(l)
 			a.block()
 			a.alignTable(len(b))
 			a.Bind(l)
@@ -451,7 +516,7 @@ func (a *Asm) pool() {
 			a.fixups = append(a.fixups, fixup{len(a.buf), over, fixB})
 			a.buf = append(a.buf, 0x14000000)
 		}
-		if b, ok := a.tables[l]; ok {
+		if b, ok := a.table(l); ok {
 			a.alignTable(len(b))
 			a.labels[l] = len(a.buf)
 			for j := 0; j < len(b); j += 4 {
@@ -517,6 +582,11 @@ func (a *Asm) MovRR32(dst, src Reg) { a.emit(0x2A0003E0 | uint32(src)<<16 | uint
 // MovImm sets dst to a 64-bit constant: MOVZ or MOVN, then MOVK for each
 // other half-word that is not already right.
 func (a *Asm) MovImm(dst Reg, v uint64) {
+	if v < 1<<16 {
+		// The most common: a MOVZ of the low half.
+		a.emit(0xD2800000 | uint32(v)<<5 | uint32(dst))
+		return
+	}
 	zeros, ones := 0, 0
 	for i := 0; i < 4; i++ {
 		switch uint16(v >> (16 * i)) {

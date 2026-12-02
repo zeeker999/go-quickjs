@@ -64,7 +64,8 @@ func TestBaselineCompileLinear(t *testing.T) {
 				for range 3 {
 					start, runs := time.Now(), 0
 					for time.Since(start) < 50*time.Millisecond {
-						if _, ok := blCompile(&in); !ok {
+						var out []byte
+						if _, ok := blCompile(&in, &out); !ok {
 							t.Fatalf("%s: not compiled", name)
 						}
 						runs++
