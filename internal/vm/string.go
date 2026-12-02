@@ -538,6 +538,23 @@ func (b *partsBuilder) String() string {
 	return b.sb.String()
 }
 
+// copyJoinPart copies short pieces with fixed-width loads and stores.
+func copyJoinPart(dst []byte, s string) int {
+	switch len(s) {
+	case 1:
+		dst[0] = s[0]
+	case 2:
+		copy(dst[:2], s[:2])
+	case 3:
+		copy(dst[:3], s[:3])
+	case 4:
+		copy(dst[:4], s[:4])
+	default:
+		return copy(dst, s)
+	}
+	return len(s)
+}
+
 // joinASCII copies flat ASCII pieces into one result. Keeping each piece
 // short leaves a concat around a long string free to build a rope. The
 // bound on the number also bounds the size calculation on 32-bit hosts.
@@ -547,11 +564,8 @@ func joinASCII(prefix string, parts []Value, sep string) *String {
 	}
 	size := len(prefix) + (len(parts)-1)*len(sep)
 	for _, v := range parts {
-		if !v.IsString() {
-			return nil
-		}
 		s := v.String()
-		if !s.ascii || s.left != nil || len(s.s) >= longJoinPart {
+		if s == nil || !s.ascii || s.left != nil || len(s.s) >= longJoinPart {
 			return nil
 		}
 		size += len(s.s)
@@ -560,17 +574,18 @@ func joinASCII(prefix string, parts []Value, sep string) *String {
 		return emptyString
 	}
 	out, b := newFlatBytes(size)
+	// The size pass checked each payload, and copying calls no script.
 	n := copy(b, prefix)
 	if len(sep) == 0 {
 		for _, v := range parts {
-			n += copy(b[n:], v.String().s)
+			n += copyJoinPart(b[n:], (*String)(v.ref).s)
 		}
 	} else {
 		for i, v := range parts {
 			if i > 0 {
 				n += copy(b[n:], sep)
 			}
-			n += copy(b[n:], v.String().s)
+			n += copyJoinPart(b[n:], (*String)(v.ref).s)
 		}
 	}
 	out.length, out.ascii = size, true

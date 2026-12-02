@@ -46,6 +46,7 @@ var intendedInlining = []string{
 	"(*propCache).holder",
 	"(*Runtime).tick",
 	"(*Runtime).intString",
+	"copyJoinPart",
 	"(*Runtime).jitOn",
 	"Value.IsObject",
 	"Value.Object",
