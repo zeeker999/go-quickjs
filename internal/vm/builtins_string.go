@@ -1060,6 +1060,9 @@ func (r *Runtime) trimString(s *String, left, right bool) *String {
 		return emptyString
 	case s.ascii:
 		if len(t) <= 8 && r.meter == nil {
+			if len(t) == 1 {
+				return r.asciiCharString(t[0])
+			}
 			if prev := r.trimmed; prev != nil && prev.s == t {
 				return prev
 			}
