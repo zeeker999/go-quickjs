@@ -1073,10 +1073,30 @@ func (r *Runtime) seedFromEntries(o *Object, src Value, name string) error {
 	if err != nil {
 		return err
 	}
-	return r.eachEntry(src, func(k, v Value) error {
+	return r.eachEntry(src, mapEntryAdder[struct{}](r, o, adder))
+}
+
+// mapEntryAdder elides the native frame for this realm's intrinsic setter
+// on a fresh Map. A due interrupt, a frame limit or metering takes the
+// ordinary call path at the point the setter would have been called.
+func mapEntryAdder[_ any](r *Runtime, o *Object, adder Value) func(Value, Value) error {
+	if fd := adder.Object().fn(); o.class == ClassMap && fd != nil && fd.elemOp == elemMapSet &&
+		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
+		m := o.dataOf().(*jsMap)
+		return func(k, v Value) error {
+			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
+				r.interruptCounter--
+				m.set(r, k, v)
+				return nil
+			}
+			_, err := r.call2(adder, Obj(o), k, v)
+			return err
+		}
+	}
+	return func(k, v Value) error {
 		_, err := r.call2(adder, Obj(o), k, v)
 		return err
-	})
+	}
 }
 
 // aliasMethod gives a prototype a second name for a method it already has,
@@ -1096,6 +1116,11 @@ func (r *Runtime) eachEntry(v Value, visit func(k, value Value) error) error {
 	return r.iterateOptional(v, func(item Value) error {
 		if !item.IsObject() {
 			return r.throwTypeError("a collection entry must be an object")
+		}
+		if o := item.Object(); o.class == ClassArray && o.flags&objHasSparseElements == 0 {
+			if elems := o.elemsOf(); len(elems) >= 2 && !holeAt(&elems[0]) && !holeAt(&elems[1]) {
+				return visit(elems[0], elems[1])
+			}
 		}
 		k, err := r.getValueProp(item, r.atoms.indexAtom(0))
 		if err != nil {
