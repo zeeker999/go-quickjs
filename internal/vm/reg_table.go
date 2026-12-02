@@ -861,6 +861,9 @@ func rsSub(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if a, b := regs[w.B()], regs[w.C()]; a.IsNumber() && b.IsNumber() {
 		regs[w.A()] = regNum(a.Number() - b.Number())
 		return pc + 1
+	} else if a.IsNumber() && b.IsString() {
+		regs[w.A()] = regNum(a.Number() - jsnum.ToNumber(b.String().Go()))
+		return pc + 1
 	}
 	st.at(pc)
 	v, err := st.r.arith(bytecode.OpSub, regs[w.B()], regs[w.C()])
