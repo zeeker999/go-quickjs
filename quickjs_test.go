@@ -5858,3 +5858,21 @@ func TestRepeatReceiverAndContents(t *testing.T) {
 			"😀".repeat(2), String.prototype.valueOf.call(boxed)];
 		out.concat(events).join("|")`, "xyxyxy|yzyzyz|xyxyxy|😀😀|unused|string|count")
 }
+
+func TestReturnedBigIntStaysImmutable(t *testing.T) {
+	t.Parallel()
+	const src = `function make(x, y) { let r = x * y; r = r + x; return r }
+		function bump(x) { let a = x; a = a + 1n; a = a + 1n; return a + 0n }
+		for (let i = 0; i < 500; i++) bump(make(1n << 80n, 3n));
+		const kept = make(1n << 80n, 3n);
+		const next = bump(kept);
+		String(kept) + ":" + String(next)`
+	for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
+		rt := quickjs.New(opts...)
+		got := evalString(t, rt, src)
+		rt.Close()
+		if got != "4835703278458516698824704:4835703278458516698824706" {
+			t.Fatalf("returned BigInt and its successor: %s", got)
+		}
+	}
+}
