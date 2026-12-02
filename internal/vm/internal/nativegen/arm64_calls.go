@@ -256,7 +256,7 @@ func (g *armGen) call() {
 	a.BCond(EQ, upLeaf)
 	a.CmpImm(r9, int64(regLeafArg), false)
 	thisLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		thisLeaf = upLeaf
 	}
 	a.BCond(LO, thisLeaf)
@@ -284,7 +284,7 @@ func (g *armGen) call() {
 	a.LoadS32(rD, r8, offRCLeafUp)
 	a.SubsImm(rD, rD, 1, true)
 	mathLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		mathLeaf = a.NewLabel()
 		g.after = append(g.after, func() { g.binaryLeaf(mathLeaf, notLeaf) })
 	}
@@ -650,7 +650,7 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	g.storeImm(rCtx, ncFV, 0)
 	// Run it, counted (made).
 	g.incMem(rCtx, ncMade, 1)
-	g.dispatch()
+	g.enterDispatch()
 }
 
 // newW is new_w of the constructor its site's cache holds, as amd64's:
@@ -1235,7 +1235,12 @@ func (g *armGen) record(mode int, win int32) {
 		cont = g.contSuper
 	}
 	a.Load(rS, rCtx, win)
-	a.Adr(r8, cont)
+	if g.owned {
+		// The caller's continuation in its baseline code.
+		a.Load(r8, rCtx, ncBLRet)
+	} else {
+		a.Adr(r8, cont)
+	}
 	a.Store(rS, recRet, r8)
 	a.Store(rS, recPC, rIP)
 	a.AddImm(rW, rS, recBase, true)
@@ -1710,5 +1715,8 @@ func (g *armGen) tailTo() {
 	a.Store(rCtx, ncCodeBase, rIP)
 	g.storeImm(rCtx, ncFV, 0)
 	g.storeImm(rCtx, ncTopOK, 0)
-	g.dispatch()
+	g.enterDispatch()
 }
+
+// leaves is amd64's (nativeGen's).
+func (g *armGen) leaves() bool { return g.v == plain || g.owned }

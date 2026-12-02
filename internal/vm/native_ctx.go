@@ -238,6 +238,11 @@ type nativeCtx struct {
 	// numbers in while the barrier's routine (storeRef), which keeps
 	// none, runs.
 	blX [12]uint64
+	// blRet and blNext are, while baseline code makes a call by the owned
+	// variant's handlers (nativegen's owned), the caller's continuation in
+	// its code, which the callee's record returns to, and its code past
+	// the call, where a call answered with no frame goes on.
+	blRet, blNext uintptr
 }
 
 // nativeTypedCtx is a typed code entry's context (native_typed.go):

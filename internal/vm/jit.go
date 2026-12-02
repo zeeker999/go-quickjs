@@ -408,7 +408,7 @@ func (r *Runtime) JITStats() JITStats {
 		return JITStats{}
 	}
 	return JITStats{Compiled: s.compiled, Entries: s.entries, Guards: s.guards,
-		Hosts: s.hosts, Budgets: s.budgets, Interpreted: s.interpreted, SSAEntries: s.ssaEntries, SSARecords: s.ssaRecords,
+		Hosts: s.hosts, Budgets: s.budgets, Interpreted: s.interpreted, InBaseline: s.inBaseline, SSAEntries: s.ssaEntries, SSARecords: s.ssaRecords,
 		Held: int64(s.held()), Budget: int64(r.jitBudget()), Evicted: s.evicted, Refused: s.refusedRoom,
 		Reoptimized: s.reoptimized, Inlined: s.inlined, InlinedCode: s.inlinedCode,
 		Pooled: jit.PooledWorkspaceBytes(), Contexts: len(s.ssaCtxs), ContextsMost: s.ctxMost, ContextsShrunk: s.ctxShrunk,
@@ -791,6 +791,10 @@ type jitCodeFields struct {
 	// resume stub reads: 0 while there is none.
 	jitBL    *jitBaseline
 	jitBLMap uintptr
+	// jitBLEntry is the template's entry word: its baseline code's start,
+	// where the owned calls enter a callee (nativegen's enterDispatch); 0
+	// where it has none.
+	jitBLEntry uintptr
 	// jitBLTyped is the template's typed code's baseline code, and
 	// jitBLTypedMap its pc map's address, which the typed baseline
 	// table's resume stub reads: 0 while there is none.
@@ -1361,6 +1365,12 @@ type jitState struct {
 	// blEntryFails counts the baseline code's entries whose loads found
 	// no number (baseline's Template.EntryFails).
 	blEntryFails uint64
+	// blGoCompares counts the comparisons baseline code had Go make
+	// (nativeBLCompare), where the runtime counts (JITBaselineCount).
+	blGoCompares uint64
+	// blGoProps counts the property reads and writes of megamorphic sites
+	// baseline code had Go make (nativeBLProp), where the runtime counts.
+	blGoProps uint64
 	// blPhases is JITBaselineStats' Phases.
 	blPhases [4]time.Duration
 	// blQueue are the templates due their baseline code that wait for
@@ -1452,6 +1462,9 @@ type jitState struct {
 	// be inlined (its jitLowerInline lowering's error).
 	lowered     map[weak.Pointer[bytecode.Function]]*jitLowering
 	interpreted uint64
+	// inBaseline counts those of interpreted whose template had baseline
+	// code to go on in (JITStats' InBaseline).
+	inBaseline uint64
 	// slowResumes counts the looks at code judged slow that resumptions
 	// made, each for the next jitSSAProbe too (jitRegEnter).
 	slowResumes uint64
@@ -2055,7 +2068,7 @@ func (s *jitState) reclaim(x *jitVictim, now uint64) {
 			s.dropLowering(x.key.Pointer, x.l)
 		}
 	case jitVictimBaseline:
-		if x.bl.jitBL != nil {
+		if x.bl.jitBL != nil && !s.blOnStack(x.bl) {
 			s.jitBLDrop(x.bl)
 		}
 	default:

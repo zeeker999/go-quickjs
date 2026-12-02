@@ -37,6 +37,14 @@ type nativeGen struct {
 	// the code entered goes on (cont): the value in R[B] of the call, in
 	// R[A] of apply_args, and super()'s, which binds the caller's this.
 	contB, contA, contSuper Label
+	// owned says the generator makes the owned variant's handlers, the
+	// calls baseline code makes (variant.go's owned): a record's
+	// continuation the context's blRet, the callee entered at its entry
+	// word, and on after the call at the context's blNext.
+	owned bool
+	// blCont is the owned variant's blCont routine, blEnter its entry of
+	// a frame's baseline code.
+	blCont, blEnter Label
 	// argsNear is set while call_method_w's handler is emitted: the entry
 	// of a frame that keeps its arguments out of line (enter's args).
 	argsNear bool
@@ -108,6 +116,25 @@ func (g *nativeGen) ex(n int) Label {
 	return g.exits[n]
 }
 
+// enterDispatch is the dispatch of a callee entered at its first
+// instruction: the owned variant's at the callee's entry word, its
+// baseline code's start, where it has one, ncCC its closureCode's.
+func (g *nativeGen) enterDispatch() {
+	if !g.owned {
+		g.dispatch()
+		return
+	}
+	a := g.a
+	noCode := a.NewLabel()
+	a.Load(RCX, RDI, ncCC)
+	a.Load(RCX, RCX, ccRel(off("closureCode.jitBLEntry")))
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, noCode)
+	a.JmpReg(RCX)
+	a.Bind(noCode)
+	g.dispatch()
+}
+
 func (g *nativeGen) dispatch() {
 	a := g.a
 	a.Load(RAX, RBX, 0)
@@ -118,6 +145,12 @@ func (g *nativeGen) dispatch() {
 func (g *nativeGen) next() {
 	if g.s != nil {
 		g.s.next(g)
+		return
+	}
+	if g.owned {
+		// On after the call in the caller's baseline code.
+		g.a.Load(RCX, RDI, ncBLNext)
+		g.a.JmpReg(RCX)
 		return
 	}
 	g.a.OpImm(Add, RBX, 8, true)
@@ -1851,4 +1884,52 @@ func (g *nativeGen) typeIndex(off Reg) {
 	a.CmpMem(R9, RDI, ncProxyT, true)
 	a.Jcc(CondE, g.exit)
 	a.Bind(idx)
+}
+
+// afterTail is, in the owned variant's block, a copy of the exit stub's
+// way back from Go (exitAfter) to its end: its light calls of Go return
+// there, by an address the block's code holds.
+func (g *nativeGen) afterTail() {
+	a := g.a
+	back, end, afterSlow := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Align(16)
+	a.Bind(g.exitAfter)
+	a.Op(Test, RAX, RAX, true)
+	a.Jcc(CondNS, back)
+	a.MovImm(RCX, uint64(1)<<63)
+	a.Op(Cmp, RAX, RCX, true)
+	a.Jcc(CondE, end)
+	// ^pc: the slow function of the instruction at pc.
+	a.LeaLabel(R8, afterSlow)
+	a.Store(RDI, ncAfter, R8)
+	a.Op(Xor, RCX, RCX, true)
+	a.Op(Sub, RCX, RAX, true)
+	a.OpImm(Sub, RCX, 1, true)
+	a.Load(R8, RDI, ncCodeBase)
+	a.LoadIdx(RBX, R8, RCX, 8, 0)
+	a.MovZX8(RDX, RBX)
+	a.Load(R8, RDI, ncSlowTable)
+	a.LoadIdx(RDX, R8, RDX, 8, 0)
+	a.Load(RSI, RDI, ncTop)
+	a.Load(RAX, RSI, offStRegs)
+	a.JmpMem(RDI, ncCallH)
+	a.Bind(afterSlow)
+	a.Op(Test, RAX, RAX, true)
+	a.Jcc(CondS, end)
+	a.Bind(back)
+	a.Load(RDX, RDI, ncRT)
+	a.Load(R11, RDX, offRtBackEdges)
+	a.Load(RBX, RDI, ncCodeBase)
+	a.LeaIdx(RBX, RBX, RAX, 8, 0)
+	a.Load(R12, RDI, ncRegs)
+	a.Load(R13, RDI, ncTable)
+	a.Load(R15, RDI, ncIC)
+	a.Load(R10, RDI, ncTagBase)
+	g.dispatch()
+	a.Bind(end)
+	a.StoreImm(RDI, ncEnded, 1)
+	a.Load(RDX, RDI, ncRT)
+	a.Load(R11, RDX, offRtBackEdges)
+	a.Store(RDI, ncBudget, R11)
+	a.Ret()
 }

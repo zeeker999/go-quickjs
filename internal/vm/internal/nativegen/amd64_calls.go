@@ -295,7 +295,7 @@ func (g *nativeGen) call() {
 	a.Jcc(CondE, upLeaf)
 	a.OpImm(Cmp, R9, regLeafArg, false)
 	thisLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		thisLeaf = upLeaf
 	}
 	a.Jcc(CondB, thisLeaf)
@@ -328,7 +328,7 @@ func (g *nativeGen) call() {
 	a.LoadS32(RDX, R8, offRCLeafUp)
 	a.OpImm(Sub, RDX, 1, true)
 	mathLeaf := notLeaf
-	if g.v == plain {
+	if g.leaves() {
 		mathLeaf = a.NewLabel()
 		g.after = append(g.after, func() { g.binaryLeaf(mathLeaf, notLeaf) })
 	}
@@ -864,7 +864,7 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	a.StoreImm(RDI, ncFV, 0)
 	// Run it, counted (made).
 	a.IncMem(RDI, ncMade)
-	g.dispatch()
+	g.enterDispatch()
 }
 
 // newW is new_w of the constructor its site's cache holds
@@ -1503,7 +1503,12 @@ func (g *nativeGen) record(mode int, win int32) {
 		cont = g.contSuper
 	}
 	a.Load(RSI, RDI, win)
-	a.LeaLabel(R8, cont)
+	if g.owned {
+		// The caller's continuation in its baseline code.
+		a.Load(R8, RDI, ncBLRet)
+	} else {
+		a.LeaLabel(R8, cont)
+	}
 	a.Store(RSI, recRet, R8)
 	a.Store(RSI, recPC, RBX)
 	a.Lea(RAX, RSI, recBase)
@@ -2038,5 +2043,11 @@ func (g *nativeGen) tailTo() {
 	a.Store(RDI, ncCodeBase, RBX)
 	a.StoreImm(RDI, ncFV, 0)
 	a.StoreImm(RDI, ncTopOK, 0)
-	g.dispatch()
+	g.enterDispatch()
 }
+
+// leaves reports whether the call handlers answer every kind of leaf
+// themselves -- a constant's, a binary operation's (binaryLeaf) -- as
+// plain's and the owned variant's do; the typed variant's enter those
+// callees with a frame.
+func (g *nativeGen) leaves() bool { return g.v == plain || g.owned }

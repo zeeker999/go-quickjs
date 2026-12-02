@@ -2489,8 +2489,9 @@ and 2.
   fast path of the kinds the feedback says, a miss into the handler for
   the rest -- compile at 0.3 to 0.45 us an instruction in 83 to 124 bytes.
   A compiler for each architecture, amd64's and arm64's, from one list
-  of templates. Calls and returns run by the handlers, the resume stub
-  finding each frame's code.
+  of templates. Calls and returns are the code's own, by the owned
+  handlers and the entry word (docs/calls.md, "Calls baseline code
+  makes").
   - *The gate, split by the owner:* (i) the baseline beats the
     interpreter on every target's first run and its ten runs -- with
     background compiles, Typescript 7,172 to 6,309 ms over ten runs,

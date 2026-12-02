@@ -217,7 +217,7 @@ func (r *Runtime) nativeDrive(st *regState, ctx *nativeCtx, entered bool) (Value
 			if n := r.nativeCounts; n != nil {
 				atomic.AddInt64(&n.enters, 1)
 			}
-			nativeEnter(nativeBase, unsafe.Pointer(ctx))
+			nativeEnter(nativeEntryOf(ctx), unsafe.Pointer(ctx))
 			r.backEdges = int(ctx.budget)
 		}
 		entered = false
@@ -324,7 +324,7 @@ func (r *Runtime) nativeCallbackRun(cb *regCallback, f *frame, regs *[1 << 16]Va
 	if n := r.nativeCounts; n != nil {
 		atomic.AddInt64(&n.enters, 1)
 	}
-	nativeEnter(nativeBase, unsafe.Pointer(ctx))
+	nativeEnter(nativeEntryOf(ctx), unsafe.Pointer(ctx))
 	r.backEdges = int(ctx.budget)
 	if ctx.retDone == 1 && ctx.used == 0 {
 		// The frame returned with no exit: its value in the scratch.

@@ -4,10 +4,11 @@ How a JavaScript call runs in native code, between the register
 interpreter's native handlers, the baseline tier's code and the
 optimizing tier's: the frame record every call writes in the value
 stack, the handlers that make calls, how Go makes the frames it needs
-from the records. docs/register-interpreter.md describes the
-interpreter's call path in Go and the native handlers in general,
-internal/jit/README.md the baseline and optimizing tiers' code; this
-document is the design of the calls they share.
+from the records, the calls baseline code makes and the entry word.
+docs/register-interpreter.md describes the interpreter's call path in Go
+and the native handlers in general, internal/jit/README.md the baseline
+and optimizing tiers' code; this document is the design of the calls
+they share.
 
 ## Contents
 
@@ -15,6 +16,9 @@ document is the design of the calls they share.
 - [The plain call handlers](#the-plain-call-handlers)
 - [Go's frames from the records](#gos-frames-from-the-records)
 - [Exits during calls](#exits-during-calls)
+- [Calls baseline code makes](#calls-baseline-code-makes)
+- [The entry word](#the-entry-word)
+- [Code a record returns into](#code-a-record-returns-into)
 
 ## The frame record
 
@@ -99,3 +103,43 @@ native code returned to it. Native code calls native code without
 recursing on the Go stack: the native loop (`nativeDrive`) enters the
 code once and again after each exit Go finishes, however deep the
 records are.
+
+## Calls baseline code makes
+
+`call_w`, `call_method_w`, their tail calls and `new_w` in baseline
+code are made by the owned handlers (`native_owned_<arch>.s`, built with
+the JIT alone): the interpreter's call handlers but for three things.
+The record's continuation is the caller's baseline code past the call,
+which the code puts in the context (`nativeCtx.blRet`); the callee is
+entered at its entry word (below); and a call answered with no frame --
+a leaf, a built-in -- goes on at the code past the call (`blNext`). The
+return, `ret`'s handler as every return, jumps to the continuation,
+which makes the caller's state the top frame's again, stores the value
+and takes the baseline table back. A call between two functions with
+baseline code so meets no dispatch table and no pc map either way, as a
+call between two of V8's Sparkplug frames meets no interpreter. Where
+the code records feedback it counts the call at its site itself, at an
+address fixed at the compile; the plain handlers are byte for byte what
+they were.
+
+## The entry word
+
+A template's entry word (`closureCode.jitBLEntry`) is the address its
+calls enter: its baseline code's start where it has some, 0 where not,
+and then the call goes through the dispatch table as an interpreted
+call does. The owned handlers jump to it; Go enters a frame it starts at
+its first instruction -- a callback a built-in calls, a frame Go makes
+-- at the entry word too (`nativeEntryOf`, the context's `enterAt`),
+the pinned registers loaded as the handlers' entry loads them. The
+events that change a function's code change the word: the baseline
+compile's install sets it, the flush and a template's code let go of
+clear it. Nothing is asked at the call, as V8's Call builtin jumps to
+the code its function's entry names.
+
+## Code a record returns into
+
+A record's continuation may be an address in a template's baseline code
+while a callee runs. The JIT's flush, the cache's victims when it makes
+room and the memory limit's settle keep code a live record returns into
+(`blOnStack`): Go scans the value stack's number words up to its high
+water for addresses in the code's range, and keeps what one falls in.

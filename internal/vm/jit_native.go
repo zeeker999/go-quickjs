@@ -2409,6 +2409,9 @@ func (r *Runtime) jitRegThisBound(f *frame, wb int) bool {
 func (r *Runtime) jitRegLeaveTo(f *frame, c *regCode, e *jitRegEntry, rpc int, osr bool) int {
 	s := r.jit
 	s.interpreted++
+	if cc := f.cl.closureCode; cc != nil && cc.jitBLMap != 0 {
+		s.inBaseline++
+	}
 	if s.reporting {
 		s.noteRegEnded(c, rpc)
 	}
