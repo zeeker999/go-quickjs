@@ -19,6 +19,7 @@ they share.
 - [Calls baseline code makes](#calls-baseline-code-makes)
 - [The entry word](#the-entry-word)
 - [Code a record returns into](#code-a-record-returns-into)
+- [The optimizing tier's driver](#the-optimizing-tiers-driver)
 
 ## The frame record
 
@@ -143,3 +144,13 @@ while a callee runs. The JIT's flush, the cache's victims when it makes
 room and the memory limit's settle keep code a live record returns into
 (`blOnStack`): Go scans the value stack's number words up to its high
 water for addresses in the code's range, and keeps what one falls in.
+
+## The optimizing tier's driver
+
+Go drives a frame in optimized code a stretch at a time: one stretch of
+native code and how it left (`jitDriveStep`, over the run's state in a
+`jitDrive`: the frame, its code, its window, where it goes on, how its
+stretches are judged, the code held), then the next, until the frame
+ends. A run's state lives in that value, not in a loop's Go locals, so
+that the native loop can drive a level the interpreter's handlers
+entered as Go drives one it entered itself.
