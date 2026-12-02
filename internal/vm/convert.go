@@ -167,6 +167,15 @@ func (r *Runtime) nextStringSlot() *shortStringSlot {
 	return room
 }
 
+// flatStringBytes allocates a string header and writable space for n bytes.
+func (r *Runtime) flatStringBytes(n int) (*String, []byte) {
+	if n <= 8 && r.meter == nil {
+		slot := r.nextStringSlot()
+		return &slot.text, slot.bytes[:n]
+	}
+	return newFlatBytes(n)
+}
+
 // numberString is ToString of a number.
 func (r *Runtime) numberString(f float64) *String {
 	// -0 is "0" as much as 0 is, so it may take 0's string.

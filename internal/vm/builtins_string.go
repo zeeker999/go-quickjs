@@ -67,16 +67,21 @@ func (r *Runtime) initStringBuiltins() {
 		b := buf[:0]
 		units, ascii := 0, true
 		for _, a := range args {
-			n, err := rt.toNumber(a)
-			if err != nil {
-				return Undefined, err
+			n := a.num
+			if !a.IsNumber() {
+				var err error
+				n, err = rt.toNumber(a)
+				if err != nil {
+					return Undefined, err
+				}
 			}
-			if n != math.Trunc(n) || n < 0 || n > 0x10FFFF {
+			cp := uint32(n)
+			if cp > utf8.MaxRune || float64(cp) != n {
 				return Undefined, rt.throwRangeError("invalid code point %v", n)
 			}
-			switch cp := rune(n); {
+			switch {
 			case cp > 0xFFFF:
-				b = utf8.AppendRune(b, cp)
+				b = utf8.AppendRune(b, rune(cp))
 				units += 2
 				ascii = false
 			default:
@@ -676,7 +681,7 @@ func (r *Runtime) unitsText(b []byte, units int, ascii bool) *String {
 	case units == 1 && len(b) == 2 && b[0] < 0xC4:
 		return r.latin1CharString(b[0]<<6 | b[1]&0x3F)
 	}
-	out, room := newFlatBytes(len(b))
+	out, room := r.flatStringBytes(len(b))
 	copy(room, b)
 	out.setBytes(room)
 	out.length, out.ascii = units, ascii
@@ -810,14 +815,7 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 func (r *Runtime) padASCII(s *String, f string, need int, atStart bool) *String {
 	if n := s.byteLenShallow() + need; n < ropeThreshold {
 		g := s.Go()
-		var out *String
-		var b []byte
-		if n <= 8 && r.meter == nil {
-			room := r.nextStringSlot()
-			out, b = &room.text, room.bytes[:n]
-		} else {
-			out, b = newFlatBytes(n)
-		}
+		out, b := r.flatStringBytes(n)
 		if atStart {
 			fillRepeat(b[:need], f)
 			copy(b[need:], g)
