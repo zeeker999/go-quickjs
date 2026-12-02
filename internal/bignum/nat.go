@@ -55,6 +55,16 @@ func Add(z, x, y []uint) []uint {
 	if len(x) < len(y) {
 		x, y = y, x
 	}
+	if len(x) == 2 && len(y) == 1 {
+		lo, carry := bits.Add(x[0], y[0], 0)
+		hi, carry := bits.Add(x[1], 0, carry)
+		z[0], z[1] = lo, hi
+		if carry != 0 {
+			z[2] = carry
+			return z[:3]
+		}
+		return z[:2]
+	}
 	var c uint
 	if len(y) < 4 {
 		// Fewer words than a call of the kernel costs.
