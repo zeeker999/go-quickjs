@@ -405,21 +405,21 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(rt.kept(s, trimString(s, true, true))), nil
+		return Str(rt.kept(s, rt.trimString(s, true, true))), nil
 	})
 	r.defMethod(p, "trimStart", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStr(rt, this)
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(rt.kept(s, trimString(s, true, false))), nil
+		return Str(rt.kept(s, rt.trimString(s, true, false))), nil
 	})
 	r.defMethod(p, "trimEnd", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := thisStr(rt, this)
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(rt.kept(s, trimString(s, false, true))), nil
+		return Str(rt.kept(s, rt.trimString(s, false, true))), nil
 	})
 
 	r.defMethod(p, "concat", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -1041,9 +1041,9 @@ func (r *Runtime) initStringIteratorProto() {
 }
 
 // trimString is s without the whitespace at its start, where left, and at
-// its end, where right: s itself where there is none, and otherwise the
-// bytes between, which are s's, in one allocation.
-func trimString(s *String, left, right bool) *String {
+// its end, where right. A short ASCII result owns its bytes so keeping
+// it for another trim does not keep the source string alive.
+func (r *Runtime) trimString(s *String, left, right bool) *String {
 	g := s.Go()
 	t := g
 	if left {
@@ -1059,6 +1059,18 @@ func trimString(s *String, left, right bool) *String {
 	case t == "":
 		return emptyString
 	case s.ascii:
+		if len(t) <= 8 && r.meter == nil {
+			if prev := r.trimmed; prev != nil && prev.s == t {
+				return prev
+			}
+			slot := r.nextStringSlot()
+			b := slot.bytes[:len(t)]
+			copy(b, t)
+			slot.text.setBytes(b)
+			slot.text.length, slot.text.ascii = len(b), true
+			r.trimmed = &slot.text
+			return &slot.text
+		}
 		return &String{s: t, length: len(t), ascii: true}
 	}
 	// What was taken off is spaces, a code unit each however many bytes it

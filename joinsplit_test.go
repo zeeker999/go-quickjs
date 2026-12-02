@@ -53,3 +53,12 @@ func TestAppliedConcatSnapshots(t *testing.T) {
 		 proxy.apply("", parts()), concat.bind("!").apply("", parts())].join("/")`,
 		"abcdefgh/!abcdefgh/proxy/!abcdefgh")
 }
+
+func TestShortTrimResults(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `let a = " 12345678 ".trim(), b = " 12345678".trimStart();
+		let c = "abcdefgh ".trimEnd();
+		for (let i = 0; i < 64; i++) (" " + i).trim();
+		[a, b, c, " x ".trimStart(), " x ".trimEnd(), "123456789 ".trim()].join("|")`,
+		"12345678|12345678|abcdefgh|x | x|123456789")
+}
