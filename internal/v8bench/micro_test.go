@@ -459,8 +459,8 @@ func TestBoundedBigIntReads(t *testing.T) {
 func TestUnicodePaddingMicrobenchmark(t *testing.T) {
 	rt := quickjs.New()
 	defer rt.Close()
-	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\nstring_pad_unicode_prefix(2) + ':' + global_res")
-	if err != nil || v.String() != "2:112189" {
+	v, err := rt.Eval("var global_res;\n" + microbenchExtra + "\n[string_pad_unicode_prefix(2), global_res, string_pad_surrogate_joins(2), global_res].join(':')")
+	if err != nil || v.String() != "2:112189:2:369213" {
 		t.Fatalf("Unicode padding: got %v, %v", v, err)
 	}
 }
