@@ -534,3 +534,16 @@ func TestJITDenseSpreadCall(t *testing.T) {
 	}
 	t.Fatalf("no direct spread call: %v", r.jit.regGoOpsByName())
 }
+
+func TestJITArrayIteratorCacheChangesRealm(t *testing.T) {
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	defer r.Close()
+	r.jitState()
+	first, second := r.Realm, r.NewRealm()
+	for _, realm := range []*Realm{first, second, first} {
+		r.Realm = realm
+		if !r.jitArrayIterates() || r.jit.arrayIter.proto != realm.proto.array {
+			t.Fatal("intrinsic array iterator cache belongs to a different realm")
+		}
+	}
+}

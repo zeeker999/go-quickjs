@@ -4108,7 +4108,7 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 		return r.jitRegWhole(ctx, idx, run, rpc)
 	}
 	args := jitGoArg(ctx, 2)
-	elems, ok := r.plainDenseElems(args)
+	elems, ok := r.jitDenseElems(args)
 	if !ok {
 		return r.jitRegWhole(ctx, idx, run, rpc)
 	}
