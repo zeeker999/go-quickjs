@@ -221,10 +221,26 @@ func (r *Runtime) nativeDrive(st *regState, ctx *nativeCtx, entered bool) (Value
 				atomic.AddInt64(&n.enters, 1)
 			}
 			nativeEnter(nativeEntryOf(ctx), unsafe.Pointer(ctx))
-			r.backEdges = int(ctx.budget)
+			if ctx.retDone != 3 {
+				r.backEdges = int(ctx.budget)
+			}
 		}
 		entered = false
 		if d := ctx.retDone; d != 0 {
+			if d == 3 {
+				// The code of a level the bridge entered left for Go,
+				// which goes on with it (nativeJITExit), the budget the
+				// code counted in the runtime's.
+				ctx.retDone = 0
+				if v, done := r.nativeJITExit(st, ctx); done {
+					if st.err == errRegRestart && r.nativeRestart(st, ctx) {
+						restarted = true
+						continue
+					}
+					return r.nativeFinish(st, ctx, v, restarted)
+				}
+				continue
+			}
 			// The base frame returned, or yielded (2): its value in the
 			// scratch.
 			ctx.retDone = 0
@@ -328,7 +344,9 @@ func (r *Runtime) nativeCallbackRun(cb *regCallback, f *frame, regs *[1 << 16]Va
 		atomic.AddInt64(&n.enters, 1)
 	}
 	nativeEnter(nativeEntryOf(ctx), unsafe.Pointer(ctx))
-	r.backEdges = int(ctx.budget)
+	if ctx.retDone != 3 {
+		r.backEdges = int(ctx.budget)
+	}
 	if ctx.retDone == 1 && ctx.used == 0 {
 		// The frame returned with no exit: its value in the scratch.
 		ctx.retDone = 0
@@ -456,6 +474,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	// for the context's life, as the runtime's are.
 	ctx.cntExits = uintptr(unsafe.Pointer(r.nativeCounts))
 	ctx.disp = r.nativeDispatch()
+	ctx.bridge, ctx.bridgeIn = nativeBridgeFor(ctx.disp)
 	ctx.table = ctx.disp.addr
 	ctx.objBits = objectBits
 	ctx.tagBase = tagBase
@@ -643,13 +662,27 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 		// typed code (nativeRunTyped).
 		pc = (*[256]regHandler)(nativePtr(&ctx.slowTable))[w.Op()](s.regs, w, pc, s)
 	}
-	for pc < 0 {
-		// The frame is done: what ret returns the instruction it ended at
-		// says, as runReg reads it.
-		v := Undefined
-		if s.err == nil && w.Op() == bytecode.RRet {
-			v = s.regs[w.A()]
-		}
+	if pc >= 0 {
+		ctx.ip = uintptr(s.c.code) + uintptr(pc)*8
+		return Undefined, false
+	}
+	// The frame is done: what ret returns the instruction it ended at
+	// says, as runReg reads it.
+	v := Undefined
+	if s.err == nil && w.Op() == bytecode.RRet {
+		v = s.regs[w.A()]
+	}
+	return r.nativeEndFrame(s, ctx, v)
+}
+
+// nativeEndFrame is nativeEnd's end of the top frame s, done with v, or
+// with s.err: its caller goes on, or meets the throw, and each frame that
+// ends with it in turn. It reports whether the base frame has returned or
+// thrown, with what it returns (its error in its state).
+func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, bool) {
+	var pc int
+	var w bytecode.RInstr
+	for {
 		d := ctx.depth
 		if d == 0 {
 			return v, true
@@ -665,6 +698,13 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 		// runReg, or meets the throw.
 		if s.f.regKind == regFrameGenStep {
 			s, pc, w = r.nativeGenEnd(s, ctx, v)
+			if pc >= 0 {
+				break
+			}
+			v = Undefined
+			if s.err == nil && w.Op() == bytecode.RRet {
+				v = s.regs[w.A()]
+			}
 			continue
 		}
 		nf, rc := s.f, s.c
@@ -757,6 +797,13 @@ func (r *Runtime) nativeEnd(s *regState, ctx *nativeCtx, pc int, w bytecode.RIns
 		s.err = nil
 		s = caller
 		w = regAt(s.c.code, retPC)
+		if pc >= 0 {
+			break
+		}
+		v = Undefined
+		if s.err == nil && w.Op() == bytecode.RRet {
+			v = s.regs[w.A()]
+		}
 	}
 	ctx.ip = uintptr(s.c.code) + uintptr(pc)*8
 	return Undefined, false

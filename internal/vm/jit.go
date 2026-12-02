@@ -919,6 +919,22 @@ type jitEntry struct {
 	// of: the calls its report counts (JITReport's Native) went down at
 	// each, -jitreport's figures for the function negative.
 	calledIn uint64
+	// bridgeWork is the work of the runs the handlers' bridge entered and
+	// that returned with no call of Go (jit_bridge.go): the back edges they
+	// took, each at its code's loops' mean length, which the bridge's
+	// return counts natively. It is the function's work toward its next
+	// compile (jitRegSpent) as a run Go entered counts its stretches'
+	// (ssaStats' work), and judges nothing: without it, a function the
+	// bridge entered spent its budget at its calls alone, and its code was
+	// compiled again later (Typescript's walker, 1,254 invocations at the
+	// base and 1,577 with the bridge).
+	bridgeWork uint64
+	// bridgeAt is the judgment (ssaStats' judged) after which the bridge
+	// may enter the function's code (jitBridgeLink): each window of
+	// judgment begun afresh -- the first, a compile's, a retry's of code
+	// judged slow -- Go's entries judge, as before the bridge, and the
+	// bridge's samples only the windows after.
+	bridgeAt uint64
 	// reoptAsks counts the times the code was marked to be compiled again
 	// for what it learned (jitRegReopt): a compile in the background
 	// prepared before the last of them (jitRegJob's asks) was built from
@@ -1527,6 +1543,22 @@ type jitState struct {
 	// callee's code is of (jitRegRootOf), known without a walk down its
 	// levels.
 	regRunAt int
+	// bridged counts the levels the handlers entered by their code's call
+	// entry (the bridge) that run natively, not taken by Go: each call of
+	// Go from native code takes them first (jitBridgeTakeAll), while it is
+	// not 0. The bridge counts it up and its return down, natively.
+	// regBridge is, by context, the stretch of a level Go took
+	// (jitBridgeTake) until its code leaves (nativeJITExit).
+	bridged   int
+	regBridge []jitStretch
+	// bridgeIns counts the bridge's entries; bridgeNoCtx its calls left
+	// to Go for want of a context free; noContext the runs Go did not
+	// enter for the same want (jitRegStretch), each a call the
+	// interpreter ran (JITBridgeCounts).
+	bridgeIns, bridgeNoCtx, noContext uint64
+	// bridgeCleaned is bridgeIns when the contexts were last cleaned of
+	// what the bridge's levels left in them (jitBridgeClean).
+	bridgeCleaned uint64
 	// regLazyLevels and regLazyFrames hold, as a stack, the levels of
 	// calls of Go from native callees' code that put them off
 	// (jitLazyLevels' reg) and the frames Go made of them once one was

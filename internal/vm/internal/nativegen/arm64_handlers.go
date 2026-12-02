@@ -1283,6 +1283,7 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.Br(15)
 		g.afterTail()
 	}
+
 	// The calls' code, and what it leaves out of line itself, as amd64's.
 	lists := []*[]func(){&g.calls, &g.after, &g.last, &g.end, &g.tail, &g.reloads, &g.near}
 	done := make([]int, len(lists))
@@ -1337,6 +1338,7 @@ func armEmitWith(g *armGen) (*block, error) {
 	if g.owned {
 		b.blCont = a.Offset(g.blCont)
 	}
+
 	for _, op := range order {
 		b.at[op] = a.Offset(labels[op])
 	}

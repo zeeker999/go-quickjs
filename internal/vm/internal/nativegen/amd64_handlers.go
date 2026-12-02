@@ -1502,6 +1502,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.JmpReg(R14)
 		g.afterTail()
 	}
+
 	// The calls' code, and what it leaves out of line itself.
 	lists := []*[]func(){&g.calls, &g.late, &g.after, &g.last, &g.end, &g.tail, &g.near}
 	done := make([]int, len(lists))
@@ -1559,6 +1560,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	if g.owned {
 		b.blCont = a.Offset(g.blCont)
 	}
+
 	if v == plain && g.s == nil {
 		b.builtin = a.Offset(g.builtinAt)
 	}

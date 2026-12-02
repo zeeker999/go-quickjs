@@ -91,3 +91,13 @@ TEXT ·nativeCallHAddr(SB), NOSPLIT, $0-8
 	MOVD $·nativeCallH(SB), R0
 	MOVD R0, ret+0(FP)
 	RET
+
+// nativeBridgeNo is amd64's: back at R17, the call Go's (R2 0).
+TEXT ·nativeBridgeNoCode(SB), NOSPLIT|NOFRAME, $0-0
+	MOVD ZR, R2
+	JMP (R17)
+
+TEXT ·nativeBridgeNoAddr(SB), NOSPLIT, $0-8
+	MOVD $·nativeBridgeNoCode(SB), R0
+	MOVD R0, ret+0(FP)
+	RET

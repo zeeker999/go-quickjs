@@ -418,6 +418,7 @@ func (g *armGen) call() {
 	// A callee whose calls go to the JIT, as amd64's: nativeJITCall called
 	// with no exit.
 	a.Bind(jitCall)
+	g.bridgeCall()
 	g.light(ncJITCallFn)
 }
 
@@ -433,11 +434,13 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	noThis, noTop, loop, loopEnd, skip, high := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// A callee whose calls go to the JIT (closureCode's jitEnters), as
 	// amd64's: nativeJITCall's, called with no exit.
-	a.Load(r8, rC, offECl)
-	a.Load(r8, r8, offClCode)
-	g.addMem(r8, rCtx, ncCCBase)
-	a.LoadU8(rD, r8, offCCJITEnters)
-	a.Cbnz(rD, jitCall, false)
+	if !g.bridging {
+		a.Load(r8, rC, offECl)
+		a.Load(r8, r8, offClCode)
+		g.addMem(r8, rCtx, ncCCBase)
+		a.LoadU8(rD, r8, offCCJITEnters)
+		a.Cbnz(rD, jitCall, false)
+	}
 	a.Store(rCtx, scr(sE), rC)
 	a.Store(rCtx, scr(sWin), rS)
 	a.Store(rCtx, scr(sKind), r9)

@@ -20,3 +20,6 @@ var nativeTypedBaselineTable uintptr
 
 // nativeEntryOf is plain's entry: no baseline tier in this build.
 func nativeEntryOf(*nativeCtx) uintptr { return nativeBase }
+
+// nativeBridgeFor is nativeBridgeNo: no bridge without the JIT.
+func nativeBridgeFor(*nativeTable) (uintptr, uintptr) { return nativeBridgeNo, 0 }

@@ -155,6 +155,11 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 	}
 	st.kept.pc = pc + 1
 	f.pc = uint32(pc) + 1
+	if jitBuilt {
+		// The link the handlers' bridge enters its code by from now on,
+		// where it may.
+		r.jitBridgeLink(e.cl, e.rc)
+	}
 	base := wb + int(w.A())
 	win := regWindow(r.stack, base)
 	if e.kind == regCallThis {

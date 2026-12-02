@@ -44,6 +44,15 @@ type nativeGen struct {
 	owned bool
 	// blCont is the owned variant's blCont routine.
 	blCont Label
+	// adapter is, where the variant makes the bridge (bridges), the
+	// routine a level the bridge entered returns to (bridgeAdapter);
+	// bridging says enter is emitted as the bridge's copy (bridgeTry),
+	// which ends in bridgeEnter rather than the callee's dispatch.
+	adapter  Label
+	bridging bool
+	// bridgeCheckL and bridgeInL are the feedback variant's bridge
+	// routines' labels.
+	bridgeCheckL, bridgeInL Label
 	// argsNear is set while call_method_w's handler is emitted: the entry
 	// of a frame that keeps its arguments out of line (enter's args).
 	argsNear bool
@@ -140,6 +149,10 @@ func (g *nativeGen) throwPrefix(cont Label) {
 // instruction: the owned variant's at the callee's entry word, its
 // baseline code's start, where it has one, ncCC its closureCode's.
 func (g *nativeGen) enterDispatch() {
+	if g.bridging {
+		g.bridgeEnter()
+		return
+	}
 	if !g.owned {
 		g.dispatch()
 		return

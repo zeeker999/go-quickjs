@@ -88,3 +88,14 @@ TEXT ·nativeCallHAddr(SB), NOSPLIT, $0-8
 	LEAQ ·nativeCallH(SB), AX
 	MOVQ AX, ret+0(FP)
 	RET
+
+// nativeBridgeNo is the bridge's check where there is no bridge (vm's
+// nativeBridgeFor): back at R8, the call Go's (DX 0).
+TEXT ·nativeBridgeNoCode(SB), NOSPLIT|NOFRAME, $0-0
+	XORL DX, DX
+	JMP R8
+
+TEXT ·nativeBridgeNoAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeBridgeNoCode(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET

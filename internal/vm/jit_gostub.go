@@ -42,13 +42,17 @@ import (
 func jitStubEnter(ctx *abi.Context) (*Runtime, bool) {
 	r := (*Runtime)(ctx.Host)
 	r.jit.goStub++
-	return r, r.gcYield.on || r.jitTest.goCallWork != nil
+	return r, r.gcYield.on || r.jitTest.goCallWork != nil || r.jit.bridged != 0
 }
 
 // jitStubRare is what jitStubEnter and jitStubCall do only some calls: the
 // PC of a call whose description st says one, the wait while the collector
 // marks, the test's work.
 func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) {
+	if r.jit.bridged != 0 {
+		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
+		r.jitBridgeTakeAll(ctx)
+	}
 	if st != nil && st.SetsPC {
 		ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
 	}
@@ -125,7 +129,7 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 	r := (*Runtime)(ctx.Host)
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
 	r.jit.goStub++
-	return r, st.SetsPC || r.gcYield.on || r.jitTest.goCallWork != nil
+	return r, st.SetsPC || r.gcYield.on || r.jitTest.goCallWork != nil || r.jit.bridged != 0
 }
 
 // jitStubDone is where a routine's call goes on: back, its status cleared,

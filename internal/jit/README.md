@@ -5580,6 +5580,17 @@ callee ended with, and drops a frame with no handler itself:
 docs/calls.md, "Throws". In baseline code each owned call's
 continuation has its own (`throwPrefix`).
 
+**The bridge: the interpreter's calls of optimized code.** A call
+handler's call of a callee whose calls go to the JIT enters its
+optimized code by the code's call entry, with no call of Go, where
+nothing of Go's per-call policy applies (`bridgeCheck`, `bridgeIn`, the
+adapter `bridgeAdapter` in the feedback block; vm's `jit_bridge.go`);
+where the code leaves for Go, Go takes the level over (`jitBridgeTake`)
+and drives it to its end. docs/calls.md, "The bridge" and "Judging code
+the bridge enters", is its design; `JITBridgeCounts` counts its entries
+and the calls it left to Go for want of a context, and `-jitreport`
+prints them.
+
 **Blocks and the register cache.** The compiler holds numbers in XMM4 to
 XMM15 within a block (`cache.go`): a slot read as a number is loaded
 once, checked to be one (`cmp r10,[slot]; jbe; movsd`), and kept; a

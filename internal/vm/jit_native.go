@@ -34,8 +34,20 @@ import (
 // jitRegEntry is a function's code compiled from its register code, in
 // the JIT's cache (jitState's regCache), or the reason none is.
 type jitRegEntry struct {
-	p    *ir.Program
-	code *jit.SSACode
+	// in is the link the register interpreter's handlers enter the code
+	// by, with no call of Go (the bridge, jitBridgeLink), nil where the
+	// function needs Go at its entry; inEntry is the code's own call entry,
+	// which they jump to -- not the link's, which may name another code of
+	// the function's by then. The handlers ask the code's state at each
+	// call besides (jitBridgeTake). bridgeLeft is how many more of its
+	// calls the bridge enters before it leaves one to Go (jitBridgeSample),
+	// which then judges the code at its entry as at any of its own; the
+	// bridge's check counts it down and, at the sample, sets it again.
+	in         *jitLink
+	inEntry    uintptr
+	bridgeLeft int64
+	p          *ir.Program
+	code       *jit.SSACode
 	// took is what compiling its code took, on the runtime's goroutine
 	// and a worker's: what letting the code go costs again, which parking
 	// counts as its own where it does (parkCost).
@@ -416,6 +428,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		st := &life.ssaStats
 		st.judged = st.stretches()
 		st.workBase, st.stretchBase = st.work, st.judged
+		life.bridgeAt = st.judged
 		st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
 		life.loopSlow = false
 		// Its calls of Go as a native callee too, against its native
@@ -2310,6 +2323,13 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 		r.jitRegClearDead(d.c, d.e, d.wb, ipc)
 	}
 	ctx, ret, ok, nc, ne := r.jitRegStretch(d.f, d.c, d.e, d.wb, ipc, d.at, d.resume, d.loop, d.gives)
+	return r.jitDriveRest(d, ctx, ret, ok, nc, ne)
+}
+
+// jitDriveRest is jitDriveStep past its stretch, which left with ctx
+// (jitRegStretch's answers): how the code left handled, and where the run
+// goes on.
+func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) (pc int, v Value, done bool, err error, end bool) {
 	d.at, d.resume = -1, 0
 	if ne != d.e && ne != nil {
 		// The frame given to another function's code meanwhile
@@ -2762,10 +2782,12 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	}
 	if idx >= len(s.ssaCtxs)-1 && !r.jitGrowContexts() {
 		s.regEndWhy = "no context"
+		s.noContext++
 		return nil, Undefined, false, c, e
 	}
 	if !r.jitRegLevelsFit(idx, e) {
 		s.regEndWhy = "no context"
+		s.noContext++
 		return nil, Undefined, false, c, e
 	}
 	top := s.ctxTop
@@ -2822,6 +2844,35 @@ func (r *Runtime) jitRegStretch(f *frame, c *regCode, e *jitRegEntry, wb, ipc, a
 	} else {
 		err = e.code.Run(ipc, ctx)
 	}
+	st := jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, osr: osr}
+	return r.jitRegStretchEnd(&st, err)
+}
+
+// jitStretch is a stretch of native code a level runs, from its entry to
+// where it leaves (jitRegStretch), as its end needs it (jitRegStretchEnd):
+// its frame, register code, code and context, the context's index and
+// the one before it, its window, its entry, the budget it began with, the
+// stack's top as it found it and as it raised it, the run calls of Go
+// were of before, and whether it was begun at a loop's header.
+type jitStretch struct {
+	f                                              *frame
+	c                                              *regCode
+	e                                              *jitRegEntry
+	ctx                                            *abi.Context
+	idx, top, wb, ipc, edges, saved, raised, runAt int
+	osr                                            bool
+}
+
+// jitRegStretchEnd is jitRegStretch's end, its code having left with err:
+// the native calls Go finishes and goes on after, then what the stretch
+// leaves -- the exit's records applied, its work judged, its result -- and
+// what it held let go of.
+func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) {
+	s := r.jit
+	f, c, e, ctx := st.f, st.c, st.e, st.ctx
+	idx, top, wb, ipc, edges := st.idx, st.top, st.wb, st.ipc, st.edges
+	saved, raised, runAt, osr := st.saved, st.raised, st.runAt, st.osr
+	p := e.p
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}
@@ -3224,6 +3275,11 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	st.judged = st.stretches()
 	st.workBase, st.stretchBase = st.work, st.judged
 	st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
+	// Judged afresh by Go's entries, not the bridge's samples
+	// (jitBridgeLink): retried by a sample's judgment, a function judged
+	// slow -- ssr's makeData's closure, its calls a few hundred -- ran by
+	// the bridge for good.
+	life.bridgeAt, e.in = st.judged, nil
 }
 
 // jitRegDerivedContext gives ctx, the context native code runs f in, a

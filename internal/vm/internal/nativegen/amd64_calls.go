@@ -500,6 +500,9 @@ func (g *nativeGen) call() {
 		g.reflect(light)
 		rest := func() {
 			a.Bind(jitCall)
+			if g.s == nil {
+				g.bridgeCall()
+			}
 			g.light(ncJITCallFn)
 			a.Bind(through)
 			g.through()
@@ -599,13 +602,16 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	noThis, noTop, loop, loopEnd, skip, high := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// A callee whose calls go to the JIT (closureCode's jitEnters): one
 	// with native code, or whose runs spent what was left of its budget,
-	// entered by nativeJITCall, called with no exit (light).
-	a.Load(R8, RCX, offECl)
-	a.Load(R8, R8, offClCode)
-	a.AddMem(R8, RDI, ncCCBase)
-	a.LoadU8(RDX, R8, offCCJITEnters)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondNE, jitCall)
+	// entered by nativeJITCall, called with no exit (light) -- or by the
+	// bridge (bridgeTry), whose copy of this goes on past it.
+	if !g.bridging {
+		a.Load(R8, RCX, offECl)
+		a.Load(R8, R8, offClCode)
+		a.AddMem(R8, RDI, ncCCBase)
+		a.LoadU8(RDX, R8, offCCJITEnters)
+		a.Op(Test, RDX, RDX, false)
+		a.Jcc(CondNE, jitCall)
+	}
 	a.Store(RDI, scr(sE), RCX)
 	a.Store(RDI, scr(sWin), RSI)
 	a.Store(RDI, scr(sKind), R9)

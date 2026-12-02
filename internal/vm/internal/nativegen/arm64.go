@@ -99,6 +99,11 @@ type armGen struct {
 	// blCont routine, whose way back is X15, the baseline code's link.
 	owned  bool
 	blCont Label
+	// adapter, bridging, bridgeCheckL and bridgeInL are amd64's: the
+	// bridge's.
+	adapter                 Label
+	bridging                bool
+	bridgeCheckL, bridgeInL Label
 	// after is appended after every handler, keeping their layout intact.
 	after []func()
 	// last follows the existing out-of-line helpers as well as the handlers.
@@ -171,6 +176,10 @@ func (g *armGen) throwPrefix(cont Label) {
 // enterDispatch is amd64's: the callee's entry word, where the owned
 // variant enters one that has baseline code.
 func (g *armGen) enterDispatch() {
+	if g.bridging {
+		g.bridgeEnter()
+		return
+	}
 	if !g.owned {
 		g.dispatch()
 		return
