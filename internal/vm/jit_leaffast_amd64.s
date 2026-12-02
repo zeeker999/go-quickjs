@@ -1,5 +1,6 @@
 //go:build quickjs_jit && !android && !ios && (linux || windows)
 
+#include "go_asm.h"
 #include "funcdata.h"
 #include "textflag.h"
 
@@ -113,7 +114,80 @@ TEXT name(SB), NOSPLIT|NOFRAME, $0-0; \
 	ADJSP $-40; \
 	JMP AX
 
-GO_STUB(·jitAppendStub, ·jitAppendGo)
+// Extend the most recent flat builder when its keep cell already roots it.
+TEXT ·jitAppendStub(SB), NOSPLIT|NOFRAME, $0-0
+	MOVQ const_appendHost(DI), SI
+	CMPB const_appendSetsPC(CX), $0
+	JNE slow
+	CMPB const_appendYield(SI), $0
+	JNE slow
+	CMPQ const_appendHook(SI), $0
+	JNE slow
+	CMPQ Runtime_meter(SI), $0
+	JNE slow
+	// Both operands are strings. The left is an owned ASCII builder,
+	// the right a flat, one-byte string.
+	MOVQ $const_appendTag, R8
+	CMPQ const_appendArgs(DI), R8
+	JNE slow
+	CMPQ const_appendArgs+16(DI), R8
+	JNE slow
+	MOVQ const_appendArgs+8(DI), R9
+	CMPB String_building(R9), $0
+	JE slow
+	CMPB String_ascii(R9), $0
+	JE slow
+	CMPQ String_length(R9), $const_appendCeiling
+	JAE slow
+	MOVQ const_appendArgs+24(DI), R10
+	CMPQ String_left(R10), $0
+	JNE slow
+	CMPQ String_s+8(R10), $1
+	JNE slow
+	// The result already roots the left operand. Match it against the
+	// runtime's last builder and its flat tail before touching the buffer.
+	MOVQ const_appendSiteKeep(CX), R11
+	SHLQ $4, R11
+	LEAQ const_appendKeep(DI)(R11*1), R11
+	CMPQ 8(R11), R9
+	JNE slow
+	MOVQ const_appendJIT(SI), SI
+	MOVQ jitState_builders+8(SI), DX
+	TESTQ DX, DX
+	JE slow
+	DECQ DX
+	IMULQ $jitBuilder__size, DX
+	ADDQ jitState_builders(SI), DX
+	CMPQ jitBuilder_s(DX), R9
+	JNE slow
+	CMPQ jitBuilder_tail(DX), R9
+	JNE slow
+	MOVQ jitBuilder_buf+8(DX), BX
+	CMPQ BX, jitBuilder_buf+16(DX)
+	JAE slow
+	// All guards passed. Only scalar stores follow.
+	MOVQ String_s(R10), R10
+	MOVBLZX (R10), R10
+	MOVQ jitBuilder_buf(DX), R12
+	MOVB R10, (R12)(BX*1)
+	INCQ BX
+	MOVQ BX, jitBuilder_buf+8(DX)
+	MOVQ BX, String_s+8(R9)
+	MOVQ BX, String_length(R9)
+	INCQ jitState_appended(SI)
+	MOVQ R8, (R11)
+	MOVQ CX, const_appendLast(DI)
+	MOVQ $0, const_appendState(DI)
+	MOVQ $0, const_appendStatus(DI)
+	MOVQ const_appendSiteOp(CX), DX
+	MOVQ DX, const_appendOp(DI)
+	MOVQ const_appendSiteKeep(CX), DX
+	MOVQ DX, const_appendKeepIndex(DI)
+	JMP AX
+slow:
+	JMP ·jitAppendSlowStub(SB)
+
+GO_STUB(·jitAppendSlowStub, ·jitAppendGo)
 GO_STUB(·jitAddStub, ·jitAddGo)
 GO_STUB(·jitConcatStub, ·jitConcatGo)
 GO_STUB(·jitDeleteStub, ·jitDeleteGo)
