@@ -1075,7 +1075,7 @@ func rsOrI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		regs[w.A()] = Int32(x | w.SC())
 		return pc + 1
 	} else if a.IsString() {
-		x := jsnum.ToInt32(jsnum.ToNumber(a.String().Go()))
+		x := jsnum.StringToInt32(a.String().Go())
 		regs[w.A()] = Int32(x | w.SC())
 		return pc + 1
 	}

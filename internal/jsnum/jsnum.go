@@ -428,6 +428,22 @@ func parsePow2(s string, k int) float64 {
 	return math.Ldexp(float64(keep), extra+int(shift))
 }
 
+// StringToInt32 converts a string operand of a bitwise operation.
+func StringToInt32(s string) int32 {
+	if len(s) <= 9 {
+		var n int32
+		for i := 0; i < len(s); i++ {
+			d := s[i] - '0'
+			if d > 9 {
+				return ToInt32(ToNumber(s))
+			}
+			n = n*10 + int32(d)
+		}
+		return n
+	}
+	return ToInt32(ToNumber(s))
+}
+
 // ToNumber implements the String-to-Number conversion used by the abstract
 // ToNumber operation: the whole string must be numeric, and an empty or
 // all-whitespace string is 0.
