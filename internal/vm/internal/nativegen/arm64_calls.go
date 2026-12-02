@@ -1070,13 +1070,13 @@ func (g *armGen) ret(undef bool) {
 		// The continuations of an interpreted caller, once, after every
 		// handler.
 		g.outOfLineNear(func() {
-			a.Bind(g.contB)
+			g.throwPrefix(g.contB)
 			g.cont(false, nil)
 		})
 		g.outOfLine(func() {
-			a.Bind(g.contA)
+			g.throwPrefix(g.contA)
 			g.cont(true, nil)
-			a.Bind(g.contSuper)
+			g.throwPrefix(g.contSuper)
 			g.cont(true, g.superPost)
 		})
 	}

@@ -4,11 +4,11 @@ How a JavaScript call runs in native code, between the register
 interpreter's native handlers, the baseline tier's code and the
 optimizing tier's: the frame record every call writes in the value
 stack, the handlers that make calls, how Go makes the frames it needs
-from the records, the calls baseline code makes and the entry word.
-docs/register-interpreter.md describes the interpreter's call path in Go
-and the native handlers in general, internal/jit/README.md the baseline
-and optimizing tiers' code; this document is the design of the calls
-they share.
+from the records, the calls baseline code makes, the entry word and a
+throw's way to its caller. docs/register-interpreter.md describes the
+interpreter's call path in Go and the native handlers in general,
+internal/jit/README.md the baseline and optimizing tiers' code; this
+document is the design of the calls they share.
 
 ## Contents
 
@@ -20,6 +20,7 @@ they share.
 - [The entry word](#the-entry-word)
 - [Code a record returns into](#code-a-record-returns-into)
 - [The optimizing tier's driver](#the-optimizing-tiers-driver)
+- [Throws](#throws)
 
 ## The frame record
 
@@ -154,3 +155,25 @@ stretches are judged, the code held), then the next, until the frame
 ends. A run's state lives in that value, not in a loop's Go locals, so
 that the native loop can drive a level the interpreter's handlers
 entered as Go drives one it entered itself.
+
+## Throws
+
+Every continuation a record names has a second address 16 bytes before
+it (`throwPrefix`: the interpreter's `contB`, `contA` and `contSuper`,
+and each owned call's continuation in baseline code): a jump to the
+continuation's handler search, through the exit stub. A callee that ends
+with a throw ends in Go (`nativeEnd`), which pops its frame as for a
+return and makes the caller the top frame. Where the caller's handler
+table -- its register code's, the same in every tier -- has a handler at
+the call (`regCatches`), Go leaves the error pending on the caller's
+state at the call (`regState.pend`), sets the context's miss and enters
+the code at the record's continuation less 16 (`nativeThrow`); the exit
+stub there runs the call's miss function (`nativeCallMiss`), which
+throws what is pending, and the code goes on at the handler, in the
+caller's tier. Where it has none, Go ends the caller with the throw
+itself and goes on to its record in turn, as V8's unwinder drops a frame
+whose handler table has no entry for its pc: a throw caught n frames up
+enters the code once. The normal return tests no flag: an exceptional
+completion is the other return address. A continuation of another tier
+has its own search at its second address, which Go reaches the same
+way, not knowing the caller's tier.

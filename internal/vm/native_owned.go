@@ -19,11 +19,6 @@ import (
 // nativeOwnedTableAddr is the owned variant's table's address.
 func nativeOwnedTableAddr() uintptr
 
-// nativeOwnedEnter is the owned variant's blEnter routine's address: a
-// native entry (nativeEnter's base) that loads the pinned registers and
-// jumps to the context's blNext, a frame's baseline code's entry word.
-var nativeOwnedEnter uintptr
-
 // nativeOwnedOps are the owned variant's operations, in its table's
 // order (nativegen's ownedOps), and its blCont routine's slot past them
 // (slotBLCont): the operations' entries and the routine the baseline
@@ -39,9 +34,6 @@ func init() {
 	// slotExit, slotExitRet, then a slot of plain's handler for each of
 	// the overrides, then blCont's.
 	blLayout.OwnedCont = uint64(t[256+2+len(nativeOwnedOps)])
-	// blEnter's, past it: Go's entry of a frame at its baseline code
-	// (nativeEnterBL).
-	nativeOwnedEnter = t[256+2+len(nativeOwnedOps)+1]
 	blLayout.CtxBLRet = int32(unsafe.Offsetof(nativeCtx{}.blRet))
 	blLayout.CtxBLNext = int32(unsafe.Offsetof(nativeCtx{}.blNext))
 	blLayout.BLTable = uint64(nativeBaselineTable)
@@ -49,21 +41,19 @@ func init() {
 	blLayout.CtxV0, blLayout.CtxV1 = scratch+8*int32(sV0), scratch+8*int32(sV1)
 }
 
-// nativeEntryOf is where nativeEnter enters ctx's top frame: where it
-// starts at its code's first instruction in a template that has baseline
-// code -- a callback's run, a frame Go enters -- the owned variant's
-// blEnter, which jumps to the code's entry word (closureCode's
-// jitBLEntry), as a call the code makes enters its callee there; else
-// plain's entry, whose dispatch goes on through the context's table, the
-// resume stub's pc map lookup where that is the baseline table.
+// nativeEntryOf is where nativeEnter enters ctx's top frame: plain's
+// entry, whose dispatch goes on through the context's table, the resume
+// stub's pc map lookup where that is the baseline table; but where the
+// frame starts at its code's first instruction in a template that has
+// baseline code -- a callback's run, a frame Go enters -- the code's
+// entry word (closureCode's jitBLEntry), as a call the code makes enters
+// its callee there, by the context's enterAt. One Go has already given
+// an address to (nativeThrow) is entered there.
 func nativeEntryOf(ctx *nativeCtx) uintptr {
-	if nativeOwnedEnter == 0 || ctx.table != nativeBaselineTable || ctx.ip != ctx.codeBase {
+	if ctx.enterAt != 0 || ctx.table != nativeBaselineTable || ctx.ip != ctx.codeBase {
 		return nativeBase
 	}
 	cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
-	if cc.jitBLEntry == 0 {
-		return nativeBase
-	}
-	ctx.blNext = cc.jitBLEntry
-	return nativeOwnedEnter
+	ctx.enterAt = cc.jitBLEntry
+	return nativeBase
 }

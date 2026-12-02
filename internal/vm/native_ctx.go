@@ -243,6 +243,13 @@ type nativeCtx struct {
 	// its code, which the callee's record returns to, and its code past
 	// the call, where a call answered with no frame goes on.
 	blRet, blNext uintptr
+	// enterAt is, where set, where nativeEnter enters the code in place of
+	// the entry it is given, the pinned registers loaded from the context
+	// as the entry loads them, and nativeEnter clears it: a frame's
+	// baseline code's entry word, where Go enters the frame at its start
+	// (nativeEntryOf), and a frame record's continuation's second address,
+	// where Go has a throw meet the caller (nativeThrow).
+	enterAt uintptr
 }
 
 // nativeTypedCtx is a typed code entry's context (native_typed.go):

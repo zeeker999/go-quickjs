@@ -1501,22 +1501,6 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.callerState(1)
 		a.JmpReg(R14)
 		g.afterTail()
-		// blEnter: Go's entry of a frame at its template's baseline code
-		// (vm's nativeEnterBL), as the entry at plain's code's start
-		// enters one at its dispatch: the pinned registers from the
-		// context, and a jump to the code's entry word, which the context
-		// gives in blNext, rather than the resume stub's pc map lookup.
-		a.Align(16)
-		g.blEnter = a.NewLabel()
-		a.Bind(g.blEnter)
-		a.Load(RBX, RDI, ncIP)
-		a.Load(R12, RDI, ncRegs)
-		a.Load(R13, RDI, ncTable)
-		a.Load(R15, RDI, ncIC)
-		a.Load(R11, RDI, ncBudget)
-		a.Load(R10, RDI, ncTagBase)
-		a.Load(RCX, RDI, ncBLNext)
-		a.JmpReg(RCX)
 	}
 	// The calls' code, and what it leaves out of line itself.
 	lists := []*[]func(){&g.calls, &g.late, &g.after, &g.last, &g.end, &g.tail, &g.near}
@@ -1573,7 +1557,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	}
 	b.code, b.exit, b.exitRet = code, a.Offset(g.exit), a.Offset(g.exitRet)
 	if g.owned {
-		b.blCont, b.blEnter = a.Offset(g.blCont), a.Offset(g.blEnter)
+		b.blCont = a.Offset(g.blCont)
 	}
 	if v == plain && g.s == nil {
 		b.builtin = a.Offset(g.builtinAt)

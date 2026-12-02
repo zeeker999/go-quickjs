@@ -97,8 +97,8 @@ type armGen struct {
 	contB, contA, contSuper Label
 	// owned and blCont are amd64's: the owned variant's handlers, and its
 	// blCont routine, whose way back is X15, the baseline code's link.
-	owned           bool
-	blCont, blEnter Label
+	owned  bool
+	blCont Label
 	// after is appended after every handler, keeping their layout intact.
 	after []func()
 	// last follows the existing out-of-line helpers as well as the handlers.
@@ -159,6 +159,13 @@ func (g *armGen) next() {
 	}
 	g.a.AddImm(rIP, rIP, 8, true)
 	g.dispatch()
+}
+
+// throwPrefix is amd64's: the second address of the continuation cont,
+// bound right after it, throwAt bytes, a branch to the exit stub.
+func (g *armGen) throwPrefix(cont Label) {
+	a := g.a
+	a.Fixed(throwAt, cont, func() { a.B(g.exit) })
 }
 
 // enterDispatch is amd64's: the callee's entry word, where the owned

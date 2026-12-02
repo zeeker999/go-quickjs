@@ -18,7 +18,12 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // handler answers with no frame -- a leaf, a built-in -- goes on at
 // CtxBLNext; one it leaves to Go goes on through the table's resume
 // stub, as any. The record's return keeps this code while the callee
-// runs (vm's blOnStack).
+// runs (vm's blOnStack). A throw the callee ends with goes to the
+// continuation's second address, throwAt bytes before it (throwPrefix).
+
+// throwAt is how many bytes before a continuation its second address is:
+// vm's nativeThrowAt, nativegen's throwAt.
+const throwAt = 16
 
 // ownedOps are the owned calls, in Layout.Owned's order.
 var ownedOps = [...]bytecode.ROp{bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW}

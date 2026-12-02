@@ -42,9 +42,8 @@ type nativeGen struct {
 	// continuation the context's blRet, the callee entered at its entry
 	// word, and on after the call at the context's blNext.
 	owned bool
-	// blCont is the owned variant's blCont routine, blEnter its entry of
-	// a frame's baseline code.
-	blCont, blEnter Label
+	// blCont is the owned variant's blCont routine.
+	blCont Label
 	// argsNear is set while call_method_w's handler is emitted: the entry
 	// of a frame that keeps its arguments out of line (enter's args).
 	argsNear bool
@@ -114,6 +113,27 @@ func (g *nativeGen) ex(n int) Label {
 		g.exits = append(g.exits, g.a.NewLabel())
 	}
 	return g.exits[n]
+}
+
+// throwAt is how many bytes before a frame record's continuation its
+// second address is, where a throw its callee ended with goes
+// (throwPrefix): vm's nativeThrowAt, baseline's throwAt.
+const throwAt = 16
+
+// throwPrefix lays the second address of the continuation cont, bound
+// right after it: throwAt bytes, a jump to the exit stub. Go enters it
+// with the caller the top frame, RBX its call and the context's miss set
+// (vm's nativeThrow), and the exit stub's call of the call's miss function
+// throws what the caller's state has pending (nativeCallMiss): the
+// continuation's handler search, which goes on at the handler it finds,
+// or ends the frame with the throw.
+func (g *nativeGen) throwPrefix(cont Label) {
+	a := g.a
+	start := a.Len()
+	a.LeaLabel(RCX, g.exit)
+	a.JmpReg(RCX)
+	a.Nop(throwAt - (a.Len() - start))
+	a.Bind(cont)
 }
 
 // enterDispatch is the dispatch of a callee entered at its first

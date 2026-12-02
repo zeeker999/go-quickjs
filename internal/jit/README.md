@@ -5573,6 +5573,13 @@ writes its block back before the call; a call left to Go goes on by the
 resume stub, as any exit; returns run by their handlers, through the
 table.
 
+**Throws.** Every continuation a frame record's return names has a
+second address 16 bytes before it, the continuation's handler search;
+Go enters it where the caller's handler table catches the throw its
+callee ended with, and drops a frame with no handler itself:
+docs/calls.md, "Throws". In baseline code each owned call's
+continuation has its own (`throwPrefix`).
+
 **Blocks and the register cache.** The compiler holds numbers in XMM4 to
 XMM15 within a block (`cache.go`): a slot read as a number is loaded
 once, checked to be one (`cmp r10,[slot]; jbe; movsd`), and kept; a

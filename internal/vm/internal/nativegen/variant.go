@@ -51,7 +51,7 @@ type variant struct {
 	blSlot bool
 	// owned says the variant is the calls baseline code makes itself
 	// (nativeGen's owned): its table has, past its overrides', its blCont
-	// routine (slotBLCont) and its blEnter routine after it.
+	// routine (slotBLCont).
 	owned bool
 	// baseline says the variant's file has the baseline tier's table
 	// (stencil.go), its block the resume stub, and its table, last, the
@@ -149,7 +149,7 @@ func (v *variant) tableSize() int {
 		n++
 	}
 	if v.owned {
-		n += 2
+		n++
 	}
 	return 8 * n
 }
@@ -194,7 +194,7 @@ func (v *variant) table(p, b *block) []Slot {
 		t = append(t, Slot{Sym: "regNativeBaselineTable"})
 	}
 	if v.owned {
-		t = append(t, Slot{Own: true, Off: b.blCont}, Slot{Own: true, Off: b.blEnter})
+		t = append(t, Slot{Own: true, Off: b.blCont})
 	}
 	return t
 }

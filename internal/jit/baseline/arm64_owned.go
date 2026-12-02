@@ -27,7 +27,7 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	a.Br(x16)
 	c.later(func() {
 		back := a.NewLabel()
-		a.Bind(cont)
+		c.throwPrefix(cont)
 		c.link(back)
 		c.lit(x16, l.OwnedCont)
 		a.Br(x16)
@@ -39,4 +39,15 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 		a.B(c.labels[pc+1])
 	})
 	c.stats.Owned++
+}
+
+// throwPrefix is amd64's: the second address of the continuation cont,
+// bound right after it, throwAt bytes, a jump to the exit stub through
+// the table.
+func (c *Compiler) throwPrefix(cont Label) {
+	a := &c.a
+	a.Fixed(throwAt, cont, func() {
+		a.Load(x16, tab, c.l.ExitSlot)
+		a.Br(x16)
+	})
 }

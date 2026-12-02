@@ -2553,7 +2553,21 @@ frame record.
 - **Takes up:** performance-plan.md's "A construction Go makes from native
   code" and the fixed registers for `abi.GoStub`'s operands, under "Calls
   of Go".
-- **Status:** not started. Its first step, separable on today's
+- **Status:** started, from the baseline tier's frame record and owned
+  calls (stage 5). Landed: the optimizing tier's driver made resumable,
+  a stretch at a time (`jitDriveStep`), for one native run of every tier;
+  exceptional completion: every continuation a frame record names has
+  its second address 16 bytes before it, a jump to its handler search,
+  where Go has a throw its callee ended with meet the caller
+  (docs/calls.md, "Throws") -- the handlers' and the baseline's
+  continuations now, the optimizing tier's with its native calls of
+  interpreted and baseline callees. What it measured, against the base on a Ryzen
+  5 3600 at two placements: the call, try and callback micro rows level,
+  in the interpreter and with baseline code; a throw caught one frame up
+  +7% (220 to 236 ns) and four frames up +6% (424 to 449), the price of
+  the handler search run from the continuation rather than by Go, whose
+  frames with no handler Go still drops itself.
+  A further step, separable on today's
   generic call: a call site that learned no target compiled as the
   generic call through the callee's link (calls and method calls;
   constructions with the native generic construction), Go called only

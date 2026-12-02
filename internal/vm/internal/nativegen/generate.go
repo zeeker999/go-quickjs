@@ -40,7 +40,7 @@ type block struct {
 	resumes []int
 	// blCont is, in the owned variant's block, its blCont routine's
 	// offset.
-	blCont, blEnter int
+	blCont int
 	// builtin is, in amd64's plain block, the offset of call_method_w's
 	// way to its built-ins but push (amd64BuiltinAt).
 	builtin int

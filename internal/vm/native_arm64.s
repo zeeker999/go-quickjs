@@ -12,10 +12,26 @@
 // the stack pointer they are entered with, which holds nativeRun's
 // caller's frame pointer (Go's arm64 frames save it at -8(RSP)).
 
+// nativeEnter is amd64's: the code entered at code, or at the context's
+// enterAt, cleared, with the entry's reload (nativegen's reload(true)):
+// the barrier's flag, and the pinned registers.
 TEXT ·nativeEnter(SB), NOSPLIT|NOFRAME, $0-16
 	MOVD code+0(FP), R16
 	MOVD ctx+8(FP), R25
+	MOVD nativeCtx_enterAt(R25), R17
+	CBNZ R17, at
 	JMP (R16)
+at:
+	MOVD ZR, nativeCtx_enterAt(R25)
+	MOVD nativeCtx_wb(R25), R7
+	MOVBU (R7), R7
+	MOVD nativeCtx_ip(R25), R19
+	MOVD nativeCtx_regs(R25), R20
+	MOVD nativeCtx_table(R25), R21
+	MOVD nativeCtx_ic(R25), R22
+	MOVD nativeCtx_budget(R25), R23
+	MOVD nativeCtx_tagBase(R25), R24
+	JMP (R17)
 
 // nativeStoreRef stores the pointer in R1 at the slot in R0 by
 // nativeStoreRefGo, with the write barrier, and goes on at R16, the

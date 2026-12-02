@@ -1130,8 +1130,9 @@ func (g *nativeGen) applyW() {
 	g.enter(enterApply, g.exit)
 	if g.s == nil {
 		// The continuation of an interpreted caller that takes the value
-		// in its register A, apply's, in its handler.
-		a.Bind(g.contA)
+		// in its register A, apply's, in its handler, its second address
+		// before it.
+		g.throwPrefix(g.contA)
 		g.cont(true, nil)
 	}
 }
@@ -1366,8 +1367,9 @@ func (g *nativeGen) ret(undef bool) {
 	g.retPop()
 	if !undef && g.s == nil {
 		// The continuation of an interpreted caller that takes the value
-		// in its register B, in ret's handler, every return's.
-		a.Bind(g.contB)
+		// in its register B, in ret's handler, every return's; its second
+		// address before it.
+		g.throwPrefix(g.contB)
 		g.cont(false, nil)
 	}
 	// The base frame's return: its value in the scratch, retDone set, and
@@ -1396,7 +1398,7 @@ func (g *nativeGen) ret(undef bool) {
 			// The other continuations of an interpreted caller, once.
 			g.outOfLine(func() {
 				a.Align(16)
-				a.Bind(g.contSuper)
+				g.throwPrefix(g.contSuper)
 				g.cont(true, g.superPost)
 			})
 		}

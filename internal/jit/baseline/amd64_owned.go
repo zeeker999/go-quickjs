@@ -7,7 +7,8 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // ownedCall is the call w at pc made by the owned variant's handler i
 // (owned.go): the block written back, the context's continuation and code
 // past the call, RBX and RAX the instruction, and a jump to the handler;
-// the continuation, cold, finishes the return there.
+// the continuation, cold, finishes the return there, its second address
+// before it (throwPrefix).
 func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	a := &c.a
 	l := c.l
@@ -30,7 +31,7 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 		// The return: the caller's state by blCont, back at R14; the
 		// value from the scratch into R[B]; the baseline table R13 again.
 		back := a.NewLabel()
-		a.Bind(cont)
+		c.throwPrefix(cont)
 		a.LeaLabel(R14, back)
 		a.MovAddr(RDX, l.OwnedCont)
 		a.JmpReg(RDX)
@@ -42,4 +43,20 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 		a.Jmp(c.labels[pc+1])
 	})
 	c.stats.Owned++
+}
+
+// throwPrefix lays the second address of the continuation cont, bound
+// right after it: throwAt bytes, a jump to the exit stub through the
+// table. Go enters it with the caller the top frame, RBX its call and
+// the context's miss set (vm's nativeThrow), and the exit stub's call of
+// the call's miss function throws what the caller's state has pending:
+// the continuation's handler search. R13 is the context's table, which
+// has the exit stub's slot, as the baseline table has, in every tier a
+// frame of baseline code's callee runs in.
+func (c *Compiler) throwPrefix(cont Label) {
+	a := &c.a
+	start := a.Len()
+	a.JmpMem(R13, c.l.ExitSlot)
+	a.Nop(throwAt - (a.Len() - start))
+	a.Bind(cont)
 }

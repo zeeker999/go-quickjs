@@ -225,7 +225,7 @@ func TestBaselineCallCounts(t *testing.T) {
 // TestBaselineCallbackEntry runs callbacks a built-in calls from Go --
 // forEach's, map's, reduce's, sort's comparator, a getter's -- whose
 // templates have baseline code, entered at their code's entry word
-// (nativeEntryOf's blEnter) rather than through the resume stub: arrows
+// (nativeEntryOf, by enterAt) rather than through the resume stub: arrows
 // reading this and their captures, a callback that throws to its
 // caller's try, one that calls back into a built-in; the interpreter's
 // answers, idle and marking.
@@ -245,4 +245,18 @@ func TestBaselineCallbackEntry(t *testing.T) {
 	}
 	out.join(",")`
 	baselineSameMarking(t, src)
+}
+
+// TestBaselineOwnedThrows throws across the calls baseline code makes
+// (nativeThrowSrc): each throw a callee ends with goes to the second
+// address of its caller's continuation in the caller's baseline code,
+// the owned call's, or a handler's where the interpreter called; the
+// interpreter's answers, idle and marking.
+func TestBaselineOwnedThrows(t *testing.T) {
+	baselineTierForTest(t)
+	nativeCounting(t)
+	baselineSameMarking(t, nativeThrowSrc)
+	if nativeCountsOf(t).throws == 0 {
+		t.Error("no throw met a continuation's second address")
+	}
 }

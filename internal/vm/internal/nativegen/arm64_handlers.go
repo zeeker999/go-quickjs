@@ -1282,20 +1282,6 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.callerState(1)
 		a.Br(15)
 		g.afterTail()
-		// blEnter, as amd64's: the entry's reload (reload(true)) in line,
-		// the barrier's flag read too.
-		g.blEnter = a.NewLabel()
-		a.Bind(g.blEnter)
-		a.Load(rWB, rCtx, ncWB)
-		a.LoadU8(rWB, rWB, 0)
-		a.Load(rIP, rCtx, ncIP)
-		a.Load(rRegs, rCtx, ncRegs)
-		a.Load(rTab, rCtx, ncTable)
-		a.Load(rIC, rCtx, ncIC)
-		a.Load(rBud, rCtx, ncBudget)
-		a.Load(rTag, rCtx, ncTagBase)
-		a.Load(rJ, rCtx, ncBLNext)
-		a.Br(rJ)
 	}
 	// The calls' code, and what it leaves out of line itself, as amd64's.
 	lists := []*[]func(){&g.calls, &g.after, &g.last, &g.end, &g.tail, &g.reloads, &g.near}
@@ -1349,7 +1335,7 @@ func armEmitWith(g *armGen) (*block, error) {
 	}
 	b.code, b.exit, b.exitRet = code, a.Offset(g.exit), a.Offset(g.exitRet)
 	if g.owned {
-		b.blCont, b.blEnter = a.Offset(g.blCont), a.Offset(g.blEnter)
+		b.blCont = a.Offset(g.blCont)
 	}
 	for _, op := range order {
 		b.at[op] = a.Offset(labels[op])
