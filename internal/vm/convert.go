@@ -174,7 +174,7 @@ func (r *Runtime) numberString(f float64) *String {
 			}
 			room := &r.intRooms[0]
 			r.intRooms = r.intRooms[1:]
-			b := strconv.AppendInt(room.digits[:0], i, 10)
+			b := jsnum.IntDigits(room.digits[:], i)
 			room.text.setBytes(b)
 			room.text.length, room.text.ascii = len(b), true
 			return &room.text
@@ -186,7 +186,7 @@ func (r *Runtime) numberString(f float64) *String {
 			roomSize++
 		}
 		s, room := newStringBytes(roomSize)
-		b := strconv.AppendInt(room[:0], i, 10)
+		b := jsnum.IntDigits(room, i)
 		s.setBytes(b)
 		s.length, s.ascii = len(b), true
 		return s
