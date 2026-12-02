@@ -1063,7 +1063,8 @@ func (r *Runtime) trimString(s *String, left, right bool) *String {
 			if len(t) == 1 {
 				return r.asciiCharString(t[0])
 			}
-			if prev := r.trimmed; prev != nil && prev.s == t {
+			cached := &r.trimmed[(int(t[0])+len(t))%len(r.trimmed)]
+			if prev := *cached; prev != nil && prev.s == t {
 				return prev
 			}
 			slot := r.nextStringSlot()
@@ -1071,7 +1072,7 @@ func (r *Runtime) trimString(s *String, left, right bool) *String {
 			copy(b, t)
 			slot.text.setBytes(b)
 			slot.text.length, slot.text.ascii = len(b), true
-			r.trimmed = &slot.text
+			*cached = &slot.text
 			return &slot.text
 		}
 		return &String{s: t, length: len(t), ascii: true}

@@ -423,8 +423,8 @@ type Runtime struct {
 	stringSlots []shortStringSlot
 	// repeats holds short ASCII repeat results by their copy count.
 	repeats [7]*String
-	// trimmed owns the bytes of the last short ASCII trim result.
-	trimmed *String
+	// trimmed holds short ASCII trim results by their length and first byte.
+	trimmed [8]*String
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
 	// a build with the tier moves none of their offsets, and before the last
