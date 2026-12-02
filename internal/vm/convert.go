@@ -205,7 +205,7 @@ func (r *Runtime) numberString(f float64) *String {
 	}
 	// Anything else is written the same way, into the String's own room.
 	var buf [32]byte
-	return asciiString(jsnum.AppendFloat(buf[:0], f))
+	return r.formattedNumberString(jsnum.AppendFloat(buf[:0], f))
 }
 
 // Each slot admits a recurring integer on its second visit. A stream of new

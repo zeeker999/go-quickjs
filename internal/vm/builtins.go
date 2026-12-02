@@ -2396,7 +2396,7 @@ func (r *Runtime) initNumberBuiltins() {
 		// Below 1e21 the digits are at most 21 before the point and 100
 		// after it.
 		var buf [128]byte
-		return Str(asciiString(appendFixed(buf[:0], n, int(digits)))), nil
+		return Str(rt.formattedNumberString(appendFixed(buf[:0], n, int(digits)))), nil
 	})
 	for name, op := range map[string]uint8{"toString": elemNumToString, "valueOf": elemNumValueOf, "toFixed": elemNumToFixed} {
 		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)

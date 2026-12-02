@@ -327,6 +327,20 @@ func newFlatBytes(n int) (*String, []byte) {
 	return new(String), make([]byte, n)
 }
 
+// formattedNumberString copies the formatter's ASCII digits and punctuation
+// to storage the result can keep after the formatting buffer is reused.
+func (r *Runtime) formattedNumberString(b []byte) *String {
+	if len(b) > 8 || r.meter != nil {
+		return asciiString(b)
+	}
+	slot := r.nextStringSlot()
+	dst := slot.bytes[:len(b)]
+	copy(dst, b)
+	slot.text.setBytes(dst)
+	slot.text.length, slot.text.ascii = len(dst), true
+	return &slot.text
+}
+
 // setBytes gives s the bytes newFlatBytes made it, which are not written
 // again.
 func (s *String) setBytes(b []byte) { s.s = unsafe.String(unsafe.SliceData(b), len(b)) }

@@ -887,11 +887,11 @@ func (r *Runtime) initNumberExtras() {
 				n = 0
 			}
 			var buf [32]byte
-			return Str(asciiString(appendShortestExponential(buf[:0], n))), nil
+			return Str(rt.formattedNumberString(appendShortestExponential(buf[:0], n))), nil
 		}
 		// One digit, a point, a hundred more, and an exponent.
 		var buf [128]byte
-		return Str(asciiString(appendExponential(buf[:0], n, digits))), nil
+		return Str(rt.formattedNumberString(appendExponential(buf[:0], n, digits))), nil
 	})
 
 	r.defMethod(p, "toPrecision", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -917,7 +917,7 @@ func (r *Runtime) initNumberExtras() {
 		}
 		// A sign, 0., six zeros and a hundred digits, at the most.
 		var buf [128]byte
-		return Str(asciiString(appendPrecision(buf[:0], n, int(v)))), nil
+		return Str(rt.formattedNumberString(appendPrecision(buf[:0], n, int(v)))), nil
 	})
 	for name, op := range map[string]uint8{"toExponential": elemNumToExponential, "toPrecision": elemNumToPrecision} {
 		setElemOp(r, p.getOwn(r.atoms.intern(name)).value().Object(), op)

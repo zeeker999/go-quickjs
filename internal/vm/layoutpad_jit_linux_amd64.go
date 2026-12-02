@@ -134,14 +134,14 @@ const (
 	layoutPadNR   = 392
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
-	layoutPadNS   = 310
+	layoutPadNS   = 246
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
 	layoutPadNZ   = 269
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 1019
-	layoutPadNHJ  = 3436
+	layoutPadNHJ  = 3434
 	layoutPadNH   = 82
 	layoutPadNHT  = 94
 	layoutPadNDH  = 1
