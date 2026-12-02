@@ -423,8 +423,8 @@ type Runtime struct {
 	// every field the interpreter and the native code read, as test is.
 	emptySamples map[*propCache]*Object
 	// bigRooms holds unused three-word BigInt blocks with their headers.
-	bigRooms [][4]uint
-	intRooms []integerStringRoom
+	bigRooms    [][4]uint
+	stringSlots []shortStringSlot
 	// repeats holds short ASCII repeat results by their copy count.
 	repeats [7]*String
 	// jitFields is the optional native tier's state, empty in builds

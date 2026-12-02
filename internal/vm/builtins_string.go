@@ -786,7 +786,7 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 		return Undefined, err
 	}
 	if pad.ascii {
-		return Str(padASCII(s, pad.Go(), need, atStart)), nil
+		return Str(r.padASCII(s, pad.Go(), need, atStart)), nil
 	}
 	// The filler is counted in code units, as the result is: in runes a lone
 	// surrogate is three, and the result came out short. It is built with
@@ -807,10 +807,17 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 // atStart, or after it: f repeated, the last copy cut short, which is its
 // bytes. A short result is written once, into its own allocation; a long
 // one joins the filler to s as Concat joins them, a rope over s.
-func padASCII(s *String, f string, need int, atStart bool) *String {
+func (r *Runtime) padASCII(s *String, f string, need int, atStart bool) *String {
 	if n := s.byteLenShallow() + need; n < ropeThreshold {
 		g := s.Go()
-		out, b := newFlatBytes(n)
+		var out *String
+		var b []byte
+		if n <= 8 && r.meter == nil {
+			room := r.nextStringSlot()
+			out, b = &room.text, room.bytes[:n]
+		} else {
+			out, b = newFlatBytes(n)
+		}
 		if atStart {
 			fillRepeat(b[:need], f)
 			copy(b[need:], g)

@@ -149,11 +149,22 @@ func (r *Runtime) toNumeric(v Value) (Value, error) {
 	return Float(n), nil
 }
 
-// integerStringRoom keeps a short decimal string and its bytes together.
-type integerStringRoom struct {
-	_      [0]func()
-	text   String
-	digits [8]byte
+// shortStringSlot keeps a short string and its bytes together.
+type shortStringSlot struct {
+	_     [0]func()
+	text  String
+	bytes [8]byte
+}
+
+func (r *Runtime) nextStringSlot() *shortStringSlot {
+	// Eighteen 56-byte slots and the allocator header fit in 1 KiB
+	// on 64-bit systems. Each slot is handed out once.
+	if len(r.stringSlots) == 0 {
+		r.stringSlots = make([]shortStringSlot, 18)
+	}
+	room := &r.stringSlots[0]
+	r.stringSlots = r.stringSlots[1:]
+	return room
 }
 
 // numberString is ToString of a number.
@@ -167,14 +178,8 @@ func (r *Runtime) numberString(f float64) *String {
 	// ASCII, with nothing to scan for.
 	if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
 		if r.meter == nil && i > -10_000_000 && i < 100_000_000 {
-			// Eighteen 56-byte slots and the allocator header fit in 1 KiB
-			// on 64-bit systems. Each slot is handed out once.
-			if len(r.intRooms) == 0 {
-				r.intRooms = make([]integerStringRoom, 18)
-			}
-			room := &r.intRooms[0]
-			r.intRooms = r.intRooms[1:]
-			b := jsnum.IntDigits(room.digits[:], i)
+			room := r.nextStringSlot()
+			b := jsnum.IntDigits(room.bytes[:], i)
 			room.text.setBytes(b)
 			room.text.length, room.text.ascii = len(b), true
 			return &room.text
