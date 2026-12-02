@@ -1071,16 +1071,16 @@ func TestOwnedPrefixAnswers(t *testing.T) {
 		r := newTestRuntime(t, cfg)
 		v, err := r.Run(compileForTest(t, `(function () {
 			let s = "end", saved;
-			for (let i = 0; i < 300; i++) {
+			for (let i = 0; i < 6000; i++) {
 				s = "ab" + s;
-				if (i === 99) saved = s;
+				if (i === 3000) saved = s;
 			}
 			s += "!";
 			s = "XY" + s;
 			let x = {valueOf() { return 42 }};
 			x = "ab" + x;
-			return saved === "ab".repeat(100) + "end" &&
-				s === "XY" + "ab".repeat(300) + "end!" && x === "ab42";
+			return saved === "ab".repeat(3001) + "end" &&
+				s === "XY" + "ab".repeat(6000) + "end!" && x === "ab42";
 		})()`))
 		r.Close()
 		if err != nil || !v.IsBool() || !v.BoolValue() {

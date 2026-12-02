@@ -143,6 +143,11 @@ func (r *Runtime) prependString(prefix, s *String) (*String, error) {
 		head := (*strPrefix)(unsafe.Pointer(s.left))
 		n := head.length + prefix.length
 		if n > len(head.buf) {
+			// Keep a full large segment in the rope so later prepends need no copy.
+			if len(head.buf) >= 4096 {
+				s.building = false
+				return newPrefixString(prefix, s, len(head.buf)), nil
+			}
 			buf := make([]byte, max(n, 2*len(head.buf)))
 			copy(buf[len(buf)-head.length:], head.s)
 			head.buf = buf
@@ -158,19 +163,24 @@ func (r *Runtime) prependString(prefix, s *String) (*String, error) {
 		return r.concatShort(prefix, s), nil
 	}
 	strFreeze[struct{}](Str(s))
+	return newPrefixString(prefix, s, max(64, 2*prefix.length)), nil
+}
+
+// newPrefixString starts a writable prefix before an immutable suffix.
+func newPrefixString(prefix, s *String, room int) *String {
 	p := new(struct {
 		root String
 		head strPrefix
 	})
 	head := &p.head
-	head.buf = make([]byte, max(64, 2*prefix.length))
+	head.buf = make([]byte, room)
 	start := len(head.buf) - prefix.length
 	copy(head.buf[start:], prefix.s)
 	head.s = unsafe.String(&head.buf[start], prefix.length)
 	head.length, head.ascii = prefix.length, true
 	p.root = String{left: &head.String, aux: unsafe.Pointer(s), ascii: true,
 		length: prefix.length + s.length, building: true, ropes: strPrefixMark}
-	return &p.root, nil
+	return &p.root
 }
 
 // strTailGrow appends text to a tail that needs room. Large tails double
