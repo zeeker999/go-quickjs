@@ -389,6 +389,11 @@ feedback block's `jitIn` (`abi.Encoding`'s `JITIn` and `JITInFast`), one
 compare of the context's word at each; where it is 0 -- the Go table, no
 native handlers -- it goes to Go as before.
 
+When a native callee calls Go, `jitRegNestedBegin` reads the root run
+in place. `jitRegLevelAt` pins the callee's code and fills the level
+in the nested call record. Frame setup and teardown use that same
+level.
+
 `jitIn` takes the call where a call handler would make it the same way:
 
 - a call of a function, plain or a method's, of the level's own code
