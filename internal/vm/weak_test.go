@@ -28,7 +28,7 @@ func collected[T any](r *Runtime, p weak.Pointer[T]) bool {
 
 // tracked is how many keys a map holds a weak reference to, live or
 // collected.
-func tracked(s *weakMapState) int { return len(s.keys) + len(s.syms) }
+func tracked(s *weakMapState) int { return s.tracked() }
 
 // A key nothing else holds goes, and a key that is held keeps its value.
 func TestWeakMapReleasesCollectedKeys(t *testing.T) {
@@ -524,5 +524,33 @@ func TestWeakMapKeySideFields(t *testing.T) {
 	}
 	if f.fn() == nil {
 		t.Error("the function's data did not move with its side fields")
+	}
+}
+
+func TestWeakMapPruneBlocks(t *testing.T) {
+	const count = 5*weakKeyBlock + 17
+	s := &weakMapState{pruneAt: count + 1}
+	s.keys = s.first[:0]
+	var live []*weakMapRefs
+	for i := 0; i < count; i++ {
+		// A zero weak pointer reads as a collected record.
+		var k weakKey
+		if i%3 != 0 {
+			refs := &weakMapRefs{}
+			refs.first.m = s
+			live = append(live, refs)
+			k = makeWeakKey(unsafe.Pointer(refs))
+		}
+		s.track(k)
+	}
+	s.prune()
+	if got := s.tracked(); got != len(live) {
+		t.Fatalf("tracked %d keys, want %d", got, len(live))
+	}
+	s.release(nil)
+	for i, refs := range live {
+		if refs.first.m != nil {
+			t.Fatalf("live key %d lost during pruning", i)
+		}
 	}
 }

@@ -47,8 +47,8 @@ import (
 // the map's weak reference to it names nothing from then on, which the map
 // drops the next time it prunes its keys.
 //
-// An object's weak reference names its private weakMapRefs record,
-// which only the key reaches. A symbol's names the symbol itself.
+// A key's weak reference names its private weakMapRefs record,
+// which only the key reaches.
 // Releasing a map's object entry needs no lookup on the key. A WeakRef
 // or WeakSet referring to that key has its own weak reference to it.
 //
@@ -81,37 +81,36 @@ type weakMapState struct {
 	// each key a Go map of a hundred and eighty entries, and a set of a new
 	// key three times as long as QuickJS's.
 	id uint64
-	// keys holds a weak reference to every object that is, or has been, a
-	// key of the map, and syms to every symbol: those whose values the
-	// map's death has to release. A key is added when it is first given an
-	// entry, and a deleted entry stays on its key, marked (weakMapDeleted),
-	// so a key given one again is not added twice; so each is a list, not a
-	// set to look each key up in. They are apart so that each reference is
-	// a word, the list saying what it refers to: a weakTarget, which says
-	// so itself, is three, and a map's list of a thousand keys had grown
-	// to 24 KB, made again at each doubling.
-	keys, syms []weakKey
-	// pruneAt is the length of the lists together at which they are next
-	// pruned of the keys that have been collected, twice what was left the
-	// last time, so that pruning costs a constant per key added.
+	// A deleted entry stays on the key, so reinsertion never tracks
+	// the same record twice. Full blocks precede the growing tail.
+	keys   []weakKey
+	blocks *weakKeys
+	active *weakKeys  // backs keys once the tail reaches block capacity
+	first  [2]weakKey // initial tail, cleared on growth
+	// Prune again at twice the previous survivor count, amortizing
+	// the walk over the keys added since.
 	pruneAt int
 	// pruned is the collector's cycle (gcEpoch) the keys were last pruned
 	// in, or the map made in. Only a collection takes keys, so keys are not
 	// pruned again until one has run: a map given a thousand keys between
 	// two collections had looked at each of them twice, to find none gone.
-	pruned uint32
+	pruned  uint32
+	nblocks uint32
 }
 
-// weakKey is a weak reference to an object or a symbol, as the address
+// weakKey is a weak reference to a record, object or symbol, as the address
 // of the allocation, which whoever keeps it knows the kind of. It names
 // nothing once the target has been collected, and nothing that is ever
 // another's: the collector keeps one record for each object a weak
 // reference is made to, which goes with the object.
-type weakKey = weak.Pointer[byte]
+type weakKey struct {
+	_ [0]func()
+	weak.Pointer[byte]
+}
 
-// makeWeakKey is a weak reference to the object or symbol whose
+// makeWeakKey is a weak reference to the target whose
 // allocation p is.
-func makeWeakKey(p unsafe.Pointer) weakKey { return weak.Make((*byte)(p)) }
+func makeWeakKey(p unsafe.Pointer) weakKey { return weakKey{Pointer: weak.Make((*byte)(p))} }
 
 // weakMapRefs is a key's values, one for each WeakMap it is a key of. It is
 // made the first time the object or symbol becomes a key, and lives as long
@@ -123,7 +122,7 @@ type weakMapRefs struct {
 	// more holds the entries of other maps, nil while there are none. It is
 	// a pointer, so that a key of one map is given 40 bytes rather than 64.
 	more *weakMapMore
-	// key is the weak reference to the key, made once, which the maps of its
+	// key is the weak reference to this record, made once, which the maps of its
 	// entries keep.
 	key weakKey
 }
@@ -328,7 +327,9 @@ func weakRefsOf(k Value, create bool, q *weakMapRegistry) *weakMapRefs {
 	case k.IsSymbol():
 		s := k.Symbol()
 		if s.weakMapRefs == nil && create {
-			s.weakMapRefs = &weakMapRefs{key: makeWeakKey(k.ref)}
+			refs := new(weakMapRefs)
+			refs.key = makeWeakKey(unsafe.Pointer(refs))
+			s.weakMapRefs = refs
 		}
 		return s.weakMapRefs
 	}
@@ -357,6 +358,7 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 	s := m.state
 	if s == nil {
 		s = &weakMapState{id: weakMapIDs.Add(1), pruned: gcEpoch.Load()}
+		s.keys = s.first[:0]
 		m.state = s
 		reg := r.weakMapRegistry()
 		reg.live[s] = struct{}{}
@@ -364,7 +366,7 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 	}
 	refs := weakRefsOf(k, true, r.weakMaps)
 	if refs.set(s, v, r.weakMaps) {
-		s.track(refs.key, k.IsSymbol())
+		s.track(refs.key)
 	}
 }
 
@@ -378,18 +380,75 @@ func (m *weakMap) delete(k Value) bool {
 	return refs != nil && refs.delete(s)
 }
 
-// track records that the key k refers to, a symbol if sym is set and an
-// object if not, has been given its first entry.
-func (s *weakMapState) track(k weakKey, sym bool) {
-	if len(s.keys)+len(s.syms) >= s.pruneAt && gcEpoch.Load() != s.pruned {
+// Leave room for the link and the heap allocation header.
+const weakKeyBlock = 254
+
+type weakKeys struct {
+	_    [0]func()
+	next *weakKeys
+	keys [weakKeyBlock]weakKey
+}
+
+func (s *weakMapState) tracked() int { return int(s.nblocks)*weakKeyBlock + len(s.keys) }
+
+// track adds one weak reference to the key's private entries.
+func (s *weakMapState) track(k weakKey) {
+	if s.tracked() >= s.pruneAt && gcEpoch.Load() != s.pruned {
 		s.pruned = gcEpoch.Load()
-		s.keys, s.syms = pruneWeakKeys(s.keys), pruneWeakKeys(s.syms)
-		s.pruneAt = max(2*(len(s.keys)+len(s.syms)), 8)
+		s.prune()
+		s.pruneAt = max(2*s.tracked(), 8)
 	}
-	if sym {
-		s.syms = append(s.syms, k)
+	if len(s.keys) == cap(s.keys) {
+		s.growKeys()
+	}
+	s.keys = append(s.keys, k)
+}
+
+// growKeys doubles the small tail until it fits a full block.
+// A completed block is linked without copying its references.
+func (s *weakMapState) growKeys() {
+	if s.active != nil {
+		s.active.next = s.blocks
+		s.blocks = s.active
+		s.nblocks++
+		s.active = new(weakKeys)
+		s.keys = s.active.keys[:0]
+		return
+	}
+	var next []weakKey
+	if 2*len(s.keys) >= weakKeyBlock {
+		s.active = new(weakKeys)
+		next = s.active.keys[:len(s.keys)]
 	} else {
-		s.keys = append(s.keys, k)
+		next = make([]weakKey, len(s.keys), max(2*len(s.keys), 2))
+	}
+	copy(next, s.keys)
+	if len(s.keys) == len(s.first) {
+		clear(s.first[:])
+	}
+	s.keys = next
+}
+
+// prune packs survivors into the active slice and full blocks. The
+// order of the keys does not matter when the map releases them.
+func (s *weakMapState) prune() {
+	s.keys = pruneWeakKeys(s.keys)
+	link := &s.blocks
+	for *link != nil {
+		b := *link
+		live := pruneWeakKeys(b.keys[:])
+		need := weakKeyBlock - len(live)
+		if need <= len(s.keys) {
+			end := len(s.keys) - need
+			copy(b.keys[len(live):], s.keys[end:])
+			clear(s.keys[end:])
+			s.keys = s.keys[:end]
+			link = &b.next
+		} else {
+			s.keys = append(s.keys, live...)
+			*link = b.next
+			s.nblocks--
+		}
 	}
 }
 
@@ -410,30 +469,22 @@ func pruneWeakKeys(l []weakKey) []weakKey {
 // has gone, keeping in q, if it is not nil, what a key's other maps'
 // entries were in for the next maps to take.
 func (s *weakMapState) release(q *weakMapRegistry) {
+	for block := s.blocks; block != nil; block = block.next {
+		for _, k := range block.keys[:] {
+			s.releaseKey(k, q)
+		}
+	}
 	for _, k := range s.keys {
-		s.releaseKey(k, false, q)
+		s.releaseKey(k, q)
 	}
-	for _, k := range s.syms {
-		s.releaseKey(k, true, q)
-	}
-	s.keys, s.syms = nil, nil
+	clear(s.first[:])
+	s.nblocks = 0
+	s.keys, s.blocks, s.active = nil, nil, nil
 }
 
-// releaseKey takes the map's entry off the key k refers to, a symbol if sym
-// is set and an object if not, if it is still there.
-func (s *weakMapState) releaseKey(k weakKey, sym bool, q *weakMapRegistry) {
-	p := k.Value()
-	if p == nil {
-		return
-	}
-	var refs *weakMapRefs
-	if sym {
-		refs = (*Symbol)(unsafe.Pointer(p)).weakMapRefs
-	} else {
-		refs = (*weakMapRefs)(unsafe.Pointer(p))
-	}
-	if refs != nil {
-		refs.remove(s, q)
+func (s *weakMapState) releaseKey(k weakKey, q *weakMapRegistry) {
+	if p := k.Value(); p != nil {
+		(*weakMapRefs)(unsafe.Pointer(p)).remove(s, q)
 	}
 }
 
