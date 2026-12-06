@@ -159,6 +159,12 @@ compile's install sets it, the flush and a template's code let go of
 clear it. Nothing is asked at the call, as V8's Call builtin jumps to
 the code its function's entry names.
 
+Ordinary primitive conversion looks up each method when it is due.
+Below the frame limit and without memory metering, a script method
+goes through `callDirect`, which can answer a leaf without starting
+a frame. Other methods and `Symbol.toPrimitive` take the ordinary
+call path.
+
 ## Code a record returns into
 
 A record's continuation may be an address in a template's baseline code
