@@ -47,17 +47,10 @@ import (
 // the map's weak reference to it names nothing from then on, which the map
 // drops the next time it prunes its keys.
 //
-// An object's weak reference is to the holder of its weakMapRefs
-// (weakRefsHolder), which only the key reaches, so that it goes when the key
-// does, and a symbol's to the symbol. The collector keeps a record on each
-// object a weak pointer is made to, in a list per span of memory that it
-// searches, from the start, whenever it adds one: a holder is 80 bytes, a
-// span holds about a hundred, where it holds up to 170 of the 48-byte
-// objects most keys are, and a program that makes its keys one after
-// another, each one a key at once, made the lists of the keys' spans
-// longer, and the search the most of its time. Releasing a key then needs
-// no lookup of its holder either. A key that a WeakRef or a WeakSet refers
-// to as well has a record of its own for that.
+// An object's weak reference names its private weakMapRefs record,
+// which only the key reaches. A symbol's names the symbol itself.
+// Releasing a map's object entry needs no lookup on the key. A WeakRef
+// or WeakSet referring to that key has its own weak reference to it.
 //
 // What remains of the gap is the other direction: a value that refers to its
 // map keeps the map alive for as long as the key lives, where an ephemeron
@@ -437,7 +430,7 @@ func (s *weakMapState) releaseKey(k weakKey, sym bool, q *weakMapRegistry) {
 	if sym {
 		refs = (*Symbol)(unsafe.Pointer(p)).weakMapRefs
 	} else {
-		refs = &(*weakRefsHolder)(unsafe.Pointer(p)).refs
+		refs = (*weakMapRefs)(unsafe.Pointer(p))
 	}
 	if refs != nil {
 		refs.remove(s, q)
@@ -472,7 +465,7 @@ type weakMapRegistry struct {
 
 	// holders are the holders of keys' entries made ahead (takeHolder),
 	// to be given out last first.
-	holders []*weakRefsHolder
+	holders []*weakMapRefs
 
 	// calls is the templates whose register call caches the turn's end
 	// lets go (releaseRegCalls): kept here, with the runtime's weak
@@ -488,26 +481,26 @@ type weakMapRegistry struct {
 // one by one, each made a key at once, are each past every one before, a
 // search of all of them, which had taken a fifth of weak_map_delete's
 // time. Holders are made ahead, sixteen at first, twice as many each time
-// up to 128 (as native code's object pools are filled, abi.PoolSize and
-// PoolCapacity), each its own allocation, so that it goes with its key,
-// and given out from the last made, the highest: each reference is then
-// added before those of its batch already made.
-func (q *weakMapRegistry) takeHolder() *weakRefsHolder {
+// up to 256. A batch then covers more than a span of 48-byte records
+// on a 64-bit host. Each record has its own allocation so it goes
+// with its key. Giving out the last made first usually puts each
+// reference before the ones already registered from the batch.
+func (q *weakMapRegistry) takeHolder() *weakMapRefs {
 	n := len(q.holders)
 	if n == 0 {
-		n = min(max(2*cap(q.holders), 16), 128)
+		n = min(max(2*cap(q.holders), 16), 256)
 		if cap(q.holders) < n {
-			q.holders = make([]*weakRefsHolder, n)
+			q.holders = make([]*weakMapRefs, n)
 		}
 		q.holders = q.holders[:n]
 		for i := range q.holders {
-			q.holders[i] = &weakRefsHolder{Object: Object{class: ClassObject}}
+			q.holders[i] = new(weakMapRefs)
 		}
 	}
 	h := q.holders[n-1]
 	q.holders[n-1] = nil
 	q.holders = q.holders[:n-1]
-	h.refs.key = makeWeakKey(unsafe.Pointer(h))
+	h.key = makeWeakKey(unsafe.Pointer(h))
 	return h
 }
 

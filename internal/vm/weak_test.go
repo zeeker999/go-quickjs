@@ -515,7 +515,7 @@ func TestWeakMapKeySideFields(t *testing.T) {
 		t.Error("the array's side fields have data")
 	}
 	for name, x := range map[string]*Object{"array": a, "function": f, "object": o, "Date": d} {
-		if p := x.getOwn(atomWeakMapRefs); !p.ok() || p.flags()&propPrivate == 0 || x.weakMapRefsOf() == nil {
+		if p := x.getOwn(atomWeakMapRefs); !p.ok() || p.flags()&propPrivate == 0 || p.value().IsObject() || x.weakMapRefsOf() == nil {
 			t.Errorf("the %s's WeakMaps are not in its private property", name)
 		}
 	}

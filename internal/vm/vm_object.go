@@ -478,25 +478,15 @@ func (o *Object) weakMapRefsOf() *weakMapRefs {
 // The holder is most often the last property, an object being given fewer
 // properties once it is a key than it was before: that one is asked first.
 func (o *Object) heldWeakMapRefs() *weakMapRefs {
-	if n := int(o.valn) - 1; o.shape.keys[n].key == atomWeakMapRefs {
-		return &(*weakRefsHolder)(unsafe.Pointer(o.valAt(n).object())).refs
+	n := int(o.valn) - 1
+	if o.shape.keys[n].key != atomWeakMapRefs {
+		n = int(o.findOwn(atomWeakMapRefs))
+		if n < 0 {
+			return nil
+		}
 	}
-	if p := o.getOwn(atomWeakMapRefs); p.ok() {
-		return &(*weakRefsHolder)(unsafe.Pointer(p.value().object())).refs
-	}
-	return nil
-}
-
-// weakRefsHolder is what an object keeps its values in
-// the WeakMaps it is a key of in: an internal object, the value of a private
-// property under atomWeakMapRefs, which no script can name and no
-// reflective operation reports. A key's entries cannot be in its ext, which
-// most objects have none of and the rest use for their own slots, and a
-// property keeps them where the key's other values are, which is what the
-// collector must find them through.
-type weakRefsHolder struct {
-	Object
-	refs weakMapRefs
+	v := o.valAt(n)
+	return (*weakMapRefs)(v.ref)
 }
 
 // newWeakMapRefs gives o, which has none, its values in the WeakMaps it is
@@ -504,9 +494,13 @@ type weakRefsHolder struct {
 // closed to new properties is given as well: being a key is not a property
 // of it. The maps' weak reference to the key is to the holder, which
 // nothing but the key reaches and so goes when it does (weakmap.go).
-func (o *Object) newWeakMapRefs(h *weakRefsHolder) *weakMapRefs {
-	o.appendProp(Property{key: atomWeakMapRefs, flags: propPrivate, value: Obj(&h.Object)})
-	return &h.refs
+func (o *Object) newWeakMapRefs(h *weakMapRefs) *weakMapRefs {
+	// Keep the record reachable without an Object header. The private
+	// slot is never read by script. The meter visits the record through
+	// weakMapRefsOf, so the ordinary value walk must not see an object.
+	v := Value{num: mkTag(KindUninitialized, 4), ref: unsafe.Pointer(h)}
+	o.appendProp(Property{key: atomWeakMapRefs, flags: propPrivate, value: v})
+	return h
 }
 
 // maxHoleRun is the longest run of holes an array writes into its dense
