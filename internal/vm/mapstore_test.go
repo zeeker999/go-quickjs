@@ -166,3 +166,27 @@ func TestSetReservationUsesIntrinsicIteration(t *testing.T) {
 		t.Fatalf("custom iterator: size %d, capacity %d", m.size, cap(m.entries))
 	}
 }
+
+func TestMapReservationRejectsEntryGetters(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const pairs = Array.from({length: 65}, (_, i) => [i, i]);
+		let reads = 0;
+		Object.defineProperty(pairs[0], 1, {get() {
+			reads++;
+			for (let i = 1; i < pairs.length; i++) pairs[i][0] = 0;
+			return 0;
+		}});
+		const m = new Map(pairs);
+		if (reads !== 1 || m.size !== 1 || m.get(0) !== 64)
+			throw new Error("entry reads");
+		m
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := cap(v.Object().dataOf().(*jsMap).entries); n >= 256 {
+		t.Fatalf("reserved %d entries before a getter", n)
+	}
+}
