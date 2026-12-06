@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"math"
 	"testing"
 )
@@ -59,7 +60,17 @@ func TestDateTextMatchesParser(t *testing.T) {
 	} {
 		check(text)
 	}
-	for _, text := range []string{"2024-02-29", "1969-12-31T23:59:59Z", "2000-02-29T12:34:56.789Z"} {
+	for _, month := range []string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"} {
+		for _, year := range []int{0, 49, 50, 99, 100, 101, 999, 1900, 2000, 9999} {
+			check(fmt.Sprintf("Mon, 31 %s %04d 23:59:59 GMT", month, year))
+			for _, zone := range []string{"+0545", "-0030 (Local)", "+0000 (a) 123 (b)", "-2359", "+2400", "+0000 (現地)"} {
+				check(fmt.Sprintf("Sun %s 01 %04d 00:00:00 GMT%s", month, year, zone))
+			}
+		}
+	}
+	for _, text := range []string{"2024-02-29", "1969-12-31T23:59:59Z", "2000-02-29T12:34:56.789Z",
+		"Thu, 01 Jan 1970 00:00:00 GMT", "Mon Feb 29 2000 23:59:59 GMT-0030 (Local Time)",
+		"Sun Dec 31 0099 01:02:03 GMT+0530"} {
 		for i := range text {
 			for b := byte(0); b < 128; b++ {
 				check(text[:i] + string(b) + text[i+1:])

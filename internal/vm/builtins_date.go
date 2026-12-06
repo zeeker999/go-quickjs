@@ -2,6 +2,7 @@ package vm
 
 import (
 	"math"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -97,23 +98,16 @@ func (r *Runtime) newDateObjectAt(proto *Object, t float64) *Object {
 	return o
 }
 
-// parseDateText reads a flat ISO date or UTC timestamp without widening it.
+// parseDateText reads flat ISO and GMT dates without widening it.
 // The instantiation keeps the scanner outside the hot VM code.
-func parseDateText[_ any](r *Runtime, s *String) float64 {
+func parseDateText[T any](r *Runtime, s *String) float64 {
 	t := s.s
 	if !s.ascii || len(t) != s.length || (len(t) != 10 && len(t) != 20 && len(t) != 24) ||
 		t[4] != '-' || t[7] != '-' || len(t) > 10 && (t[10] != 'T' || t[13] != ':' ||
 		t[16] != ':' || t[len(t)-1] != 'Z') {
-		return r.parseDate(s)
+		return parseOtherDate[T](r, s)
 	}
-	pair := func(i int) int {
-		x, y := t[i]-'0', t[i+1]-'0'
-		if x > 9 || y > 9 {
-			return -1
-		}
-		return int(x)*10 + int(y)
-	}
-	century, year, month, day := pair(0), pair(2), pair(5), pair(8)
+	century, year, month, day := datePair(t, 0), datePair(t, 2), datePair(t, 5), datePair(t, 8)
 	if century < 0 || year < 0 || month < 1 || month > 12 || day < 1 || day > 31 {
 		return r.parseDate(s)
 	}
@@ -123,19 +117,83 @@ func parseDateText[_ any](r *Runtime, s *String) float64 {
 	if len(t) == 10 {
 		return date.MakeDate(d, 0)
 	}
-	hour, minute, second := pair(11), pair(14), pair(17)
+	hour, minute, second := datePair(t, 11), datePair(t, 14), datePair(t, 17)
 	if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
 		return r.parseDate(s)
 	}
 	ms := 0
 	if len(t) == 24 {
-		frac, last := pair(20), t[22]-'0'
+		frac, last := datePair(t, 20), t[22]-'0'
 		if t[19] != '.' || frac < 0 || last > 9 {
 			return r.parseDate(s)
 		}
 		ms = frac*10 + int(last)
 	}
 	return date.MakeDate(d, float64(((hour*60+minute)*60+second)*1000+ms))
+}
+
+func parseOtherDate[T any](r *Runtime, s *String) float64 {
+	t := s.s
+	if s.ascii && len(t) == s.length && len(t) >= 29 && len(t) <= 128 {
+		if v, ok := parseGMTDate[T](t); ok {
+			return v
+		}
+	}
+	return r.parseDate(s)
+}
+
+func datePair(t string, i int) int {
+	x, y := t[i]-'0', t[i+1]-'0'
+	if x > 9 || y > 9 {
+		return -1
+	}
+	return int(x)*10 + int(y)
+}
+
+// parseGMTDate reads the two English date forms with an explicit GMT
+// offset. Other spellings and years the legacy parser may reinterpret
+// are left to it.
+func parseGMTDate[T any](t string) (float64, bool) {
+	var yearAt, dayAt, monthAt, offset int
+	switch {
+	case len(t) == 29 && t[3:5] == ", " && t[7] == ' ' && t[11] == ' ' && t[25:] == " GMT":
+		yearAt, dayAt, monthAt = 12, 5, 8
+	case len(t) >= 33 && t[3] == ' ' && t[7] == ' ' && t[10] == ' ' && t[24:28] == " GMT" && (t[28] == '+' || t[28] == '-'):
+		yearAt, dayAt, monthAt = 11, 8, 4
+		h, m := datePair(t, 29), datePair(t, 31)
+		if h < 0 || h > 23 || m < 0 || m > 59 {
+			return 0, false
+		}
+		offset = h*60 + m
+		if t[28] == '-' {
+			offset = -offset
+		}
+		// Only one complete parenthesized zone name can be ignored.
+		if len(t) > 33 && (len(t) < 36 || t[33:35] != " (" || t[len(t)-1] != ')' ||
+			strings.IndexByte(t[35:len(t)-1], ')') >= 0 || strings.IndexByte(t[35:len(t)-1], '(') >= 0) {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	switch t[:3] {
+	case "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat":
+	default:
+		return 0, false
+	}
+	month := strings.Index("JanFebMarAprMayJunJulAugSepOctNovDec", t[monthAt:monthAt+3])
+	century, year, day := datePair(t, yearAt), datePair(t, yearAt+2), datePair(t, dayAt)
+	i := yearAt + 5
+	if month < 0 || month%3 != 0 || century < 1 || year < 0 || day < 1 || day > 31 ||
+		t[i-1] != ' ' || t[i+2] != ':' || t[i+5] != ':' {
+		return 0, false
+	}
+	h, m, sec := datePair(t, i), datePair(t, i+3), datePair(t, i+6)
+	if h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59 {
+		return 0, false
+	}
+	d := date.MakeDay(float64(century*100+year), float64(month/3), float64(day))
+	return date.MakeDate(d, float64(((h*60+m-offset)*60+sec)*1000)), true
 }
 
 // parseDate widens short ASCII input into stack storage for the parser.
