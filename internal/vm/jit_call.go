@@ -2687,7 +2687,7 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	cpc := int(ctx.ExitPC)
 	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
-	ok := r.jitRegGoCallOn(ctx, idx, jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
+	ok := r.jitRegGoCallOn(ctx, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root})
 	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 	r.jitRegNestedEnd(&n, root)
 	return ok
@@ -2886,7 +2886,7 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 		cpc := int(ctx.ExitPC)
 		learned := r.jitRegGoLearned(last.e, last.c, ctx, cpc)
 		r.jitRegCalleeProfitOf(last.e, cpc, learned)
-		ok = r.jitRegGoCallOn(ctx, idx, jitRegRun{f: frames[len(frames)-1], c: last.c, e: last.e, wb: last.wb, own: -1, root: root})
+		ok = r.jitRegGoCallOn(ctx, idx, &jitRegRun{f: frames[len(frames)-1], c: last.c, e: last.e, wb: last.wb, own: -1, root: root})
 		s.regGoMark = jitRegGoMark{e: last.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
 		s.ctxTop = ctxTop
 		for k := len(frames) - 1; k >= 0; k-- {
