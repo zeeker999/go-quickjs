@@ -101,3 +101,18 @@ func TestUTCDateString(t *testing.T) {
 		}
 	}
 }
+
+// Check every month the four-digit parser admits, including excess
+// days that MakeDay rolls forward and February in year zero.
+func TestDateParsedMidnight(t *testing.T) {
+	for year := 0; year < 10000; year++ {
+		for month := 1; month <= 12; month++ {
+			for _, day := range [...]int{1, 31} {
+				want := date.MakeDate(date.MakeDay(float64(year), float64(month-1), float64(day)), 0)
+				if got := parsedMidnight(year, month, day); got != want {
+					t.Fatalf("%04d-%02d-%02d: got %g, want %g", year, month, day, got, want)
+				}
+			}
+		}
+	}
+}

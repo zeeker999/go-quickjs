@@ -111,11 +111,11 @@ func parseDateText[T any](r *Runtime, s *String) float64 {
 	if century < 0 || year < 0 || month < 1 || month > 12 || day < 1 || day > 31 {
 		return r.parseDate(s)
 	}
-	// Four-digit years are inside TimeClip's range. MakeDay also
+	// Four-digit years are inside TimeClip's range. The day count
 	// normalizes a day past the end of a short month.
-	d := date.MakeDay(float64(century*100+year), float64(month-1), float64(day))
+	d := parsedMidnight(century*100+year, month, day)
 	if len(t) == 10 {
-		return date.MakeDate(d, 0)
+		return d
 	}
 	hour, minute, second := datePair(t, 11), datePair(t, 14), datePair(t, 17)
 	if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
@@ -129,7 +129,21 @@ func parseDateText[T any](r *Runtime, s *String) float64 {
 		}
 		ms = frac*10 + int(last)
 	}
-	return date.MakeDate(d, float64(((hour*60+minute)*60+second)*1000+ms))
+	return d + float64(((hour*60+minute)*60+second)*1000+ms)
+}
+
+// parsedMidnight counts days from March 1 of year -400, putting
+// leap days at the end of the year and keeping divisions unsigned.
+// The Unix epoch is day 865565. Four-digit years fit exactly in
+// milliseconds, even when an excess day rolls into the next month.
+func parsedMidnight(year, month, day int) float64 {
+	y, m := uint32(year+400), uint32(month)
+	if m <= 2 {
+		y--
+		m += 12
+	}
+	days := 365*y + y/4 - y/100 + y/400 + (153*(m-3)+2)/5
+	return float64(float64(int(days)+day-1-865565) * 86400000)
 }
 
 func parseOtherDate[T any](r *Runtime, s *String) float64 {
@@ -181,10 +195,38 @@ func parseGMTDate[T any](t string) (float64, bool) {
 	default:
 		return 0, false
 	}
-	month := strings.Index("JanFebMarAprMayJunJulAugSepOctNovDec", t[monthAt:monthAt+3])
+	var month int
+	switch t[monthAt : monthAt+3] {
+	case "Jan":
+		month = 1
+	case "Feb":
+		month = 2
+	case "Mar":
+		month = 3
+	case "Apr":
+		month = 4
+	case "May":
+		month = 5
+	case "Jun":
+		month = 6
+	case "Jul":
+		month = 7
+	case "Aug":
+		month = 8
+	case "Sep":
+		month = 9
+	case "Oct":
+		month = 10
+	case "Nov":
+		month = 11
+	case "Dec":
+		month = 12
+	default:
+		return 0, false
+	}
 	century, year, day := datePair(t, yearAt), datePair(t, yearAt+2), datePair(t, dayAt)
 	i := yearAt + 5
-	if month < 0 || month%3 != 0 || century < 1 || year < 0 || day < 1 || day > 31 ||
+	if century < 1 || year < 0 || day < 1 || day > 31 ||
 		t[i-1] != ' ' || t[i+2] != ':' || t[i+5] != ':' {
 		return 0, false
 	}
@@ -192,8 +234,8 @@ func parseGMTDate[T any](t string) (float64, bool) {
 	if h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59 {
 		return 0, false
 	}
-	d := date.MakeDay(float64(century*100+year), float64(month/3), float64(day))
-	return date.MakeDate(d, float64(((h*60+m-offset)*60+sec)*1000)), true
+	d := parsedMidnight(century*100+year, month, day)
+	return d + float64(((h*60+m-offset)*60+sec)*1000), true
 }
 
 // parseDate widens short ASCII input into stack storage for the parser.
