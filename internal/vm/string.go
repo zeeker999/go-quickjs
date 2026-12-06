@@ -276,6 +276,12 @@ func (s *String) Concat(t *String) *String {
 	return out
 }
 
+// string32 keeps a short string and its bytes in the same allocation.
+type string32 = struct {
+	String
+	b [32]byte
+}
+
 // newStringBytes makes a String with room for n bytes in the same
 // allocation, n at most 80, and returns them to be filled before the String
 // is given them: a short string is then one allocation rather than two. Each
@@ -289,10 +295,7 @@ func newStringBytes(n int) (*String, []byte) {
 		})
 		return &x.String, x.b[:n]
 	case n <= 32:
-		x := new(struct {
-			String
-			b [32]byte
-		})
+		x := new(string32)
 		return &x.String, x.b[:n]
 	case n <= 48:
 		x := new(struct {

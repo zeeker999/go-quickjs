@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"testing"
+
+	"github.com/go-quickjs/go-intl/date"
 )
 
 // TestDateObjects pins Date objects made with their date in the same
@@ -75,6 +77,27 @@ func TestDateTextMatchesParser(t *testing.T) {
 			for b := byte(0); b < 128; b++ {
 				check(text[:i] + string(b) + text[i+1:])
 			}
+		}
+	}
+}
+
+func TestUTCDateString(t *testing.T) {
+	check := func(ms float64) {
+		t.Helper()
+		got, want := utcDateString[struct{}](ms), date.UTCString(ms)
+		if got.Go() != want || !got.ascii || got.Len() != len(want) {
+			t.Fatalf("UTC %v: got %q, want %q", ms, got.Go(), want)
+		}
+	}
+	for _, ms := range []float64{math.NaN(), -8.64e15, 8.64e15, -1, 0, 1} {
+		check(ms)
+	}
+	for _, year := range []float64{0, 1, 99, 100, 400, 1900, 2000, 9999, 10000} {
+		for month := range 12 {
+			ms := date.MakeDate(date.MakeDay(year, float64(month), 1), 0)
+			check(ms - 1)
+			check(ms)
+			check(ms + 45296789)
 		}
 	}
 }

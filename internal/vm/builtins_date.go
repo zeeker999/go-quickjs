@@ -441,7 +441,13 @@ func (r *Runtime) initDateBuiltins() {
 	format("toString", (*date.Environment).String)
 	format("toDateString", (*date.Environment).DateString)
 	format("toTimeString", (*date.Environment).TimeString)
-	format("toUTCString", func(_ *date.Environment, t float64) string { return date.UTCString(t) })
+	r.defMethod(p, "toUTCString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		t, err := rt.dateValueOf(this, "Date.prototype.toUTCString")
+		if err != nil {
+			return Undefined, err
+		}
+		return Str(utcDateString[struct{}](t)), nil
+	})
 	// The three toLocale methods are Intl.DateTimeFormat with the fields each
 	// of them stands for, which is what ECMA-402 defines them as.
 	locale := func(name string, required, defaults intl.DateTimeComponents) {
@@ -628,4 +634,34 @@ func (r *Runtime) applyDateParts(d *date.Date, t float64, given []float64, start
 		return env.SetTime(d, v)
 	}
 	return env.SetLocalTime(d, v)
+}
+
+// utcDateString writes the fixed-width English UTC form in one
+// allocation. Other year widths use the general date formatter.
+// Like parseDateText, it is instantiated outside the hot VM code.
+func utcDateString[_ any](t float64) *String {
+	// Midnight UTC at the start of years 0 and 10000. NaN
+	// also takes the general path.
+	if !(t >= -62167219200000 && t < 253402300800000) {
+		return NewString(date.UTCString(t))
+	}
+	f := date.BreakDown(t)
+	const days = "SunMonTueWedThuFriSat"
+	const months = "JanFebMarAprMayJunJulAugSepOctNovDec"
+	x := new(string32)
+	out, b := &x.String, x.b[:29]
+	copy(b, "Sun, 00 Jan 0000 00:00:00 GMT")
+	copy(b[:3], days[3*f.Weekday:3*f.Weekday+3])
+	copy(b[8:11], months[3*f.Month:3*f.Month+3])
+	pair := func(i, n int) { b[i], b[i+1] = '0'+byte(uint32(n)/10), '0'+byte(uint32(n)%10) }
+	pair(5, f.Day)
+	year := uint32(f.Year)
+	pair(12, int(year/100))
+	pair(14, int(year%100))
+	pair(17, f.Hour)
+	pair(20, f.Minute)
+	pair(23, f.Second)
+	out.setBytes(b)
+	out.length, out.ascii = len(b), true
+	return out
 }
