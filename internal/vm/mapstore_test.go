@@ -145,3 +145,24 @@ func TestSetIteratorChangesDuringAdd(t *testing.T) {
 		t.Fatalf("iterator trace: %s", got)
 	}
 }
+
+func TestSetReservationUsesIntrinsicIteration(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = Array.from({length: 65}, (_, i) => 32 - i);
+		a.push(-0, NaN, NaN);
+		const set = new Set(a);
+		if (set.size !== 66 || !set.has(NaN) || set.values().next().value !== 32)
+			throw new Error("ordered prefix");
+		a[Symbol.iterator] = function* () { yield 7; };
+		new Set(a)
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := v.Object().dataOf().(*jsMap)
+	if m.size != 1 || m.lookup(Int(7)) < 0 || cap(m.entries) >= 256 {
+		t.Fatalf("custom iterator: size %d, capacity %d", m.size, cap(m.entries))
+	}
+}

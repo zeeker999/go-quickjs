@@ -1064,17 +1064,26 @@ func (r *Runtime) seedFromValues(o *Object, src Value, name string) error {
 	if err != nil {
 		return err
 	}
-	return r.iterate(src, setValueAdder[struct{}](r, o, adder))
+	return r.iterate(src, setValueAdder[struct{}](r, o, adder, src))
 }
 
 // setValueAdder is mapEntryAdder's for a Set: this realm's intrinsic add
 // on a Set adds each value without a frame, as the add would, while no
 // interrupt is due, the frame limit is not reached and nothing meters; any
 // other adder, of a subclass or replaced on the prototype, is called.
-func setValueAdder[_ any](r *Runtime, o *Object, adder Value) func(Value) error {
+func setValueAdder[_ any](r *Runtime, o *Object, adder, src Value) func(Value) error {
 	if fd := adder.Object().fn(); o.class == ClassSet && fd != nil && fd.elemOp == elemSetAdd &&
 		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
 		m := o.dataOf().(*jsMap)
+		// A strictly ordered numeric prefix proves the collection will
+		// reach the next growth step, even if every later key repeats.
+		const capacity = 256
+		const probe = capacity/4 + 1
+		if a := r.plainArray(src); a != nil && len(m.index) == 0 && len(a.elemsOf()) >= probe &&
+			orderedNumbers(a.elemsOf()[:probe]) && r.usesIntrinsicArrayIterator(a) {
+			m.entries = make([]mapEntry, 0, capacity)
+			m.index = make([]mapSlot, 2*capacity)
+		}
 		return func(v Value) error {
 			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 				r.interruptCounter--
@@ -1089,6 +1098,23 @@ func setValueAdder[_ any](r *Runtime, o *Object, adder Value) func(Value) error 
 		_, err := r.call1(adder.Object(), Obj(o), v)
 		return err
 	}
+}
+
+// orderedNumbers checks a prefix of at least two elements. Strict comparisons
+// reject NaN and treat the two zeros as equal, as Set keys require.
+func orderedNumbers(values []Value) bool {
+	if !values[0].IsNumber() {
+		return false
+	}
+	prev := values[0].num
+	increasing := prev < values[1].num
+	for _, v := range values[1:] {
+		if !v.IsNumber() || increasing && !(prev < v.num) || !increasing && !(prev > v.num) {
+			return false
+		}
+		prev = v.num
+	}
+	return true
 }
 
 // seedFromEntries fills a map-like collection from an iterable of two-element
