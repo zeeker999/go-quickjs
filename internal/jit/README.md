@@ -4030,6 +4030,13 @@ that runs a getter Go makes on the operands with the frame (`jitRegOpMade`),
 not run whole: neither writes a register, so nothing is saved and put back;
 a throw goes to the frame's handlers as a call's does (`regFinishCall`).
 
+An unmarked addition with two passed operands, no open cells and no
+local handler uses the same framed dispatch. `addMark` performs the
+conversion and records string and BigInt feedback. Native code reads
+the result from the keep cell. If the code cannot continue, the exit
+writes the result to the destination without repeating the conversion.
+Marked appends and BigInt reuse still run the register instruction.
+
 For a call with one spread argument, `jitRegSpreadCall` reads the callee,
 receiver and array from the compiled operands when the array has dense
 elements and its ordinary iterator. It uses the interpreter's argument

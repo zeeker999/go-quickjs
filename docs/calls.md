@@ -394,7 +394,10 @@ in place. `jitRegLevelAt` pins the callee's code and fills the level
 in the nested call record. Frame setup and teardown use that same
 level. The dispatcher and a whole instruction share a local run
 record. At the root this is a snapshot, since a callback can re-enter
-the VM and grow the table of runs.
+the VM and grow the table of runs. An ordinary addition without
+open cells or a local handler can use the two operands passed to
+Go. Its frame remains visible during conversion. A completed
+addition leaves its result in the keep cell or in the pending exit.
 
 `jitIn` takes the call where a call handler would make it the same way:
 
