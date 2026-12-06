@@ -1179,3 +1179,23 @@ func TestPrefixRopeAppendsAndCompares(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefixHeadAndSuffixEncoding(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	s := NewString(strings.Repeat("é", 80))
+	for _, prefix := range []string{"a", "bc", "\xed\xb0\x80", "d", "ef"} {
+		p := NewString(prefix)
+		var err error
+		s, err = r.prependString(p, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !isPrefixRope(s) || s.ascii || s.startsLow != p.startsLow || s.left.startsLow != p.startsLow {
+			t.Fatalf("wrong prefix encoding after %q", prefix)
+		}
+	}
+	if got := s.Go(); got != "efd\xed\xb0\x80bca"+strings.Repeat("é", 80) {
+		t.Fatalf("prepended text: %q", got)
+	}
+}

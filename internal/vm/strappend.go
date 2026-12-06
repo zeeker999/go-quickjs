@@ -164,14 +164,20 @@ func (r *Runtime) prependString(prefix, s *String) (*String, error) {
 			head.buf = buf
 		}
 		start := len(head.buf) - n
-		copy(head.buf[start:], prefix.s)
+		if len(prefix.s) == 1 {
+			head.buf[start] = prefix.s[0]
+		} else {
+			copy(head.buf[start:], prefix.s)
+		}
 		head.s = unsafe.String(&head.buf[start], n)
 		head.length += prefix.length
-		head.ascii = head.ascii && prefix.ascii
-		head.startsLow = prefix.startsLow
 		s.length += prefix.length
-		s.ascii = s.ascii && prefix.ascii
-		s.startsLow = prefix.startsLow
+		// An ASCII head already rules out a leading low surrogate,
+		// even when the immutable suffix is not ASCII.
+		if !prefix.ascii || !head.ascii {
+			head.ascii, s.ascii = false, false
+			head.startsLow, s.startsLow = prefix.startsLow, prefix.startsLow
+		}
 		return s, nil
 	}
 	if prefix.byteLenShallow()+s.byteLenShallow() < ropeThreshold {
