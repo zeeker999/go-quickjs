@@ -165,6 +165,13 @@ goes through `callDirect`, which can answer a leaf without starting
 a frame. Other methods and `Symbol.toPrimitive` take the ordinary
 call path.
 
+Dense argument lists for apply and spread share a snapshot path.
+A script callee can borrow shared literal storage, since writing
+the array detaches it. Below the frame limit and without metering
+the call can take the direct leaf path. Mutable storage and native
+callees still require a copy. Apply counts indexed reads through
+a due poll in one batch only when no debugger or meter can intervene.
+
 ## Code a record returns into
 
 A record's continuation may be an address in a template's baseline code

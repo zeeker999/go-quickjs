@@ -115,7 +115,7 @@ const (
 	layoutPadNMV  = -1
 	layoutPadNVT  = 560
 	layoutPadNGVT = -1
-	layoutPadNMVT = 422
+	layoutPadNMVT = 385
 	layoutPadNK   = 106
 	layoutPadNGK  = 609
 	layoutPadNMK  = -1
