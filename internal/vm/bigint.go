@@ -269,15 +269,12 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 		if err := r.reserveBigInt(int64(len(x)+len(y)) * bits.UintSize); err != nil {
 			return Undefined, err
 		}
+		square := len(x) == len(y) && &x[0] == &y[0]
 		blk, z := r.bigInPlace(bignum.MulRoom(len(x), len(y)))
 		if len(x)+len(y) >= bignum.Long {
-			return r.bigMulLong(blk, z, an != bn, x, y, a.sameBits(b))
+			return r.bigMulLong(blk, z, an != bn, x, y, square)
 		}
-		if a.sameBits(b) {
-			z = bignum.Sqr(z, x)
-		} else {
-			z = bignum.Mul(z, x, y)
-		}
+		z = bigProduct[struct{}](z, x, y, square)
 		return bigDone(blk, an != bn, z), nil
 	case bytecode.OpDiv, bytecode.OpMod:
 		if len(y) == 0 {
@@ -671,4 +668,38 @@ func asN64(u uint64, bits uint, signed bool) Value {
 		return shortBig(int64(u<<(64-bits)) >> (64 - bits))
 	}
 	return shortBigMag(false, u)
+}
+
+// bigMulPair multiplies two two-word magnitudes. Add each cross
+// product one word above the low product, carrying into the high one.
+//
+//go:nosplit
+func bigMulPair(z *[4]uint, x, y *[2]uint) {
+	b, a := bits.Mul(x[0], y[0])
+	d, c := bits.Mul(x[1], y[1])
+	hi, lo := bits.Mul(x[0], y[1])
+	b, carry := bits.Add(b, lo, 0)
+	c, carry = bits.Add(c, hi, carry)
+	d += carry
+	hi, lo = bits.Mul(x[1], y[0])
+	b, carry = bits.Add(b, lo, 0)
+	c, carry = bits.Add(c, hi, carry)
+	z[0], z[1], z[2], z[3] = a, b, c, d+carry
+}
+
+// bigProduct multiplies nonzero, normalized magnitudes. Two of two
+// words need at least three result words. The type parameter keeps
+// this dispatch outside the interpreter's hot code in the binary.
+func bigProduct[_ any](z, x, y []uint, square bool) []uint {
+	if len(x) == 2 && len(y) == 2 {
+		bigMulPair((*[4]uint)(z), (*[2]uint)(x), (*[2]uint)(y))
+		if z[3] == 0 {
+			return z[:3]
+		}
+		return z[:4]
+	}
+	if square {
+		return bignum.Sqr(z, x)
+	}
+	return bignum.Mul(z, x, y)
 }
