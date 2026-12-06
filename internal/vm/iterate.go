@@ -537,12 +537,9 @@ func (r *Runtime) stepIter(iter, next Value) (Value, bool, error) {
 				// length and the element as next does, which may run a
 				// getter, so next's frame is there for it to see.
 				if d, ok := it.dataOf().(*arrayIterData); ok {
-					// A present dense element needs no getter or next frame.
-					// Charge both next and the indexed read before advancing.
-					if d.kind == iterValues && !d.done && r.meter == nil && r.frameDepth < r.maxFrames && r.interruptCounter > 2 {
+					if d.canReadDense(r) {
 						if v, ok := d.a.dense(d.i); ok {
-							r.interruptCounter -= 2
-							d.i++
+							d.advanceDense(r)
 							return v, true, nil
 						}
 					}
@@ -1593,4 +1590,15 @@ func (r *Runtime) dictCopyable(o *Object) bool {
 		}
 	}
 	return true
+}
+
+// A present array element needs no getter or next frame. Leave room
+// for both next and the indexed read without an interrupt.
+func (d *arrayIterData) canReadDense(r *Runtime) bool {
+	return d.kind == iterValues && !d.done && r.meter == nil && r.frameDepth < r.maxFrames && r.interruptCounter > 2
+}
+
+func (d *arrayIterData) advanceDense(r *Runtime) {
+	r.interruptCounter -= 2
+	d.i++
 }

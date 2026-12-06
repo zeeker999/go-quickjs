@@ -145,3 +145,32 @@ func TestSetIteratorChangesDuringAdd(t *testing.T) {
 		t.Fatalf("iterator trace: %s", got)
 	}
 }
+
+func TestSetIteratorExhaustedDuringAdd(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = [1, 2], it = a.values(), log = [];
+		const next = it.next.bind(it);
+		class S extends Set {
+			add(v) {
+				log.push(v);
+				if (v === 1) {
+					it.next = () => { throw "next read twice"; };
+					a.push(3);
+				} else if (v === 3) {
+					log.push(next().done);
+					a.push(4);
+				}
+			}
+		}
+		new S(it);
+		log.join(',')
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2,3,true" {
+		t.Fatalf("iterator trace: %s", got)
+	}
+}
