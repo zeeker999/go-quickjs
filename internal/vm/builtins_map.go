@@ -1064,18 +1064,17 @@ func (r *Runtime) seedFromValues(o *Object, src Value, name string) error {
 	if err != nil {
 		return err
 	}
-	return r.iterate(src, setValueAdder[struct{}](r, o, adder, src))
+	return r.iterate(src, setValueAdder[struct{}](r, o, adder))
 }
 
 // setValueAdder is mapEntryAdder's for a Set: this realm's intrinsic add
 // on a Set adds each value without a frame, as the add would, while no
 // interrupt is due, the frame limit is not reached and nothing meters; any
 // other adder, of a subclass or replaced on the prototype, is called.
-func setValueAdder[_ any](r *Runtime, o *Object, adder, src Value) func(Value) error {
+func setValueAdder[_ any](r *Runtime, o *Object, adder Value) func(Value) error {
 	if fd := adder.Object().fn(); o.class == ClassSet && fd != nil && fd.elemOp == elemSetAdd &&
 		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
 		m := o.dataOf().(*jsMap)
-		reserveOrdered[struct{}](m, r, src, false)
 		return func(v Value) error {
 			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 				r.interruptCounter--
@@ -1092,56 +1091,6 @@ func setValueAdder[_ any](r *Runtime, o *Object, adder, src Value) func(Value) e
 	}
 }
 
-// denseEntry returns the two own elements read by a collection constructor.
-func denseEntry(o *Object) []Value {
-	if o.class == ClassArray && o.flags&objHasSparseElements == 0 {
-		if elems := o.elemsOf(); len(elems) >= 2 && !holeAt(&elems[0]) && !holeAt(&elems[1]) {
-			return elems[:2]
-		}
-	}
-	return nil
-}
-
-// reserveOrdered skips early growth when a strictly ordered numeric prefix
-// guarantees the collection reaches the next capacity even if later keys repeat.
-// For Map entries both fields must be present so neither read runs a getter.
-func reserveOrdered[_ any](m *jsMap, r *Runtime, src Value, pairs bool) {
-	const capacity = 256
-	const probe = capacity/4 + 1
-	a := r.plainArray(src)
-	if a == nil || len(m.index) != 0 || len(a.elemsOf()) < probe {
-		return
-	}
-	var prev float64
-	var increasing bool
-	for i, v := range a.elemsOf()[:probe] {
-		if pairs {
-			if !v.IsObject() {
-				return
-			}
-			elems := denseEntry(v.Object())
-			if elems == nil {
-				return
-			}
-			v = elems[0]
-		}
-		if !v.IsNumber() {
-			return
-		}
-		if i == 1 {
-			increasing = prev < v.num
-		}
-		if i > 0 && (increasing && !(prev < v.num) || !increasing && !(prev > v.num)) {
-			return
-		}
-		prev = v.num
-	}
-	if r.usesIntrinsicArrayIterator(a) {
-		m.entries = make([]mapEntry, 0, capacity)
-		m.index = make([]mapSlot, 2*capacity)
-	}
-}
-
 // seedFromEntries fills a map-like collection from an iterable of two-element
 // entries, one call to its own adder per entry.
 func (r *Runtime) seedFromEntries(o *Object, src Value, name string) error {
@@ -1152,17 +1101,16 @@ func (r *Runtime) seedFromEntries(o *Object, src Value, name string) error {
 	if err != nil {
 		return err
 	}
-	return r.eachEntry(src, mapEntryAdder[struct{}](r, o, adder, src))
+	return r.eachEntry(src, mapEntryAdder[struct{}](r, o, adder))
 }
 
 // mapEntryAdder elides the native frame for this realm's intrinsic setter
 // on a Map. A due interrupt, a frame limit or metering takes the
 // ordinary call path at the point the setter would have been called.
-func mapEntryAdder[_ any](r *Runtime, o *Object, adder, src Value) func(Value, Value) error {
+func mapEntryAdder[_ any](r *Runtime, o *Object, adder Value) func(Value, Value) error {
 	if fd := adder.Object().fn(); o.class == ClassMap && fd != nil && fd.elemOp == elemMapSet &&
 		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
 		m := o.dataOf().(*jsMap)
-		reserveOrdered[struct{}](m, r, src, true)
 		return func(k, v Value) error {
 			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 				r.interruptCounter--
@@ -1197,8 +1145,10 @@ func (r *Runtime) eachEntry(v Value, visit func(k, value Value) error) error {
 		if !item.IsObject() {
 			return r.throwTypeError("a collection entry must be an object")
 		}
-		if elems := denseEntry(item.Object()); elems != nil {
-			return visit(elems[0], elems[1])
+		if o := item.Object(); o.class == ClassArray && o.flags&objHasSparseElements == 0 {
+			if elems := o.elemsOf(); len(elems) >= 2 && !holeAt(&elems[0]) && !holeAt(&elems[1]) {
+				return visit(elems[0], elems[1])
+			}
 		}
 		k, err := r.getValueProp(item, r.atoms.indexAtom(0))
 		if err != nil {
