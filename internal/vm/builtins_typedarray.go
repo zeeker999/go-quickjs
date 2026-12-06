@@ -2173,7 +2173,8 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 				"%%TypedArray%%.from requires a constructor receiver")
 		}
 		mapFn := arg(args, 1)
-		if !mapFn.IsUndefined() && !isCallable(mapFn) {
+		mapped := !mapFn.IsUndefined()
+		if !isCallable(mapFn) && mapped {
 			return Undefined, rt.throwTypeError("the map function is not callable")
 		}
 		// An iterable source is drained before the view is built, since its
@@ -2185,7 +2186,7 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 		source := arg(args, 0)
 		thisArg := arg(args, 2)
 		put := func(t *typedArrayData, i int64, el Value) error {
-			if !mapFn.IsUndefined() {
+			if mapped {
 				var err error
 				if el, err = rt.callDirect(mapFn, thisArg, []Value{el, Float(float64(i))}); err != nil {
 					return err
@@ -2202,9 +2203,10 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 				return Undefined, rt.throwTypeError("Symbol.iterator is not a function")
 			}
 			items := rt.newTypedSource()
-			if elems, ok := rt.denseTypedSource(typedSnapshot, source, method); ok {
-				values := make([]Value, len(elems))
-				copy(values, elems)
+			if values, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped); ok {
+				if !mapped {
+					return rt.typedArrayFromValues(this, values)
+				}
 				items.current = values
 				items.n = int64(len(values))
 			} else {
@@ -2255,6 +2257,41 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 		}
 		return res, nil
 	})
+}
+
+// typedFromList borrows the dense input only when construction and
+// conversion cannot run script. The intrinsic's prototype property
+// is fixed, and denseTypedSource checks every primitive against its
+// element kind. Otherwise capture the list before calling user code.
+func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bool) ([]Value, bool) {
+	if method.Object() != r.arrayValuesFn {
+		return nil, false
+	}
+	var elems []Value
+	var ok bool
+	if !mapped && r.debug == nil {
+		for kind := range r.typedArrayCtors {
+			if r.typedArrayCtors[kind] != ctor {
+				continue
+			}
+			elems, ok = r.denseTypedSource(elemType(kind), src, method)
+			// Leave room for the constructor's call. A due interrupt
+			// must see an already collected list.
+			if ok && r.interruptCounter > 1 {
+				return elems, true
+			}
+			break
+		}
+	}
+	if !ok {
+		elems, ok = r.denseTypedSource(typedSnapshot, src, method)
+	}
+	if !ok {
+		return nil, false
+	}
+	values := make([]Value, len(elems))
+	copy(values, elems)
+	return values, true
 }
 
 // typedArrayFromValues builds a view of the given length with the constructor

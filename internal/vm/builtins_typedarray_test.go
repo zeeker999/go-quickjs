@@ -100,3 +100,53 @@ func TestTypedArrayFromChunkOrder(t *testing.T) {
 		t.Fatalf("typed array chunk order: %s", got)
 	}
 }
+
+func TestTypedArrayFromUnmappedSnapshot(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = [1, 2];
+		class View extends Float64Array {
+			constructor(n) { super(n); a[1] = 20; }
+		}
+		const b = [{valueOf() { b[1] = 40; return 3; }}, 4];
+		const c = [{valueOf() { c[1] = 60n; return 5n; }}, 6n];
+		const d = [7n, 8n];
+		const out = BigUint64Array.from(d);
+		d[1] = 80n;
+		[View.from(a), Uint8Array.from(b), BigInt64Array.from(c), out].join('|')
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "1,2|3,4|5,6|7,8" {
+		t.Fatalf("unmapped typed array snapshots: %s", got)
+	}
+}
+
+// The iterator consumes six ticks for two elements. With one tick
+// left, the constructor can poll the host and needs a private list.
+func TestTypedArrayFromUnmappedInterrupt(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	src, err := r.Run(compileForTest(t, `Int32Array.from([0]); [1, 2]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []int{6, 7, 8} {
+		r.interruptCounter = budget
+		list, ok := typedFromList[struct{}](r, src, Obj(r.arrayValuesFn), r.typedArrayCtors[elemInt32], false)
+		if budget == 6 {
+			if ok || r.interruptCounter != budget {
+				t.Fatal("iterator crossed a due interrupt")
+			}
+			continue
+		}
+		if !ok || len(list) != 2 || r.interruptCounter != budget-6 {
+			t.Fatalf("budget %d: wrong list or charge", budget)
+		}
+		if borrowed := &list[0] == &src.Object().elemsOf()[0]; borrowed != (budget == 8) {
+			t.Fatalf("budget %d: borrowed %v", budget, borrowed)
+		}
+	}
+}
