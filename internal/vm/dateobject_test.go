@@ -1,6 +1,9 @@
 package vm
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // TestDateObjects pins Date objects made with their date in the same
 // allocation: each form of the constructor, a copy that is
@@ -36,4 +39,31 @@ f()`
 		t.Errorf("got %v, %v; want %s", got, err, want)
 	}
 	r.Close()
+}
+
+func TestDateTextMatchesParser(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	check := func(text string) {
+		t.Helper()
+		s := NewString(text)
+		got, want := parseDateText[struct{}](r, s), r.dateEnv().Parse(s.codeUnits())
+		if math.Float64bits(got) != math.Float64bits(want) && !(math.IsNaN(got) && math.IsNaN(want)) {
+			t.Fatalf("%q: got %v, want %v", text, got, want)
+		}
+	}
+	for _, text := range []string{
+		"0000-01-01", "0099-12-31T23:59:59Z", "9999-12-31T23:59:59.999Z",
+		"1900-02-29", "2000-02-29", "1970-01-01T00:00:00.000Z", "2026-04-31T24:00:00Z",
+		"2026-12-05T13:37:00+02:30", "+010000-01-01T00:00:00Z", "2026-12-05T13:37:00",
+	} {
+		check(text)
+	}
+	for _, text := range []string{"2024-02-29", "1969-12-31T23:59:59Z", "2000-02-29T12:34:56.789Z"} {
+		for i := range text {
+			for b := byte(0); b < 128; b++ {
+				check(text[:i] + string(b) + text[i+1:])
+			}
+		}
+	}
 }

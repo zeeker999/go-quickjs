@@ -97,6 +97,47 @@ func (r *Runtime) newDateObjectAt(proto *Object, t float64) *Object {
 	return o
 }
 
+// parseDateText reads a flat ISO date or UTC timestamp without widening it.
+// The instantiation keeps the scanner outside the hot VM code.
+func parseDateText[_ any](r *Runtime, s *String) float64 {
+	t := s.s
+	if !s.ascii || len(t) != s.length || (len(t) != 10 && len(t) != 20 && len(t) != 24) ||
+		t[4] != '-' || t[7] != '-' || len(t) > 10 && (t[10] != 'T' || t[13] != ':' ||
+		t[16] != ':' || t[len(t)-1] != 'Z') {
+		return r.parseDate(s)
+	}
+	pair := func(i int) int {
+		x, y := t[i]-'0', t[i+1]-'0'
+		if x > 9 || y > 9 {
+			return -1
+		}
+		return int(x)*10 + int(y)
+	}
+	century, year, month, day := pair(0), pair(2), pair(5), pair(8)
+	if century < 0 || year < 0 || month < 1 || month > 12 || day < 1 || day > 31 {
+		return r.parseDate(s)
+	}
+	// Four-digit years are inside TimeClip's range. MakeDay also
+	// normalizes a day past the end of a short month.
+	d := date.MakeDay(float64(century*100+year), float64(month-1), float64(day))
+	if len(t) == 10 {
+		return date.MakeDate(d, 0)
+	}
+	hour, minute, second := pair(11), pair(14), pair(17)
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+		return r.parseDate(s)
+	}
+	ms := 0
+	if len(t) == 24 {
+		frac, last := pair(20), t[22]-'0'
+		if t[19] != '.' || frac < 0 || last > 9 {
+			return r.parseDate(s)
+		}
+		ms = frac*10 + int(last)
+	}
+	return date.MakeDate(d, float64(((hour*60+minute)*60+second)*1000+ms))
+}
+
 // parseDate widens short ASCII input into stack storage for the parser.
 // Other strings supply their UTF-16 code units directly.
 func (r *Runtime) parseDate(s *String) float64 {
@@ -155,7 +196,7 @@ func (r *Runtime) initDateBuiltins() {
 				return Undefined, err
 			}
 			if prim.IsString() {
-				return Obj(rt.newDateObjectAt(rt.proto.date, rt.parseDate(prim.String()))), nil
+				return Obj(rt.newDateObjectAt(rt.proto.date, parseDateText[struct{}](rt, prim.String()))), nil
 			}
 			n, err := rt.toNumber(prim)
 			if err != nil {
@@ -183,7 +224,7 @@ func (r *Runtime) initDateBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Float(rt.parseDate(s)), nil
+		return Float(parseDateText[struct{}](rt, s)), nil
 	})
 	r.defMethod(ctor, "UTC", 7, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		if len(args) == 0 {
