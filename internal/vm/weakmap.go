@@ -530,27 +530,36 @@ type weakMapRegistry struct {
 // weak references in a list by address, which it searches from the start
 // for each one it adds (runtime's specialFindSplicePoint): objects made
 // one by one, each made a key at once, are each past every one before, a
-// search of all of them, which had taken a fifth of weak_map_delete's
-// time. Holders are made ahead, sixteen at first, twice as many each time
-// up to 256. A batch then covers more than a span of 48-byte records
-// on a 64-bit host. Each record has its own allocation so it goes
-// with its key. Giving out the last made first usually puts each
-// reference before the ones already registered from the batch.
+// search of all of them. Make holders ahead and give out the last
+// made first. Each has its own allocation so it goes with its key.
+//
+// Stop after the first holder on another page. Otherwise, when a
+// batch ends partway through a span, registrations from the next
+// batch must walk past all those already made in that span. Go uses
+// one 8 KiB heap page per span for this size class. The boundary is
+// only a batching hint: a different layout changes no lifetimes.
 func (q *weakMapRegistry) takeHolder() *weakMapRefs {
-	n := len(q.holders)
+	holders := q.holders
+	n := len(holders)
 	if n == 0 {
-		n = min(max(2*cap(q.holders), 16), 256)
-		if cap(q.holders) < n {
-			q.holders = make([]*weakMapRefs, n)
+		n = min(max(2*cap(holders), 16), 256)
+		if cap(holders) < n {
+			holders = make([]*weakMapRefs, n)
 		}
-		q.holders = q.holders[:n]
-		for i := range q.holders {
-			q.holders[i] = new(weakMapRefs)
+		holders = holders[:n]
+		const pageSize = 8 << 10
+		for i := range holders {
+			holders[i] = new(weakMapRefs)
+			if i > 0 && uintptr(unsafe.Pointer(holders[i]))/pageSize != uintptr(unsafe.Pointer(holders[i-1]))/pageSize {
+				n = i + 1
+				holders = holders[:n]
+				break
+			}
 		}
 	}
-	h := q.holders[n-1]
-	q.holders[n-1] = nil
-	q.holders = q.holders[:n-1]
+	h := holders[n-1]
+	holders[n-1] = nil
+	q.holders = holders[:n-1]
 	h.key = makeWeakKey(unsafe.Pointer(h))
 	return h
 }

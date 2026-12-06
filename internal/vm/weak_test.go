@@ -554,3 +554,24 @@ func TestWeakMapPruneBlocks(t *testing.T) {
 		}
 	}
 }
+
+// A partial refill must neither reuse a live holder nor keep those
+// already given out alive in the unused tail of the batch.
+func TestWeakMapHolderRefills(t *testing.T) {
+	var q weakMapRegistry
+	seen := make(map[*weakMapRefs]bool)
+	for range 2048 {
+		h := q.takeHolder()
+		if h == nil || seen[h] {
+			t.Fatal("missing or reused holder")
+		}
+		seen[h] = true
+		if len(q.holders) == 0 {
+			for _, spare := range q.holders[:cap(q.holders)] {
+				if spare != nil {
+					t.Fatal("drained batch retains a holder")
+				}
+			}
+		}
+	}
+}
