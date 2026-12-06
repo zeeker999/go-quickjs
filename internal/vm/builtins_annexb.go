@@ -159,7 +159,7 @@ func (r *Runtime) initLegacyDateMethods() {
 		if err != nil {
 			return Undefined, err
 		}
-		local, ok := rt.dateEnv().Local(d)
+		local, ok := d.fields(rt.dateEnv())
 		if !ok {
 			return Float(math.NaN()), nil
 		}

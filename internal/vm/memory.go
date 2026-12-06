@@ -7,8 +7,6 @@ import (
 	"runtime/metrics"
 	"unsafe"
 
-	"github.com/go-quickjs/go-intl/date"
-
 	"github.com/go-quickjs/go-quickjs/internal/allocsize"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
@@ -381,7 +379,7 @@ var (
 	bigIntPtrType       = reflect.TypeOf((*BigInt)(nil))
 	sharedMemoryPtrType = reflect.TypeOf((*SharedMemory)(nil))
 	regexpPtrType       = reflect.TypeOf((*regexp.Regexp)(nil))
-	datePtrType         = reflect.TypeOf((*date.Date)(nil))
+	datePtrType         = reflect.TypeOf((*dateState)(nil))
 	valueSliceType      = reflect.TypeOf([]Value(nil))
 	vmPackage           = reflect.TypeOf(Object{}).PkgPath()
 )
@@ -644,10 +642,10 @@ func (m *memoryMeter) generic(v reflect.Value) {
 			}
 			return
 		case datePtrType:
-			// A Date's state is go-intl's, a fixed size; what it refers to
+			// A Date's state has a fixed size; what it refers to
 			// is the time zone's, which every Date shares.
 			if p := v.UnsafePointer(); !m.has(p) {
-				m.total += int64(unsafe.Sizeof(date.Date{}))
+				m.total += int64(unsafe.Sizeof(dateState{}))
 			}
 			return
 		}

@@ -15,10 +15,9 @@ import (
 // engine: its time values, local time through V8's offset cache, the
 // strings it writes, and Date.parse.
 //
-// A Date object holds a date.Date, which keeps the local fields V8 reads
-// its getters from, read through the cache when the value is set: what the
-// cache answers depends on what it was asked before, as V8's does, so the
-// questions are asked in the order V8 asks them.
+// A Date remembers the local time read when its value was set.
+// The offset cache's answers depend on the order of its queries.
+// Only the breakdown into calendar fields can wait until a getter.
 //
 // The engine has no ambient access to the clock or the local zone unless the
 // host provides them, so both come from the runtime rather than from the
@@ -26,7 +25,7 @@ import (
 // host does not want it to.
 
 // dateOf recovers a Date object's date from a receiver.
-func (r *Runtime) dateOf(this Value, name string) (*date.Date, error) {
+func (r *Runtime) dateOf(this Value, name string) (*dateState, error) {
 	if !this.IsObject() || this.Object().class != ClassDate {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
@@ -72,18 +71,18 @@ func (r *Runtime) dateEnv() *date.Environment {
 type dateObject struct {
 	Object
 	side extElems
-	d    date.Date
+	d    dateState
 }
 
 // newDateObject is a Date object of prototype proto, and its date, to be set.
-func newDateObject(proto *Object) (*Object, *date.Date) {
+func newDateObject(proto *Object) (*Object, *dateState) {
 	x := &dateObject{Object: Object{shape: rootFor(ClassDate, proto), class: ClassDate, flags: objExtensible | objHasExt}}
 	return &x.Object, &x.d
 }
 
 // inlineDate returns the embedded state of an initialized Date. A generic
 // object of this class has the ordinary data extension instead.
-func inlineDate(o *Object) *date.Date {
+func inlineDate(o *Object) *dateState {
 	if o.flags&(objHasExt|objHasData) != objHasExt {
 		return nil
 	}
@@ -94,7 +93,7 @@ func inlineDate(o *Object) *date.Date {
 // clipped.
 func (r *Runtime) newDateObjectAt(proto *Object, t float64) *Object {
 	o, d := newDateObject(proto)
-	r.dateEnv().SetTime(d, t)
+	d.set(r.dateEnv(), t)
 	return o
 }
 
@@ -282,9 +281,9 @@ func (r *Runtime) initDateBuiltins() {
 				return Obj(rt.newDateObjectAt(rt.proto.date, v.Number())), nil
 			}
 			// Copy a Date's time value without invoking its conversion methods.
-			if v.IsObject() && v.Object().class == ClassDate {
+			if o := v.Object(); o != nil && o.class == ClassDate {
 				t := math.NaN()
-				if d := inlineDate(v.Object()); d != nil {
+				if d := inlineDate(o); d != nil {
 					t = d.Value()
 				}
 				return Obj(rt.newDateObjectAt(rt.proto.date, t)), nil
@@ -309,7 +308,7 @@ func (r *Runtime) initDateBuiltins() {
 				return Undefined, err
 			}
 			o, d := newDateObject(rt.proto.date)
-			rt.dateEnv().SetLocalTime(d, local)
+			d.setLocal(rt.dateEnv(), local)
 			return Obj(o), nil
 		}
 	})
@@ -375,7 +374,7 @@ func (r *Runtime) initDateBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Float(rt.dateEnv().SetTime(d, n)), nil
+		return Float(d.set(rt.dateEnv(), n)), nil
 	})
 
 	// The field accessors differ only in which component they read, so they
@@ -415,7 +414,7 @@ func (r *Runtime) initDateBuiltins() {
 					}
 					return Float(float64(get(date.BreakDown(d.Value())))), nil
 				}
-				local, ok := rt.dateEnv().Local(d)
+				local, ok := d.fields(rt.dateEnv())
 				if !ok {
 					return Float(math.NaN()), nil
 				}
@@ -623,7 +622,7 @@ func (r *Runtime) dateFromParts(args []Value) (float64, error) {
 // of the date as it was, and sets the date's value: the local components,
 // read through the offset cache, made a time value again, or the UTC ones.
 // It returns the value set, or NaN left unset for an invalid date.
-func (r *Runtime) setDateParts(d *date.Date, args []Value, start, count int, utc bool) (float64, error) {
+func (r *Runtime) setDateParts(d *dateState, args []Value, start, count int, utc bool) (float64, error) {
 	// The time value is read before any argument is converted, and every
 	// argument is converted, in order, before anything else happens: a
 	// valueOf can see that it was called, and it is called even when the date
@@ -650,7 +649,7 @@ func (r *Runtime) setDateParts(d *date.Date, args []Value, start, count int, utc
 
 // applyDateParts replaces the components starting at start with given, in a
 // date whose time value was t when it was read, and sets the date's value.
-func (r *Runtime) applyDateParts(d *date.Date, t float64, given []float64, start int, utc bool) float64 {
+func (r *Runtime) applyDateParts(d *dateState, t float64, given []float64, start int, utc bool) float64 {
 	env := r.dateEnv()
 	// Setting a component of an invalid date leaves it invalid, except for
 	// setFullYear, which the specification lets revive one from the epoch:
@@ -673,9 +672,9 @@ func (r *Runtime) applyDateParts(d *date.Date, t float64, given []float64, start
 	v := date.MakeDate(date.MakeDay(parts[0], parts[1], parts[2]),
 		date.MakeTime(parts[3], parts[4], parts[5], parts[6]))
 	if utc {
-		return env.SetTime(d, v)
+		return d.set(env, v)
 	}
-	return env.SetLocalTime(d, v)
+	return d.setLocal(env, v)
 }
 
 // utcDateString writes the fixed-width English UTC form in one
@@ -706,4 +705,84 @@ func utcDateString[_ any](t float64) *String {
 	out.setBytes(b)
 	out.length, out.ascii = len(b), true
 	return out
+}
+
+// dateState keeps UTC milliseconds and a local cache. A different
+// environment invalidates the cached local time.
+type dateState struct {
+	value float64
+	local int64
+	env   *date.Environment
+}
+
+func (d *dateState) set(env *date.Environment, t float64) float64 {
+	d.value = date.TimeClip(t)
+	d.env = env
+	if !math.IsNaN(d.value) {
+		d.local = int64(env.LocalTime(d.value))
+	} else {
+		d.local = 0
+	}
+	return d.value
+}
+
+func (d *dateState) setLocal(env *date.Environment, t float64) float64 {
+	return d.set(env, env.UTC(t))
+}
+
+func (d *dateState) readFields(env *date.Environment) (date.Fields, bool) {
+	if math.IsNaN(d.value) {
+		return date.Fields{}, false
+	}
+	local := d.uncachedLocal(env)
+	// As in date.Environment.Local, take the millisecond from
+	// the UTC time value, including for dates before the epoch.
+	f := date.BreakDown(local)
+	ms := int64(d.value) % 1000
+	if ms < 0 {
+		ms += 1000
+	}
+	f.Millisecond = int(ms)
+	return f, true
+}
+
+func (d *dateState) Value() float64 { return d.value }
+
+// uncachedLocal is used only on a miss. On an environment change
+// read a fresh timestamp for the fields about to replace the cache.
+func (d *dateState) uncachedLocal(env *date.Environment) float64 {
+	if d.env != env {
+		d.env = env
+		return env.LocalTime(d.value)
+	}
+	return float64(d.local)
+}
+
+// The local timestamp fits in 55 signed bits, even at the TimeClip
+// limits. Its top two bits are equal. A positive word with bit 62
+// set instead holds the fields after the first local getter.
+func (d *dateState) fields(env *date.Environment) (date.Fields, bool) {
+	return cachedDateFields[struct{}](d, env)
+}
+
+func cachedDateFields[_ any](d *dateState, env *date.Environment) (date.Fields, bool) {
+	// From the low end: milliseconds (10 bits), seconds (6),
+	// minutes (6), hours (5), weekday (3), day (5), month (4),
+	// signed year (20). Shift the year to the sign bit to extend it.
+	const packed = int64(1) << 62
+	word := d.local
+	if word >= packed && d.env == env {
+		return date.Fields{
+			Year: word << 5 >> 44, Month: int(word>>35) & 15, Day: int(word>>30) & 31,
+			Weekday: int(word>>27) & 7, Hour: int(word>>22) & 31, Minute: int(word>>16) & 63,
+			Second: int(word>>10) & 63, Millisecond: int(word) & 1023,
+		}, true
+	}
+	f, ok := d.readFields(env)
+	if ok {
+		d.local = packed | (f.Year&0xfffff)<<39 | int64(f.Month)<<35 | int64(f.Day)<<30 |
+			int64(f.Weekday)<<27 | int64(f.Hour)<<22 | int64(f.Minute)<<16 |
+			int64(f.Second)<<10 | int64(f.Millisecond)
+	}
+	return f, ok
 }

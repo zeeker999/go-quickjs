@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 
+	intl "github.com/go-quickjs/go-intl"
+
 	"github.com/go-quickjs/go-intl/date"
 )
 
@@ -112,6 +114,37 @@ func TestDateParsedMidnight(t *testing.T) {
 				if got := parsedMidnight(year, month, day); got != want {
 					t.Fatalf("%04d-%02d-%02d: got %g, want %g", year, month, day, got, want)
 				}
+			}
+		}
+	}
+}
+
+func TestDateLocalCache(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+
+	var envs []*date.Environment
+	for _, zone := range []string{"America/New_York", "Asia/Kathmandu"} {
+		z, err := intl.LoadTimeZone(r.intlSource(), zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := date.New(date.Options{TimeZone: z})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envs = append(envs, env)
+	}
+	var d dateState
+	var ref date.Date
+	for _, stamp := range []float64{-8.64e15, -2208988800123, -1, 0, 1710053999999, 1710054000000, 8.64e15, math.NaN(), 42} {
+		d.set(envs[0], stamp)
+		envs[0].SetTime(&ref, stamp)
+		for _, env := range []*date.Environment{envs[0], envs[1], envs[1], envs[0]} {
+			got, ok := d.fields(env)
+			want, valid := env.Local(&ref)
+			if ok != valid || got != want {
+				t.Fatalf("local fields of %g: got %+v (%t), want %+v (%t)", stamp, got, ok, want, valid)
 			}
 		}
 	}
