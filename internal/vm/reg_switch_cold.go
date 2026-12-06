@@ -185,6 +185,7 @@ func (r *Runtime) regCatch(f *frame, c *regCode, k *regKept, regs *[1 << 16]Valu
 		return -1
 	}
 	regs[h.Reg] = th.Value
+	r.releaseCaught(th)
 	return int(h.To)
 }
 
@@ -367,5 +368,12 @@ func (r *Runtime) regLiteralKeyedRootSlow(c *regCode, pc int, ic *propCache, s *
 		if h := hs[c.rc.Aux[pc]]; h != 0 {
 			keyedRoot[struct{}](r, h, ic)
 		}
+	}
+}
+
+func (r *Runtime) releaseCaught(th *Thrown) {
+	if th.local {
+		th.Value = Undefined
+		r.caught = th
 	}
 }

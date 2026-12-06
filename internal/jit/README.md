@@ -3257,7 +3257,12 @@ records applied natively), gives the handler's register what was thrown,
 its pointer word with Go's write barrier while the collector marks, and
 jumps to the handler's entry, which reads the frame's registers -- on both
 backends, as V8's optimized code goes on at the handler its handler table
-names for a call that throws. Code that leaves an object or a closure
+names for a call that throws. Once the keep cell holds the value,
+`jitRegCaught` can release a temporary throw wrapper from a direct
+script call (see [calls](../../docs/calls.md)). An exit that still
+needs the exception leaves the wrapper in flight.
+
+Code that leaves an object or a closure
 unmade (escape analysis, `calledClosures`), code whose captured registers
 are in cells of their own (`ir.Program`'s `Cells`), typed code, and a call
 inside an inlined callee have no continuation, and leave at the call as before; so

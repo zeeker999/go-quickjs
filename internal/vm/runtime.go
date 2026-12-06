@@ -429,6 +429,7 @@ type Runtime struct {
 	// gcYieldAuto is Config.GCYieldMode's GCYieldAuto's state
 	// (writebarrier.go), past every field the native handlers read.
 	gcYieldAuto gcYieldAutoState
+	caught      *Thrown // empty wrapper returned by a script handler
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
 	// a build with the tier moves none of their offsets, and before the last
@@ -1075,6 +1076,7 @@ type Thrown struct {
 	// debugSeen marks an exception a debugger has been told of, which it is
 	// once however many frames it unwinds.
 	debugSeen bool
+	local     bool // consumed by a script handler without crossing a host call
 }
 
 // errorDetails lives in the Error object alongside its Thrown. A throw

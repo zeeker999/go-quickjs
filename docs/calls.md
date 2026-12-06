@@ -259,6 +259,15 @@ completion is the other return address. A continuation of another tier
 has its own search at its second address, which Go reaches the same
 way, not knowing the caller's tier.
 
+A script throw that goes through Go can omit the stack snapshot when
+its own frame has a handler or the immediate caller catches it.
+For the latter, `directCatch` checks a window call's recorded closure,
+instruction address and caller window against the live frame and its
+handler table. A debugger, an Error object or an unrecognized call
+keeps the ordinary throw path. The interpreter and optimizing tier
+return the temporary wrapper to the runtime only after copying its
+value to the handler. A nested throw cannot borrow it while in flight.
+
 ## The bridge
 
 A call the interpreter's handlers make of a function whose calls go to
