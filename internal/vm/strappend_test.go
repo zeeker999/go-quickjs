@@ -1199,3 +1199,25 @@ func TestPrefixHeadAndSuffixEncoding(t *testing.T) {
 		t.Fatalf("prepended text: %q", got)
 	}
 }
+
+func TestASCIIPrefixRoom(t *testing.T) {
+	s := newPrefixString(NewString("a"), NewString("😀"), 4)
+	reject := func(p *String) {
+		t.Helper()
+		if asciiHead(p, s) != nil {
+			t.Fatalf("accepted %q", p.Go())
+		}
+	}
+	reject(emptyString)
+	reject(NewString("é"))
+	reject(NewString("abcd"))
+	p := NewString("xyz")
+	h := asciiHead(p, s)
+	if h == nil {
+		t.Fatal("exact fit refused")
+	}
+	h.putPrefix(p, s)
+	if asciiHead(NewString("!"), s) != nil || s.Len() != 6 || s.ascii || !h.ascii || s.Go() != "xyza😀" {
+		t.Fatal("wrong encoding or length at capacity")
+	}
+}
