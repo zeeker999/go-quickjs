@@ -46,3 +46,36 @@ func TestTypedArrayNumericSourceSnapshot(t *testing.T) {
 		t.Fatalf("typed array source: %s", got)
 	}
 }
+
+func TestTypedArrayFromSnapshotsBeforeConstruction(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const item = {n: 3}, source = [1, 2, item];
+		class View extends Uint16Array {
+			constructor(n) {
+				super(n);
+				source[0] = 100;
+			}
+		}
+		const it = source.values();
+		const result = View.from(it, (v, i) => {
+			if (i === 0) {
+				source[1] = 200;
+				source[2] = null;
+				item.n = 4;
+			}
+			return i === 2 ? v.n : v;
+		});
+		source.push(5);
+		const rest = [6, 7, 8].values();
+		rest.next();
+		[result instanceof View, result.join(), it.next().done, Uint8Array.from(rest).join()].join("|")
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "true|1,2,4|true|7,8" {
+		t.Fatalf("typed array from snapshot: %s", got)
+	}
+}
