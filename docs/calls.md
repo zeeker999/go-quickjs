@@ -268,6 +268,12 @@ keeps the ordinary throw path. The interpreter and optimizing tier
 return the temporary wrapper to the runtime only after copying its
 value to the handler. A nested throw cannot borrow it while in flight.
 
+A non-suspending frame has room for its first `with` object. A
+closure or direct eval that captures that scope moves the pointer to
+an independent slice before sharing it. Further pushes copy the
+existing chain. Generators and async functions use independent slices
+from the first push so suspension can keep them across frame reuse.
+
 ## The bridge
 
 A call the interpreter's handlers make of a function whose calls go to

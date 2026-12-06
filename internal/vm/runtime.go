@@ -974,6 +974,10 @@ type frame struct {
 	// and newTarget would (regFrameThis): zero for every other frame, which
 	// the register calls leave it on returning.
 	regKind uint8
+	// paramsOnly runs the frame's parameter prologue and stops there, which is
+	// how a generator binds its parameters when it is called rather than on
+	// its first resumption.
+	paramsOnly bool
 
 	this      Value
 	newTarget Value
@@ -1019,10 +1023,8 @@ type frame struct {
 	// generator saves exactly the live portion of its stack.
 	savedSP int
 
-	// paramsOnly runs the frame's parameter prologue and stops there, which is
-	// how a generator binds its parameters when it is called rather than on
-	// its first resumption.
-	paramsOnly bool
+	// First with scope of a non-suspending frame, until captured.
+	scope [1]*Object
 }
 
 // handler is a registered catch or finally target.

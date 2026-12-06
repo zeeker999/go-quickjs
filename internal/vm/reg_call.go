@@ -103,6 +103,7 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 	}
 	if f.withScopes != nil {
 		f.withScopes = nil
+		f.scope[0] = nil
 	}
 	if f.evalVars != nil {
 		f.evalVars = nil
@@ -637,6 +638,7 @@ func regIsObject(v *Value) bool {
 func regClearFrame(f *frame) {
 	f.thisRef = nil
 	f.withScopes = nil
+	f.scope[0] = nil
 	f.evalVars = nil
 	f.native = ""
 	f.args = nil
@@ -909,6 +911,7 @@ func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc
 		regCloseUpvalues(f)
 	}
 	f.withScopes, f.evalVars, f.thisRef = nil, nil, nil
+	f.scope[0] = nil
 	r.frameDepth--
 	r.stackTop = saved
 	if a := f.args; a != nil {
