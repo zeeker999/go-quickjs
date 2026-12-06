@@ -51,31 +51,52 @@ func TestTypedArrayFromSnapshotsBeforeConstruction(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
-		const item = {n: 3}, source = [1, 2, item];
-		class View extends Uint16Array {
-			constructor(n) {
-				super(n);
-				source[0] = 100;
+		function snapshot(direct) {
+			const item = {n: 3}, source = [1, 2, item];
+			class View extends Uint16Array {
+				constructor(n) {
+					super(n);
+					source[0] = 100;
+				}
 			}
+			const it = source.values();
+			const result = View.from(direct ? source : it, (v, i) => {
+				if (i === 0) {
+					source[1] = 200;
+					source[2] = null;
+					item.n = 4;
+				}
+				return i === 2 ? v.n : v;
+			});
+			source.push(5);
+			return [result instanceof View, result.join(), it.next().done].join("|");
 		}
-		const it = source.values();
-		const result = View.from(it, (v, i) => {
-			if (i === 0) {
-				source[1] = 200;
-				source[2] = null;
-				item.n = 4;
-			}
-			return i === 2 ? v.n : v;
-		});
-		source.push(5);
 		const rest = [6, 7, 8].values();
 		rest.next();
-		[result instanceof View, result.join(), it.next().done, Uint8Array.from(rest).join()].join("|")
+		[snapshot(true), snapshot(false), Uint8Array.from(rest).join()].join("|")
 	`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "true|1,2,4|true|7,8" {
+	if got := v.String().Go(); got != "true|1,2,4|false|true|1,2,4|true|7,8" {
 		t.Fatalf("typed array from snapshot: %s", got)
+	}
+}
+
+func TestTypedArrayFromChunkOrder(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function* values() {
+			for (let i = 0; i < 131073; i++) yield i;
+		}
+		const a = Uint32Array.from(values(), (v, i) => v === i ? v + 1 : 0);
+		[a.length, a[0], a[65535], a[65536], a[131071], a[131072]].join()
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "131073,1,65536,65537,131072,131073" {
+		t.Fatalf("typed array chunk order: %s", got)
 	}
 }
