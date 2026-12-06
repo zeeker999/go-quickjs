@@ -1,6 +1,9 @@
 package vm
 
 import (
+	"runtime"
+	"weak"
+
 	"strings"
 	"testing"
 	"unsafe"
@@ -153,4 +156,30 @@ func TestRepeatOperandOrder(t *testing.T) {
 	if got := v.String().Go(); got != "s|n|xx|yy|||RangeError|RangeError|RangeError|TypeError" {
 		t.Fatal(got)
 	}
+}
+
+// A cached repeat must own its bytes even when the source is a
+// slice into a large allocation. Eviction releases the owned result.
+func TestRepeatMemoReleasesStorage(t *testing.T) {
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	r.concatCount = pairMemoAfter
+	backing, result := func() (weak.Pointer[byte], weak.Pointer[String]) {
+		text := strings.Repeat("ab", 1<<19)
+		src := NewString(text[:2])
+		out := repeatMemoized[struct{}](r, src, 3)
+		return weak.Make(unsafe.StringData(text)), weak.Make(out)
+	}()
+	if !collected(r, backing) {
+		t.Fatal("cached repeat retains the source's backing allocation")
+	}
+	if result.Value() == nil {
+		t.Fatal("expected the repeat to remain cached")
+	}
+	// The same period and a count one table length apart collide.
+	repeatMemoized[struct{}](r, NewString("ab"), 3+len(r.concats.repeats))
+	if !collected(r, result) {
+		t.Fatal("evicted repeat is still reachable")
+	}
+	runtime.KeepAlive(r)
 }
