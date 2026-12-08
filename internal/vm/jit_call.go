@@ -2749,17 +2749,31 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 // put off with it, its code let go of -- gone on in natively, or unwound
 // by Go at the exit it leaves at.
 func (r *Runtime) jitRegNestedEnd(n *jitNestedCall, root int) {
+	r.jitRegNestedEndPin(n, root, true)
+}
+
+// jitRegNestedEndPin is jitRegNestedEnd, pinning each level's code to the
+// run in context root and closing retired entries only where pin says the
+// call is ending. jitInMakeFrames builds frames for an outer run's active
+// jitIn call while inner runs may already have pinned code on goPinned;
+// pinning an outer run there would put its pins above an inner run's and
+// break goPinned's LIFO unpinning when the inner run leaves.
+func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 	s := r.jit
 	s.ctxTop = n.ctxTop
 	r.jitRegPopLevel(n.f, n.l.wb, false)
 	if n.lazy != 0 {
-		r.jitRegLazyDone()
+		r.jitRegLazyDonePin(pin)
 	}
 	r.frameDepth = n.depthBefore
 	r.stackTop = n.top
-	r.jitRegPinLevel(root, n.l.e)
+	if pin {
+		r.jitRegPinLevel(root, n.l.e)
+	}
 	n.l.e.levels--
-	s.regClose(n.l.e)
+	if pin {
+		s.regClose(n.l.e)
+	}
 }
 
 // jitRegGensIn reports whether a level of the native calls in the contexts
@@ -2927,6 +2941,10 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 // (jitLazyDone), as the call returns: the frames made of them, if any
 // were, ended, and their code let go.
 func (r *Runtime) jitRegLazyDone() {
+	r.jitRegLazyDonePin(true)
+}
+
+func (r *Runtime) jitRegLazyDonePin(pin bool) {
 	s := r.jit
 	from := len(s.regLazyLevels)
 	lz := &s.lazy[len(s.lazy)-1]
@@ -2947,14 +2965,18 @@ func (r *Runtime) jitRegLazyDone() {
 			continue
 		}
 		// Gone on in natively once the call is done.
-		r.jitRegPinLevel(root, e)
+		if pin {
+			r.jitRegPinLevel(root, e)
+		}
 		e.levels--
-		s.regClose(e)
+		if pin {
+			s.regClose(e)
+		}
 	}
 	clear(s.regLazyLevels[from:])
 	clear(s.regLazyFrames[from:])
 	s.regLazyLevels, s.regLazyFrames = s.regLazyLevels[:from], s.regLazyFrames[:from]
-	if len(s.regRetired) != 0 {
+	if pin && len(s.regRetired) != 0 {
 		// Code the levels put off ran, let go of meanwhile (regClose).
 		s.jitRegCloseRetired()
 	}
