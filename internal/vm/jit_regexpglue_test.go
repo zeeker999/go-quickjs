@@ -1357,10 +1357,14 @@ function u16SurrogateConcat() {
 function u16RopeReplace() {
 	var s = "あ".repeat(40) + "世界42" + "い".repeat(40);
 	var repl = "「".repeat(25) + "$1" + "」".repeat(25);
-	var re = /世界(\d+)/g;
 	var r;
-	for (var i = 0; i < 4; i++) r = s.replace(re, repl);
+	for (var i = 0; i < 4; i++) r = s.replace(/世界(\d+)/g, repl);
 	return r.length + "|" + u16Codes(r.slice(0, 3)) + "|" + u16Codes(r.slice(40, 43)) + "|" + u16Codes(r.slice(-3));
+}
+function u16LitArgVarFn(s, cb) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(/(\d+)/g, cb);
+	return r;
 }
 function u16LargeReplace() {
 	var s = "日本語123,".repeat(120);
@@ -1434,6 +1438,8 @@ func TestJITRegExpGlueUTF16(t *testing.T) {
 		`u16ReplaceFn("日本語", /(\d+)/g)`,
 		`u16SurrogateConcat()`,
 		`u16RopeReplace()`,
+		`u16LitArgVarFn("甲1乙2", function(m) { return "[" + m + "]"; })`,
+		`u16LitArgVarFn("日本語", function(m) { return "[" + m + "]"; })`,
 		`u16LargeReplace()`,
 	}
 
