@@ -261,6 +261,7 @@ func jitReplaceLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, fi
 	if fd == nil || o != r.strReplaceFn || !method || argc < 2 {
 		return nil
 	}
+	r.jitRegExpEnsure()
 	l := &jitReplaceLeafs[0]
 	if st.Unused {
 		l = &jitReplaceLeafs[1]

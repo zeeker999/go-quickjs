@@ -4206,6 +4206,21 @@ routines.
   to 47.6 (-55%), `regexp_property` 98.9 to 47.9 (-52%), `regexp_search_i`
   294.6 to 180.4 (-39%), `regexp_search_utf16` 69.2 to 46.6 (-33%),
   `regexp_exec_g` 148.2 to 120.9 (-18%).
+  Then `String.prototype.replace` glue moved into `RoutineReplace`
+  (`GoStubRegExpReplace`), covering plain and `$`-template ASCII
+  replacements once and globally (with `trimTail`, class, SIMD
+  literal/fold, and compiled pattern code), dead-result short-circuiting,
+  size-classed pooled ASCII string blocks (32/80/256/1024 bytes plus
+  exact single allocation past 1024), and native match-span handoff for
+  function replacements (`jitTakeFnSpans`). Projected: V8 and Octane
+  RegExp -35 to -42% cumulative vs base JIT, `regexp_replace_dollar`
+  -50 to -65%. Measured, exploratory, on an AMD Ryzen Threadripper PRO
+  9985WX (JIT, cumulative vs base JIT): V8 RegExp (`-n 100`) 968.5 to
+  585.8 ms (-39.5%, 1.65x faster), Octane RegExp (`-n 50`) 763.9 to
+  510.3 ms (-33.2%, 1.50x faster), Octane RegExp (`-n 5`) 125.8 to
+  97.2 ms (-22.7%; plain interpreter 136.1 ms); micro ns/op:
+  `regexp_replace_dollar` 368.6 to 141.8 (-61.5%), `regexp_replace_fn`
+  1600.5 to 1542.2 (-3.6%).
 
 ### Stage 10: the engine heap, a spike and a decision
 

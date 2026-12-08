@@ -5,10 +5,18 @@ import "math"
 // Bit flags stored in jitRegExpScratch.saveFlag.
 const (
 	flagTest     = 1 << 0 // RegExp.prototype.test (vs exec)
-	flagUnused   = 1 << 1 // st.Unused != 0 (RMarkDead: dummy array on hit)
+	flagUnused   = 1 << 1 // st.Unused != 0 (RMarkDead: dummy array / truthy string on hit)
 	flagWide     = 1 << 2 // subject is UTF-16 (subj.ascii == 0)
 	flagReuse    = 1 << 3 // RMarkReuse entry hit
 	flagStateful = 1 << 4 // global or sticky flag set on pattern
+	flagReplFn   = 1 << 5 // replace with callable Object (function replacement)
+)
+
+const (
+	rxPieceText   = 0
+	rxPieceGroup  = 1
+	rxPieceBefore = 2
+	rxPieceAfter  = 3
 )
 
 type emitter struct {
@@ -25,6 +33,7 @@ type emitter struct {
 	scanLitSub     label // shared ASCII literal search
 	scanLitWideSub label // shared UTF-16 ASCII-literal search
 	scanFoldSub    label // shared ASCII fold-literal search
+	copyBytesSub   label // shared ASCII byte copy (r0=dst, r1=src, r2=n, r8=ret)
 	afterNativeA   label // return point from ASCII pattern native code
 	afterNativeW   label // return point from UTF-16 pattern native code
 
@@ -71,6 +80,7 @@ type emitter struct {
 	offRxRealmRTbl int32
 	offObjShape    int32
 	offObjValp     int32
+	offObjClass    int32
 	offObjElems    int32
 	offRORdRe      int32
 	offRORdRealm   int32
@@ -124,29 +134,51 @@ type emitter struct {
 	offNCRetAddr int32
 
 	// jitRegExpScratch offsets:
-	offRxCounters int32
-	offRxMarks    int32
-	offRxStack    int32
-	offRxRT       int32
-	offRxLeafFast int32
-	offRxEmptyStr int32
-	offRxRefill   int32
-	offRxBgCtx    int32
-	offRxTodoCtx  int32
-	offRxSaveCtx  int32
-	offRxSaveSt   int32
-	offRxSaveBack int32
-	offRxSaveRec  int32
-	offRxSaveSubj int32
-	offRxSaveFast int32
-	offRxSaveArr  int32
-	offRxSaveCaps int32
-	offRxSaveN    int32
-	offRxSaveFlag int32
-	offRxSaveStt  int32
-	offRxSaveIdx  int32
-	offRxSaveStrs int32
-	offRxSaveWh   int32
+	offRxCounters   int32
+	offRxMarks      int32
+	offRxStack      int32
+	offRxSpans      int32
+	offRxPieces     int32
+	offRxStrPools   int32
+	offRxRT         int32
+	offRxLeafFast   int32
+	offRxEmptyStr   int32
+	offRxRefill     int32
+	offRxBgCtx      int32
+	offRxTodoCtx    int32
+	offRxSaveCtx    int32
+	offRxSaveSt     int32
+	offRxSaveBack   int32
+	offRxSaveRec    int32
+	offRxSaveSubj   int32
+	offRxSaveFast   int32
+	offRxSaveArr    int32
+	offRxSaveCaps   int32
+	offRxSaveN      int32
+	offRxSaveFlag   int32
+	offRxSaveStt    int32
+	offRxSaveIdx    int32
+	offRxSaveStrs   int32
+	offRxSaveWh     int32
+	offRxSaveTv     int32
+	offRxSaveOut    int32
+	offRxSaveCnt    int32
+	offRxSaveWid    int32
+	offRxSavePcs    int32
+	offRxSaveOutLen int32
+	offRxSaveRunAt  int32
+	offRxSavePos    int32
+	offRxFnRx       int32
+	offRxFnSubj     int32
+	offRxFnLastIdx  int32
+	offRxFnSpansN   int32
+	offRxFnWidth    int32
+
+	// jitRxPiece offsets:
+	sizeRxPiece  int32
+	offPieceKind int32
+	offPieceLo   int32
+	offPieceHi   int32
 
 	// NativeFast offsets:
 	offFastFlags    int32
@@ -157,6 +189,8 @@ type emitter struct {
 	offFastAnchored int32
 	offFastNFA      int32
 	offFastNFW      int32
+	offFastTrimTail int32
+	offFastTrimMin  int32
 	offFastLitPtr   int32
 	offFastLitLen   int32
 	offFastLitRare  int32
@@ -165,6 +199,7 @@ type emitter struct {
 	offFastReqRare  int32
 	offFastReqMin   int32
 	offFastClsBits  int32
+	offFastTrimBits int32
 	offFastASCIIC   int32
 	offFastWideC    int32
 	offFastASCIIMP  int32
@@ -201,6 +236,14 @@ type emitter struct {
 	capMax        int32
 	poolMax       int32
 	stackLen      int32
+	spansMax      int32
+	piecesMax     int32
+	strRoom0      int32
+	strRoom1      int32
+	strRoom2      int32
+	strRoom3      int32
+	refillStr0    int32
+	classFunction int32
 	matchBlockMax int32
 	reuseTableLen int32
 }
@@ -259,6 +302,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.offObjShape = r.off("Object.shape")
 	e.offObjValp = r.off("Object.valp")
+	e.offObjClass = r.off("Object.class")
 	e.offObjElems = r.size("Object") + r.off("objectExt.elems")
 	e.offRORdRe = r.off("regexpObject.rd") + r.off("regexpData.re")
 	e.offRORdRealm = r.off("regexpObject.rd") + r.off("regexpData.realm")
@@ -318,6 +362,9 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxCounters = r.off("jitRegExpScratch.counters")
 	e.offRxMarks = r.off("jitRegExpScratch.marks")
 	e.offRxStack = r.off("jitRegExpScratch.stack")
+	e.offRxSpans = r.off("jitRegExpScratch.spans")
+	e.offRxPieces = r.off("jitRegExpScratch.pieces")
+	e.offRxStrPools = r.off("jitRegExpScratch.strPools")
 	e.offRxRT = r.off("jitRegExpScratch.rt")
 	e.offRxLeafFast = r.off("jitRegExpScratch.leafFast")
 	e.offRxEmptyStr = r.off("jitRegExpScratch.emptyStr")
@@ -338,6 +385,24 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxSaveIdx = r.off("jitRegExpScratch.saveIdx")
 	e.offRxSaveStrs = r.off("jitRegExpScratch.saveStrs")
 	e.offRxSaveWh = r.off("jitRegExpScratch.saveWhich")
+	e.offRxSaveTv = r.off("jitRegExpScratch.saveTv")
+	e.offRxSaveOut = r.off("jitRegExpScratch.saveOut")
+	e.offRxSaveCnt = r.off("jitRegExpScratch.saveCount")
+	e.offRxSaveWid = r.off("jitRegExpScratch.saveWidth")
+	e.offRxSavePcs = r.off("jitRegExpScratch.savePieces")
+	e.offRxSaveOutLen = r.off("jitRegExpScratch.saveOutLen")
+	e.offRxSaveRunAt = r.off("jitRegExpScratch.saveRunAt")
+	e.offRxSavePos = r.off("jitRegExpScratch.savePos")
+	e.offRxFnRx = r.off("jitRegExpScratch.fnRx")
+	e.offRxFnSubj = r.off("jitRegExpScratch.fnSubj")
+	e.offRxFnLastIdx = r.off("jitRegExpScratch.fnLastIdx")
+	e.offRxFnSpansN = r.off("jitRegExpScratch.fnSpansN")
+	e.offRxFnWidth = r.off("jitRegExpScratch.fnWidth")
+
+	e.sizeRxPiece = r.size("jitRxPiece")
+	e.offPieceKind = r.off("jitRxPiece.kind")
+	e.offPieceLo = r.off("jitRxPiece.lo")
+	e.offPieceHi = r.off("jitRxPiece.hi")
 
 	e.offFastFlags = r.off("NativeFast.Flags")
 	e.offFastGrpCnt = r.off("NativeFast.GroupCount")
@@ -347,6 +412,8 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offFastAnchored = r.off("NativeFast.Anchored")
 	e.offFastNFA = r.off("NativeFast.NeverFailsA")
 	e.offFastNFW = r.off("NativeFast.NeverFailsW")
+	e.offFastTrimTail = r.off("NativeFast.TrimTail")
+	e.offFastTrimMin = r.off("NativeFast.TrimMin")
 	e.offFastLitPtr = r.off("NativeFast.LitPtr")
 	e.offFastLitLen = r.off("NativeFast.LitLen")
 	e.offFastLitRare = r.off("NativeFast.LitRare")
@@ -355,6 +422,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offFastReqRare = r.off("NativeFast.ReqLitRare")
 	e.offFastReqMin = r.off("NativeFast.ReqLitMinOff")
 	e.offFastClsBits = r.off("NativeFast.ClassBits")
+	e.offFastTrimBits = r.off("NativeFast.TrimBits")
 	e.offFastASCIIC = r.off("NativeFast.ASCIICode")
 	e.offFastWideC = r.off("NativeFast.WideCode")
 	e.offFastASCIIMP = r.off("NativeFast.ASCIIMaxPush")
@@ -390,6 +458,14 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.capMax = int32(r.konst("capMax"))
 	e.poolMax = int32(r.konst("poolMax"))
 	e.stackLen = int32(r.konst("stackLen"))
+	e.spansMax = int32(r.konst("spansMax"))
+	e.piecesMax = int32(r.konst("piecesMax"))
+	e.strRoom0 = int32(r.konst("strRoom0"))
+	e.strRoom1 = int32(r.konst("strRoom1"))
+	e.strRoom2 = int32(r.konst("strRoom2"))
+	e.strRoom3 = int32(r.konst("strRoom3"))
+	e.refillStr0 = int32(r.konst("refillStr0"))
+	e.classFunction = int32(r.konst("classFunction"))
 	e.matchBlockMax = int32(r.konst("matchBlockMax"))
 	e.reuseTableLen = int32(r.konst("reuseTableLen"))
 
@@ -439,6 +515,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m := e.m
 	lExec := m.NewLabel()
 	lTest := m.NewLabel()
+	lReplace := m.NewLabel()
 	common := m.NewLabel()
 	e.bailEarly = m.NewLabel()
 	e.bail = m.NewLabel()
@@ -449,6 +526,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.scanLitSub = m.NewLabel()
 	e.scanLitWideSub = m.NewLabel()
 	e.scanFoldSub = m.NewLabel()
+	e.copyBytesSub = m.NewLabel()
 	e.afterNativeA = m.NewLabel()
 	e.afterNativeW = m.NewLabel()
 
@@ -1684,6 +1762,19 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// ------------------------------------------------------------------
 	e.emitScanFoldASCII()
 
+	// ------------------------------------------------------------------
+	// Shared ASCII byte copy (copyBytesSub):
+	// Inputs:  r0=dstPtr, r1=srcPtr, r2=len (>= 0), r8=return addr.
+	// Output:  r0 = dstPtr + len.
+	// Clobbers: r1, r2, r3. Preserves: rRX, r4..r11.
+	// ------------------------------------------------------------------
+	e.emitCopyBytes()
+
+	// ------------------------------------------------------------------
+	// Entry 2: String.prototype.replace(re, repl) native glue
+	// ------------------------------------------------------------------
+	e.emitReplace(lReplace)
+
 	code, err = m.Finish()
 	if err != nil {
 		return nil, nil, err
@@ -1691,6 +1782,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	offs = []uint32{
 		uint32(m.Offset(lExec)),
 		uint32(m.Offset(lTest)),
+		uint32(m.Offset(lReplace)),
 	}
 	return code, offs, nil
 }

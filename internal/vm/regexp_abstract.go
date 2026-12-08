@@ -581,11 +581,24 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	spans := *room
 	fast := direct || builtin && r.builtinExecOf(rx)
 	if fast && global {
-		var err error
-		spans, err = r.execMatchAll(rx, s, fullUnicode, spans)
-		*room = spans
-		if err != nil {
-			return Undefined, err
+		if s2, ok := r.jitTakeFnSpans(rx.Object(), s, true, spans); ok {
+			spans = s2
+			*room = spans
+		} else {
+			var err error
+			spans, err = r.execMatchAll(rx, s, fullUnicode, spans)
+			*room = spans
+			if err != nil {
+				return Undefined, err
+			}
+		}
+	}
+	if fast && !global {
+		if s2, ok := r.jitTakeFnSpans(rx.Object(), s, false, spans); ok {
+			spans = s2
+			*room = spans
+			fast = true
+			goto haveMatches
 		}
 	}
 	for fast && !global {
@@ -610,6 +623,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 			}
 		}
 	}
+haveMatches:
 	for !fast {
 		if err := r.tick(); err != nil {
 			return Undefined, err

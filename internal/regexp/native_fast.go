@@ -26,7 +26,8 @@ type NativeFast struct {
 	Anchored    uint8 // 0=no, 1=anchored (no first), 2=anchored with ClassBits first set
 	NeverFailsA uint8 // NeverFails(true)
 	NeverFailsW uint8 // NeverFails(false)
-	_           [2]byte
+	TrimTail    uint8 // 1 if trimTailOf(prog, sticky) matches (e.g. /^\s+|\s+$/g)
+	TrimMin     uint8 // trimTail.min (0..255)
 
 	// Literal bytes for NativeKindLitASCII / NativeKindFoldASCII.
 	LitPtr  unsafe.Pointer
@@ -43,6 +44,8 @@ type NativeFast struct {
 	// 128-bit ASCII character bitmap: prog.asciiClasses[0] for
 	// NativeKindClassASCII, or prog.first.ascii for Anchored == 2.
 	ClassBits [2]uint64
+	// 128-bit ASCII bitmap for TrimTail == 1 (prog.asciiClasses[tail.cls]).
+	TrimBits [2]uint64
 
 	// Compiled pattern native code entry addresses and stack push bounds
 	// (populated when nativeTick places code).
@@ -128,5 +131,11 @@ func (c *core) initNativeFast() {
 		} else if !p.lit.isASCII {
 			f.HasReqLit = 2
 		}
+	}
+
+	if tail := trimTailOf[struct{}](p, c.flags&FlagSticky != 0); tail.ok && tail.min >= 0 && tail.min <= 255 {
+		f.TrimTail = 1
+		f.TrimMin = uint8(tail.min)
+		f.TrimBits = tail.classes[tail.cls]
 	}
 }

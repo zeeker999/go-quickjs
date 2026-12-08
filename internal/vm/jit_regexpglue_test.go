@@ -322,6 +322,7 @@ func TestJITRegExpGlueConcurrent(t *testing.T) {
 	var re1 = /(\w+)@(\w+)\.com/;
 	var re2 = /ab/g;
 	var re3 = /needle/;
+	var re4 = /(\d+)-(\d+)/g;
 	var wide = "Die Größe der Straße überrascht. ".repeat(10) + "needle";
 	function work(n) {
 		var sum = 0;
@@ -331,6 +332,7 @@ func TestJITRegExpGlueConcurrent(t *testing.T) {
 			re2.lastIndex = 0;
 			while (re2.test("abxxabxxab")) sum += re2.lastIndex;
 			if (re3.test(wide)) sum++;
+			sum += "12-34 56-78".replace(re4, "$2:$1").length;
 		}
 		return sum;
 	}`
@@ -379,5 +381,215 @@ func TestJITRegExpGlueConcurrent(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+const regexpGlueReplaceTestSrc = `
+function repPlain(s, re, t) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, t);
+	return r + '|li=' + re.lastIndex + '|lm=' + RegExp.lastMatch + '|s1=' + RegExp.$1;
+}
+function repSticky(s, re, t, li) {
+	var r;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; r = s.replace(re, t); }
+	return r + '|li=' + re.lastIndex + '|lm=' + RegExp.lastMatch;
+}
+function repDollarAll(s, re, t) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, t);
+	return r + '|lm=' + RegExp.lastMatch + '|s1=' + RegExp.$1 + '|s2=' + RegExp.$2;
+}
+function repDollarMany(s) {
+	var re = /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/g, r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, "$12-$01-$0-$00-$99-$13-$<x>-$$-$&-$` + "`" + `-$'");
+	return r;
+}
+function repDollarFallback(s) {
+	var re = /(x)/g, r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, "$12|$10|$01|$0|$2|$99|$<foo>|$<$1>|$$|$");
+	return r;
+}
+function repNamed(s) {
+	var re = /(?<a1>\w+)-(?:(?<opt>\d+)-)?(?<b1>\w+)/g, r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, "$<b1>:$<opt>:$<missing>:$<a1>:$<unclosed");
+	return r;
+}
+function repTrim(s) {
+	var a, b, c;
+	for (var i = 0; i < 4; i++) {
+		a = s.replace(/^\s*|\s*$/g, "");
+		b = s.replace(/^[\s\xa0]+|[\s\xa0]+$/g, "");
+		c = s.replace(/^\s+|\s+$/g, "!");
+	}
+	return a + "|" + b + "|" + c;
+}
+function repSizes(n) {
+	var s = "ab".repeat(n), r;
+	for (var i = 0; i < 4; i++) r = s.replace(/a/g, "X");
+	return r.length + ":" + r.slice(0, 4) + ":" + r.slice(-4);
+}
+function repDeadTruth(s, re, t) {
+	var truth = 0;
+	for (var i = 0; i < 4; i++) truth = s.replace(re, t) ? 1 : 0;
+	return truth + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch;
+}
+function repNonParticipating(s) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(/(a)?(b)(c)?/g, "[$1|$2|$3]");
+	return r;
+}
+function repEmptyMatches(s) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(/(?:)/g, "-") + "|" + s.replace(/x*/g, "!");
+	return r;
+}
+function repUnicodeSurrogates(s) {
+	return s.replace(/(?:)/gu, "|") + "#" + s.replace(/(?:)/gv, "|");
+}
+function repFrozen() {
+	var f = Object.freeze(/a/g);
+	try { return "ok:" + "aba".replace(f, "x"); } catch (e) { return e.name; }
+}
+function repNonWritable() {
+	var re = /a/y;
+	Object.defineProperty(re, "lastIndex", { value: 0, writable: false });
+	try { return "ok:" + "aba".replace(re, "x"); } catch (e) { return e.name; }
+}
+class SubReplaceRE extends RegExp {}
+function repSubclass(s) {
+	/(seed)/.exec("seed");
+	var sub = new SubReplaceRE("(a)", "g");
+	var r = s.replace(sub, "[$1]");
+	return r + "|leg=" + RegExp.$1;
+}
+function repFn(s, re) {
+	var calls = 0;
+	var r = s.replace(re, function(m, g1, off) {
+		calls++;
+		return m.toUpperCase() + (g1 ? ":" + g1 : "") + "@" + off;
+	});
+	return r + "|calls=" + calls + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch;
+}
+function repBudget(s) {
+	try { return s.replace(/(a+)+b/g, "X"); } catch (e) { return e.name + ":" + e.message; }
+}
+function repProtoOverride(s) {
+	var orig = RegExp.prototype[Symbol.replace];
+	var calls = 0;
+	var re = /a/g;
+	var before = s.replace(re, "X");
+	RegExp.prototype[Symbol.replace] = function(str, repl) {
+		calls++;
+		return orig.call(this, str, repl);
+	};
+	try {
+		var after = s.replace(re, "Y");
+		return before + "|" + after + "|" + calls;
+	} finally {
+		RegExp.prototype[Symbol.replace] = orig;
+	}
+}
+`
+
+// TestJITRegExpGlueReplaceSemantics checks every String.prototype.replace
+// edge case (plain, $-templates, named groups, $< without groups, $nn past
+// capture count, non-participating groups, trimTail, size classes 0..4096+,
+// dead result, frozen/non-writable lastIndex, subclasses, function
+// replacement, step budget, and prototype overrides) comparing JIT vs plain
+// interpreter with the collector idle and marking + StoreRefClobber.
+func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	calls := []string{
+		`repPlain("foo bar foo", /foo/g, "baz")`,
+		`repPlain("foo bar foo", /foo/, "baz")`,
+		`repPlain("foo bar foo", /zzz/g, "baz")`,
+		`repPlain("aaa", /a/g, "")`,
+		`repPlain("a.b.c", /\./g, "-")`,
+		`repPlain("AbC aBc", /abc/gi, "X")`,
+		`repPlain("123-456", /[0-9]/g, "#")`,
+		`repPlain("foo bar", /\bbar\b/g, "qux")`,
+		`repPlain("foo bar", /\bmissing\b/g, "qux")`,
+		`repSticky("xxabxx", /ab/y, "Z", 2)`,
+		`repSticky("xxabxx", /ab/y, "Z", 0)`,
+		`repSticky("xxabxx", /ab/y, "Z", -1)`,
+		`repSticky("xxabxx", /ab/y, "Z", NaN)`,
+		`repSticky("xxabxx", /ab/y, "Z", Infinity)`,
+		`repSticky("xxabxx", /ab/y, "Z", 99)`,
+		`repDollarAll("2024-01-15, 2025-12-31", /(\d+)-(\d+)-(\d+)/g, "$3/$2/$1")`,
+		`repDollarAll("hello world", /(\w+)/, "[$` + "`" + `|$&|$'|$$]")`,
+		`repDollarMany("xabcdefghijklz")`,
+		`repDollarFallback("axbxc")`,
+		`repNamed("foo-bar foo-42-baz")`,
+		`repTrim("")`,
+		`repTrim(" ")`,
+		`repTrim("   ")`,
+		`repTrim("abc")`,
+		`repTrim("  abc  ")`,
+		`repTrim("  abc")`,
+		`repTrim("abc  ")`,
+		`repSizes(1)`,
+		`repSizes(10)`,
+		`repSizes(30)`,
+		`repSizes(80)`,
+		`repSizes(300)`,
+		`repSizes(800)`,
+		`repDeadTruth("aaa", /a/g, "")`,
+		`repDeadTruth("aba", /a/g, "")`,
+		`repDeadTruth("", /(?:)/g, "")`,
+		`repDeadTruth("", /(?:)/g, "x")`,
+		`repDeadTruth("ab", /(a)(b)/g, "$3")`,
+		`repDeadTruth("ab", /(a)(b)/g, "$1")`,
+		`repNonParticipating("ab bc b")`,
+		`repEmptyMatches("ab")`,
+		`repEmptyMatches("")`,
+		`repUnicodeSurrogates("a\u{1F600}b")`,
+		`repFrozen()`,
+		`repNonWritable()`,
+		`repSubclass("aba")`,
+		`repFn("hello world", /\b(\w)/g)`,
+		`repFn("hello world", /zzz/g)`,
+		`repFn("hello world", /(\w+)/)`,
+		`repFn("hello world", /(\w+)/y)`,
+		`repBudget("a".repeat(30) + "c")`,
+		`repBudget("aab")`,
+		`repProtoOverride("ababa")`,
+	}
+
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rts := regNativeRuntimes(t, regexpGlueReplaceTestSrc)
+			rJIT, rPlain := rts[0], rts[1]
+			rJIT.SetJITWarmUp(1, 1)
+			for round := range 32 {
+				for _, call := range calls {
+					if round > 2 && len(call) >= 9 && call[:9] == "repBudget" {
+						continue
+					}
+					if round < 31 && len(call) >= 16 && call[:16] == "repProtoOverride" {
+						continue
+					}
+					fn := compileForTest(t, "''+("+call+")")
+					vJIT, errJIT := rJIT.Run(fn)
+					vPlain, errPlain := rPlain.Run(fn)
+					got := regNativeShow(rJIT, vJIT, errJIT)
+					want := regNativeShow(rPlain, vPlain, errPlain)
+					if got != want {
+						t.Fatalf("marking=%v round=%d %s:\n  JIT:   %q\n  plain: %q", marking, round, call, got, want)
+					}
+				}
+			}
+			if rJIT.jit.rxNative == 0 {
+				t.Errorf("marking=%v: native RegExp replace routine never ran (rxNative=0)", marking)
+			}
+		})
 	}
 }

@@ -6654,6 +6654,10 @@ func (c *a64Compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 				target = t
 			}
 		}
+	} else if site.Method && site.Argc == 2 && site.LeafKind == ssa.LeafRegExpReplace {
+		if t := c.enc.GoStubs[abi.GoStubRegExpReplace]; t != 0 {
+			target = t
+		}
 	}
 	c.leafCallOf(v, st, v.Args, target)
 }

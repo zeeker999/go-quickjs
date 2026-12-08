@@ -1,0 +1,1458 @@
+package regexpgen
+
+import "math"
+
+// emitCopyBytes emits copyBytesSub: copies r2 bytes from r1 (src) to r0 (dst),
+// returning r0 = dst + len. Clobbers r1, r2, r3; preserves rRX and r4..r11.
+func (e *emitter) emitCopyBytes() {
+	m := e.m
+	m.Bind(e.copyBytesSub)
+	copy8 := m.NewLabel()
+	copy1 := m.NewLabel()
+	done := m.NewLabel()
+	m.Bind(copy8)
+	m.OpImm(aluCmp, r2, 8, true)
+	m.Jcc(condB, copy1)
+	m.Load(r3, r1, 0)
+	m.Store(r0, 0, r3)
+	m.OpImm(aluAdd, r0, 8, true)
+	m.OpImm(aluAdd, r1, 8, true)
+	m.OpImm(aluSub, r2, 8, true)
+	m.Jmp(copy8)
+	m.Bind(copy1)
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condE, done)
+	m.LoadU8(r3, r1, 0)
+	m.Store8(r0, 0, r3)
+	m.OpImm(aluAdd, r0, 1, true)
+	m.OpImm(aluAdd, r1, 1, true)
+	m.OpImm(aluSub, r2, 1, true)
+	m.Jmp(copy1)
+	m.Bind(done)
+	m.JmpReg(r8)
+}
+
+// emitStoreKeepStr stores Str(strReg) into ctx.Keep[st.Keep] via storePtr.
+// Preserves rRX; clobbers all other vregs.
+func (e *emitter) emitStoreKeepStr(strReg vreg) {
+	m := e.m
+	m.MovRR(r1, strReg)
+	m.Load(r2, rRX, e.offRxSaveCtx)
+	m.Load(r3, rRX, e.offRxSaveSt)
+	m.Load(r3, r3, e.offStKeep)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Lea(r0, r2, e.offCtxKeep)
+	m.Op(aluAdd, r0, r3, true)
+	m.MovImm(r4, e.stringBits)
+	m.Store(r0, 0, r4)
+	m.OpImm(aluAdd, r0, 8, true)
+	e.emitStorePtr(r0, r1)
+}
+
+// emitReplace emits RoutineReplace: String.prototype.replace(re, repl) native
+// glue for flat ASCII subjects and intrinsic RegExps, supporting both plain
+// and $-template ASCII replacements (once and global, dead and live) plus
+// native match collection for function replacements.
+func (e *emitter) emitReplace(lReplace label) {
+	m := e.m
+	m.Align(16)
+	m.Bind(lReplace)
+
+	// Entry: rRX = ctx, r0 = back, r1 = st.
+	// Fast prologue checks (bailEarly if any fails).
+	m.Load(r2, rRX, e.offCtxHost) // r2 = r (*Runtime)
+	m.Load(r8, r2, e.offRTMeter)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bailEarly)
+	m.Load(r8, r2, e.offRTDebug)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bailEarly)
+	m.Load(r8, r2, e.offRTGoWork)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bailEarly)
+
+	m.Load(r3, r2, e.offRTJIT)
+	m.Load(r4, r3, e.offJITRx) // r4 = *jitRegExpScratch
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condE, e.bailEarly)
+	m.Load(r5, r2, e.offRTRealm) // r5 = r.Realm
+	m.Load(r6, r5, e.offRealmRx) // r6 = *jitRegExpRealm
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, e.bailEarly)
+
+	// Switch rRX to *jitRegExpScratch and save caller registers.
+	m.Store(r4, e.offRxSaveCtx, rRX)
+	m.Store(r4, e.offRxSaveSt, r1)
+	m.Store(r4, e.offRxSaveBack, r0)
+	m.MovRR(r9, rRX) // r9 = ctx
+	m.MovRR(rRX, r4) // rRX = *jitRegExpScratch
+
+	// GoArgs[1] (this = subject): must be a flat ASCII String.
+	m.Load(r8, r9, e.offCtxGoArgs+16)
+	m.MovImm(r10, e.stringBits)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r4, r9, e.offCtxGoArgs+24) // r4 = subj (*String)
+	m.Load(r8, r4, e.offStrLeft)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bail)
+	m.LoadU8(r8, r4, e.offStrASCII)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Store(rRX, e.offRxSaveSubj, r4)
+
+	// GoArgs[2] (arg0 = RegExp): intrinsic RegExp with pristine RegExp.prototype.
+	m.Load(r8, r9, e.offCtxGoArgs+32)
+	m.MovImm(r10, e.objectBits)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r3, r9, e.offCtxGoArgs+40) // r3 = o (*Object / *regexpObject)
+	m.Load(r8, r3, e.offObjShape)
+	m.Load(r10, r6, e.offRxRealmInit)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r8, r3, e.offRORdRealm)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
+	m.Load(r8, r5, e.offRealmProtoR)
+	m.Load(r8, r8, e.offObjShape)
+	m.LoadU8(r8, r8, e.offShapePrist)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Store(rRX, e.offRxSaveRec, r3)
+
+	// GoArgs[3] (arg1 = replacement): flat ASCII String OR ClassFunction Object.
+	m.MovImm(r7, 0) // r7 = saveFlag
+	m.Load(r8, r9, e.offCtxGoArgs+48)
+	m.MovImm(r10, e.stringBits)
+	checkFnArg := m.NewLabel()
+	argOK := m.NewLabel()
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, checkFnArg)
+	// Flat ASCII replacement string:
+	m.Load(r11, r9, e.offCtxGoArgs+56) // r11 = tv (*String)
+	m.Load(r8, r11, e.offStrLeft)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bail)
+	m.LoadU8(r8, r11, e.offStrASCII)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Store(rRX, e.offRxSaveTv, r11)
+	// Check st.Unused -> flagUnused (only for string replacement).
+	m.LoadU8(r8, r1, e.offStUnused)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, argOK)
+	m.OpImm(aluOr, r7, flagUnused, false)
+	m.Jmp(argOK)
+
+	m.Bind(checkFnArg)
+	m.MovImm(r10, e.objectBits)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r11, r9, e.offCtxGoArgs+56) // r11 = fnObj (*Object)
+	m.LoadU8(r8, r11, e.offObjClass)
+	m.OpImm(aluCmp, r8, e.classFunction, false)
+	m.Jcc(condNE, e.bail)
+	m.StoreImm(rRX, e.offRxSaveTv, 0)
+	m.OpImm(aluOr, r7, flagReplFn, false)
+
+	m.Bind(argOK)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+
+	// Load fast = &ro.rd.re.core.fast.
+	m.Load(r8, r3, e.offRORdRe)
+	m.Load(r8, r8, 0)
+	m.Lea(r10, r8, e.fastOffset) // r10 = *regexp.NativeFast
+	m.Store(rRX, e.offRxSaveFast, r10)
+
+	// Bounds checks: n = groupCount + 1 <= capMax/2, counters <= 32, emptyChecks <= 32.
+	m.LoadU32(r8, r10, e.offFastGrpCnt)
+	m.OpImm(aluAdd, r8, 1, true)
+	m.OpImm(aluCmp, r8, e.capMax/2, true)
+	m.Jcc(condA, e.bail)
+	m.Store(rRX, e.offRxSaveN, r8)
+	m.ShiftImm(shiftLeft, r8, 1, true) // width = 2 * n
+	m.Store(rRX, e.offRxSaveWid, r8)
+
+	m.LoadU32(r8, r10, e.offFastCounters)
+	m.OpImm(aluCmp, r8, 32, false)
+	m.Jcc(condA, e.bail)
+	m.LoadU32(r8, r10, e.offFastEmptyChk)
+	m.OpImm(aluCmp, r8, 32, false)
+	m.Jcc(condA, e.bail)
+
+	// Require numeric lastIndex (o.valp[0].num < numberLimit) so resetting
+	// lastIndex never overwrites a pointer ref without a barrier.
+	m.Load(r8, r3, e.offObjValp)
+	m.Load(r11, r8, 0) // r11 = lastIndex bits
+	m.MovImm(r8, e.numberLimit)
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condAE, e.bail)
+
+	// Load fast.Flags into r9.
+	m.LoadU32(r9, r10, e.offFastFlags)
+
+	// Interrupt / deadline check:
+	// If r.abort != nil or r.ctx has a cancellation channel, bail on global
+	// (tick checks between matches) or non-NeverFailsA.
+	noInt := m.NewLabel()
+	hasInt := m.NewLabel()
+	m.Load(r8, r2, e.offRTAbort)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, hasInt)
+	m.Load(r6, r2, e.offRTCtx)
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxBgCtx)
+	m.Op(aluCmp, r6, r8, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxTodoCtx)
+	m.Op(aluCmp, r6, r8, true)
+	m.Jcc(condE, noInt)
+	m.Bind(hasInt)
+	m.OpImm(aluTest, r9, e.flagGlobal, false)
+	m.Jcc(condNE, e.bail)
+	m.LoadU8(r8, r10, e.offFastNFA)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Bind(noInt)
+
+	// Initial start position:
+	// Global -> 0. Non-global sticky -> ToLength(lastIndex). Non-global non-sticky -> 0.
+	startZero := m.NewLabel()
+	havePos := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagGlobal, false)
+	m.Jcc(condNE, startZero)
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condE, startZero)
+
+	// Sticky non-global: ToLength(r11) clamped to maxStringLength + 1.
+	liZero := m.NewLabel()
+	liClamp := m.NewLabel()
+	m.MovGPRToF(f0, r11)
+	m.FCmpLEZeroOrNaN(f0, liZero)
+	m.MovImm(r8, math.Float64bits(float64(e.maxStrLen)))
+	m.MovGPRToF(f1, r8)
+	m.FCmpGT(f0, f1, liClamp)
+	m.CvtFToI64Trunc(r11, f0)
+	m.Jmp(havePos)
+	m.Bind(liZero)
+	m.MovImm(r11, 0)
+	m.Jmp(havePos)
+	m.Bind(liClamp)
+	m.MovImm(r11, e.maxStrLen+1)
+	m.Jmp(havePos)
+
+	m.Bind(startZero)
+	m.MovImm(r11, 0)
+
+	m.Bind(havePos)
+	// r4 = subj, r11 = start, r9 = fast.Flags, r10 = fast.
+	m.Load(r8, r4, e.offStrLen) // r8 = subjLen
+	posOK := m.NewLabel()
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condBE, posOK)
+	// Sticky start > subjLen: reset lastIndex = 0 and return Str(subj).
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r3, r3, e.offObjValp)
+	m.StoreImm(r3, 0, 0)
+	e.emitStoreKeepStr(r4)
+	m.MovImm(r8, e.stringBits)
+	m.Jmp(e.giveAndReturn)
+
+	m.Bind(posOK)
+	m.Store(rRX, e.offRxSavePos, r11)
+
+	// ------------------------------------------------------------------
+	// Parse ASCII replacement template (if string replacement) BEFORE
+	// matching or mutating anything:
+	//   savePieces = 0 if no '$' in tv; otherwise 1..piecesMax pieces.
+	// ------------------------------------------------------------------
+	m.StoreImm(rRX, e.offRxSavePcs, 0)
+	tmplDone := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagReplFn, false)
+	m.Jcc(condNE, tmplDone)
+
+	m.Load(r5, rRX, e.offRxSaveTv)
+	m.Load(r6, r5, e.offStrLen) // r6 = tvLen
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, tmplDone)
+	m.Load(r5, r5, e.offStrS) // r5 = tvPtr
+
+	// Fast scan for '$' in tv[0..tvLen).
+	m.MovImm(r0, 0)
+	scanDollar := m.NewLabel()
+	hasDollar := m.NewLabel()
+	m.Bind(scanDollar)
+	m.Op(aluCmp, r0, r6, true)
+	m.Jcc(condAE, tmplDone)
+	m.LoadIdx8(r1, r5, r0)
+	m.OpImm(aluCmp, r1, '$', false)
+	m.Jcc(condE, hasDollar)
+	m.OpImm(aluAdd, r0, 1, true)
+	m.Jmp(scanDollar)
+
+	// Parse $-template into rx.pieces[0..numPieces-1].
+	// Registers: r5 = tvPtr, r6 = tvLen, r2 = i, r3 = numPieces,
+	// r4 = &rx.pieces[0], r11 = groupCount (fast.GroupCount).
+	m.Bind(hasDollar)
+	m.MovImm(r2, 0)
+	m.MovImm(r3, 0)
+	m.Lea(r4, rRX, e.offRxPieces)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU32(r11, r10, e.offFastGrpCnt)
+
+	// Helper label to append literal byte at [r2, r2+1) coalescing with
+	// previous rxPieceText if prev.hi == r2.
+	pLoop := m.NewLabel()
+	pDone := m.NewLabel()
+	pTextByte := m.NewLabel()
+	pTextNew := m.NewLabel()
+	pNext := m.NewLabel()
+
+	// Emit a non-text piece (kind in r0, lo in r1, consume extra bytes in r9):
+	pEmitPiece := m.NewLabel()
+
+	m.Bind(pLoop)
+	m.Op(aluCmp, r2, r6, true)
+	m.Jcc(condAE, pDone)
+	m.LoadIdx8(r0, r5, r2)
+	m.OpImm(aluCmp, r0, '$', false)
+	m.Jcc(condNE, pTextByte)
+	// Check i + 1 < tvLen.
+	m.Lea(r7, r2, 1)
+	m.Op(aluCmp, r7, r6, true)
+	m.Jcc(condAE, pTextByte)
+	m.LoadIdx8(r8, r5, r7) // r8 = c = tv[i+1]
+
+	// $$ -> literal '$' (tv[i:i+1]), i++ extra.
+	notDD := m.NewLabel()
+	m.OpImm(aluCmp, r8, '$', false)
+	m.Jcc(condNE, notDD)
+	// Append text [r2, r2+1) then advance r2 by 2 (1 here + 1 at pNext).
+	// Inline appendText(r2, r2+1) with extra r2++:
+	ddNew := m.NewLabel()
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, ddNew)
+	m.Lea(r0, r3, -1)
+	m.ImulImm(r0, r0, e.sizeRxPiece)
+	m.Op(aluAdd, r0, r4, true)
+	m.LoadU8(r1, r0, e.offPieceKind)
+	m.OpImm(aluCmp, r1, rxPieceText, false)
+	m.Jcc(condNE, ddNew)
+	m.Load(r1, r0, e.offPieceHi)
+	m.Op(aluCmp, r1, r2, true)
+	m.Jcc(condNE, ddNew)
+	m.OpImm(aluAdd, r1, 1, true)
+	m.Store(r0, e.offPieceHi, r1)
+	m.OpImm(aluAdd, r2, 2, true)
+	m.Jmp(pLoop)
+	m.Bind(ddNew)
+	m.OpImm(aluCmp, r3, e.piecesMax, true)
+	m.Jcc(condAE, e.bail)
+	m.ImulImm(r0, r3, e.sizeRxPiece)
+	m.Op(aluAdd, r0, r4, true)
+	m.MovImm(r1, rxPieceText)
+	m.Store8(r0, e.offPieceKind, r1)
+	m.Store(r0, e.offPieceLo, r2)
+	m.Lea(r1, r2, 1)
+	m.Store(r0, e.offPieceHi, r1)
+	m.OpImm(aluAdd, r3, 1, true)
+	m.OpImm(aluAdd, r2, 2, true)
+	m.Jmp(pLoop)
+
+	// $& -> pieceGroup(0), consume 2.
+	m.Bind(notDD)
+	notAmp := m.NewLabel()
+	m.OpImm(aluCmp, r8, '&', false)
+	m.Jcc(condNE, notAmp)
+	m.MovImm(r0, rxPieceGroup)
+	m.MovImm(r1, 0)
+	m.MovImm(r9, 2)
+	m.Jmp(pEmitPiece)
+
+	// $` -> pieceBefore, consume 2.
+	m.Bind(notAmp)
+	notBef := m.NewLabel()
+	m.OpImm(aluCmp, r8, '`', false)
+	m.Jcc(condNE, notBef)
+	m.MovImm(r0, rxPieceBefore)
+	m.MovImm(r1, 0)
+	m.MovImm(r9, 2)
+	m.Jmp(pEmitPiece)
+
+	// $' -> pieceAfter, consume 2.
+	m.Bind(notBef)
+	notAft := m.NewLabel()
+	m.OpImm(aluCmp, r8, '\'', false)
+	m.Jcc(condNE, notAft)
+	m.MovImm(r0, rxPieceAfter)
+	m.MovImm(r1, 0)
+	m.MovImm(r9, 2)
+	m.Jmp(pEmitPiece)
+
+	// $< -> bail if HasNamed != 0; else literal '$'.
+	m.Bind(notAft)
+	notNamed := m.NewLabel()
+	m.OpImm(aluCmp, r8, '<', false)
+	m.Jcc(condNE, notNamed)
+	m.LoadU8(r0, r10, e.offFastHasNamed)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, e.bail)
+	m.Jmp(pTextByte)
+
+	// $0..$9 -> 1- or 2-digit group reference if in [1..groupCount].
+	m.Bind(notNamed)
+	m.Lea(r1, r8, -'0') // d1 = c - '0'
+	m.OpImm(aluCmp, r1, 9, false)
+	m.Jcc(condA, pTextByte) // not a digit -> literal '$'
+	m.MovImm(r9, 2)         // consumed = 2 ($ + 1 digit)
+	// Try 2nd digit if i + 2 < tvLen:
+	chkDigit1 := m.NewLabel()
+	m.Lea(r7, r2, 2)
+	m.Op(aluCmp, r7, r6, true)
+	m.Jcc(condAE, chkDigit1)
+	m.LoadIdx8(r0, r5, r7)
+	m.OpImm(aluSub, r0, '0', false)
+	m.OpImm(aluCmp, r0, 9, false)
+	m.Jcc(condA, chkDigit1)
+	// two = d1 * 10 + d2
+	m.ImulImm(r7, r1, 10)
+	m.Op(aluAdd, r7, r0, true)
+	m.OpImm(aluCmp, r7, 1, true)
+	m.Jcc(condB, chkDigit1)
+	m.Op(aluCmp, r7, r11, true)
+	m.Jcc(condA, chkDigit1)
+	m.MovRR(r1, r7) // idx = two
+	m.MovImm(r9, 3) // consumed = 3 ($ + 2 digits)
+	m.Bind(chkDigit1)
+	m.OpImm(aluCmp, r1, 1, true)
+	m.Jcc(condB, pTextByte)
+	m.Op(aluCmp, r1, r11, true)
+	m.Jcc(condA, pTextByte)
+	m.MovImm(r0, rxPieceGroup)
+	m.Jmp(pEmitPiece)
+
+	// Emit non-text piece (kind=r0, lo=r1, advance=r9).
+	m.Bind(pEmitPiece)
+	m.OpImm(aluCmp, r3, e.piecesMax, true)
+	m.Jcc(condAE, e.bail)
+	m.ImulImm(r7, r3, e.sizeRxPiece)
+	m.Op(aluAdd, r7, r4, true)
+	m.Store8(r7, e.offPieceKind, r0)
+	m.Store(r7, e.offPieceLo, r1)
+	m.StoreImm(r7, e.offPieceHi, 0)
+	m.OpImm(aluAdd, r3, 1, true)
+	m.Op(aluAdd, r2, r9, true)
+	m.Jmp(pLoop)
+
+	// Append single literal byte tv[r2:r2+1).
+	m.Bind(pTextByte)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, pTextNew)
+	m.Lea(r0, r3, -1)
+	m.ImulImm(r0, r0, e.sizeRxPiece)
+	m.Op(aluAdd, r0, r4, true)
+	m.LoadU8(r1, r0, e.offPieceKind)
+	m.OpImm(aluCmp, r1, rxPieceText, false)
+	m.Jcc(condNE, pTextNew)
+	m.Load(r1, r0, e.offPieceHi)
+	m.Op(aluCmp, r1, r2, true)
+	m.Jcc(condNE, pTextNew)
+	m.OpImm(aluAdd, r1, 1, true)
+	m.Store(r0, e.offPieceHi, r1)
+	m.Jmp(pNext)
+
+	m.Bind(pTextNew)
+	m.OpImm(aluCmp, r3, e.piecesMax, true)
+	m.Jcc(condAE, e.bail)
+	m.ImulImm(r0, r3, e.sizeRxPiece)
+	m.Op(aluAdd, r0, r4, true)
+	m.MovImm(r1, rxPieceText)
+	m.Store8(r0, e.offPieceKind, r1)
+	m.Store(r0, e.offPieceLo, r2)
+	m.Lea(r1, r2, 1)
+	m.Store(r0, e.offPieceHi, r1)
+	m.OpImm(aluAdd, r3, 1, true)
+
+	m.Bind(pNext)
+	m.OpImm(aluAdd, r2, 1, true)
+	m.Jmp(pLoop)
+
+	m.Bind(pDone)
+	m.Store(rRX, e.offRxSavePcs, r3)
+
+	m.Bind(tmplDone)
+
+	// ------------------------------------------------------------------
+	// Match collection loop into rx.spans[0..spansMax).
+	// Nothing in lastIndex or legacyRegExp is mutated until all matches
+	// succeed and outLen is verified <= maxStringLength.
+	// ------------------------------------------------------------------
+	m.StoreImm(rRX, e.offRxSaveCnt, 0)
+	m.StoreImm(rRX, e.offRxSaveIdx, 0) // spansUsed (in int64 slots)
+	m.StoreImm(rRX, e.offRxSaveRunAt, -1)
+
+	matchLoop := m.NewLabel()
+	matchGot := m.NewLabel()
+	matchEnd := m.NewLabel()
+	afterRepNative := m.NewLabel()
+
+	m.Bind(matchLoop)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r2, r4, e.offStrS)   // r2 = subjPtr
+	m.Load(r3, r4, e.offStrLen) // r3 = subjLen
+	m.Load(r11, rRX, e.offRxSavePos)
+	m.Op(aluCmp, r11, r3, true)
+	m.Jcc(condA, matchEnd) // pos > subjLen -> done
+
+	// Check spans room: spansUsed + width <= spansMax (else bail cleanly).
+	m.Load(r0, rRX, e.offRxSaveIdx) // r0 = spansUsed
+	m.Load(r1, rRX, e.offRxSaveWid)
+	m.MovRR(r5, r0)
+	m.Op(aluAdd, r5, r1, true)
+	m.OpImm(aluCmp, r5, e.spansMax, true)
+	m.Jcc(condA, e.bail)
+	// capsPtr = &rx.spans[spansUsed].
+	m.ShiftImm(shiftLeft, r0, 3, true)
+	m.Lea(r5, rRX, e.offRxSpans)
+	m.Op(aluAdd, r0, r5, true) // r0 = capsPtr
+	m.Store(rRX, e.offRxSaveCaps, r0)
+
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU32(r9, r10, e.offFastFlags)
+
+	// ---- Case 1: TrimTail == 1 && FlagGlobal != 0 ----
+	notTrim := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagGlobal, false)
+	m.Jcc(condE, notTrim)
+	m.LoadU8(r5, r10, e.offFastTrimTail)
+	m.Op(aluTest, r5, r5, false)
+	m.Jcc(condE, notTrim)
+
+	trimPastStart := m.NewLabel()
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condNE, trimPastStart)
+	// pos == 0: try ASCIICode with sticky=1 (anchored alternative at start).
+	m.Load(r5, r10, e.offFastASCIIC)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+	m.LoadU32(r6, r10, e.offFastASCIIMP)
+	m.OpImm(aluCmp, r6, e.stackLen-16, false)
+	m.Jcc(condA, e.bail)
+	m.Store(rRX, e.offNCSubj, r2)
+	m.MovRR(r7, r2)
+	m.Op(aluAdd, r7, r3, true)
+	m.Store(rRX, e.offNCEnd, r7)
+	m.Store(rRX, e.offNCCaps, r0)
+	m.Lea(r7, rRX, e.offRxCounters)
+	m.Store(rRX, e.offNCCtrs, r7)
+	m.Lea(r7, rRX, e.offRxMarks)
+	m.Store(rRX, e.offNCMarks, r7)
+	m.Lea(r7, rRX, e.offRxStack)
+	m.Store(rRX, e.offNCStkBase, r7)
+	m.MovImm(r8, uint64(e.stackLen))
+	m.Op(aluSub, r8, r6, true)
+	m.ShiftImm(shiftLeft, r8, 3, true)
+	m.Op(aluAdd, r7, r8, true)
+	m.Store(rRX, e.offNCStkLim, r7)
+	m.StoreImm(rRX, e.offNCTop, 0)
+	m.StoreImm(rRX, e.offNCCur, 0)
+	m.MovImm(r7, e.nativePoll)
+	m.Store(rRX, e.offNCLeft, r7)
+	m.StoreImm(rRX, e.offNCResume, 0)
+	m.StoreImm(rRX, e.offNCSticky, 1)
+	m.StoreImm(rRX, e.offNCLitAt, 0)
+	afterTrimHead := m.NewLabel()
+	m.LeaLabel(r7, afterTrimHead)
+	m.Store(rRX, e.offNCRetAddr, r7)
+	m.JmpReg(r5)
+
+	m.Bind(afterTrimHead)
+	m.Load(r0, rRX, e.offNCStatus)
+	m.OpImm(aluCmp, r0, e.nativeMatched, false)
+	m.Jcc(condE, matchGot)
+	m.OpImm(aluCmp, r0, e.nativeFailed, false)
+	m.Jcc(condNE, e.bail)
+	// Nothing matched at pos == 0: try tail from pos = 1.
+	m.MovImm(r11, 1)
+	m.Store(rRX, e.offRxSavePos, r11)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r2, r4, e.offStrS)
+	m.Load(r3, r4, e.offStrLen)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.Load(r0, rRX, e.offRxSaveCaps)
+
+	m.Bind(trimPastStart)
+	// Compute runAt lazily by scanning backward from subjLen with TrimBits.
+	m.Load(r7, rRX, e.offRxSaveRunAt)
+	haveRunAt := m.NewLabel()
+	m.Op(aluTest, r7, r7, true)
+	m.Jcc(condNS, haveRunAt)
+	m.MovRR(r7, r3) // i = subjLen
+	m.Load(r5, r10, e.offFastTrimBits)
+	m.Load(r6, r10, e.offFastTrimBits+8)
+	trimBackLoop := m.NewLabel()
+	trimBackDone := m.NewLabel()
+	trimBackHi := m.NewLabel()
+	m.Bind(trimBackLoop)
+	m.Op(aluTest, r7, r7, true)
+	m.Jcc(condE, trimBackDone)
+	m.Lea(r8, r7, -1)
+	m.LoadIdx8(r1, r2, r8) // r1 = RCX for ShiftReg
+	m.OpImm(aluCmp, r1, 64, false)
+	m.Jcc(condAE, trimBackHi)
+	m.MovImm(r4, 1)
+	m.ShiftReg(shiftLeft, r4, r1, true)
+	m.Op(aluTest, r5, r4, true)
+	m.Jcc(condE, trimBackDone)
+	m.MovRR(r7, r8)
+	m.Jmp(trimBackLoop)
+	m.Bind(trimBackHi)
+	m.OpImm(aluSub, r1, 64, false)
+	m.MovImm(r4, 1)
+	m.ShiftReg(shiftLeft, r4, r1, true)
+	m.Op(aluTest, r6, r4, true)
+	m.Jcc(condE, trimBackDone)
+	m.MovRR(r7, r8)
+	m.Jmp(trimBackLoop)
+	m.Bind(trimBackDone)
+	m.Store(rRX, e.offRxSaveRunAt, r7)
+
+	m.Bind(haveRunAt)
+	// start = max(pos, runAt).
+	m.Op(aluCmp, r11, r7, true)
+	usePos := m.NewLabel()
+	m.Jcc(condAE, usePos)
+	m.MovRR(r11, r7)
+	m.Bind(usePos)
+	// If start > subjLen || subjLen - start < TrimMin -> matchEnd.
+	m.Op(aluCmp, r11, r3, true)
+	m.Jcc(condA, matchEnd)
+	m.MovRR(r8, r3)
+	m.Op(aluSub, r8, r11, true)
+	m.LoadU8(r5, r10, e.offFastTrimMin)
+	m.Op(aluCmp, r8, r5, true)
+	m.Jcc(condB, matchEnd)
+	// Record match (start, subjLen) and -1 for any groups.
+	m.Store(r0, 0, r11)
+	m.Store(r0, 8, r3)
+	m.Load(r6, rRX, e.offRxSaveWid)
+	m.MovImm(r7, 2)
+	trimFillLoop := m.NewLabel()
+	m.Bind(trimFillLoop)
+	m.Op(aluCmp, r7, r6, true)
+	m.Jcc(condAE, matchGot)
+	m.MovRR(r8, r7)
+	m.ShiftImm(shiftLeft, r8, 3, true)
+	m.Op(aluAdd, r8, r0, true)
+	m.StoreImm(r8, 0, -1)
+	m.OpImm(aluAdd, r7, 1, true)
+	m.Jmp(trimFillLoop)
+
+	// ---- Case 2: NativeKindClassASCII ----
+	m.Bind(notTrim)
+	m.LoadU8(r1, r10, e.offFastKind)
+	notClass := m.NewLabel()
+	m.OpImm(aluCmp, r1, e.kindClassA, false)
+	m.Jcc(condNE, notClass)
+	m.MovRR(r4, r3) // end = subjLen
+	clsNotSt := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condE, clsNotSt)
+	m.Lea(r5, r11, 1)
+	m.Op(aluCmp, r5, r4, true)
+	m.Jcc(condAE, clsNotSt)
+	m.MovRR(r4, r5)
+	m.Bind(clsNotSt)
+	m.Load(r5, r10, e.offFastClsBits)
+	m.Load(r6, r10, e.offFastClsBits+8)
+	m.MovRR(r7, r11)
+	clsLoop := m.NewLabel()
+	clsHit := m.NewLabel()
+	clsHi := m.NewLabel()
+	clsNext := m.NewLabel()
+	m.Bind(clsLoop)
+	m.Op(aluCmp, r7, r4, true)
+	m.Jcc(condAE, matchEnd)
+	m.LoadIdx8(r1, r2, r7) // RCX
+	m.OpImm(aluCmp, r1, 64, false)
+	m.Jcc(condAE, clsHi)
+	m.MovImm(r8, 1)
+	m.ShiftReg(shiftLeft, r8, r1, true)
+	m.Op(aluTest, r5, r8, true)
+	m.Jcc(condNE, clsHit)
+	m.Jmp(clsNext)
+	m.Bind(clsHi)
+	m.OpImm(aluSub, r1, 64, false)
+	m.MovImm(r8, 1)
+	m.ShiftReg(shiftLeft, r8, r1, true)
+	m.Op(aluTest, r6, r8, true)
+	m.Jcc(condNE, clsHit)
+	m.Bind(clsNext)
+	m.OpImm(aluAdd, r7, 1, true)
+	m.Jmp(clsLoop)
+	m.Bind(clsHit)
+	m.Store(r0, 0, r7)
+	m.OpImm(aluAdd, r7, 1, true)
+	m.Store(r0, 8, r7)
+	m.Jmp(matchGot)
+
+	// ---- Cases 3-5: Non-sticky literal fast kinds ----
+	m.Bind(notClass)
+	repNative := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condNE, repNative)
+
+	// Kind == LitNonASCII -> always miss on ASCII
+	m.OpImm(aluCmp, r1, e.kindLitNonA, false)
+	m.Jcc(condE, matchEnd)
+
+	// Kind == LitASCII
+	notLitA := m.NewLabel()
+	m.OpImm(aluCmp, r1, e.kindLitASCII, false)
+	m.Jcc(condNE, notLitA)
+	m.Load(r6, r10, e.offFastLitLen)
+	litNonEmpty := m.NewLabel()
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condNE, litNonEmpty)
+	m.Store(r0, 0, r11)
+	m.Store(r0, 8, r11)
+	m.Jmp(matchGot)
+	m.Bind(litNonEmpty)
+	// Preserve saveIdx (spansUsed) across scanLitSub, which uses saveIdx for r3.
+	m.Load(r4, rRX, e.offRxSaveIdx)
+	m.Store(rRX, e.offRxSaveStt, r4) // temp save spansUsed in saveStart
+	m.MovRR(r4, r11)                 // from = pos
+	m.Load(r5, r10, e.offFastLitPtr)
+	m.LoadU32(r7, r10, e.offFastLitRare)
+	litRet := m.NewLabel()
+	m.LeaLabel(r8, litRet)
+	m.Jmp(e.scanLitSub)
+	m.Bind(litRet)
+	m.Load(r4, rRX, e.offRxSaveStt)
+	m.Store(rRX, e.offRxSaveIdx, r4)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchEnd)
+	m.Load(r1, rRX, e.offRxSaveCaps)
+	m.Store(r1, 0, r0)
+	m.Op(aluAdd, r0, r6, true)
+	m.Store(r1, 8, r0)
+	m.Jmp(matchGot)
+
+	// Kind == FoldASCII
+	m.Bind(notLitA)
+	m.OpImm(aluCmp, r1, e.kindFoldA, false)
+	m.Jcc(condNE, repNative)
+	m.Load(r4, rRX, e.offRxSaveIdx)
+	m.Store(rRX, e.offRxSaveStt, r4)
+	m.MovRR(r4, r11)
+	m.Load(r5, r10, e.offFastLitPtr)
+	m.Load(r6, r10, e.offFastLitLen)
+	m.LoadU32(r7, r10, e.offFastLitRare)
+	foldRet := m.NewLabel()
+	m.LeaLabel(r8, foldRet)
+	m.Jmp(e.scanFoldSub)
+	m.Bind(foldRet)
+	m.Load(r4, rRX, e.offRxSaveStt)
+	m.Store(rRX, e.offRxSaveIdx, r4)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchEnd)
+	m.Load(r1, rRX, e.offRxSaveCaps)
+	m.Store(r1, 0, r0)
+	m.Op(aluAdd, r0, r6, true)
+	m.Store(r1, 8, r0)
+	m.Jmp(matchGot)
+
+	// ---- Case 6: Compiled pattern native code ----
+	m.Bind(repNative)
+	m.MovImm(r4, 0) // effSticky
+	rNotSt := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condE, rNotSt)
+	m.MovImm(r4, 1)
+	m.Bind(rNotSt)
+
+	rNotAnch := m.NewLabel()
+	m.LoadU8(r5, r10, e.offFastAnchored)
+	m.Op(aluTest, r5, r5, false)
+	m.Jcc(condE, rNotAnch)
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condNE, matchEnd)
+	m.MovImm(r4, 1)
+	m.OpImm(aluCmp, r5, 2, false)
+	m.Jcc(condNE, rNotAnch)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, matchEnd)
+	m.LoadU8(r1, r2, 0)
+	rAnchHi := m.NewLabel()
+	m.OpImm(aluCmp, r1, 64, false)
+	m.Jcc(condAE, rAnchHi)
+	m.Load(r6, r10, e.offFastClsBits)
+	m.MovImm(r7, 1)
+	m.ShiftReg(shiftLeft, r7, r1, true)
+	m.Op(aluTest, r6, r7, true)
+	m.Jcc(condE, matchEnd)
+	m.Jmp(rNotAnch)
+	m.Bind(rAnchHi)
+	m.OpImm(aluSub, r1, 64, false)
+	m.Load(r6, r10, e.offFastClsBits+8)
+	m.MovImm(r7, 1)
+	m.ShiftReg(shiftLeft, r7, r1, true)
+	m.Op(aluTest, r6, r7, true)
+	m.Jcc(condE, matchEnd)
+	m.Bind(rNotAnch)
+
+	// Required literal check BEFORE ASCIICode == 0.
+	m.Store(rRX, e.offNCSticky, r4)
+	m.StoreImm(rRX, e.offNCLitAt, 0)
+	rReqDone := m.NewLabel()
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condNE, rReqDone)
+	m.LoadU8(r7, r10, e.offFastHasReq)
+	m.Op(aluTest, r7, r7, false)
+	m.Jcc(condE, rReqDone)
+	m.OpImm(aluCmp, r7, 2, false)
+	m.Jcc(condE, matchEnd)
+	m.Load(r5, rRX, e.offRxSaveIdx)
+	m.Store(rRX, e.offRxSaveStt, r5)
+	m.LoadS32(r4, r10, e.offFastReqMin)
+	m.Op(aluAdd, r4, r11, true)
+	m.Load(r5, r10, e.offFastReqPtr)
+	m.Load(r6, r10, e.offFastReqLen)
+	m.LoadU32(r7, r10, e.offFastReqRare)
+	rReqRet := m.NewLabel()
+	m.LeaLabel(r8, rReqRet)
+	m.Jmp(e.scanLitSub)
+	m.Bind(rReqRet)
+	m.Load(r5, rRX, e.offRxSaveStt)
+	m.Store(rRX, e.offRxSaveIdx, r5)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchEnd)
+	m.Store(rRX, e.offNCLitAt, r0)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.Load(r11, rRX, e.offRxSavePos)
+	m.Load(r0, rRX, e.offRxSaveCaps)
+	m.Bind(rReqDone)
+
+	// Check ASCIICode != 0 and ASCIIMaxPush <= stackLen - 16.
+	m.Load(r5, r10, e.offFastASCIIC)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+	m.LoadU32(r6, r10, e.offFastASCIIMP)
+	m.OpImm(aluCmp, r6, e.stackLen-16, false)
+	m.Jcc(condA, e.bail)
+
+	m.Store(rRX, e.offNCSubj, r2)
+	m.MovRR(r7, r2)
+	m.Op(aluAdd, r7, r3, true)
+	m.Store(rRX, e.offNCEnd, r7)
+	m.Store(rRX, e.offNCCaps, r0)
+	m.Lea(r7, rRX, e.offRxCounters)
+	m.Store(rRX, e.offNCCtrs, r7)
+	m.Lea(r7, rRX, e.offRxMarks)
+	m.Store(rRX, e.offNCMarks, r7)
+	m.Lea(r7, rRX, e.offRxStack)
+	m.Store(rRX, e.offNCStkBase, r7)
+	m.MovImm(r8, uint64(e.stackLen))
+	m.Op(aluSub, r8, r6, true)
+	m.ShiftImm(shiftLeft, r8, 3, true)
+	m.Op(aluAdd, r7, r8, true)
+	m.Store(rRX, e.offNCStkLim, r7)
+	m.StoreImm(rRX, e.offNCTop, 0)
+	m.Store(rRX, e.offNCCur, r11)
+	m.MovImm(r7, e.nativePoll)
+	m.Store(rRX, e.offNCLeft, r7)
+	m.StoreImm(rRX, e.offNCResume, 0)
+	m.LeaLabel(r7, afterRepNative)
+	m.Store(rRX, e.offNCRetAddr, r7)
+	m.JmpReg(r5)
+
+	m.Bind(afterRepNative)
+	m.Load(r0, rRX, e.offNCStatus)
+	m.OpImm(aluCmp, r0, e.nativeMatched, false)
+	m.Jcc(condE, matchGot)
+	m.OpImm(aluCmp, r0, e.nativeFailed, false)
+	m.Jcc(condE, matchEnd)
+	m.OpImm(aluCmp, r0, e.nativeLit, false)
+	m.Jcc(condNE, e.bail) // nativeLimit / nativeGrow -> fallback to Go
+	// nativeLit: find next ReqLit from ctx.cur + ReqLitMinOff and resume.
+	m.Load(r5, rRX, e.offRxSaveIdx)
+	m.Store(rRX, e.offRxSaveStt, r5)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r2, r4, e.offStrS)
+	m.Load(r3, r4, e.offStrLen)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.Load(r4, rRX, e.offNCCur)
+	m.LoadS32(r1, r10, e.offFastReqMin)
+	m.Op(aluAdd, r4, r1, true)
+	m.Load(r5, r10, e.offFastReqPtr)
+	m.Load(r6, r10, e.offFastReqLen)
+	m.LoadU32(r7, r10, e.offFastReqRare)
+	rReqNext := m.NewLabel()
+	m.LeaLabel(r8, rReqNext)
+	m.Jmp(e.scanLitSub)
+	m.Bind(rReqNext)
+	m.Load(r5, rRX, e.offRxSaveStt)
+	m.Store(rRX, e.offRxSaveIdx, r5)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchEnd)
+	m.Store(rRX, e.offNCLitAt, r0)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.Load(r5, r10, e.offFastASCIIC)
+	m.JmpReg(r5)
+
+	// ---- Recorded a match in rx.spans[spansUsed..spansUsed+width) ----
+	m.Bind(matchGot)
+	m.Load(r0, rRX, e.offRxSaveIdx)
+	m.Load(r1, rRX, e.offRxSaveWid)
+	m.Op(aluAdd, r0, r1, true)
+	m.Store(rRX, e.offRxSaveIdx, r0)
+	m.Load(r2, rRX, e.offRxSaveCnt)
+	m.OpImm(aluAdd, r2, 1, true)
+	m.Store(rRX, e.offRxSaveCnt, r2)
+
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU32(r9, r10, e.offFastFlags)
+	m.OpImm(aluTest, r9, e.flagGlobal, false)
+	m.Jcc(condE, matchEnd)
+
+	// Advance pos = caps[1]; if caps[0] == caps[1] { pos++ }.
+	m.Load(r4, rRX, e.offRxSaveCaps)
+	m.Load(r5, r4, 0) // caps[0]
+	m.Load(r6, r4, 8) // caps[1]
+	notEmptyMatch := m.NewLabel()
+	m.Op(aluCmp, r5, r6, true)
+	m.Jcc(condNE, notEmptyMatch)
+	m.OpImm(aluAdd, r6, 1, true)
+	m.Bind(notEmptyMatch)
+	m.Store(rRX, e.offRxSavePos, r6)
+	m.Jmp(matchLoop)
+
+	// ------------------------------------------------------------------
+	// All matches collected (saveCount matches, saveIdx = spansUsed).
+	// ------------------------------------------------------------------
+	m.Bind(matchEnd)
+	m.Load(r6, rRX, e.offRxSaveCnt)
+	hasMatches := m.NewLabel()
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condNE, hasMatches)
+
+	// Zero matches: reset lastIndex = 0 if global or sticky, return Str(subj).
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU32(r9, r10, e.offFastFlags)
+	noResetLI := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagGlobal|e.flagSticky, false)
+	m.Jcc(condE, noResetLI)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r3, r3, e.offObjValp)
+	m.StoreImm(r3, 0, 0)
+	m.Bind(noResetLI)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	e.emitStoreKeepStr(r4)
+	m.MovImm(r8, e.stringBits)
+	m.Jmp(e.giveAndReturn)
+
+	// ---- Function replacement with count > 0: hand off spans to regExpReplace ----
+	m.Bind(hasMatches)
+	notFnRepl := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagReplFn, false)
+	m.Jcc(condE, notFnRepl)
+	m.Load(r0, rRX, e.offRxSaveIdx)
+	m.Store(rRX, e.offRxFnSpansN, r0)
+	m.Load(r0, rRX, e.offRxSaveWid)
+	m.Store(rRX, e.offRxFnWidth, r0)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r1, r3, e.offObjValp)
+	m.Load(r1, r1, 0)
+	m.Store(rRX, e.offRxFnLastIdx, r1)
+	m.Lea(r0, rRX, e.offRxFnRx)
+	e.emitStorePtr(r0, r3)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Lea(r0, rRX, e.offRxFnSubj)
+	e.emitStorePtr(r0, r4)
+	m.Jmp(e.bail)
+
+	// ------------------------------------------------------------------
+	// String replacement with count > 0: compute exact outLen BEFORE
+	// mutating lastIndex or legacyRegExp.
+	// ------------------------------------------------------------------
+	m.Bind(notFnRepl)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r3, r4, e.offStrLen)        // r3 = subjLen
+	m.Load(r6, rRX, e.offRxSaveCnt)    // r6 = count
+	m.Load(r7, rRX, e.offRxSaveWid)    // r7 = width
+	m.ShiftImm(shiftLeft, r7, 3, true) // r7 = widthBytes = width * 8
+	m.Lea(r5, rRX, e.offRxSpans)       // r5 = &spans[0]
+	m.Load(r9, rRX, e.offRxSavePcs)    // r9 = numPieces (0 if plain)
+
+	lenPieces := m.NewLabel()
+	haveOutLen := m.NewLabel()
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condNE, lenPieces)
+
+	// Plain template: outLen = subjLen + count*tvLen - sum(hi - lo).
+	m.Load(r0, rRX, e.offRxSaveTv)
+	m.Load(r0, r0, e.offStrLen) // r0 = tvLen
+	// Compute count * tvLen carefully (use loop accumulation to avoid needing mul).
+	// Wait: add tvLen - (hi - lo) per match into outLen = subjLen!
+	m.MovRR(r2, r3) // r2 = outLen = subjLen
+	m.MovRR(r8, r6) // r8 = remaining matches
+	plainLenLoop := m.NewLabel()
+	m.Bind(plainLenLoop)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, haveOutLen)
+	m.Load(r10, r5, 0) // lo
+	m.Load(r11, r5, 8) // hi
+	m.Op(aluSub, r11, r10, true)
+	m.Op(aluSub, r2, r11, true)
+	m.Op(aluAdd, r2, r0, true)
+	m.MovImm(r1, e.maxStrLen)
+	m.Op(aluCmp, r2, r1, true)
+	m.Jcc(condA, e.bail) // > maxStringLength (unsigned catches overflow)
+	m.Op(aluAdd, r5, r7, true)
+	m.OpImm(aluSub, r8, 1, true)
+	m.Jmp(plainLenLoop)
+
+	// $-template: outLen = subjLen + sum_k (-(hi-lo) + sum_p pieceLen(p, caps_k)).
+	m.Bind(lenPieces)
+	m.MovRR(r2, r3) // r2 = outLen = subjLen
+	m.MovRR(r8, r6) // r8 = remaining matches
+	tmplLenMatch := m.NewLabel()
+	m.Bind(tmplLenMatch)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, haveOutLen)
+	m.Load(r10, r5, 0) // caps[0]
+	m.Load(r11, r5, 8) // caps[1]
+	m.Op(aluSub, r11, r10, true)
+	m.Op(aluSub, r2, r11, true)
+	// Walk rx.pieces[0..r9).
+	m.Lea(r0, rRX, e.offRxPieces)
+	m.MovRR(r1, r9)
+	tmplLenPiece := m.NewLabel()
+	tmplLenNext := m.NewLabel()
+	m.Bind(tmplLenPiece)
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condE, tmplLenNext)
+	m.LoadU8(r10, r0, e.offPieceKind)
+	lpNotText := m.NewLabel()
+	lpNotGrp := m.NewLabel()
+	lpNotBef := m.NewLabel()
+	lpAdv := m.NewLabel()
+	m.OpImm(aluCmp, r10, rxPieceText, false)
+	m.Jcc(condNE, lpNotText)
+	m.Load(r10, r0, e.offPieceHi)
+	m.Load(r11, r0, e.offPieceLo)
+	m.Op(aluSub, r10, r11, true)
+	m.Op(aluAdd, r2, r10, true)
+	m.Jmp(lpAdv)
+
+	m.Bind(lpNotText)
+	m.OpImm(aluCmp, r10, rxPieceGroup, false)
+	m.Jcc(condNE, lpNotGrp)
+	m.Load(r10, r0, e.offPieceLo)
+	m.ShiftImm(shiftLeft, r10, 4, true) // 2 * g * 8
+	m.Op(aluAdd, r10, r5, true)
+	m.Load(r11, r10, 0) // caps[2g]
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condS, lpAdv)
+	m.Load(r10, r10, 8) // caps[2g+1]
+	m.Op(aluTest, r10, r10, true)
+	m.Jcc(condS, lpAdv)
+	m.Op(aluSub, r10, r11, true)
+	m.Op(aluAdd, r2, r10, true)
+	m.Jmp(lpAdv)
+
+	m.Bind(lpNotGrp)
+	m.OpImm(aluCmp, r10, rxPieceBefore, false)
+	m.Jcc(condNE, lpNotBef)
+	m.Load(r10, r5, 0) // caps[0]
+	m.Op(aluAdd, r2, r10, true)
+	m.Jmp(lpAdv)
+
+	m.Bind(lpNotBef) // rxPieceAfter: subjLen - caps[1]
+	m.MovRR(r10, r3)
+	m.Load(r11, r5, 8)
+	m.Op(aluSub, r10, r11, true)
+	m.Op(aluAdd, r2, r10, true)
+
+	m.Bind(lpAdv)
+	m.MovImm(r11, e.maxStrLen)
+	m.Op(aluCmp, r2, r11, true)
+	m.Jcc(condA, e.bail)
+	m.OpImm(aluAdd, r0, e.sizeRxPiece, true)
+	m.OpImm(aluSub, r1, 1, true)
+	m.Jmp(tmplLenPiece)
+
+	m.Bind(tmplLenNext)
+	m.Op(aluAdd, r5, r7, true)
+	m.OpImm(aluSub, r8, 1, true)
+	m.Jmp(tmplLenMatch)
+
+	m.Bind(haveOutLen)
+	m.Store(rRX, e.offRxSaveOutLen, r2)
+
+	// Check legacyRegExp.bufs[which ^ 1] cap >= width BEFORE mutating anything.
+	m.Load(r5, rRX, e.offRxRT)
+	m.Load(r5, r5, e.offRTRealm)
+	m.LoadU8(r0, r5, e.offRealmLegWh)
+	m.OpImm(aluXor, r0, 1, false)
+	m.Store(rRX, e.offRxSaveWh, r0)
+	m.ImulImm(r1, r0, 24)
+	m.Lea(r6, r5, e.offRealmLegBuf)
+	m.Op(aluAdd, r6, r1, true) // r6 = &bufs[target]
+	m.Load(r7, r6, 16)         // cap(bufs[target])
+	m.Load(r8, rRX, e.offRxSaveWid)
+	m.Op(aluCmp, r7, r8, true)
+	m.Jcc(condB, e.bail)
+
+	// ------------------------------------------------------------------
+	// Commit (infallible!): update lastIndex and legacyRegExp.
+	// ------------------------------------------------------------------
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU32(r9, r10, e.offFastFlags)
+	commitLI := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagGlobal, false)
+	chkStickyLI := m.NewLabel()
+	m.Jcc(condE, chkStickyLI)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r3, r3, e.offObjValp)
+	m.StoreImm(r3, 0, 0)
+	m.Jmp(commitLI)
+	m.Bind(chkStickyLI)
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condE, commitLI)
+	m.Lea(r4, rRX, e.offRxSpans)
+	m.Load(r0, r4, 8) // caps[1] of the single match
+	m.CvtI64ToF(f0, r0)
+	m.MovFToGPR(r0, f0)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r3, r3, e.offObjValp)
+	m.Store(r3, 0, r0)
+	m.Bind(commitLI)
+
+	// Update legacyRegExp with the LAST match: spans[spansUsed - width .. spansUsed).
+	m.Load(r0, r6, 0)  // dst = unsafe.SliceData(bufs[target])
+	m.Store(r6, 8, r8) // len(bufs[target]) = width
+	m.Load(r1, rRX, e.offRxSaveIdx)
+	m.Op(aluSub, r1, r8, true) // spansUsed - width
+	m.ShiftImm(shiftLeft, r1, 3, true)
+	m.Lea(r2, rRX, e.offRxSpans)
+	m.Op(aluAdd, r1, r2, true) // src = &spans[lastMatch]
+	legCopy := m.NewLabel()
+	legCopyDone := m.NewLabel()
+	m.Bind(legCopy)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, legCopyDone)
+	m.Load(r3, r1, 0)
+	m.Store(r0, 0, r3)
+	m.OpImm(aluAdd, r0, 8, true)
+	m.OpImm(aluAdd, r1, 8, true)
+	m.OpImm(aluSub, r8, 1, true)
+	m.Jmp(legCopy)
+	m.Bind(legCopyDone)
+
+	m.Load(r0, rRX, e.offRxSaveWh)
+	m.Store8(r5, e.offRealmLegWh, r0)
+	m.Load(r0, rRX, e.offRxSaveWid)
+	m.Store(r5, e.offRealmLegN, r0)
+	m.MovImm(r0, 0)
+	m.Store8(r5, e.offRealmLegInv, r0)
+	// legacyRegExp.input = subj, legacyRegExp.subject = subj (via storePtr).
+	m.Load(r1, rRX, e.offRxSaveSubj)
+	m.Lea(r0, r5, e.offRealmLegIn)
+	e.emitStorePtr(r0, r1)
+	m.Load(r5, rRX, e.offRxRT)
+	m.Load(r5, r5, e.offRTRealm)
+	m.Load(r1, rRX, e.offRxSaveSubj)
+	m.Lea(r0, r5, e.offRealmLegSub)
+	e.emitStorePtr(r0, r1)
+
+	// ------------------------------------------------------------------
+	// Dead result (flagUnused) or empty output (outLen == 0): zero alloc!
+	// ------------------------------------------------------------------
+	m.Load(r2, rRX, e.offRxSaveOutLen)
+	notEmptyOut := m.NewLabel()
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condNE, notEmptyOut)
+	m.Load(r4, rRX, e.offRxEmptyStr)
+	e.emitStoreKeepStr(r4)
+	m.MovImm(r8, e.stringBits)
+	m.Jmp(e.giveAndReturn)
+
+	m.Bind(notEmptyOut)
+	liveResult := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagUnused, false)
+	m.Jcc(condE, liveResult)
+	// Non-empty dead result: return Str(subj) if subjLen > 0, else Str(tv).
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r3, r4, e.offStrLen)
+	useSubjDead := m.NewLabel()
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condNE, useSubjDead)
+	m.Load(r4, rRX, e.offRxSaveTv)
+	m.Bind(useSubjDead)
+	e.emitStoreKeepStr(r4)
+	m.MovImm(r8, e.stringBits)
+	m.Jmp(e.giveAndReturn)
+
+	// ------------------------------------------------------------------
+	// Live non-empty ASCII result: obtain output *String from strPools[0..3]
+	// (32, 80, 256, 1024 bytes) or single-alloc via jitRegExpRefillStub.
+	// ------------------------------------------------------------------
+	m.Bind(liveResult)
+	// r2 = outLen (> 0). Select pool class 0..3 or > strRoom3.
+	allocLarge := m.NewLabel()
+	popPool := m.NewLabel()
+	m.MovImm(r3, 0) // class = 0
+	m.OpImm(aluCmp, r2, e.strRoom0, true)
+	m.Jcc(condBE, popPool)
+	m.MovImm(r3, 1)
+	m.OpImm(aluCmp, r2, e.strRoom1, true)
+	m.Jcc(condBE, popPool)
+	m.MovImm(r3, 2)
+	m.OpImm(aluCmp, r2, e.strRoom2, true)
+	m.Jcc(condBE, popPool)
+	m.MovImm(r3, 3)
+	m.OpImm(aluCmp, r2, e.strRoom3, true)
+	m.Jcc(condA, allocLarge)
+
+	haveOutStr := m.NewLabel()
+
+	// Pop from rx.strPools[r3], refilling via jitRegExpRefillStub(rRX, refillStr0+r3).
+	m.Bind(popPool)
+	m.Store(rRX, e.offRxSaveStt, r3) // save class across refill/storePtr
+	m.ImulImm(r4, r3, e.sizePool)
+	m.Lea(r5, rRX, e.offRxStrPools)
+	m.Op(aluAdd, r5, r4, true) // r5 = &rx.strPools[class]
+	m.Load(r6, r5, e.offPoolCount)
+	poolHas := m.NewLabel()
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condNE, poolHas)
+
+	// Refill strPools[class].
+	m.Lea(r1, r3, e.refillStr0)
+	afterStrRefill := m.NewLabel()
+	m.LeaLabel(r0, afterStrRefill)
+	m.Load(r9, rRX, e.offRxRefill)
+	m.JmpReg(r9)
+
+	m.Bind(afterStrRefill)
+	m.Load(r3, rRX, e.offRxSaveStt)
+	m.ImulImm(r4, r3, e.sizePool)
+	m.Lea(r5, rRX, e.offRxStrPools)
+	m.Op(aluAdd, r5, r4, true)
+	m.Load(r6, r5, e.offPoolCount)
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, e.bail) // should not happen (meter == nil)
+
+	m.Bind(poolHas)
+	m.OpImm(aluSub, r6, 1, true)
+	m.Store(r5, e.offPoolCount, r6)
+	m.Lea(r7, r5, e.offPoolObjects)
+	m.LoadIdx64(r9, r7, r6) // r9 = out (*String)
+	m.Store(rRX, e.offRxSaveArr, r9)
+	// Root out in ctx.Keep[st.Keep] BEFORE clearing pool.Objects[cnt].
+	e.emitStoreKeepStr(r9)
+	m.Load(r3, rRX, e.offRxSaveStt)
+	m.ImulImm(r4, r3, e.sizePool)
+	m.Lea(r5, rRX, e.offRxStrPools)
+	m.Op(aluAdd, r5, r4, true)
+	m.Load(r6, r5, e.offPoolCount)
+	m.ShiftImm(shiftLeft, r6, 3, true)
+	m.Lea(r0, r5, e.offPoolObjects)
+	m.Op(aluAdd, r0, r6, true)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+	m.Jmp(haveOutStr)
+
+	// Large output (> 1024 bytes): single exact-size alloc via jitRegExpRefillStub.
+	m.Bind(allocLarge)
+	m.MovRR(r1, r2) // code = outLen >= 1025
+	afterAllocLarge := m.NewLabel()
+	m.LeaLabel(r0, afterAllocLarge)
+	m.Load(r9, rRX, e.offRxRefill)
+	m.JmpReg(r9)
+
+	m.Bind(afterAllocLarge)
+	m.Load(r9, rRX, e.offRxSaveOut)
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, e.bail)
+	m.Store(rRX, e.offRxSaveArr, r9)
+	// Root out in ctx.Keep[st.Keep] BEFORE clearing rx.saveOut.
+	e.emitStoreKeepStr(r9)
+	m.Lea(r0, rRX, e.offRxSaveOut)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+
+	// ------------------------------------------------------------------
+	// Write outLen into out (*String) and copy all replacement pieces!
+	// ------------------------------------------------------------------
+	m.Bind(haveOutStr)
+	m.Load(r9, rRX, e.offRxSaveArr)    // r9 = out (*String)
+	m.Load(r2, rRX, e.offRxSaveOutLen) // r2 = outLen
+	m.Store(r9, e.offStrS+8, r2)       // out.s.len = outLen
+	m.Store(r9, e.offStrLen, r2)       // out.length = outLen
+	m.Load(r0, r9, e.offStrS)          // r0 = dstPtr
+
+	// Registers preserved across copyBytesSub (r4..r11):
+	//   r4 = subjPtr
+	//   r5 = &spans[k*width]
+	//   r6 = next (subject byte offset)
+	//   r7 = widthBytes
+	//   r9 = remaining matches
+	//   r10 = tvPtr
+	//   r11 = tvLen (plain) OR numPieces ($-template)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r4, r4, e.offStrS)
+	m.Lea(r5, rRX, e.offRxSpans)
+	m.MovImm(r6, 0)
+	m.Load(r7, rRX, e.offRxSaveWid)
+	m.ShiftImm(shiftLeft, r7, 3, true)
+	m.Load(r9, rRX, e.offRxSaveCnt)
+	m.Load(r10, rRX, e.offRxSaveTv)
+	m.Load(r11, rRX, e.offRxSavePcs)
+
+	copyTmpl := m.NewLabel()
+	copyTail := m.NewLabel()
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condNE, copyTmpl)
+
+	// ---- Plain template copy loop ----
+	m.Load(r11, r10, e.offStrLen) // tvLen
+	m.Load(r10, r10, e.offStrS)   // tvPtr
+	plainCopyLoop := m.NewLabel()
+	m.Bind(plainCopyLoop)
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, copyTail)
+	// Copy subj[next : caps[0]].
+	m.Load(r2, r5, 0) // caps[0]
+	m.Op(aluSub, r2, r6, true)
+	m.MovRR(r1, r4)
+	m.Op(aluAdd, r1, r6, true)
+	cpPre := m.NewLabel()
+	m.LeaLabel(r8, cpPre)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(cpPre)
+	// Copy tv[0 : tvLen].
+	m.MovRR(r1, r10)
+	m.MovRR(r2, r11)
+	cpRep := m.NewLabel()
+	m.LeaLabel(r8, cpRep)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(cpRep)
+	m.Load(r6, r5, 8) // next = caps[1]
+	m.Op(aluAdd, r5, r7, true)
+	m.OpImm(aluSub, r9, 1, true)
+	m.Jmp(plainCopyLoop)
+
+	// ---- $-template copy loop ----
+	m.Bind(copyTmpl)
+	m.Load(r10, r10, e.offStrS) // tvPtr
+	tmplCopyLoop := m.NewLabel()
+	m.Bind(tmplCopyLoop)
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, copyTail)
+	// Copy subj[next : caps[0]].
+	m.Load(r2, r5, 0)
+	m.Op(aluSub, r2, r6, true)
+	m.MovRR(r1, r4)
+	m.Op(aluAdd, r1, r6, true)
+	ctPre := m.NewLabel()
+	m.LeaLabel(r8, ctPre)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(ctPre)
+
+	// Save r9 (remaining matches) in saveCnt, r7 (widthBytes) in saveStt;
+	// walk rx.pieces[0..numPieces) using r6 = piecePtr, r7 = remainingPieces.
+	m.Store(rRX, e.offRxSaveCnt, r9)
+	m.Lea(r6, rRX, e.offRxPieces)
+	m.Load(r7, rRX, e.offRxSavePcs)
+	ctPieceLoop := m.NewLabel()
+	ctPieceDone := m.NewLabel()
+	ctDoCopy := m.NewLabel()
+	ctNextPiece := m.NewLabel()
+
+	m.Bind(ctPieceLoop)
+	m.Op(aluTest, r7, r7, true)
+	m.Jcc(condE, ctPieceDone)
+	m.LoadU8(r1, r6, e.offPieceKind)
+
+	ctNotText := m.NewLabel()
+	ctNotGrp := m.NewLabel()
+	ctNotBef := m.NewLabel()
+
+	m.OpImm(aluCmp, r1, rxPieceText, false)
+	m.Jcc(condNE, ctNotText)
+	m.Load(r1, r6, e.offPieceLo)
+	m.Load(r2, r6, e.offPieceHi)
+	m.Op(aluSub, r2, r1, true)
+	m.Op(aluAdd, r1, r10, true) // tvPtr + p.lo
+	m.Jmp(ctDoCopy)
+
+	m.Bind(ctNotText)
+	m.OpImm(aluCmp, r1, rxPieceGroup, false)
+	m.Jcc(condNE, ctNotGrp)
+	m.Load(r3, r6, e.offPieceLo)
+	m.ShiftImm(shiftLeft, r3, 4, true) // 2*g*8
+	m.Op(aluAdd, r3, r5, true)
+	m.Load(r1, r3, 0) // lo
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condS, ctNextPiece)
+	m.Load(r2, r3, 8) // hi
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condS, ctNextPiece)
+	m.Op(aluSub, r2, r1, true)
+	m.Op(aluAdd, r1, r4, true) // subjPtr + lo
+	m.Jmp(ctDoCopy)
+
+	m.Bind(ctNotGrp)
+	m.OpImm(aluCmp, r1, rxPieceBefore, false)
+	m.Jcc(condNE, ctNotBef)
+	m.MovRR(r1, r4)
+	m.Load(r2, r5, 0) // caps[0]
+	m.Jmp(ctDoCopy)
+
+	m.Bind(ctNotBef)  // rxPieceAfter: subj[caps[1] : subjLen]
+	m.Load(r1, r5, 8) // caps[1]
+	m.Load(r2, rRX, e.offRxSaveSubj)
+	m.Load(r2, r2, e.offStrLen)
+	m.Op(aluSub, r2, r1, true)
+	m.Op(aluAdd, r1, r4, true)
+
+	m.Bind(ctDoCopy)
+	m.LeaLabel(r8, ctNextPiece)
+	m.Jmp(e.copyBytesSub)
+
+	m.Bind(ctNextPiece)
+	m.OpImm(aluAdd, r6, e.sizeRxPiece, true)
+	m.OpImm(aluSub, r7, 1, true)
+	m.Jmp(ctPieceLoop)
+
+	m.Bind(ctPieceDone)
+	m.Load(r6, r5, 8) // next = caps[1]
+	m.Load(r7, rRX, e.offRxSaveWid)
+	m.ShiftImm(shiftLeft, r7, 3, true)
+	m.Op(aluAdd, r5, r7, true)
+	m.Load(r9, rRX, e.offRxSaveCnt)
+	m.OpImm(aluSub, r9, 1, true)
+	m.Jmp(tmplCopyLoop)
+
+	// ---- Copy trailing subj[next : subjLen] and return Str(out) ----
+	m.Bind(copyTail)
+	m.Load(r2, rRX, e.offRxSaveSubj)
+	m.Load(r2, r2, e.offStrLen)
+	m.Op(aluSub, r2, r6, true)
+	m.MovRR(r1, r4)
+	m.Op(aluAdd, r1, r6, true)
+	cpTailDone := m.NewLabel()
+	m.LeaLabel(r8, cpTailDone)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(cpTailDone)
+
+	m.MovImm(r8, e.stringBits)
+	m.Jmp(e.giveAndReturn)
+}

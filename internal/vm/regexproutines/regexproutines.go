@@ -9,6 +9,7 @@ package regexproutines
 const (
 	RoutineExec = iota
 	RoutineTest
+	RoutineReplace
 	NumRoutines
 )
 
