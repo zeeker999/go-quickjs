@@ -18,6 +18,7 @@ const (
 	rxPieceGroup  = 1
 	rxPieceBefore = 2
 	rxPieceAfter  = 3
+	rxPieceNamed  = 4
 )
 
 type emitter struct {
@@ -82,6 +83,7 @@ type emitter struct {
 	offRealmLegN      int32
 	offRxRealmPool    int32
 	offRxRealmArrPool int32
+	offRxRealmGrpPool int32
 	offRxRealmInit    int32
 	offRxRealmDum     int32
 	offRxRealmRTbl    int32
@@ -92,6 +94,11 @@ type emitter struct {
 	offRORdRe         int32
 	offRORdRealm      int32
 	offRORe           int32
+	offAnnexR         int32
+	offAnnexGrp       int32
+	offGLRawNames     int32
+	offGLGroups       int32
+	offGLShape        int32
 	offShapeProto     int32
 	offShapePrist     int32
 	offStrS           int32
@@ -156,6 +163,7 @@ type emitter struct {
 	offRxRefill      int32
 	offRxBgCtx       int32
 	offRxTodoCtx     int32
+	offRxAnnexType   int32
 	offRxSaveCtx     int32
 	offRxSaveSt      int32
 	offRxSaveBack    int32
@@ -174,6 +182,9 @@ type emitter struct {
 	offRxSaveOut     int32
 	offRxSaveArrObj  int32
 	offRxSaveStrsObj int32
+	offRxSaveGrpObj  int32
+	offRxSaveGL      int32
+	offRxSaveGrp     int32
 	offRxSaveCnt     int32
 	offRxSaveWid     int32
 	offRxSavePcs     int32
@@ -226,54 +237,59 @@ type emitter struct {
 	offFastEmptyChk int32
 
 	// Sizes & constants:
-	sizePool          int32
-	sizeREnt          int32
-	sizeStr           int32
-	objectBits        uint64
-	stringBits        uint64
-	nullBits          uint64
-	undefBits         uint64
-	trueBits          uint64
-	falseBits         uint64
-	numberLimit       uint64
-	maxStrLen         uint64
-	fastOffset        int32
-	nativePoll        uint64
-	nativeFailed      int32
-	nativeMatched     int32
-	nativeLit         int32
-	kindCode          int32
-	kindLitASCII      int32
-	kindClassA        int32
-	kindFoldA         int32
-	kindLitNonA       int32
-	flagGlobal        int32
-	flagSticky        int32
-	flagUnicode       int32
-	flagHasIdx        int32
-	capMax            int32
-	poolMax           int32
-	stackLen          int32
-	spansMax          int32
-	spansShrink       int32
-	piecesMax         int32
-	strRoom0          int32
-	strRoom1          int32
-	strRoom2          int32
-	strRoom3          int32
-	refillStr0        int32
-	arrPoolMax        int32
-	refillArr0        int32
-	refillPrepSubj    int32
-	refillPrepTv      int32
-	refillGrowSpans   int32
-	refillShrinkSpans int32
-	refillMatchAlloc  int32
-	refillEmptyArr    int32
-	goOpArgcShift     int32
-	classFunction     int32
-	matchBlockMax     int32
-	reuseTableLen     int32
+	sizePool           int32
+	sizeREnt           int32
+	sizeStr            int32
+	objectBits         uint64
+	stringBits         uint64
+	nullBits           uint64
+	undefBits          uint64
+	trueBits           uint64
+	falseBits          uint64
+	numberLimit        uint64
+	maxStrLen          uint64
+	fastOffset         int32
+	annexOffset        int32
+	nativePoll         uint64
+	nativeFailed       int32
+	nativeMatched      int32
+	nativeLit          int32
+	kindCode           int32
+	kindLitASCII       int32
+	kindClassA         int32
+	kindFoldA          int32
+	kindLitNonA        int32
+	flagGlobal         int32
+	flagSticky         int32
+	flagUnicode        int32
+	flagHasIdx         int32
+	capMax             int32
+	poolMax            int32
+	stackLen           int32
+	spansMax           int32
+	spansShrink        int32
+	piecesMax          int32
+	strRoom0           int32
+	strRoom1           int32
+	strRoom2           int32
+	strRoom3           int32
+	refillStr0         int32
+	arrPoolMax         int32
+	refillArr0         int32
+	refillPrepSubj     int32
+	refillPrepTv       int32
+	refillGrowSpans    int32
+	refillShrinkSpans  int32
+	refillMatchAlloc   int32
+	refillEmptyArr     int32
+	refillGroupsLayout int32
+	refillGrpAlloc     int32
+	groupsPoolMax      int32
+	refillGrp0         int32
+	goOpArgcShift      int32
+	classFunction      int32
+	matchBlockMax      int32
+	reuseTableLen      int32
 }
 
 func newEmitter(arch string, l *Layout) (*emitter, error) {
@@ -327,6 +343,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.offRxRealmPool = r.off("jitRegExpRealm.matchPools")
 	e.offRxRealmArrPool = r.off("jitRegExpRealm.arrPools")
+	e.offRxRealmGrpPool = r.off("jitRegExpRealm.groupsPools")
 	e.offRxRealmInit = r.off("jitRegExpRealm.initShape")
 	e.offRxRealmDum = r.off("jitRegExpRealm.dummy")
 	e.offRxRealmRTbl = r.off("jitRegExpRealm.reuseTable")
@@ -338,6 +355,11 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRORdRe = r.off("regexpObject.rd") + r.off("regexpData.re")
 	e.offRORdRealm = r.off("regexpObject.rd") + r.off("regexpData.realm")
 	e.offRORe = r.off("regexpObject.re")
+	e.offAnnexR = r.off("regexpAnnex.r")
+	e.offAnnexGrp = r.off("regexpAnnex.groups")
+	e.offGLRawNames = r.off("groupsLayout.rawNames")
+	e.offGLGroups = r.off("groupsLayout.groups")
+	e.offGLShape = r.off("groupsLayout.shape")
 	e.offShapeProto = r.off("shape.proto")
 	e.offShapePrist = r.off("shape.pristine")
 
@@ -405,6 +427,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxRefill = r.off("jitRegExpScratch.refillMatch")
 	e.offRxBgCtx = r.off("jitRegExpScratch.bgCtxItab")
 	e.offRxTodoCtx = r.off("jitRegExpScratch.todoCtxItab")
+	e.offRxAnnexType = r.off("jitRegExpScratch.annexType")
 	e.offRxSaveCtx = r.off("jitRegExpScratch.saveCtx")
 	e.offRxSaveSt = r.off("jitRegExpScratch.saveSt")
 	e.offRxSaveBack = r.off("jitRegExpScratch.saveBack")
@@ -423,6 +446,9 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxSaveOut = r.off("jitRegExpScratch.saveOut")
 	e.offRxSaveArrObj = r.off("jitRegExpScratch.saveArrObj")
 	e.offRxSaveStrsObj = r.off("jitRegExpScratch.saveStrsObj")
+	e.offRxSaveGrpObj = r.off("jitRegExpScratch.saveGrpObj")
+	e.offRxSaveGL = r.off("jitRegExpScratch.saveGL")
+	e.offRxSaveGrp = r.off("jitRegExpScratch.saveGrp")
 	e.offRxSaveCnt = r.off("jitRegExpScratch.saveCount")
 	e.offRxSaveWid = r.off("jitRegExpScratch.saveWidth")
 	e.offRxSavePcs = r.off("jitRegExpScratch.savePieces")
@@ -484,6 +510,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.numberLimit = r.konst("numberLimit")
 	e.maxStrLen = r.konst("maxStringLength")
 	e.fastOffset = int32(r.konst("nativeFastOffset"))
+	e.annexOffset = int32(r.konst("nativeAnnexOffset"))
 	e.nativePoll = r.konst("nativePoll")
 	e.nativeFailed = int32(r.konst("nativeFailed"))
 	e.nativeMatched = int32(r.konst("nativeMatched"))
@@ -516,6 +543,10 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillShrinkSpans = int32(r.konst("refillShrinkSpans"))
 	e.refillMatchAlloc = int32(r.konst("refillMatchAlloc"))
 	e.refillEmptyArr = int32(r.konst("refillEmptyArr"))
+	e.refillGroupsLayout = int32(r.konst("refillGroupsLayout"))
+	e.refillGrpAlloc = int32(r.konst("refillGrpAlloc"))
+	e.groupsPoolMax = int32(r.konst("groupsPoolMax"))
+	e.refillGrp0 = int32(r.konst("refillGrp0"))
 	e.goOpArgcShift = int32(r.konst("goOpArgcShift"))
 	e.classFunction = int32(r.konst("classFunction"))
 	e.matchBlockMax = int32(r.konst("matchBlockMax"))
@@ -559,6 +590,52 @@ func (e *emitter) emitStorePtr(addrReg, valReg vreg) {
 	m.LeaLabel(r8, done)
 	m.Jmp(e.storePtrSlow)
 	m.Bind(done)
+}
+
+// emitLoadGroupsLayout loads *groupsLayout for rx.saveRec's pattern from
+// re.core.annex into rx.saveGL and r0, calling jitRxRefillGroupsLayout if not
+// yet initialized for this runtime, and bailing if missing (or if needShape &&
+// gl.shape == nil). Preserves rRX; clobbers r0..r11.
+func (e *emitter) emitLoadGroupsLayout(needShape bool) {
+	m := e.m
+	miss := m.NewLabel()
+	ok := m.NewLabel()
+	check := func(fail label) {
+		m.Load(r2, rRX, e.offRxSaveRec)
+		m.Load(r2, r2, e.offRORdRe)
+		m.Load(r2, r2, 0) // *regexp.core
+		m.Load(r3, r2, e.annexOffset)
+		m.Load(r4, rRX, e.offRxAnnexType)
+		m.Op(aluCmp, r3, r4, true)
+		m.Jcc(condNE, fail)
+		m.Load(r3, r2, e.annexOffset+8) // *regexpAnnex
+		m.Op(aluTest, r3, r3, true)
+		m.Jcc(condE, fail)
+		m.Load(r4, r3, e.offAnnexR)
+		m.Load(r5, rRX, e.offRxRT)
+		m.Op(aluCmp, r4, r5, true)
+		m.Jcc(condNE, fail)
+		m.Load(r0, r3, e.offAnnexGrp) // *groupsLayout
+		m.Op(aluTest, r0, r0, true)
+		m.Jcc(condE, fail)
+		if needShape {
+			m.Load(r4, r0, e.offGLShape)
+			m.Op(aluTest, r4, r4, true)
+			m.Jcc(condE, fail)
+		}
+	}
+	check(miss)
+	m.Jmp(ok)
+	m.Bind(miss)
+	m.MovImm(r1, uint64(e.refillGroupsLayout))
+	afterGL := m.NewLabel()
+	m.LeaLabel(r0, afterGL)
+	m.Load(r8, rRX, e.offRxRefill)
+	m.JmpReg(r8)
+	m.Bind(afterGL)
+	check(e.bail)
+	m.Bind(ok)
+	m.Store(rRX, e.offRxSaveGL, r0)
 }
 
 // emitExecTest emits both RoutineExec and RoutineTest and returns their
@@ -768,17 +845,31 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// r5=realm, r7=flag, r10=fast; saveRec/saveSubj/saveFast/saveN stored).
 	m.Bind(e.execFromMatch)
 
-	// Live exec on patterns with named groups or /d (hasIndices) cannot build
-	// the match array natively: bail before matching to avoid double-matching.
+	// Live exec on /d (hasIndices) bails before matching to avoid double-matching.
+	// Named groups load groupsLayout eagerly (bailing only if gl.shape == nil, e.g. >16 names).
 	liveShapeOK := m.NewLabel()
 	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
 	m.Jcc(condNE, liveShapeOK)
-	m.LoadU8(r8, r10, e.offFastHasNamed)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condNE, e.bail)
 	m.LoadU32(r8, r10, e.offFastFlags)
 	m.OpImm(aluTest, r8, e.flagHasIdx, false)
 	m.Jcc(condNE, e.bail)
+	m.LoadU8(r8, r10, e.offFastHasNamed)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, liveShapeOK)
+	e.emitLoadGroupsLayout(true)
+	// Bound named-group count to 64 (matches jitRxRefillGrpAlloc).
+	m.Load(r8, r0, e.offGLRawNames+8)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
+	m.OpImm(aluCmp, r8, 64, true)
+	m.Jcc(condA, e.bail)
+	// Reload live registers clobbered by emitLoadGroupsLayout.
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r5, r2, e.offRTRealm)
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Bind(liveShapeOK)
 
 	// Interrupt / deadline check: if r.abort != nil or r.ctx has a
@@ -1298,20 +1389,20 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condE, e.bail)
 	m.Jmp(commitHit)
 
-	// Live exec result array: check eligibility (ASCII, no named groups, no /d).
+	// Live exec result array: check eligibility (ASCII, no /d).
 	m.Bind(notUnused)
 	m.OpImm(aluTest, r7, flagWide, false)
 	m.Jcc(condNE, e.bail)
 	m.Load(r10, rRX, e.offRxSaveFast)
-	m.LoadU8(r0, r10, e.offFastHasNamed)
-	m.Op(aluTest, r0, r0, false)
-	m.Jcc(condNE, e.bail)
 	m.LoadU32(r0, r10, e.offFastFlags)
 	m.OpImm(aluTest, r0, e.flagHasIdx, false)
 	m.Jcc(condNE, e.bail)
 
-	// Check RMarkReuse first (Octane RegExp Exec!).
+	// Skip RMarkReuse for named-group patterns (matches regexpreuse.go).
 	tryPool := m.NewLabel()
+	m.LoadU8(r0, r10, e.offFastHasNamed)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, tryPool)
 	m.Load(r1, rRX, e.offRxSaveSt)
 	m.LoadU32(r0, r1, e.offStReuse)
 	m.Op(aluTest, r0, r0, false)
@@ -1431,6 +1522,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 
 	// Fresh matchBlock pool (n = 1..4) or single-alloc refill (n = 5..32):
 	m.Bind(tryPool)
+	ensureGroups := m.NewLabel()
 	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
 	allocLargeMatch := m.NewLabel()
 	m.OpImm(aluCmp, r6, e.poolMax, true)
@@ -1446,7 +1538,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluAdd, r4, r3, true) // r4 = pool
 	m.Load(r5, r4, e.offPoolCount)
 	m.Op(aluTest, r5, r5, true)
-	m.Jcc(condNE, commitHit)
+	m.Jcc(condNE, ensureGroups)
 	// Refill pool via jitRegExpRefillStub(rRX, n, returnLabel)!
 	refillDone := m.NewLabel()
 	m.MovRR(r1, r6) // r1 = n
@@ -1466,7 +1558,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r5, r4, e.offPoolCount)
 	m.Op(aluTest, r5, r5, true)
 	m.Jcc(condE, e.bail)
-	m.Jmp(commitHit)
+	m.Jmp(ensureGroups)
 
 	// Large capture count (n = 5..32): allocate via jitRegExpRefillStub BEFORE commitHit.
 	m.Bind(allocLargeMatch)
@@ -1477,6 +1569,59 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.JmpReg(r2)
 	m.Bind(afterMatchAlloc)
 	m.Load(r3, rRX, e.offRxSaveArrObj)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, e.bail)
+
+	// If HasNamed != 0, ensure groupsPools[m-1] (m = 1..8) or saveGrpObj (m > 8)
+	// BEFORE commitHit so commitHit remains 100% infallible.
+	m.Bind(ensureGroups)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU8(r0, r10, e.offFastHasNamed)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, commitHit)
+	m.Load(r8, rRX, e.offRxSaveGL)
+	m.Load(r6, r8, e.offGLRawNames+8) // r6 = m (1..64)
+	allocLargeGrp := m.NewLabel()
+	m.OpImm(aluCmp, r6, e.groupsPoolMax, true)
+	m.Jcc(condA, allocLargeGrp)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmGrpPool)
+	m.Op(aluAdd, r4, r3, true)
+	m.Load(r5, r4, e.offPoolCount)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condNE, commitHit)
+	m.Lea(r1, r6, e.refillGrp0-1)
+	afterGrpRefill := m.NewLabel()
+	m.LeaLabel(r0, afterGrpRefill)
+	m.Load(r2, rRX, e.offRxRefill)
+	m.JmpReg(r2)
+	m.Bind(afterGrpRefill)
+	m.Load(r8, rRX, e.offRxSaveGL)
+	m.Load(r6, r8, e.offGLRawNames+8)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmGrpPool)
+	m.Op(aluAdd, r4, r3, true)
+	m.Load(r5, r4, e.offPoolCount)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+	m.Jmp(commitHit)
+
+	m.Bind(allocLargeGrp)
+	m.MovImm(r1, uint64(e.refillGrpAlloc))
+	afterGrpAlloc := m.NewLabel()
+	m.LeaLabel(r0, afterGrpAlloc)
+	m.Load(r2, rRX, e.offRxRefill)
+	m.JmpReg(r2)
+	m.Bind(afterGrpAlloc)
+	m.Load(r3, rRX, e.offRxSaveGrpObj)
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, e.bail)
 
@@ -1786,6 +1931,152 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.MovImm(r1, 0)
 	e.emitStorePtr(r0, r1)
 	m.Bind(matchStrsDone)
+
+	// Populate arr.vals()[2] = Obj(groups) if HasNamed != 0.
+	namedDone := m.NewLabel()
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU8(r0, r10, e.offFastHasNamed)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, namedDone)
+
+	m.Load(r8, rRX, e.offRxSaveGL)
+	m.Load(r6, r8, e.offGLRawNames+8) // r6 = m
+	useLargeGrp := m.NewLabel()
+	haveGrpObj := m.NewLabel()
+	m.OpImm(aluCmp, r6, e.groupsPoolMax, true)
+	m.Jcc(condA, useLargeGrp)
+
+	// Pop blank groups object from rxRealm.groupsPools[m-1].
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmGrpPool)
+	m.Op(aluAdd, r4, r3, true)
+	m.Load(r5, r4, e.offPoolCount)
+	m.OpImm(aluSub, r5, 1, true)
+	m.Lea(r2, r4, e.offPoolObjects)
+	m.LoadIdx64(r3, r2, r5) // r3 = grpObj
+	m.Store(rRX, e.offRxSaveGrp, r3)
+	// 1. Set grpObj.shape = gl.shape via storePtr.
+	m.Lea(r0, r3, e.offObjShape)
+	m.Load(r1, r8, e.offGLShape)
+	e.emitStorePtr(r0, r1)
+	// 2. Root grpObj in arr.vals()[2] BEFORE clearing pool slot.
+	m.Load(r2, rRX, e.offRxSaveArr)
+	m.Load(r2, r2, e.offObjValp)
+	m.MovImm(r0, e.objectBits)
+	m.Store(r2, 32, r0)
+	m.Lea(r0, r2, 40)
+	m.Load(r1, rRX, e.offRxSaveGrp)
+	e.emitStorePtr(r0, r1)
+	// 3. Decrement pool.Count and clear pool.Objects[cnt] = nil.
+	m.Load(r8, rRX, e.offRxSaveGL)
+	m.Load(r6, r8, e.offGLRawNames+8)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmGrpPool)
+	m.Op(aluAdd, r4, r3, true)
+	m.Load(r5, r4, e.offPoolCount)
+	m.OpImm(aluSub, r5, 1, true)
+	m.Store(r4, e.offPoolCount, r5)
+	m.ShiftImm(shiftLeft, r5, 3, true)
+	m.Lea(r0, r4, e.offPoolObjects)
+	m.Op(aluAdd, r0, r5, true)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+	m.Jmp(haveGrpObj)
+
+	// Large groups object (m > 8): use pre-allocated saveGrpObj.
+	m.Bind(useLargeGrp)
+	m.Load(r3, rRX, e.offRxSaveGrpObj)
+	m.Store(rRX, e.offRxSaveGrp, r3)
+	m.Lea(r0, r3, e.offObjShape)
+	m.Load(r1, r8, e.offGLShape)
+	e.emitStorePtr(r0, r1)
+	m.Load(r2, rRX, e.offRxSaveArr)
+	m.Load(r2, r2, e.offObjValp)
+	m.MovImm(r0, e.objectBits)
+	m.Store(r2, 32, r0)
+	m.Lea(r0, r2, 40)
+	m.Load(r1, rRX, e.offRxSaveGrp)
+	e.emitStorePtr(r0, r1)
+	m.Lea(r0, rRX, e.offRxSaveGrpObj)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+
+	// Fill grpObj.valp[j] for j = 0 .. m-1 from arr.elems via gl.groups[j].
+	m.Bind(haveGrpObj)
+	m.StoreImm(rRX, e.offRxSaveIdx, 0)
+	gFillLoop := m.NewLabel()
+	gFillNext := m.NewLabel()
+	m.Bind(gFillLoop)
+	m.Load(r6, rRX, e.offRxSaveIdx) // r6 = j
+	m.Load(r8, rRX, e.offRxSaveGL)
+	m.Load(r7, r8, e.offGLRawNames+8) // r7 = m
+	m.Op(aluCmp, r6, r7, true)
+	m.Jcc(condAE, namedDone)
+
+	// Load slice gl.groups[j]: gsPtr = [base + j*24], gsLen = [base + j*24 + 8].
+	m.ImulImm(r2, r6, 24)
+	m.Load(r3, r8, e.offGLGroups)
+	m.Op(aluAdd, r2, r3, true)
+	m.Load(r4, r2, 0) // gsPtr
+	m.Load(r5, r2, 8) // gsLen
+
+	m.Load(r9, rRX, e.offRxSaveArr)
+	m.Load(r9, r9, e.offObjElems) // r9 = &elems[0]
+	m.MovImm(r10, e.undefBits)
+
+	gsScan := m.NewLabel()
+	gsNotFound := m.NewLabel()
+	m.Bind(gsScan)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, gsNotFound)
+	m.Load(r3, r4, 0) // k = gs[p]
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Op(aluAdd, r3, r9, true) // &elems[k]
+	m.Load(r0, r3, 0)          // elems[k].num
+	m.Op(aluCmp, r0, r10, true)
+	gsFound := m.NewLabel()
+	m.Jcc(condNE, gsFound)
+	m.OpImm(aluAdd, r4, 8, true)
+	m.OpImm(aluSub, r5, 1, true)
+	m.Jmp(gsScan)
+
+	// No group for this name participated -> Undefined (ref is already nil).
+	m.Bind(gsNotFound)
+	m.Load(r2, rRX, e.offRxSaveGrp)
+	m.Load(r2, r2, e.offObjValp)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Op(aluAdd, r2, r3, true)
+	m.Store(r2, 0, r10)
+	m.Jmp(gFillNext)
+
+	// Group k participated: copy elems[k] into grpObj.valp[j].
+	m.Bind(gsFound)
+	m.Load(r1, r3, 8) // elems[k].ref (*String)
+	m.Load(r2, rRX, e.offRxSaveGrp)
+	m.Load(r2, r2, e.offObjValp)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Op(aluAdd, r2, r3, true)
+	m.Store(r2, 0, r0) // num = stringBits
+	m.Lea(r0, r2, 8)
+	e.emitStorePtr(r0, r1)
+
+	m.Bind(gFillNext)
+	m.Load(r6, rRX, e.offRxSaveIdx)
+	m.OpImm(aluAdd, r6, 1, true)
+	m.Store(rRX, e.offRxSaveIdx, r6)
+	m.Jmp(gFillLoop)
+
+	m.Bind(namedDone)
 	m.MovImm(r8, e.objectBits)
 	m.Jmp(e.giveAndReturn)
 

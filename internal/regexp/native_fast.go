@@ -64,6 +64,9 @@ type NativeFast struct {
 // (the pointer stored at offset 0 of a Regexp).
 const NativeFastOffset = unsafe.Offsetof(core{}.fast)
 
+// NativeAnnexOffset is the byte offset of core.annex from a core pointer.
+const NativeAnnexOffset = unsafe.Offsetof(core{}.annex)
+
 // NativeFast returns the pattern's read-only fast descriptor.
 func (re *Regexp) NativeFast() *NativeFast { return &re.core.fast }
 

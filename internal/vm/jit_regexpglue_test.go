@@ -1112,3 +1112,163 @@ func TestJITRegExpGlueGeneralPaths(t *testing.T) {
 		})
 	}
 }
+
+const regexpGlueNamedTestSrc = `
+function ngExecBasic(s) {
+	var re = /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})(?:T(?<time>\d{2}:\d{2}))?/;
+	var m;
+	for (var i = 0; i < 4; i++) m = re.exec(s);
+	if (!m) return "null";
+	return m[0] + "|" + Object.getPrototypeOf(m.groups) + "|" +
+		Object.getOwnPropertyNames(m.groups).join(",") + "|" +
+		m.groups.year + "/" + m.groups.month + "/" + m.groups.day + "/" + String(m.groups.time) +
+		"|idx=" + m.index;
+}
+function ngExecDup(s) {
+	var re = /(?<k>[a-z]+)=(?<v>\d+)|(?<k>[a-z]+):(?<v>[a-z]+)/;
+	var m;
+	for (var i = 0; i < 4; i++) m = re.exec(s);
+	if (!m) return "null";
+	return m[0] + "|" + Object.getOwnPropertyNames(m.groups).join(",") + "|" + m.groups.k + "->" + m.groups.v;
+}
+function ngExecMany10(s) {
+	var re = /(?<g1>a)(?<g2>b)(?<g3>c)(?<g4>d)(?<g5>e)(?<g6>f)(?<g7>g)(?<g8>h)(?<g9>i)(?<g10>j)/;
+	var m;
+	for (var i = 0; i < 4; i++) m = re.exec(s);
+	if (!m) return "null";
+	return Object.getOwnPropertyNames(m.groups).join(",") + "|" + m.groups.g1 + m.groups.g5 + m.groups.g10;
+}
+function ngExecMany10Mutate(s) {
+	var re = /(?<g1>a)(?<g2>b)(?<g3>c)(?<g4>d)(?<g5>e)(?<g6>f)(?<g7>g)(?<g8>h)(?<g9>i)(?<g10>j)/;
+	var m1 = re.exec(s);
+	m1.groups.extra = "Z";
+	delete m1.groups.g2;
+	var m2 = re.exec(s);
+	return m1.groups.extra + "|" + ("g2" in m1.groups) + "|" + ("extra" in m2.groups) + "|" + m2.groups.g2 + "|" + m2.groups.g10;
+}
+function ngExecMany20(s) {
+	var re = /(?<a1>a)(?<a2>b)(?<a3>c)(?<a4>d)(?<a5>e)(?<a6>f)(?<a7>g)(?<a8>h)(?<a9>i)(?<a10>j)(?<a11>k)(?<a12>l)(?<a13>m)(?<a14>n)(?<a15>o)(?<a16>p)(?<a17>q)(?<a18>r)(?<a19>s)(?<a20>t)/;
+	var m;
+	for (var i = 0; i < 4; i++) m = re.exec(s);
+	if (!m) return "null";
+	return Object.getOwnPropertyNames(m.groups).length + "|" + m.groups.a1 + m.groups.a10 + m.groups.a20;
+}
+function ngMatchNonGlobal(s) {
+	var re = /(?<host>[a-z.]+):(?<port>\d+)/;
+	var m;
+	for (var i = 0; i < 4; i++) m = s.match(re);
+	if (!m) return "null";
+	return m[0] + "|" + m.groups.host + "@" + m.groups.port + "|proto=" + Object.getPrototypeOf(m.groups);
+}
+function ngReplaceBasic(s) {
+	var re = /(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})/g;
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, "$<d>/$<m>/$<y>");
+	return r;
+}
+function ngReplaceDup(s) {
+	var re = /(?<val>\d+)|"(?<val>[a-z]+)"/g;
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, "[$<val>]");
+	return r;
+}
+function ngReplaceAllNamed(s) {
+	var re = /(?<first>\w+)-(?:(?<opt>\d+)-)?(?<last>\w+)/g;
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replaceAll(re, "$<last>:$<opt>:$<unknown>:$<>:$<first>:$<unclosed");
+	return r;
+}
+function ngReplaceSoleUnknown(s) {
+	var re = /(?<x>a)/g;
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, "$<missing>");
+	return r;
+}
+`
+
+// TestJITRegExpGlueNamedGroups verifies native named capture group support in
+// RoutineExec, non-global RoutineMatch, RoutineReplace, and RoutineReplaceAll
+// (including optional groups, ES2025 duplicate named groups, >8 and >16 named
+// groups, unknown/empty/unclosed $<name>, null prototype, and property order).
+func TestJITRegExpGlueNamedGroups(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	calls := []string{
+		`ngExecBasic("2026-12-08T15:30")`,
+		`ngExecBasic("2026-12-08")`,
+		`ngExecBasic("invalid")`,
+		`ngExecDup("port=8080")`,
+		`ngExecDup("host:local")`,
+		`ngExecDup("nope")`,
+		`ngExecMany10("zzabcdefghijzz")`,
+		`ngExecMany10Mutate("zzabcdefghijzz")`,
+		`ngExecMany20("abcdefghijklmnopqrst")`,
+		`ngMatchNonGlobal("see api.test:443 now")`,
+		`ngReplaceBasic("dates: 2024-01-15 and 2025-12-31")`,
+		`ngReplaceDup('a=123 b="hello" c=45')`,
+		`ngReplaceAllNamed("foo-bar foo-42-baz")`,
+		`ngReplaceSoleUnknown("ababa")`,
+	}
+
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rts := regNativeRuntimes(t, regexpGlueNamedTestSrc)
+			rJIT, rPlain := rts[0], rts[1]
+			rJIT.SetJITWarmUp(1, 1)
+			for round := range 24 {
+				for _, call := range calls {
+					fn := compileForTest(t, "''+("+call+")")
+					vJIT, errJIT := rJIT.Run(fn)
+					vPlain, errPlain := rPlain.Run(fn)
+					got := regNativeShow(rJIT, vJIT, errJIT)
+					want := regNativeShow(rPlain, vPlain, errPlain)
+					if got != want {
+						t.Fatalf("marking=%v round=%d %s:\n  JIT:   %q\n  plain: %q", marking, round, call, got, want)
+					}
+				}
+			}
+			for _, probe := range []struct {
+				name, call string
+			}{
+				{"exec_named", `ngExecBasic("2026-12-08T15:30")`},
+				{"exec_dup_named", `ngExecDup("host:local")`},
+				{"exec_10_named", `ngExecMany10("zzabcdefghijzz")`},
+				{"exec_20_named", `ngExecMany20("abcdefghijklmnopqrst")`},
+				{"match_named", `ngMatchNonGlobal("see api.test:443 now")`},
+				{"replace_named", `ngReplaceBasic("dates: 2024-01-15 and 2025-12-31")`},
+				{"replace_dup_named", `ngReplaceDup('a=123 b="hello" c=45')`},
+				{"replaceAll_named", `ngReplaceAllNamed("foo-bar foo-42-baz")`},
+				{"replace_sole_unknown", `ngReplaceSoleUnknown("ababa")`},
+			} {
+				pr := newTestRuntime(t, Config{JIT: true})
+				pr.SetJITWarmUp(1, 1)
+				if _, err := pr.Run(compileForTest(t, regexpGlueNamedTestSrc)); err != nil {
+					t.Fatal(err)
+				}
+				fn := compileForTest(t, probe.call)
+				for range 5 {
+					if _, err := pr.Run(fn); err != nil {
+						t.Fatalf("%s: %v", probe.name, err)
+					}
+				}
+				before := pr.jit.rxNative
+				for range 5 {
+					if _, err := pr.Run(fn); err != nil {
+						t.Fatalf("%s: %v", probe.name, err)
+					}
+				}
+				if pr.jit.rxNative <= before {
+					t.Errorf("marking=%v: %s did not run natively (rxNative %d -> %d, leafFast=%d)",
+						marking, probe.name, before, pr.jit.rxNative, pr.jit.leafFast)
+				}
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ package vm
 
 import (
 	"context"
+	"slices"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -45,21 +46,25 @@ const jitRxPiecesMax = 32
 // pooled plain Array blocks for native match/split result arrays and
 // jitRegExpRefillStub action codes.
 const (
-	jitRxStrClasses        = 4
-	jitRxStrRoom0          = 32
-	jitRxStrRoom1          = 80
-	jitRxStrRoom2          = 256
-	jitRxStrRoom3          = 1024
-	jitRxRefillStr0        = 10 // jitRegExpRefillStub code for strPools[0..3] (10..13)
-	jitRxArrPoolMax        = 8  // pooled plain arrays of 1..8 elements
-	jitRxRefillArr0        = 20 // jitRegExpRefillStub code for arrPools[0..7] (20..27)
-	jitRxRefillPrepSubj    = 30 // flatten saveSubj (and cache UTF-16 units if non-ASCII)
-	jitRxRefillPrepTv      = 31 // flatten saveTv
-	jitRxRefillGrowSpans   = 32 // grow spansBuf to at least saveNeed int64 slots
-	jitRxRefillShrinkSpans = 33 // release oversized spansBuf back to inline spans
-	jitRxRefillMatchAlloc  = 34 // allocate match result (saveArrObj, saveStrsObj) for saveN in 5..32
-	jitRxRefillEmptyArr    = 35 // allocate empty Array (saveArrObj)
-	jitRxRefillAlloc0      = jitRxStrRoom3 + 1
+	jitRxStrClasses         = 4
+	jitRxStrRoom0           = 32
+	jitRxStrRoom1           = 80
+	jitRxStrRoom2           = 256
+	jitRxStrRoom3           = 1024
+	jitRxRefillStr0         = 10 // jitRegExpRefillStub code for strPools[0..3] (10..13)
+	jitRxArrPoolMax         = 8  // pooled plain arrays of 1..8 elements
+	jitRxRefillArr0         = 20 // jitRegExpRefillStub code for arrPools[0..7] (20..27)
+	jitRxRefillPrepSubj     = 30 // flatten saveSubj (and cache UTF-16 units if non-ASCII)
+	jitRxRefillPrepTv       = 31 // flatten saveTv
+	jitRxRefillGrowSpans    = 32 // grow spansBuf to at least saveNeed int64 slots
+	jitRxRefillShrinkSpans  = 33 // release oversized spansBuf back to inline spans
+	jitRxRefillMatchAlloc   = 34 // allocate match result (saveArrObj, saveStrsObj) for saveN in 5..32
+	jitRxRefillEmptyArr     = 35 // allocate empty Array (saveArrObj)
+	jitRxRefillGroupsLayout = 36 // initialize regexpAnnex.groups and eagerly build groupsLayout.shape
+	jitRxRefillGrpAlloc     = 37 // allocate blank groups object (saveGrpObj) for >8 named groups
+	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
+	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
+	jitRxRefillAlloc0       = jitRxStrRoom3 + 1
 )
 
 // rxStrSlot wraps String with a leading zero-size non-comparable field so
@@ -143,6 +148,7 @@ type jitRegExpScratch struct {
 	refillMatch uintptr
 	bgCtxItab   uintptr // itab word of context.Background() (Done() == nil)
 	todoCtxItab uintptr // itab word of context.TODO() (Done() == nil)
+	annexType   uintptr // type word of any((*regexpAnnex)(nil))
 
 	// Saved caller and in-flight state across pattern code / storeRef / refill
 	// calls. Kept near offset 0 for compact addressing and L1 cache locality.
@@ -167,6 +173,9 @@ type jitRegExpScratch struct {
 	saveOut     *String
 	saveArrObj  *Object
 	saveStrsObj *String
+	saveGrpObj  *Object
+	saveGL      uintptr
+	saveGrp     uintptr
 	saveCount   int64
 	saveWidth   int64
 	savePieces  int64
@@ -209,12 +218,13 @@ type jitRegExpScratch struct {
 // array for unused exec results, and the realm's exec reuse table. Stored on
 // Realm so nothing on Runtime retains a realm.
 type jitRegExpRealm struct {
-	matchPools [jitRegExpPoolMax]abi.ObjectPool
-	arrPools   [jitRxArrPoolMax]abi.ObjectPool
-	initShape  *shape
-	dummy      *Object
-	reuseTable *execReuseTable
-	_          [0]func()
+	matchPools  [jitRegExpPoolMax]abi.ObjectPool
+	arrPools    [jitRxArrPoolMax]abi.ObjectPool
+	groupsPools [jitRxGroupsPoolMax]abi.ObjectPool
+	initShape   *shape
+	dummy       *Object
+	reuseTable  *execReuseTable
+	_           [0]func()
 }
 
 // jitRegExpRefillStub is the assembly thunk (jit_leaffast_*.s) that calls
@@ -241,6 +251,7 @@ func (r *Runtime) jitRegExpEnsure() {
 	}
 	if s.rx == nil {
 		bgCtx, todoCtx := context.Background(), context.TODO()
+		var annexIface any = (*regexpAnnex)(nil)
 		rx := &jitRegExpScratch{
 			rt:          r,
 			leafFast:    jitLeafFastAddr(),
@@ -248,6 +259,7 @@ func (r *Runtime) jitRegExpEnsure() {
 			refillMatch: jitRegExpRefillStubAddr(),
 			bgCtxItab:   *(*uintptr)(unsafe.Pointer(&bgCtx)),
 			todoCtxItab: *(*uintptr)(unsafe.Pointer(&todoCtx)),
+			annexType:   *(*uintptr)(unsafe.Pointer(&annexIface)),
 			spansCap:    jitRxSpansMax,
 		}
 		rx.spansPtr = uintptr(unsafe.Pointer(&rx.spans[0]))
@@ -411,6 +423,66 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		return
 	case jitRxRefillEmptyArr:
 		rx.saveArrObj = newArrayObject(r.proto.array, 0)
+		return
+	case jitRxRefillGroupsLayout:
+		if rx.saveRec != 0 {
+			o := (*Object)(unsafe.Pointer(rx.saveRec))
+			if d, ok := o.dataOf().(*regexpData); ok && d.re != nil {
+				g := r.groupsLayoutOf(d.re)
+				if g != nil && g.shape == nil && !g.made {
+					tmp := newLiteralObject(nil, ClassObject, len(g.names))
+					for _, name := range g.names {
+						tmp.setOwnRaw(name, Undefined, propDefault)
+					}
+					g.made = true
+					if s := tmp.shape; s != nil && int(s.n) == len(g.names) {
+						g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n]), index: s.index}
+					}
+				}
+			}
+		}
+		return
+	case jitRxRefillGrpAlloc:
+		rx.saveGrpObj = nil
+		if rx.saveGL == 0 {
+			rx.saveArrObj = nil
+			rx.saveStrsObj = nil
+			return
+		}
+		g := (*groupsLayout)(unsafe.Pointer(rx.saveGL))
+		m := len(g.names)
+		if m < 1 || m > 64 {
+			rx.saveArrObj = nil
+			rx.saveStrsObj = nil
+			return
+		}
+		o := newLiteralObject(nil, ClassObject, m)
+		o.valn = uint32(m)
+		rx.saveGrpObj = o
+		return
+	}
+	if n >= jitRxRefillGrp0 && n < jitRxRefillGrp0+jitRxGroupsPoolMax {
+		if r.Realm.rx == nil {
+			return
+		}
+		idx := int(n - jitRxRefillGrp0)
+		pool := &r.Realm.rx.groupsPools[idx]
+		if pool.Count != 0 {
+			return
+		}
+		maxCap := uint64(32)
+		if idx >= 4 {
+			maxCap = 16
+		}
+		sz := min(2*max(pool.Size, 4), maxCap)
+		pool.Size = sz
+		m := idx + 1
+		for i := range int(sz) {
+			o := newLiteralObject(nil, ClassObject, m)
+			o.valn = uint32(m)
+			pool.Objects[i] = unsafe.Pointer(o)
+		}
+		pool.Count = sz
 		return
 	}
 	if n >= jitRxRefillAlloc0 {

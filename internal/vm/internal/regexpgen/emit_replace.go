@@ -318,6 +318,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	//   savePieces = 0 if no '$' in tv; otherwise 1..piecesMax pieces.
 	// ------------------------------------------------------------------
 	m.StoreImm(rRX, e.offRxSavePcs, 0)
+	m.StoreImm(rRX, e.offRxSaveGL, 0)
 	tmplDone := m.NewLabel()
 	m.Load(r7, rRX, e.offRxSaveFlag)
 	m.OpImm(aluTest, r7, flagReplFn, false)
@@ -441,15 +442,127 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovImm(r9, 2)
 	m.Jmp(pEmitPiece)
 
-	// $< -> bail if HasNamed != 0; else literal '$'.
+	// $< -> if HasNamed == 0, literal '$'; if HasNamed != 0, parse $<name>.
 	m.Bind(notAft)
 	notNamed := m.NewLabel()
 	m.OpImm(aluCmp, r8, '<', false)
 	m.Jcc(condNE, notNamed)
 	m.LoadU8(r0, r10, e.offFastHasNamed)
 	m.Op(aluTest, r0, r0, false)
-	m.Jcc(condNE, e.bail)
-	m.Jmp(pTextByte)
+	m.Jcc(condE, pTextByte)
+	// Scan forward from i+2 for '>'. Without '>', '$' is literal text.
+	scanGt := m.NewLabel()
+	foundGt := m.NewLabel()
+	m.Lea(r7, r2, 2)
+	m.Bind(scanGt)
+	m.Op(aluCmp, r7, r6, true)
+	m.Jcc(condAE, pTextByte)
+	m.LoadIdx8(r0, r5, r7)
+	m.OpImm(aluCmp, r0, '>', false)
+	m.Jcc(condE, foundGt)
+	m.OpImm(aluAdd, r7, 1, true)
+	m.Jmp(scanGt)
+
+	// Found '>' at r7; name is tv[r2+2 : r7]. Preserve parser regs across refill.
+	m.Bind(foundGt)
+	m.Store(rRX, e.offRxSaveStt, r2)    // save i
+	m.Store(rRX, e.offRxSaveOutLen, r3) // save numPieces
+	m.Store(rRX, e.offRxSaveRunAt, r7)  // save end (index of '>')
+	haveRepGL := m.NewLabel()
+	m.Load(r0, rRX, e.offRxSaveGL)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condNE, haveRepGL)
+	e.emitLoadGroupsLayout(false)
+	m.Bind(haveRepGL)
+
+	// Search gl.rawNames[0..m-1] for tv[i+2 : end].
+	// r0 = gl, r1 = &rawNames[0], r8 = m, r9 = k.
+	m.Load(r1, r0, e.offGLRawNames)
+	m.Load(r8, r0, e.offGLRawNames+8)
+	m.Load(r5, rRX, e.offRxSaveTv)
+	m.Load(r5, r5, e.offStrS)
+	m.Load(r2, rRX, e.offRxSaveStt)
+	m.Load(r7, rRX, e.offRxSaveRunAt)
+	m.Lea(r10, r2, 2)
+	m.MovRR(r11, r7)
+	m.Op(aluSub, r11, r10, true) // r11 = nameLen
+	m.Op(aluAdd, r10, r5, true)  // r10 = namePtr = tvPtr + i + 2
+	m.MovImm(r9, 0)              // k = 0
+
+	nmLoop := m.NewLabel()
+	nmMiss := m.NewLabel()
+	nmHit := m.NewLabel()
+	nmNext := m.NewLabel()
+	m.Bind(nmLoop)
+	m.Op(aluCmp, r9, r8, true)
+	m.Jcc(condAE, nmMiss)
+	m.MovRR(r3, r9)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Op(aluAdd, r3, r1, true) // &rawNames[k]
+	m.Load(r4, r3, 8)          // len(rawNames[k])
+	m.Op(aluCmp, r4, r11, true)
+	m.Jcc(condNE, nmNext)
+	m.Load(r3, r3, 0) // rawNames[k].ptr
+	m.MovImm(r4, 0)
+	nmCmp := m.NewLabel()
+	m.Bind(nmCmp)
+	m.Op(aluCmp, r4, r11, true)
+	m.Jcc(condAE, nmHit)
+	m.LoadIdx8(r0, r3, r4)
+	m.LoadIdx8(r6, r10, r4)
+	m.Op(aluCmp, r0, r6, false)
+	m.Jcc(condNE, nmNext)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(nmCmp)
+	m.Bind(nmNext)
+	m.OpImm(aluAdd, r9, 1, true)
+	m.Jmp(nmLoop)
+
+	// Matched rawNames[r9]: check len(gl.groups[r9]).
+	m.Bind(nmHit)
+	m.Load(r0, rRX, e.offRxSaveGL)
+	m.Load(r3, r0, e.offGLGroups)
+	m.ImulImm(r4, r9, 24)
+	m.Op(aluAdd, r3, r4, true) // &gl.groups[k]
+	m.Load(r4, r3, 8)          // gsLen
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condE, nmMiss)
+	m.MovRR(r1, r9) // r1 = k (for rxPieceNamed)
+	m.MovImm(r0, rxPieceNamed)
+	nmDup := m.NewLabel()
+	m.OpImm(aluCmp, r4, 1, true)
+	m.Jcc(condNE, nmDup)
+	// Single group for this name: emit direct rxPieceGroup(gs[0])!
+	m.Load(r3, r3, 0)
+	m.Load(r1, r3, 0)
+	m.MovImm(r0, rxPieceGroup)
+	m.Bind(nmDup)
+	// Restore parser registers and emit piece advancing past '>'.
+	m.Load(r2, rRX, e.offRxSaveStt)
+	m.Load(r3, rRX, e.offRxSaveOutLen)
+	m.Load(r7, rRX, e.offRxSaveRunAt)
+	m.Lea(r9, r7, 1)
+	m.Op(aluSub, r9, r2, true) // consumed = (end + 1) - i
+	m.Lea(r4, rRX, e.offRxPieces)
+	m.Load(r5, rRX, e.offRxSaveTv)
+	m.Load(r6, r5, e.offStrLen)
+	m.Load(r5, r5, e.offStrS)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU32(r11, r10, e.offFastGrpCnt)
+	m.Jmp(pEmitPiece)
+
+	// Unknown group name: expands to empty string (advance i = end + 1).
+	m.Bind(nmMiss)
+	m.Load(r2, rRX, e.offRxSaveRunAt)
+	m.OpImm(aluAdd, r2, 1, true)
+	m.Load(r3, rRX, e.offRxSaveOutLen)
+	m.Lea(r4, rRX, e.offRxPieces)
+	m.Load(r5, rRX, e.offRxSaveTv)
+	m.Load(r6, r5, e.offStrLen)
+	m.Load(r5, r5, e.offStrS)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU32(r11, r10, e.offFastGrpCnt)
+	m.Jmp(pLoop)
 
 	// $0..$9 -> 1- or 2-digit group reference if in [1..groupCount].
 	m.Bind(notNamed)
@@ -530,6 +643,17 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jmp(pLoop)
 
 	m.Bind(pDone)
+	// If a $-template produced 0 pieces (e.g. "$<unknown>"), emit a single
+	// zero-length text piece so savePieces == 1 does not take the plain path.
+	pNonZero := m.NewLabel()
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condNE, pNonZero)
+	m.MovImm(r0, rxPieceText)
+	m.Store8(r4, e.offPieceKind, r0)
+	m.StoreImm(r4, e.offPieceLo, 0)
+	m.StoreImm(r4, e.offPieceHi, 0)
+	m.MovImm(r3, 1)
+	m.Bind(pNonZero)
 	m.Store(rRX, e.offRxSavePcs, r3)
 
 	m.Bind(tmplDone)
@@ -1142,11 +1266,53 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluAdd, r2, r10, true)
 	m.Jmp(lpAdv)
 
-	m.Bind(lpNotBef) // rxPieceAfter: subjLen - caps[1]
+	m.Bind(lpNotBef)
+	lpNotAft := m.NewLabel()
+	m.OpImm(aluCmp, r10, rxPieceAfter, false)
+	m.Jcc(condNE, lpNotAft)
+	// rxPieceAfter: subjLen - caps[1]
 	m.MovRR(r10, r3)
 	m.Load(r11, r5, 8)
 	m.Op(aluSub, r10, r11, true)
 	m.Op(aluAdd, r2, r10, true)
+	m.Jmp(lpAdv)
+
+	// rxPieceNamed (duplicate named group): first participating group in gl.groups[lo].
+	m.Bind(lpNotAft)
+	m.Store(rRX, e.offRxSaveStt, r8) // preserve remaining matches across inner scan
+	m.Store(rRX, e.offRxSavePos, r7) // preserve widthBytes
+	m.Load(r10, r0, e.offPieceLo)
+	m.ImulImm(r10, r10, 24)
+	m.Load(r11, rRX, e.offRxSaveGL)
+	m.Load(r11, r11, e.offGLGroups)
+	m.Op(aluAdd, r10, r11, true)
+	m.Load(r7, r10, 0) // gsPtr
+	m.Load(r8, r10, 8) // gsLen
+	lpNmScan := m.NewLabel()
+	lpNmDone := m.NewLabel()
+	m.Bind(lpNmScan)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, lpNmDone)
+	m.Load(r10, r7, 0) // gIdx
+	m.ShiftImm(shiftLeft, r10, 4, true)
+	m.Op(aluAdd, r10, r5, true)
+	m.Load(r11, r10, 0) // lo
+	m.Op(aluTest, r11, r11, true)
+	lpNmNext := m.NewLabel()
+	m.Jcc(condS, lpNmNext)
+	m.Load(r10, r10, 8) // hi
+	m.Op(aluTest, r10, r10, true)
+	m.Jcc(condS, lpNmNext)
+	m.Op(aluSub, r10, r11, true)
+	m.Op(aluAdd, r2, r10, true)
+	m.Jmp(lpNmDone)
+	m.Bind(lpNmNext)
+	m.OpImm(aluAdd, r7, 8, true)
+	m.OpImm(aluSub, r8, 1, true)
+	m.Jmp(lpNmScan)
+	m.Bind(lpNmDone)
+	m.Load(r8, rRX, e.offRxSaveStt)
+	m.Load(r7, rRX, e.offRxSavePos)
 
 	m.Bind(lpAdv)
 	m.MovImm(r11, e.maxStrLen)
@@ -1486,12 +1652,48 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r2, r5, 0) // caps[0]
 	m.Jmp(ctDoCopy)
 
-	m.Bind(ctNotBef)  // rxPieceAfter: subj[caps[1] : subjLen]
+	m.Bind(ctNotBef)
+	ctNotAft := m.NewLabel()
+	m.OpImm(aluCmp, r1, rxPieceAfter, false)
+	m.Jcc(condNE, ctNotAft)
+	// rxPieceAfter: subj[caps[1] : subjLen]
 	m.Load(r1, r5, 8) // caps[1]
 	m.Load(r2, rRX, e.offRxSaveSubj)
 	m.Load(r2, r2, e.offStrLen)
 	m.Op(aluSub, r2, r1, true)
 	m.Op(aluAdd, r1, r4, true)
+	m.Jmp(ctDoCopy)
+
+	// rxPieceNamed (duplicate named group): first participating group in gl.groups[lo].
+	m.Bind(ctNotAft)
+	m.Load(r3, r6, e.offPieceLo)
+	m.ImulImm(r3, r3, 24)
+	m.Load(r8, rRX, e.offRxSaveGL)
+	m.Load(r8, r8, e.offGLGroups)
+	m.Op(aluAdd, r3, r8, true)
+	m.Load(r8, r3, 0) // gsPtr
+	m.Load(r9, r3, 8) // gsLen
+	ctNmScan := m.NewLabel()
+	ctNmNext := m.NewLabel()
+	m.Bind(ctNmScan)
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, ctNextPiece)
+	m.Load(r3, r8, 0) // gIdx
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Op(aluAdd, r3, r5, true)
+	m.Load(r1, r3, 0) // lo
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condS, ctNmNext)
+	m.Load(r2, r3, 8) // hi
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condS, ctNmNext)
+	m.Op(aluSub, r2, r1, true)
+	m.Op(aluAdd, r1, r4, true)
+	m.Jmp(ctDoCopy)
+	m.Bind(ctNmNext)
+	m.OpImm(aluAdd, r8, 8, true)
+	m.OpImm(aluSub, r9, 1, true)
+	m.Jmp(ctNmScan)
 
 	m.Bind(ctDoCopy)
 	m.LeaLabel(r8, ctNextPiece)

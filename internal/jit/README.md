@@ -6095,26 +6095,30 @@ amd64 and arm64) rather than calling into Go through `LeafFast`. The
 `rd.realm != nil`), a pristine `RegExp.prototype` for `test`, a string subject
 (flattening ropes and caching UTF-16 code units in place via
 `jitRegExpRefillStub`), and a numeric `lastIndex` (bailing early before
-matching on non-ASCII or named-group/`/d` live `exec`); perform `ToLength`
-clamping, `/u`/`/v` surrogate-pair backup, ASCII class/literal/case-folded
-scans and UTF-16 ASCII-literal scans (32-byte SSE2/NEON), or jump directly into
-the pattern's compiled machine code via `NativeCtx.retAddr` with no Go round
-trip; update `lastIndex` and `Realm.legacyRegExp`; and for `exec` build the
-result array (`index`, `input`, `groups: undefined`) from per-realm match-block
-pools (`jitRegExpRealm.matchPools` for 1..4 captures, or single-alloc refill
-for 5..32 captures, refilled via `jitRegExpRefillStub`), handling `RMarkDead`
+matching on non-ASCII or `/d` live `exec`); perform `ToLength` clamping,
+`/u`/`/v` surrogate-pair backup, ASCII class/literal/case-folded scans and
+UTF-16 ASCII-literal scans (32-byte SSE2/NEON), or jump directly into the
+pattern's compiled machine code via `NativeCtx.retAddr` with no Go round trip;
+update `lastIndex` and `Realm.legacyRegExp`; and for `exec` build the result
+array (`index`, `input`, and `groups` — `undefined` or a null-prototype object
+popped from per-realm `jitRegExpRealm.groupsPools` for 1..8 named groups, or
+single-alloc refill up to 64, populated from `regexpAnnex.groups` including
+ES2025 duplicate named groups) from per-realm match-block pools
+(`jitRegExpRealm.matchPools` for 1..4 captures, or single-alloc refill for
+5..32 captures, refilled via `jitRegExpRefillStub`), handling `RMarkDead`
 (`Unused` -> cached dummy object), `RMarkReuse` (`execReuseTable`), and literal
 pool return (`Give`). `RoutineReplace` and `RoutineReplaceAll` apply the same
 intrinsic-RegExp and pristine-prototype guards to ASCII subjects and
 replacements (flattening ropes in place, with `replaceAll` requiring
 `FlagGlobal`), parse ASCII `$`-templates (`$$`, `$&`, `` $` ``, `$'`,
-`$1`..`$99`, and `$<` without named groups) into per-runtime scratch, collect
-once or global matches (including `trimTail`, class, SIMD literal/fold, and
-compiled pattern code) into `jitRegExpScratch`'s dynamically growable int64
-`spans` buffer (inline 512 slots, doubling via `jitRegExpRefillStub` and
-releasing buffers over 16,384 slots on exit), update `lastIndex` and
-`Realm.legacyRegExp`, handle `RMarkDead` without allocating, and build live
-ASCII results into size-classed pooled ASCII string blocks
+`$1`..`$99`, and `$<name>` resolved against `regexpAnnex.groups` including
+duplicate named groups, unknown names, and unclosed `$<`) into per-runtime
+scratch, collect once or global matches (including `trimTail`, class, SIMD
+literal/fold, and compiled pattern code) into `jitRegExpScratch`'s dynamically
+growable int64 `spans` buffer (inline 512 slots, doubling via
+`jitRegExpRefillStub` and releasing buffers over 16,384 slots on exit), update
+`lastIndex` and `Realm.legacyRegExp`, handle `RMarkDead` without allocating,
+and build live ASCII results into size-classed pooled ASCII string blocks
 (`jitRegExpScratch.strPools`, 32/80/256/1024 bytes, or a single allocation via
 `jitRegExpRefillStub` past 1024 bytes); for function replacements they collect
 match spans natively, returning the subject directly on zero matches and
@@ -6122,19 +6126,19 @@ handing the spans to `regExpReplace` (`jitTakeFnSpans`) so Go skips
 `execMatchAll`. `RoutineMatch`, `RoutineSplit`, and `RoutineSearch` extend the
 same native ASCII matcher, rope flattening, dynamic spans growth, and guard
 model to `String.prototype.match` (global via `fillArrAndReturn` and non-global
-sharing `RoutineExec`'s match-array path), `split` (1- and 2-argument,
-including empty subjects and `limit == 0`, also guarding `RegExp.shape.pristine`
-for `Symbol.species`, non-sticky search, capturing groups, limits, and
-preserving `lastIndex`), and `search` (matching from 0 while preserving
-`lastIndex`); `RoutineMatch` and `RoutineSplit` share a result-array builder
-backed by per-realm plain-array pools (`jitRegExpRealm.arrPools` for 1..8
-elements in one `rxArrBlock` allocation, or single-alloc refill beyond 8). All
-pointer stores go through `storeRef` while the collector marks, keeping the
-marking rule (`TestJITSameWorkWhileMarking`). Any guard miss (non-string
-subject, string separator to `split`, modified prototype or `Symbol.species`,
-subclassed RegExp, non-writable or non-numeric `lastIndex`, non-global
-`replaceAll`, UTF-16 live results, named groups, `/d` indices, uncompiled
-pattern, or step-budget/stack-growth exit) tail-jumps to `LeafFast` (where Go
+sharing `RoutineExec`'s match-array and named-groups path), `split` (1- and
+2-argument, including empty subjects and `limit == 0`, also guarding
+`RegExp.shape.pristine` for `Symbol.species`, non-sticky search, capturing
+groups, limits, and preserving `lastIndex`), and `search` (matching from 0
+while preserving `lastIndex`); `RoutineMatch` and `RoutineSplit` share a
+result-array builder backed by per-realm plain-array pools
+(`jitRegExpRealm.arrPools` for 1..8 elements in one `rxArrBlock` allocation, or
+single-alloc refill beyond 8). All pointer stores go through `storeRef` while
+the collector marks, keeping the marking rule (`TestJITSameWorkWhileMarking`).
+Any guard miss (non-string subject, string separator to `split`, modified
+prototype or `Symbol.species`, subclassed RegExp, non-writable or non-numeric
+`lastIndex`, non-global `replaceAll`, UTF-16 live results, `/d` indices, uncompiled pattern,
+or step-budget/stack-growth exit) tail-jumps to `LeafFast` (where Go
 leaves handle UTF-16, string-separator `split`, and non-global fallback
 framelessly, and err with `errRegExpLeafAgain` on framed errors), preserving
 `regexpLeaf.spent` and all error semantics. The leaves' checks
