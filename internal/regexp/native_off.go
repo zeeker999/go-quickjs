@@ -9,10 +9,6 @@ const nativeBuilt = false
 
 type nativeSlot struct{}
 
-type NativeFast struct{}
-
-func (c *core) initNativeFast() {}
-
 type nativeRun struct{}
 
 // NativeCtx is empty in builds without the JIT.

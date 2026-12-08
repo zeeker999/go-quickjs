@@ -216,13 +216,7 @@ func (re *Regexp) nativeTick(wide bool) {
 	n.host.placed.Add(int64(raw.Size()))
 	runtime.AddCleanup(re.core, (*nativeCode).release, c)
 	v.code = c
-	if wide {
-		re.core.fast.WideCode = raw.Base()
-		re.core.fast.WideMaxPush = int32(c.maxPush)
-	} else {
-		re.core.fast.ASCIICode = raw.Base()
-		re.core.fast.ASCIIMaxPush = int32(c.maxPush)
-	}
+	re.core.setNativeCode(wide, raw.Base(), int32(c.maxPush))
 }
 
 // attempt is the match of the pattern at pos, by the matcher: a pattern

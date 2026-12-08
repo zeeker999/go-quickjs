@@ -73,6 +73,17 @@ const NativeAnnexOffset = unsafe.Offsetof(core{}.annex)
 // NativeFast returns the pattern's read-only fast descriptor.
 func (re *Regexp) NativeFast() *NativeFast { return &re.core.fast }
 
+// setNativeCode publishes a placed pattern native code entry point on c.fast.
+func (c *core) setNativeCode(wide bool, base uintptr, maxPush int32) {
+	if wide {
+		c.fast.WideCode = base
+		c.fast.WideMaxPush = maxPush
+	} else {
+		c.fast.ASCIICode = base
+		c.fast.ASCIIMaxPush = maxPush
+	}
+}
+
 // initNativeFast populates c.fast from c.prog, c.flags, c.groupCount, and
 // c.groupNames once when the pattern is compiled.
 func (c *core) initNativeFast() {
