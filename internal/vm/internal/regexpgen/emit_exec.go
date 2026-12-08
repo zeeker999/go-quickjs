@@ -863,13 +863,21 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.LoadU8(r8, r10, e.offFastHasNamed)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, liveShapeOK)
-	e.emitLoadGroupsLayout(true)
-	// Bound named-group count to 64 (matches jitRxRefillGrpAlloc).
+	e.emitLoadGroupsLayout(false)
+	// Bound named-group count to 64 (matches jitRxRefillGrpAlloc); for 1..8
+	// names require the shared template gl.shape != nil.
 	m.Load(r8, r0, e.offGLRawNames+8)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, e.bail)
 	m.OpImm(aluCmp, r8, 64, true)
 	m.Jcc(condA, e.bail)
+	grpShapeOK := m.NewLabel()
+	m.OpImm(aluCmp, r8, e.groupsPoolMax, true)
+	m.Jcc(condA, grpShapeOK)
+	m.Load(r9, r0, e.offGLShape)
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, e.bail)
+	m.Bind(grpShapeOK)
 	// Reload live registers clobbered by emitLoadGroupsLayout.
 	m.Load(r2, rRX, e.offRxRT)
 	m.Load(r3, rRX, e.offRxSaveRec)
@@ -1920,13 +1928,11 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitStorePtr(r0, r1)
 	m.Jmp(haveGrpObj)
 
-	// Large groups object (m > 8): use pre-allocated saveGrpObj.
+	// Large groups object (m > 8): use pre-allocated saveGrpObj (already carries
+	// its own non-shared shape from jitRxRefillGrpAlloc).
 	m.Bind(useLargeGrp)
 	m.Load(r3, rRX, e.offRxSaveGrpObj)
 	m.Store(rRX, e.offRxSaveGrp, r3)
-	m.Lea(r0, r3, e.offObjShape)
-	m.Load(r1, r8, e.offGLShape)
-	e.emitStorePtr(r0, r1)
 	m.Load(r2, rRX, e.offRxSaveArr)
 	m.Load(r2, r2, e.offObjValp)
 	m.MovImm(r0, e.objectBits)

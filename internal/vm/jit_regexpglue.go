@@ -442,8 +442,8 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 						tmp.setOwnRaw(name, Undefined, propDefault)
 					}
 					g.made = true
-					if s := tmp.shape; s != nil && int(s.n) == len(g.names) {
-						g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n]), index: s.index}
+					if s := tmp.shape; s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
+						g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n])}
 					}
 				}
 			}
@@ -464,7 +464,9 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			return
 		}
 		o := newLiteralObject(nil, ClassObject, m)
-		o.valn = uint32(m)
+		for _, name := range g.names {
+			o.setOwnRaw(name, Undefined, propDefault)
+		}
 		rx.saveGrpObj = o
 		return
 	case jitRxRefillUTF16Slice:

@@ -744,13 +744,13 @@ type Realm struct {
 	primAbsent *[64]primAbsentEntry
 	// Original own slots, checked against the current property layouts.
 	arrayIteratorSlot, arrayNextSlot int32
+	// strReplaceAllFn is String.prototype.replaceAll as the realm made it.
+	strReplaceAllFn *Object
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the
 	// JIT's fields, so that an empty one adds no padding.
 	primProps [64]primEntry
-	// strReplaceAllFn is String.prototype.replaceAll as the realm made it.
-	strReplaceAllFn *Object
 }
 
 // intrinsics holds the built-in prototypes and constructors.

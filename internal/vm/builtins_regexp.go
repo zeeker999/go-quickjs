@@ -1098,9 +1098,8 @@ func (r *Runtime) groupsObject(g *groupsLayout, vals []Value) Value {
 	}
 	if !g.made {
 		g.made = true
-		if s := o.shape; s != nil && int(s.n) == len(g.names) {
-			g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n]), index: s.index}
-			o.shape = g.shape
+		if s := o.shape; s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
+			g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n])}
 		}
 	}
 	return Obj(o)
