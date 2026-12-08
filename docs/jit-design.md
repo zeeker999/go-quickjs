@@ -4221,28 +4221,52 @@ routines.
   97.2 ms (-22.7%; plain interpreter 136.1 ms); micro ns/op:
   `regexp_replace_dollar` 368.6 to 141.8 (-61.5%), `regexp_replace_fn`
   1600.5 to 1542.2 (-3.6%).
-  Finally, `String.prototype.match`, `split`, and `search` glue moved into
-  `RoutineMatch`, `RoutineSplit`, and `RoutineSearch`
-  (`GoStubRegExpMatch`, `GoStubRegExpSplit`, `GoStubRegExpSearch`), with
-  per-realm pooled plain result arrays (`jitRegExpRealm.arrPools` for 1..8
-  elements, single-alloc refill for 9..256), frameless Go leaf fallbacks
-  for UTF-16, non-global `match`, and string-separator `split`, and early
-  pre-match bails for non-ASCII/named live `exec`. Projected: V8 RegExp
-  -40 to -45% cumulative vs base JIT, `regexp_split` and `regexp_match_g`
-  -45 to -60%. Measured, exploratory, on an AMD Ryzen Threadripper PRO
-  9985WX (JIT, cumulative vs base JIT): V8 RegExp (`-n 100`) 1208.9 to
-  661.2 ms (-45.3%, 1.83x faster; 0 calls of Go for `split`/`match`),
-  Octane RegExp (`-n 50`) 978.6 to 604.9 ms (-38.2%, 1.62x faster),
-  Octane RegExp (`-n 5`) 150.7 to 113.9 ms (-24.4%); 4-placement micro
-  median across all 19 `regexp_*`/`html_escape_*` rows: geometric mean
-  0.580x (1.72x faster, 0 rows >=3% slower at every placement), including
-  `regexp_split` 550.4 to 221.7 ns (-59.7%), `regexp_match_g` 449.8 to
-  190.8 ns (-57.6%), `regexp_replace_dollar` 453.8 to 184.5 ns (-59.3%),
-  `regexp_test` 87.0 to 23.2 ns (-73.4%), `regexp_sticky` 110.6 to 32.2 ns
-  (-70.9%), `regexp_unicode` 88.2 to 25.9 ns (-70.6%), and
-  `html_escape_plain` 51.6 to 23.5 ns (-54.5%). Stage 9 part one (RegExp
-  glue) is complete; part two (short string concatenation and string
-  parts) remains.
+  Finally, `String.prototype.match`, `split`, `search`, and `replaceAll`
+  glue moved into `RoutineMatch`, `RoutineSplit`, `RoutineSearch`, and
+  `RoutineReplaceAll` (`GoStubRegExpMatch`, `GoStubRegExpSplit`,
+  `GoStubRegExpSearch`, `GoStubRegExpReplaceAll`), and all seven native
+  routines were generalized beyond ASCII-only fast paths: both ASCII and
+  UTF-16 subjects and replacements (including non-ASCII `$<name>`
+  templates, `/u`/`/v` surrogate-pair backup and empty-match code-point
+  advance, and pre-commit UTF-16 slice/surrogate-merge checks), flattened
+  ropes, 1..32 captures, dynamically growing/shrinking span buffers with
+  no fixed match cap, named capture groups (`groupsLayout` shared shape
+  for up to 8 names and fresh shapes for 9..64), non-global `match`,
+  empty/limit-0 `split`, non-closure `RMarkLitArg` replacements, and
+  per-realm pooled plain result arrays (`jitRegExpRealm.arrPools` for
+  1..8 elements, single-alloc refill past 8). Projected: V8 RegExp -40 to
+  -45% cumulative vs base JIT, `regexp_split` and `regexp_match_g` -45 to
+  -60%. Measured, exploratory (`placements -k 4`, pinned L3 groups), on
+  an AMD Ryzen Threadripper PRO 9985WX (JIT, cumulative vs base JIT):
+  V8 suite RegExp 11.7 to 6.6 ms (-43.2%, 1.77x faster; V8 TOTAL -11.3%,
+  plain -0.5%), Octane RegExp 18.0 to 10.6 ms (-41.1%, 1.70x faster;
+  Octane TOTAL -0.5%, plain -0.1%), AWFY TOTAL +0.4% (plain +0.1%), SSR
+  Render 77.7 to 75.7 ms (-2.6%, TOTAL -1.9%, plain 0.0%), Web Tooling
+  (`source-map` -9.4%, `uglify-js` -8.5%, `prettier` -4.3%, `postcss`
+  -2.9%; `call_method_w->split` 24,987 to 0 and `match` 11,999 to 1);
+  4-placement micro across the 14 existing `regexp_*` rows: geometric
+  mean 0.495x (2.02x faster; plain 1.001x; 0 rows slower at any
+  placement), including `regexp_test` 83.3 to 21.7 ns (-74.0%),
+  `regexp_unicode` 82.6 to 24.5 ns (-70.3%), `regexp_sticky` 110.0 to
+  33.3 ns (-69.7%), `regexp_match_g` 401.8 to 145.3 ns (-63.8%),
+  `regexp_split` 512.9 to 190.4 ns (-62.9%), `regexp_replace_dollar`
+  440.5 to 167.8 ns (-61.9%), `regexp_fresh` 114.8 to 55.0 ns (-52.1%),
+  `regexp_property` 129.4 to 63.9 ns (-50.6%), `regexp_exec_g` 140.6 to
+  89.7 ns (-36.2%), `regexp_named` 196.5 to 133.8 ns (-31.9%),
+  `regexp_replace` 123.0 to 90.1 ns (-26.8%), `regexp_search_i` 421.4 to
+  318.7 ns (-24.4%), `regexp_search_utf16` 116.3 to 91.6 ns (-21.2%);
+  `html_escape_*` geometric mean 0.647x (`html_escape_plain` 49.6 to
+  22.0 ns, -55.7%; `html_escape_mixed` 138.3 to 104.4 ns, -24.5%;
+  `html_escape_entities` 401.9 to 326.3 ns, -18.8%; plain 0.992x); and
+  the 7 new general RegExp micro rows (JIT vs interpreter): geometric
+  mean 0.274x (3.65x faster), including `regexp_replace_all` 1257.3 to
+  213.2 ns (-83.0%), `regexp_search` 253.0 to 59.8 ns (-76.4%),
+  `regexp_replace_named` 763.5 to 183.8 ns (-75.9%), `regexp_exec_url`
+  220.1 to 62.5 ns (-71.6%), `regexp_match_utf16` 573.5 to 180.9 ns
+  (-68.5%), `regexp_split_utf16` 454.5 to 165.1 ns (-63.7%), and
+  `regexp_replace_utf16` 1163.9 to 434.9 ns (-62.6%). Stage 9 part one
+  (RegExp glue) is complete; part two (short string concatenation and
+  string parts) remains.
 
 ### Stage 10: the engine heap, a spike and a decision
 
