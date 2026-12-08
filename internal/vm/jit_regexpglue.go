@@ -360,7 +360,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	switch n {
 	case jitRxRefillPrepSubj:
 		if rx.saveSubj != 0 {
-			s := (*String)(unsafe.Pointer(rx.saveSubj))
+			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
 			s.flatten()
 			if !s.ascii && s.length > 0 && s.aux == nil {
 				s.cachedUnits()
@@ -369,7 +369,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		return
 	case jitRxRefillPrepTv:
 		if rx.saveTv != 0 {
-			tv := (*String)(unsafe.Pointer(rx.saveTv))
+			tv := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveTv)))
 			tv.flatten()
 		}
 		return
@@ -388,7 +388,10 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		if newCap > jitRxSpansLimit {
 			newCap = jitRxSpansLimit
 		}
-		old := unsafe.Slice((*int64)(unsafe.Pointer(rx.spansPtr)), rx.spansCap)
+		old := rx.spans[:]
+		if len(rx.spansBuf) > 0 {
+			old = rx.spansBuf
+		}
 		next := make([]int64, newCap)
 		copy(next, old)
 		rx.spansBuf = next
@@ -433,7 +436,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		return
 	case jitRxRefillGroupsLayout:
 		if rx.saveRec != 0 {
-			o := (*Object)(unsafe.Pointer(rx.saveRec))
+			o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveRec)))
 			if d, ok := o.dataOf().(*regexpData); ok && d.re != nil {
 				g := r.groupsLayoutOf(d.re)
 				if g != nil && g.shape == nil && !g.made {
@@ -456,7 +459,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			rx.saveStrsObj = nil
 			return
 		}
-		g := (*groupsLayout)(unsafe.Pointer(rx.saveGL))
+		g := (*groupsLayout)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveGL)))
 		m := len(g.names)
 		if m < 1 || m > 64 {
 			rx.saveArrObj = nil
@@ -472,7 +475,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	case jitRxRefillUTF16Slice:
 		rx.saveOut = nil
 		if rx.saveSubj != 0 {
-			s := (*String)(unsafe.Pointer(rx.saveSubj))
+			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
 			u := s.cachedUnits()
 			lo, hi := int(rx.sliceLo), int(rx.sliceHi)
 			if lo >= 0 && hi >= lo && hi <= len(u) {
@@ -663,7 +666,11 @@ func jitTakeFnSpansImpl[_ any](r *Runtime, o *Object, s *String, global bool, sp
 	if !hit {
 		return nil, false
 	}
-	src := unsafe.Slice((*int64)(unsafe.Pointer(rx.spansPtr)), n)
+	src := rx.spans[:]
+	if len(rx.spansBuf) > 0 {
+		src = rx.spansBuf
+	}
+	src = src[:n]
 	d := o.dataOf().(*regexpData)
 	if global {
 		if err := r.setLastIndex(o, Int(0)); err != nil {
