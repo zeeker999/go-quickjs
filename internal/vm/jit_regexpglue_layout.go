@@ -46,11 +46,14 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[execReuseSite](),
 		reflect.TypeFor[protoCell](),
 		reflect.TypeFor[matchBlock[[1]Value, [1]String]](),
+		reflect.TypeFor[rxArrBlock[[1]Value, [1]rxStrSlot]](),
 	}
 	for _, t := range types {
 		name := t.Name()
 		if name == "matchBlock[[1]github.com/go-quickjs/go-quickjs/internal/vm.Value,[1]github.com/go-quickjs/go-quickjs/internal/vm.String]" {
 			name = "matchBlock1"
+		} else if name == "rxArrBlock[[1]github.com/go-quickjs/go-quickjs/internal/vm.Value,[1]github.com/go-quickjs/go-quickjs/internal/vm.rxStrSlot]" {
+			name = "rxArrBlock1"
 		}
 		sizes[name] = t.Size()
 		depth := map[string]int{}
@@ -84,6 +87,22 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		unsafe.Offsetof(matchBlock[[3]Value, [3]String]{}.strs) != inlineOff+3*valSize ||
 		unsafe.Offsetof(matchBlock[[4]Value, [4]String]{}.strs) != inlineOff+4*valSize {
 		panic("RegExpLayout: matchBlock strs offset mismatch")
+	}
+	// Verify rxStrSlot has identical size and offset to String, and
+	// rxArrBlock[[K]Value, [K]rxStrSlot].strs stride == K * sizeof(Value).
+	if unsafe.Sizeof(rxStrSlot{}) != unsafe.Sizeof(String{}) || unsafe.Offsetof(rxStrSlot{}.String) != 0 {
+		panic("RegExpLayout: rxStrSlot layout mismatch")
+	}
+	arrInlineOff := unsafe.Offsetof(rxArrBlock[[1]Value, [1]rxStrSlot]{}.inline)
+	if unsafe.Offsetof(rxArrBlock[[1]Value, [1]rxStrSlot]{}.strs) != arrInlineOff+1*valSize ||
+		unsafe.Offsetof(rxArrBlock[[2]Value, [2]rxStrSlot]{}.strs) != arrInlineOff+2*valSize ||
+		unsafe.Offsetof(rxArrBlock[[3]Value, [3]rxStrSlot]{}.strs) != arrInlineOff+3*valSize ||
+		unsafe.Offsetof(rxArrBlock[[4]Value, [4]rxStrSlot]{}.strs) != arrInlineOff+4*valSize ||
+		unsafe.Offsetof(rxArrBlock[[5]Value, [5]rxStrSlot]{}.strs) != arrInlineOff+5*valSize ||
+		unsafe.Offsetof(rxArrBlock[[6]Value, [6]rxStrSlot]{}.strs) != arrInlineOff+6*valSize ||
+		unsafe.Offsetof(rxArrBlock[[7]Value, [7]rxStrSlot]{}.strs) != arrInlineOff+7*valSize ||
+		unsafe.Offsetof(rxArrBlock[[8]Value, [8]rxStrSlot]{}.strs) != arrInlineOff+8*valSize {
+		panic("RegExpLayout: rxArrBlock strs offset mismatch")
 	}
 	if unsafe.Offsetof(jitRegExpScratch{}.ctx) != 0 {
 		panic("RegExpLayout: jitRegExpScratch.ctx must be at offset 0")
@@ -125,12 +144,16 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"strRoom2":          jitRxStrRoom2,
 		"strRoom3":          jitRxStrRoom3,
 		"refillStr0":        jitRxRefillStr0,
+		"arrPoolMax":        jitRxArrPoolMax,
+		"refillArr0":        jitRxRefillArr0,
 		"classFunction":     uint64(ClassFunction),
 		"matchBlockMax":     matchBlockMax,
 		"reuseTableLen":     uint64(len(execReuseTable{}.e)),
 		"poolCapacity":      abi.PoolCapacity,
 		"offMatchFields":    uint64(unsafe.Offsetof(matchBlock[[1]Value, [1]String]{}.fields)),
 		"offMatchInline":    uint64(inlineOff),
+		"offArrInline":      uint64(arrInlineOff),
+		"goOpArgcShift":     uint64(abi.GoOpArgcShift),
 		"offContextGoArgs":  uint64(abi.OffGoArgs),
 		"offContextKeep":    uint64(abi.OffKeep),
 		"offContextHost":    uint64(abi.OffHost),

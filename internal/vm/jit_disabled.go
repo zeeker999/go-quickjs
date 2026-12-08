@@ -125,6 +125,7 @@ func (*Runtime) jitRegApplyMet(*frame, *regCode, int, *Object) {}
 func regGenNative(*bytecode.Function, *regCode) bool { return false }
 
 func (*Runtime) jitRegExpNative(*regexp.Regexp) {}
+func (*Runtime) jitRecordStrSearch(*Object)     {}
 func (*Runtime) jitTakeFnSpans(*Object, *String, bool, []int) ([]int, bool) {
 	return nil, false
 }

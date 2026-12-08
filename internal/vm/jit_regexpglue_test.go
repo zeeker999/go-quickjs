@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -589,6 +590,330 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 			}
 			if rJIT.jit.rxNative == 0 {
 				t.Errorf("marking=%v: native RegExp replace routine never ran (rxNative=0)", marking)
+			}
+		})
+	}
+}
+
+const regexpGlueMatchSplitSearchTestSrc = `
+function fmtArr(a) {
+	if (a === null) return "null";
+	if (a === undefined) return "undefined";
+	var out = "[" + a.length + ":";
+	for (var i = 0; i < a.length; i++) {
+		if (i > 0) out += ",";
+		out += a[i] === undefined ? "<U>" : JSON.stringify(a[i]);
+	}
+	if ("index" in a) out += "|idx=" + a.index + "|in=" + JSON.stringify(a.input);
+	if (a.groups !== undefined) out += "|grp=" + JSON.stringify(a.groups);
+	return out + "]";
+}
+function mGlobal(s, re) {
+	var r;
+	for (var i = 0; i < 4; i++) { re.lastIndex = 7; r = s.match(re); }
+	return fmtArr(r) + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch + "|s1=" + RegExp.$1 + "|s2=" + RegExp.$2;
+}
+function mNonGlobal(s, re, li) {
+	var r;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; r = s.match(re); }
+	return fmtArr(r) + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch + "|s1=" + RegExp.$1;
+}
+function mLit(s) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.match(/\w+/g);
+	return fmtArr(r) + "|lm=" + RegExp.lastMatch;
+}
+function mMany(n) {
+	var s = "ab".repeat(n), r;
+	for (var i = 0; i < 4; i++) r = s.match(/a/g);
+	return (r ? r.length : -1) + "|" + (r ? r[0] + ":" + r[r.length - 1] : "");
+}
+function mFrozen() {
+	var f = Object.freeze(/a/g);
+	try { return "ok:" + fmtArr("aba".match(f)); } catch (e) { return e.name; }
+}
+function mFrozenNonGlobal() {
+	var f = Object.freeze(/a/);
+	try { return "ok:" + fmtArr("aba".match(f)); } catch (e) { return e.name; }
+}
+function mUnicode(s) {
+	return fmtArr(s.match(/(?:)/gu)) + "#" + fmtArr(s.match(/(?:)/gv));
+}
+function mBudget(s) {
+	try { return fmtArr(s.match(/(a+)+b/g)); } catch (e) { return e.name + ":" + e.message; }
+}
+function sOne(s, re) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.split(re);
+	return fmtArr(r) + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch + "|s1=" + RegExp.$1 + "|s2=" + RegExp.$2;
+}
+function sTwo(s, re, lim) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.split(re, lim);
+	return fmtArr(r) + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch + "|s1=" + RegExp.$1;
+}
+function sLit(s) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.split(/[,;]+/);
+	return fmtArr(r) + "|lm=" + RegExp.lastMatch;
+}
+function sStrSep(s, sep, lim) {
+	var r;
+	if (arguments.length === 2) {
+		for (var i = 0; i < 4; i++) r = s.split(sep);
+	} else {
+		for (var i = 0; i < 4; i++) r = s.split(sep, lim);
+	}
+	return fmtArr(r);
+}
+function sMany(n) {
+	var s = "a,".repeat(n) + "b", r;
+	for (var i = 0; i < 4; i++) r = s.split(/,/);
+	return r.length + "|" + r[0] + ":" + r[r.length - 1];
+}
+function sStickyPreservesLI(s) {
+	var re = /,/y, r;
+	re.lastIndex = 5;
+	for (var i = 0; i < 4; i++) r = s.split(re);
+	var re2 = /,/;
+	re2.lastIndex = "kept";
+	var r2;
+	for (var i = 0; i < 4; i++) r2 = s.split(re2);
+	return fmtArr(r) + "|li1=" + re.lastIndex + "|" + fmtArr(r2) + "|li2=" + re2.lastIndex;
+}
+function sEmptyMatchLegacy() {
+	/(seed)/.exec("seed");
+	var r;
+	for (var i = 0; i < 4; i++) r = "ab".split(/(?:)/);
+	return fmtArr(r) + "|lm=" + JSON.stringify(RegExp.lastMatch) + "|s1=" + JSON.stringify(RegExp.$1);
+}
+function sLimitObj() {
+	var log = 0;
+	var lim = { valueOf: function() { log++; return 2; } };
+	var r = "a,b,c,d".split(/,/, lim);
+	return fmtArr(r) + "|log=" + log;
+}
+function sUnicode(s) {
+	return fmtArr(s.split(/(?:)/u)) + "#" + fmtArr(s.split(/(?:)/v)) + "#" + fmtArr(s.split(/(?:)/));
+}
+function sBudget(s) {
+	try { return fmtArr(s.split(/(a+)+b/)); } catch (e) { return e.name + ":" + e.message; }
+}
+function srch(s, re, li) {
+	var r;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; r = s.search(re); }
+	return r + "|li=" + (Object.is(re.lastIndex, -0) ? "-0" : String(re.lastIndex)) + "|lm=" + RegExp.lastMatch + "|s1=" + RegExp.$1;
+}
+function srchLit(s) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.search(/world/i);
+	return r + "|lm=" + RegExp.lastMatch;
+}
+function srchFrozen(li) {
+	var re = /a/;
+	Object.defineProperty(re, "lastIndex", { value: li, writable: false });
+	try { return "ok:" + "ba".search(re); } catch (e) { return e.name; }
+}
+function srchBudget(s) {
+	var re = /(a+)+b/;
+	re.lastIndex = 7;
+	try { return "ok:" + s.search(re); } catch (e) { return e.name + "|li=" + re.lastIndex; }
+}
+class SubMatchRE extends RegExp {}
+function subOverrides() {
+	var sub = new SubMatchRE("(a)", "g");
+	var m = "aba".match(sub);
+	var sp = "a,b,c".split(new SubMatchRE(","));
+	var sc = "xay".search(new SubMatchRE("a"));
+	return fmtArr(m) + "|" + fmtArr(sp) + "|" + sc;
+}
+function protoOverrides() {
+	var origM = RegExp.prototype[Symbol.match];
+	var origS = RegExp.prototype[Symbol.split];
+	var origSr = RegExp.prototype[Symbol.search];
+	var origSp = Object.getOwnPropertyDescriptor(RegExp, Symbol.species);
+	var log = [];
+	try {
+		RegExp.prototype[Symbol.match] = function(s) { log.push("M"); return origM.call(this, s); };
+		RegExp.prototype[Symbol.split] = function(s, l) { log.push("S"); return origS.call(this, s, l); };
+		RegExp.prototype[Symbol.search] = function(s) { log.push("R"); return origSr.call(this, s); };
+		var a = "aba".match(/a/g);
+		var b = "a,b".split(/,/);
+		var c = "aba".search(/b/);
+		RegExp.prototype[Symbol.split] = origS;
+		Object.defineProperty(RegExp, Symbol.species, {
+			configurable: true,
+			get: function() { log.push("SP"); return RegExp; }
+		});
+		var d = "a,b".split(/,/);
+		return fmtArr(a) + "|" + fmtArr(b) + "|" + c + "|" + fmtArr(d) + "|" + log.join(",");
+	} finally {
+		RegExp.prototype[Symbol.match] = origM;
+		RegExp.prototype[Symbol.split] = origS;
+		RegExp.prototype[Symbol.search] = origSr;
+		Object.defineProperty(RegExp, Symbol.species, origSp);
+	}
+}
+`
+
+// TestJITRegExpGlueMatchSplitSearchSemantics checks String.prototype.match,
+// split, and search edge cases (pooled 1..8 and unpooled 9..256+ arrays,
+// non-participating capture groups, limits, empty matches, sticky flags,
+// frozen lastIndex, legacy statics, string separators, Unicode surrogate
+// pairs, subclasses, step budget, and prototype/species overrides) comparing
+// JIT vs plain interpreter with the collector idle and marking + StoreRefClobber.
+func TestJITRegExpGlueMatchSplitSearchSemantics(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	calls := []string{
+		// match
+		`mGlobal("foo bar baz", /\w+/g)`,
+		`mGlobal("foo bar baz", /zzz/g)`,
+		`mGlobal("abc", /[a-c]/g)`,
+		`mGlobal("AbC aBc", /abc/gi)`,
+		`mGlobal("a.b.c", /\./g)`,
+		`mGlobal("  hello  ", /^\s+|\s+$/g)`,
+		`mGlobal("aba", /a/gy)`,
+		`mGlobal("ab", /(?:)/g)`,
+		`mGlobal("ab", /x*/g)`,
+		`mGlobal("2024-01, 2025-12", /(\d+)-(\d+)/g)`,
+		`mGlobal("hello", /\bhello\b/g)`,
+		`mGlobal("hello", /é/g)`,
+		`mNonGlobal("a1b2", /([a-z])(\d)/, 0)`,
+		`mNonGlobal("a1b2", /(?<ch>[a-z])(?<d>\d)?/, 0)`,
+		`mNonGlobal("a1b2", /([a-z])(\d)/y, 2)`,
+		`mNonGlobal("a1b2", /([a-z])(\d)/y, 1)`,
+		`mLit("one two three four")`,
+		`mMany(1)`,
+		`mMany(4)`,
+		`mMany(8)`,
+		`mMany(9)`,
+		`mMany(20)`,
+		`mMany(260)`,
+		`mFrozen()`,
+		`mFrozenNonGlobal()`,
+		`mUnicode("a\u{1F600}b")`,
+		`mBudget("a".repeat(30) + "c")`,
+		// split
+		`sOne("a,b,c", /,/)`,
+		`sOne("a,b,c", /;/)`,
+		`sOne("a,b,c", /([,;])/)`,
+		`sOne("a1b2c", /(?:(\d)|([x]))/)`,
+		`sOne("abc", /(?:)/)`,
+		`sOne("axb", /x*/)`,
+		`sOne("abc", /^a/)`,
+		`sOne("AbC", /b/i)`,
+		`sOne("a1b2c", /[0-9]/)`,
+		`sOne("hello", /é/)`,
+		`sOne("", /(?:)/)`,
+		`sOne("", /a/)`,
+		`sTwo("a,b,c,d", /,/, undefined)`,
+		`sTwo("a,b,c,d", /,/, 0)`,
+		`sTwo("a,b,c,d", /,/, 0.5)`,
+		`sTwo("a,b,c,d", /,/, 1)`,
+		`sTwo("a,b,c,d", /,/, 1.9)`,
+		`sTwo("a,b,c,d", /,/, 2)`,
+		`sTwo("a,b,c,d", /,/, 10)`,
+		`sTwo("a,b,c,d", /,/, -1)`,
+		`sTwo("a,b,c,d", /,/, NaN)`,
+		`sTwo("a,b,c,d", /,/, Infinity)`,
+		`sTwo("a,b,c,d", /,/, 4294967296)`,
+		`sTwo("a1b2c3", /(\d)/, 3)`,
+		`sTwo("a1b2c3", /(\d)(x)?/, 4)`,
+		`sLit("one,two;;three,four")`,
+		`sStrSep("a,b,c,d", ",")`,
+		`sStrSep("a,b,c,d", ",", 2)`,
+		`sStrSep("abc", "")`,
+		`sStrSep("abc", undefined)`,
+		`sMany(1)`,
+		`sMany(4)`,
+		`sMany(7)`,
+		`sMany(8)`,
+		`sMany(15)`,
+		`sMany(260)`,
+		`sStickyPreservesLI("a,b,c")`,
+		`sEmptyMatchLegacy()`,
+		`sLimitObj()`,
+		`sUnicode("a\u{1F600}b")`,
+		`sBudget("a".repeat(30) + "c")`,
+		// search
+		`srch("hello world", /world/, 0)`,
+		`srch("hello world", /world/, 42)`,
+		`srch("hello world", /world/g, -0)`,
+		`srch("hello world", /world/g, NaN)`,
+		`srch("hello world", /world/g, Infinity)`,
+		`srch("hello world", /world/g, "str")`,
+		`srch("hello world", /zzz/, 9)`,
+		`srch("hello world", /WORLD/i, 3)`,
+		`srch("hello 123", /[0-9]/, 5)`,
+		`srch("hello world", /\b(world)\b/, 5)`,
+		`srch("hello", /é/, 2)`,
+		`srch("ab", /b/y, 1)`,
+		`srch("ab", /a/y, 1)`,
+		`srch("abc", /^a/, 2)`,
+		`srch("abc", /^b/, 0)`,
+		`srchLit("Hello WORLD!")`,
+		`srchFrozen(5)`,
+		`srchFrozen(0)`,
+		`srchBudget("a".repeat(30) + "c")`,
+		// subclass & overrides
+		`subOverrides()`,
+		`protoOverrides()`,
+	}
+
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rts := regNativeRuntimes(t, regexpGlueMatchSplitSearchTestSrc)
+			rJIT, rPlain := rts[0], rts[1]
+			rJIT.SetJITWarmUp(1, 1)
+			for round := range 32 {
+				for _, call := range calls {
+					if round > 2 && (strings.HasPrefix(call, "mBudget") || strings.HasPrefix(call, "sBudget") || strings.HasPrefix(call, "srchBudget")) {
+						continue
+					}
+					if round < 31 && call == "protoOverrides()" {
+						continue
+					}
+					fn := compileForTest(t, "''+("+call+")")
+					vJIT, errJIT := rJIT.Run(fn)
+					vPlain, errPlain := rPlain.Run(fn)
+					got := regNativeShow(rJIT, vJIT, errJIT)
+					want := regNativeShow(rPlain, vPlain, errPlain)
+					if got != want {
+						t.Fatalf("marking=%v round=%d %s:\n  JIT:   %q\n  plain: %q", marking, round, call, got, want)
+					}
+				}
+			}
+			// Verify each of match, split, search executes natively (rxNative increases).
+			for _, probe := range []struct {
+				name, call string
+			}{
+				{"match", `mGlobal("foo bar baz", /\w+/g)`},
+				{"split", `sOne("a,b,c,d", /,/)`},
+				{"search", `srch("hello world", /world/, 3)`},
+			} {
+				// Use a fresh runtime so protoOverrides() didn't invalidate pristine.
+				pr := newTestRuntime(t, Config{JIT: true})
+				pr.SetJITWarmUp(1, 1)
+				if _, err := pr.Run(compileForTest(t, regexpGlueMatchSplitSearchTestSrc)); err != nil {
+					t.Fatal(err)
+				}
+				fn := compileForTest(t, probe.call)
+				for range 20 {
+					if _, err := pr.Run(fn); err != nil {
+						t.Fatalf("%s: %v", probe.name, err)
+					}
+				}
+				if pr.jit.rxNative == 0 {
+					t.Errorf("marking=%v: %s native routine never ran (rxNative=0)", marking, probe.name)
+				}
 			}
 		})
 	}

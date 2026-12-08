@@ -24,97 +24,102 @@ type emitter struct {
 	r *reader
 
 	// Shared internal subroutines and exit labels:
-	bailEarly      label // fallback to jitLeafFast before rRX switched
-	bail           label // fallback to jitLeafFast after rRX switched
-	returnMiss     label // write miss result + optional literal pool return + jump back
-	returnHit      label // write hit result (r8 = num, result already in Keep) + Give + jump back
-	giveAndReturn  label // optional literal pool return (st.Give) then jump back (r8 = num)
-	storePtrSlow   label // out-of-line marking barrier for storePtr
-	scanLitSub     label // shared ASCII literal search
-	scanLitWideSub label // shared UTF-16 ASCII-literal search
-	scanFoldSub    label // shared ASCII fold-literal search
-	copyBytesSub   label // shared ASCII byte copy (r0=dst, r1=src, r2=n, r8=ret)
-	afterNativeA   label // return point from ASCII pattern native code
-	afterNativeW   label // return point from UTF-16 pattern native code
+	bailEarly        label // fallback to jitLeafFast before rRX switched
+	bail             label // fallback to jitLeafFast after rRX switched
+	returnMiss       label // write miss result + optional literal pool return + jump back
+	returnHit        label // write hit result (r8 = num, result already in Keep) + Give + jump back
+	giveAndReturn    label // optional literal pool return (st.Give) then jump back (r8 = num)
+	storePtrSlow     label // out-of-line marking barrier for storePtr
+	scanLitSub       label // shared ASCII literal search
+	scanLitWideSub   label // shared UTF-16 ASCII-literal search
+	scanFoldSub      label // shared ASCII fold-literal search
+	copyBytesSub     label // shared ASCII byte copy (r0=dst, r1=src, r2=n, r8=ret)
+	fillArrAndReturn label // shared match/split result Array builder from rx.spans[0..2*K)
+	afterNativeA     label // return point from ASCII pattern native code
+	afterNativeW     label // return point from UTF-16 pattern native code
 
 	// Cached layout offsets and constants:
-	offCtxGoArgs   int32
-	offCtxKeep     int32
-	offCtxHost     int32
-	offCtxLocals   int32
-	offCtxStatus   int32
-	offCtxConsts7  int32
-	offStKeep      int32
-	offStUnused    int32
-	offStReuse     int32
-	offStInline    int32
-	offStGive      int32
-	offStLeafForm  int32
-	offFormSite    int32
-	offFormNone    int32
-	offRTMeter     int32
-	offRTJIT       int32
-	offRTRealm     int32
-	offRTAbort     int32
-	offRTCtx       int32
-	offRTDebug     int32
-	offRTGoWork    int32
-	offJITRx       int32
-	offJITRxNative int32
-	offJITEncLeaf  int32
-	offJITEncStore int32
-	offRealmRx     int32
-	offRealmProtoR int32
-	offRealmProtoA int32
-	offRealmProtoS int32
-	offRealmML     int32
-	offRealmLegInv int32
-	offRealmLegIn  int32
-	offRealmLegSub int32
-	offRealmLegBuf int32
-	offRealmLegWh  int32
-	offRealmLegN   int32
-	offRxRealmPool int32
-	offRxRealmInit int32
-	offRxRealmDum  int32
-	offRxRealmRTbl int32
-	offObjShape    int32
-	offObjValp     int32
-	offObjClass    int32
-	offObjElems    int32
-	offRORdRe      int32
-	offRORdRealm   int32
-	offRORe        int32
-	offShapeProto  int32
-	offShapePrist  int32
-	offStrS        int32
-	offStrLeft     int32
-	offStrAux      int32
-	offStrLen      int32
-	offStrASCII    int32
-	offStrEndsH    int32
-	offStrStartsL  int32
-	offMLShape     int32
-	offPoolObjects int32
-	offPoolCount   int32
-	offPoolSize    int32
-	offPoolProto   int32
-	offRTblEntries int32
-	offRTblClean   int32
-	offREntSite    int32
-	offREntN       int32
-	offREntArr     int32
-	offREntStrs    int32
-	offREntHeld    int32
-	offREntSHeld   int32
-	offREntCell    int32
-	offSiteL       int32
-	offSiteS       int32
-	offSiteStrs    int32
-	offSiteSlot    int32
-	offCellValid   int32
-	offMatchFields int32
-	offMatchInline int32
+	offCtxGoArgs      int32
+	offCtxKeep        int32
+	offCtxHost        int32
+	offCtxLocals      int32
+	offCtxStatus      int32
+	offCtxConsts7     int32
+	offStKeep         int32
+	offStOp           int32
+	offStUnused       int32
+	offStReuse        int32
+	offStInline       int32
+	offStGive         int32
+	offStLeafForm     int32
+	offFormSite       int32
+	offFormNone       int32
+	offRTMeter        int32
+	offRTJIT          int32
+	offRTRealm        int32
+	offRTAbort        int32
+	offRTCtx          int32
+	offRTDebug        int32
+	offRTGoWork       int32
+	offJITRx          int32
+	offJITRxNative    int32
+	offJITEncLeaf     int32
+	offJITEncStore    int32
+	offRealmRx        int32
+	offRealmProtoR    int32
+	offRealmProtoCtor int32
+	offRealmProtoA    int32
+	offRealmProtoS    int32
+	offRealmML        int32
+	offRealmLegInv    int32
+	offRealmLegIn     int32
+	offRealmLegSub    int32
+	offRealmLegBuf    int32
+	offRealmLegWh     int32
+	offRealmLegN      int32
+	offRxRealmPool    int32
+	offRxRealmArrPool int32
+	offRxRealmInit    int32
+	offRxRealmDum     int32
+	offRxRealmRTbl    int32
+	offObjShape       int32
+	offObjValp        int32
+	offObjClass       int32
+	offObjElems       int32
+	offRORdRe         int32
+	offRORdRealm      int32
+	offRORe           int32
+	offShapeProto     int32
+	offShapePrist     int32
+	offStrS           int32
+	offStrLeft        int32
+	offStrAux         int32
+	offStrLen         int32
+	offStrASCII       int32
+	offStrEndsH       int32
+	offStrStartsL     int32
+	offMLShape        int32
+	offPoolObjects    int32
+	offPoolCount      int32
+	offPoolSize       int32
+	offPoolProto      int32
+	offRTblEntries    int32
+	offRTblClean      int32
+	offREntSite       int32
+	offREntN          int32
+	offREntArr        int32
+	offREntStrs       int32
+	offREntHeld       int32
+	offREntSHeld      int32
+	offREntCell       int32
+	offSiteL          int32
+	offSiteS          int32
+	offSiteStrs       int32
+	offSiteSlot       int32
+	offCellValid      int32
+	offMatchFields    int32
+	offMatchInline    int32
+	offArrInline      int32
 
 	// NativeCtx offsets (relative to rRX, since ctx is at offset 0):
 	offNCSubj    int32
@@ -134,45 +139,52 @@ type emitter struct {
 	offNCRetAddr int32
 
 	// jitRegExpScratch offsets:
-	offRxCounters   int32
-	offRxMarks      int32
-	offRxStack      int32
-	offRxSpans      int32
-	offRxPieces     int32
-	offRxStrPools   int32
-	offRxRT         int32
-	offRxLeafFast   int32
-	offRxEmptyStr   int32
-	offRxRefill     int32
-	offRxBgCtx      int32
-	offRxTodoCtx    int32
-	offRxSaveCtx    int32
-	offRxSaveSt     int32
-	offRxSaveBack   int32
-	offRxSaveRec    int32
-	offRxSaveSubj   int32
-	offRxSaveFast   int32
-	offRxSaveArr    int32
-	offRxSaveCaps   int32
-	offRxSaveN      int32
-	offRxSaveFlag   int32
-	offRxSaveStt    int32
-	offRxSaveIdx    int32
-	offRxSaveStrs   int32
-	offRxSaveWh     int32
-	offRxSaveTv     int32
-	offRxSaveOut    int32
-	offRxSaveCnt    int32
-	offRxSaveWid    int32
-	offRxSavePcs    int32
-	offRxSaveOutLen int32
-	offRxSaveRunAt  int32
-	offRxSavePos    int32
-	offRxFnRx       int32
-	offRxFnSubj     int32
-	offRxFnLastIdx  int32
-	offRxFnSpansN   int32
-	offRxFnWidth    int32
+	offRxCounters    int32
+	offRxMarks       int32
+	offRxCurCaps     int32
+	offRxLastCaps    int32
+	offRxStack       int32
+	offRxSpans       int32
+	offRxPieces      int32
+	offRxStrPools    int32
+	offRxRT          int32
+	offRxLeafFast    int32
+	offRxEmptyStr    int32
+	offRxRefill      int32
+	offRxBgCtx       int32
+	offRxTodoCtx     int32
+	offRxSaveCtx     int32
+	offRxSaveSt      int32
+	offRxSaveBack    int32
+	offRxSaveRec     int32
+	offRxSaveSubj    int32
+	offRxSaveFast    int32
+	offRxSaveArr     int32
+	offRxSaveCaps    int32
+	offRxSaveN       int32
+	offRxSaveFlag    int32
+	offRxSaveStt     int32
+	offRxSaveIdx     int32
+	offRxSaveStrs    int32
+	offRxSaveWh      int32
+	offRxSaveTv      int32
+	offRxSaveOut     int32
+	offRxSaveArrObj  int32
+	offRxSaveStrsObj int32
+	offRxSaveCnt     int32
+	offRxSaveWid     int32
+	offRxSavePcs     int32
+	offRxSaveOutLen  int32
+	offRxSaveRunAt   int32
+	offRxSavePos     int32
+	offRxSaveLimit   int32
+	offRxSaveP       int32
+	offRxSaveHasLast int32
+	offRxFnRx        int32
+	offRxFnSubj      int32
+	offRxFnLastIdx   int32
+	offRxFnSpansN    int32
+	offRxFnWidth     int32
 
 	// jitRxPiece offsets:
 	sizeRxPiece  int32
@@ -243,6 +255,9 @@ type emitter struct {
 	strRoom2      int32
 	strRoom3      int32
 	refillStr0    int32
+	arrPoolMax    int32
+	refillArr0    int32
+	goOpArgcShift int32
 	classFunction int32
 	matchBlockMax int32
 	reuseTableLen int32
@@ -261,6 +276,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offCtxConsts7 = int32(r.konst("offContextConsts7"))
 
 	e.offStKeep = r.off("GoCallState.Keep")
+	e.offStOp = r.off("GoCallState.Op")
 	e.offStUnused = r.off("GoCallState.Unused")
 	e.offStReuse = r.off("GoCallState.Reuse")
 	e.offStInline = r.off("GoCallState.Inline")
@@ -284,6 +300,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.offRealmRx = r.off("Realm.rx")
 	e.offRealmProtoR = r.off("Realm.proto") + r.off("intrinsics.regexp")
+	e.offRealmProtoCtor = r.off("Realm.proto") + r.off("intrinsics.regexpCtor")
 	e.offRealmProtoA = r.off("Realm.proto") + r.off("intrinsics.array")
 	e.offRealmProtoS = r.off("Realm.regexpProtoShape")
 	e.offRealmML = r.off("Realm.matchLayout")
@@ -296,6 +313,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRealmLegN = leg + r.off("legacyRegExpStatics.n")
 
 	e.offRxRealmPool = r.off("jitRegExpRealm.matchPools")
+	e.offRxRealmArrPool = r.off("jitRegExpRealm.arrPools")
 	e.offRxRealmInit = r.off("jitRegExpRealm.initShape")
 	e.offRxRealmDum = r.off("jitRegExpRealm.dummy")
 	e.offRxRealmRTbl = r.off("jitRegExpRealm.reuseTable")
@@ -342,6 +360,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.offMatchFields = int32(r.konst("offMatchFields"))
 	e.offMatchInline = int32(r.konst("offMatchInline"))
+	e.offArrInline = int32(r.konst("offArrInline"))
 
 	e.offNCSubj = r.off("nativeCtx.subject")
 	e.offNCEnd = r.off("nativeCtx.end")
@@ -361,6 +380,8 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 
 	e.offRxCounters = r.off("jitRegExpScratch.counters")
 	e.offRxMarks = r.off("jitRegExpScratch.marks")
+	e.offRxCurCaps = r.off("jitRegExpScratch.curCaps")
+	e.offRxLastCaps = r.off("jitRegExpScratch.lastCaps")
 	e.offRxStack = r.off("jitRegExpScratch.stack")
 	e.offRxSpans = r.off("jitRegExpScratch.spans")
 	e.offRxPieces = r.off("jitRegExpScratch.pieces")
@@ -387,12 +408,17 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxSaveWh = r.off("jitRegExpScratch.saveWhich")
 	e.offRxSaveTv = r.off("jitRegExpScratch.saveTv")
 	e.offRxSaveOut = r.off("jitRegExpScratch.saveOut")
+	e.offRxSaveArrObj = r.off("jitRegExpScratch.saveArrObj")
+	e.offRxSaveStrsObj = r.off("jitRegExpScratch.saveStrsObj")
 	e.offRxSaveCnt = r.off("jitRegExpScratch.saveCount")
 	e.offRxSaveWid = r.off("jitRegExpScratch.saveWidth")
 	e.offRxSavePcs = r.off("jitRegExpScratch.savePieces")
 	e.offRxSaveOutLen = r.off("jitRegExpScratch.saveOutLen")
 	e.offRxSaveRunAt = r.off("jitRegExpScratch.saveRunAt")
 	e.offRxSavePos = r.off("jitRegExpScratch.savePos")
+	e.offRxSaveLimit = r.off("jitRegExpScratch.saveLimit")
+	e.offRxSaveP = r.off("jitRegExpScratch.saveP")
+	e.offRxSaveHasLast = r.off("jitRegExpScratch.saveHasLast")
 	e.offRxFnRx = r.off("jitRegExpScratch.fnRx")
 	e.offRxFnSubj = r.off("jitRegExpScratch.fnSubj")
 	e.offRxFnLastIdx = r.off("jitRegExpScratch.fnLastIdx")
@@ -465,6 +491,9 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.strRoom2 = int32(r.konst("strRoom2"))
 	e.strRoom3 = int32(r.konst("strRoom3"))
 	e.refillStr0 = int32(r.konst("refillStr0"))
+	e.arrPoolMax = int32(r.konst("arrPoolMax"))
+	e.refillArr0 = int32(r.konst("refillArr0"))
+	e.goOpArgcShift = int32(r.konst("goOpArgcShift"))
 	e.classFunction = int32(r.konst("classFunction"))
 	e.matchBlockMax = int32(r.konst("matchBlockMax"))
 	e.reuseTableLen = int32(r.konst("reuseTableLen"))
@@ -516,6 +545,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	lExec := m.NewLabel()
 	lTest := m.NewLabel()
 	lReplace := m.NewLabel()
+	lMatch := m.NewLabel()
+	lSplit := m.NewLabel()
+	lSearch := m.NewLabel()
 	common := m.NewLabel()
 	e.bailEarly = m.NewLabel()
 	e.bail = m.NewLabel()
@@ -527,6 +559,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.scanLitWideSub = m.NewLabel()
 	e.scanFoldSub = m.NewLabel()
 	e.copyBytesSub = m.NewLabel()
+	e.fillArrAndReturn = m.NewLabel()
 	e.afterNativeA = m.NewLabel()
 	e.afterNativeW = m.NewLabel()
 
@@ -544,6 +577,33 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// Common entry: rRX = ctx, r0 = back, r1 = st, r7 = initial flags
 	// ------------------------------------------------------------------
 	m.Bind(common)
+	// Fast check for live exec on non-ASCII / rope / non-string subjects
+	// before touching Runtime/jitRegExpScratch (0 stores on bailEarly).
+	notLiveExec := m.NewLabel()
+	m.OpImm(aluTest, r7, flagTest, false)
+	m.Jcc(condNE, notLiveExec)
+	m.LoadU8(r8, r1, e.offStUnused)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, notLiveExec)
+	m.OpImm(aluOr, r7, flagUnused, false)
+	m.Bind(notLiveExec)
+
+	skipEarlyASCII := m.NewLabel()
+	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
+	m.Jcc(condNE, skipEarlyASCII)
+	m.Load(r8, rRX, e.offCtxGoArgs+32)
+	m.MovImm(r10, e.stringBits)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bailEarly)
+	m.Load(r4, rRX, e.offCtxGoArgs+40)
+	m.LoadU8(r8, r4, e.offStrASCII)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bailEarly)
+	m.Load(r8, r4, e.offStrLeft)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bailEarly)
+	m.Bind(skipEarlyASCII)
+
 	m.Load(r2, rRX, e.offCtxHost) // r2 = *Runtime
 	m.Op(aluTest, r2, r2, true)
 	m.Jcc(condE, e.bailEarly)
@@ -570,16 +630,6 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Store(r4, e.offRxSaveBack, r0)
 	m.MovRR(r9, rRX) // r9 = ctx
 	m.MovRR(rRX, r4) // rRX = *jitRegExpScratch
-
-	// If exec (not test), check st.Unused -> flagUnused.
-	notTest := m.NewLabel()
-	m.OpImm(aluTest, r7, flagTest, false)
-	m.Jcc(condNE, notTest)
-	m.LoadU8(r8, r1, e.offStUnused)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, notTest)
-	m.OpImm(aluOr, r7, flagUnused, false)
-	m.Bind(notTest)
 
 	// Check receiver GoArgs[1] is Object, arg0 GoArgs[2] is flat String.
 	m.Load(r8, r9, e.offCtxGoArgs+16)
@@ -646,12 +696,29 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condNE, isASCII)
+	// Live exec on UTF-16 cannot build the match array natively: bail before
+	// matching so jitLeafFast does not match a second time.
+	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
+	m.Jcc(condE, e.bail)
 	m.OpImm(aluOr, r7, flagWide, false)
 	// UTF-16 subject must already have aux (*uint16) materialized.
 	m.Load(r8, r4, e.offStrAux)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, e.bail)
 	m.Bind(isASCII)
+
+	// Live exec on patterns with named groups or /d (hasIndices) cannot build
+	// the match array natively: bail before matching to avoid double-matching.
+	liveShapeOK := m.NewLabel()
+	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
+	m.Jcc(condNE, liveShapeOK)
+	m.LoadU8(r8, r10, e.offFastHasNamed)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condNE, e.bail)
+	m.LoadU32(r8, r10, e.offFastFlags)
+	m.OpImm(aluTest, r8, e.flagHasIdx, false)
+	m.Jcc(condNE, e.bail)
+	m.Bind(liveShapeOK)
 
 	// Interrupt / deadline check: if r.abort != nil or r.ctx has a
 	// cancellation channel (not nil, Background, or TODO), require NeverFails.
@@ -1775,6 +1842,14 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// ------------------------------------------------------------------
 	e.emitReplace(lReplace)
 
+	// ------------------------------------------------------------------
+	// Shared result Array builder and Entries 3..5: match, split, search
+	// ------------------------------------------------------------------
+	e.emitFillArrAndReturn()
+	e.emitMatch(lMatch)
+	e.emitSplit(lSplit)
+	e.emitSearch(lSearch)
+
 	code, err = m.Finish()
 	if err != nil {
 		return nil, nil, err
@@ -1783,6 +1858,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		uint32(m.Offset(lExec)),
 		uint32(m.Offset(lTest)),
 		uint32(m.Offset(lReplace)),
+		uint32(m.Offset(lMatch)),
+		uint32(m.Offset(lSplit)),
+		uint32(m.Offset(lSearch)),
 	}
 	return code, offs, nil
 }

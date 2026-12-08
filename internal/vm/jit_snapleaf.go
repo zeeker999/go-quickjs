@@ -32,6 +32,9 @@ type jitLeafSrc struct {
 	calls      *jitCallsData
 	realm      *Realm
 	strReplace *Object
+	strMatch   *Object
+	strSplit   *Object
+	strSearch  *Object
 	lit        [2]*Object
 	learned    bool
 	failed     []int32
@@ -40,7 +43,8 @@ type jitLeafSrc struct {
 // leafSrc is f's, live.
 func (f *jitRegFeedback) leafSrc() jitLeafSrc {
 	r := f.fb.r
-	s := jitLeafSrc{p: f.p, rc: f.rc, fn: f.fb.fn, calls: f.callsData(), realm: r.Realm, strReplace: r.strReplaceFn,
+	s := jitLeafSrc{p: f.p, rc: f.rc, fn: f.fb.fn, calls: f.callsData(), realm: r.Realm,
+		strReplace: r.strReplaceFn, strMatch: r.strMatchFn, strSplit: r.strSplitFn, strSearch: r.strSearchFn,
 		lit: [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
 	if e := f.fb.e; e != nil {
 		s.learned, s.failed = true, e.failed
@@ -110,10 +114,16 @@ func jitLeafOf(src *jitLeafSrc, pc int, k *jitFeedback) (uintptr, bool) {
 	// now.
 	replace := callee == src.strReplace && call == bytecode.RCallMW && w.X() == 2 &&
 		(marks&bytecode.RMarkLitArg == 0 || jitRegStringBefore(src.fn, src.rc, int(src.p.Origin[pc]), int(w.A())+3))
+	// String.prototype.match(re), split(sep[, limit]) and search(re) as leaves
+	// dispatched to native RegExp glue routines (or LeafFast fallback).
+	strRx := call == bytecode.RCallMW &&
+		(callee == src.strMatch && w.X() == 1 ||
+			callee == src.strSplit && (w.X() == 1 || w.X() == 2) ||
+			callee == src.strSearch && w.X() == 1)
 	// Array.prototype.push of other than one value: one value's push native
 	// code appends itself.
 	push := fd.elemOp == elemPush && w.X() != 1
-	if !jitLeafOp(fd.elemOp) && !regexp && !replace && !push {
+	if !jitLeafOp(fd.elemOp) && !regexp && !replace && !strRx && !push {
 		return 0, false
 	}
 	k.holders = append(k.holders, callee)
@@ -146,6 +156,9 @@ type jitLeafData struct {
 	gathered   bool
 	realm      *Realm
 	strReplace *Object
+	strMatch   *Object
+	strSplit   *Object
+	strSearch  *Object
 	execFn     *Object
 	lit        [2]*Object
 	learned    bool
@@ -186,8 +199,10 @@ func init() {
 func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 	d := &s.d.leaf
 	r, e := fb.fb.r, fb.fb.e
-	*d = jitLeafData{gathered: true, realm: r.Realm, strReplace: r.strReplaceFn, execFn: r.regexpExecFn,
-		lit: [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
+	*d = jitLeafData{gathered: true, realm: r.Realm,
+		strReplace: r.strReplaceFn, strMatch: r.strMatchFn, strSplit: r.strSplitFn, strSearch: r.strSearchFn,
+		execFn: r.regexpExecFn,
+		lit:    [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
 	if e != nil {
 		d.learned, d.failed = true, slices.Clip(e.failed)
 	}
@@ -255,7 +270,8 @@ func deriveLeaf(s *jitSnapshot) {
 	if !d.gathered {
 		return
 	}
-	src := jitLeafSrc{p: s.p, rc: s.rc, fn: s.fb.fn, calls: &s.d.calls, realm: d.realm, strReplace: d.strReplace,
+	src := jitLeafSrc{p: s.p, rc: s.rc, fn: s.fb.fn, calls: &s.d.calls, realm: d.realm,
+		strReplace: d.strReplace, strMatch: d.strMatch, strSplit: d.strSplit, strSearch: d.strSearch,
 		lit: d.lit, learned: d.learned, failed: d.failed}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {

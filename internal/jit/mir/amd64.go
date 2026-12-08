@@ -3887,10 +3887,29 @@ func (c *compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 			if t := c.enc.GoStubs[abi.GoStubRegExpTest]; t != 0 {
 				target = t
 			}
+		case ssa.LeafRegExpMatch:
+			if t := c.enc.GoStubs[abi.GoStubRegExpMatch]; t != 0 {
+				target = t
+			}
+		case ssa.LeafRegExpSplit:
+			if t := c.enc.GoStubs[abi.GoStubRegExpSplit]; t != 0 {
+				target = t
+			}
+		case ssa.LeafRegExpSearch:
+			if t := c.enc.GoStubs[abi.GoStubRegExpSearch]; t != 0 {
+				target = t
+			}
 		}
-	} else if site.Method && site.Argc == 2 && site.LeafKind == ssa.LeafRegExpReplace {
-		if t := c.enc.GoStubs[abi.GoStubRegExpReplace]; t != 0 {
-			target = t
+	} else if site.Method && site.Argc == 2 {
+		switch site.LeafKind {
+		case ssa.LeafRegExpReplace:
+			if t := c.enc.GoStubs[abi.GoStubRegExpReplace]; t != 0 {
+				target = t
+			}
+		case ssa.LeafRegExpSplit:
+			if t := c.enc.GoStubs[abi.GoStubRegExpSplit]; t != 0 {
+				target = t
+			}
 		}
 	}
 	c.leafCallOf(v, st, v.Args, target)

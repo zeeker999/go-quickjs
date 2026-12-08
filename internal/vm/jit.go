@@ -603,7 +603,11 @@ type jitRealmFields struct {
 	// rx holds the realm's native RegExp glue state (jit_regexpglue.go),
 	// nil until the first JIT RegExp leaf call in this realm.
 	rx *jitRegExpRealm
+	// strSearchFn is String.prototype.search as the realm made it.
+	strSearchFn *Object
 }
+
+func (r *Runtime) jitRecordStrSearch(o *Object) { r.strSearchFn = o }
 
 // jitPlainSlot is an address's bit in jitPlainSet.
 func jitPlainSlot(p uintptr) uint64 { return (uint64(p) >> 4) * 0x9e3779b97f4a7c15 >> 56 }

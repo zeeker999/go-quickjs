@@ -10,6 +10,9 @@ const (
 	RoutineExec = iota
 	RoutineTest
 	RoutineReplace
+	RoutineMatch
+	RoutineSplit
+	RoutineSearch
 	NumRoutines
 )
 

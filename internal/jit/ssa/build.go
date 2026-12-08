@@ -1087,6 +1087,9 @@ const (
 	LeafRegExpExec
 	LeafRegExpTest
 	LeafRegExpReplace
+	LeafRegExpMatch
+	LeafRegExpSplit
+	LeafRegExpSearch
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method

@@ -4085,8 +4085,15 @@ func (r *Runtime) jitSearchKind(o *Object) int {
 // isInteger and isSafeInteger, String and Number.prototype.toString.
 func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&fn)))
-	if o == fb.r.strReplaceFn {
+	switch o {
+	case fb.r.strReplaceFn:
 		return ssa.LeafRegExpReplace
+	case fb.r.strMatchFn:
+		return ssa.LeafRegExpMatch
+	case fb.r.strSplitFn:
+		return ssa.LeafRegExpSplit
+	case fb.r.strSearchFn:
+		return ssa.LeafRegExpSearch
 	}
 	fd := o.fn()
 	if fd == nil {
