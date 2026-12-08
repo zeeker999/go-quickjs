@@ -156,9 +156,6 @@ type jitLeafData struct {
 	gathered   bool
 	realm      *Realm
 	strReplace *Object
-	strMatch   *Object
-	strSplit   *Object
-	strSearch  *Object
 	execFn     *Object
 	lit        [2]*Object
 	learned    bool
@@ -200,9 +197,10 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 	d := &s.d.leaf
 	r, e := fb.fb.r, fb.fb.e
 	*d = jitLeafData{gathered: true, realm: r.Realm,
-		strReplace: r.strReplaceFn, strMatch: r.strMatchFn, strSplit: r.strSplitFn, strSearch: r.strSearchFn,
-		execFn: r.regexpExecFn,
-		lit:    [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
+		strReplace: r.strReplaceFn,
+		execFn:     r.regexpExecFn,
+		lit:        [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
+	s.root.strMatch, s.root.strSplit, s.root.strSearch = r.strMatchFn, r.strSplitFn, r.strSearchFn
 	if e != nil {
 		d.learned, d.failed = true, slices.Clip(e.failed)
 	}
@@ -271,7 +269,7 @@ func deriveLeaf(s *jitSnapshot) {
 		return
 	}
 	src := jitLeafSrc{p: s.p, rc: s.rc, fn: s.fb.fn, calls: &s.d.calls, realm: d.realm,
-		strReplace: d.strReplace, strMatch: d.strMatch, strSplit: d.strSplit, strSearch: d.strSearch,
+		strReplace: d.strReplace, strMatch: s.root.strMatch, strSplit: s.root.strSplit, strSearch: s.root.strSearch,
 		lit: d.lit, learned: d.learned, failed: d.failed}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {
