@@ -26,25 +26,27 @@ import (
 // is compared with, regexp_lit's methods as the realm has them
 // (regexpLitMethod), and the sites whose speculation failed (regLitFed).
 type jitLeafSrc struct {
-	p          *ir.Program
-	rc         *bytecode.RegCode
-	fn         *bytecode.Function
-	calls      *jitCallsData
-	realm      *Realm
-	strReplace *Object
-	strMatch   *Object
-	strSplit   *Object
-	strSearch  *Object
-	lit        [2]*Object
-	learned    bool
-	failed     []int32
+	p             *ir.Program
+	rc            *bytecode.RegCode
+	fn            *bytecode.Function
+	calls         *jitCallsData
+	realm         *Realm
+	strReplace    *Object
+	strReplaceAll *Object
+	strMatch      *Object
+	strSplit      *Object
+	strSearch     *Object
+	lit           [2]*Object
+	learned       bool
+	failed        []int32
 }
 
 // leafSrc is f's, live.
 func (f *jitRegFeedback) leafSrc() jitLeafSrc {
 	r := f.fb.r
 	s := jitLeafSrc{p: f.p, rc: f.rc, fn: f.fb.fn, calls: f.callsData(), realm: r.Realm,
-		strReplace: r.strReplaceFn, strMatch: r.strMatchFn, strSplit: r.strSplitFn, strSearch: r.strSearchFn,
+		strReplace: r.strReplaceFn, strReplaceAll: r.strReplaceAllFn,
+		strMatch: r.strMatchFn, strSplit: r.strSplitFn, strSearch: r.strSearchFn,
 		lit: [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
 	if e := f.fb.e; e != nil {
 		s.learned, s.failed = true, e.failed
@@ -112,7 +114,7 @@ func jitLeafOf(src *jitLeafSrc, pc int, k *jitFeedback) (uintptr, bool) {
 	// template is a string constant: a function's, which the leaf's check
 	// refuses, would leave native code at every call the call of Go makes
 	// now.
-	replace := callee == src.strReplace && call == bytecode.RCallMW && w.X() == 2 &&
+	replace := (callee == src.strReplace || callee == src.strReplaceAll) && call == bytecode.RCallMW && w.X() == 2 &&
 		(marks&bytecode.RMarkLitArg == 0 || jitRegStringBefore(src.fn, src.rc, int(src.p.Origin[pc]), int(w.A())+3))
 	// String.prototype.match(re), split(sep[, limit]) and search(re) as leaves
 	// dispatched to native RegExp glue routines (or LeafFast fallback).
@@ -200,7 +202,7 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 		strReplace: r.strReplaceFn,
 		execFn:     r.regexpExecFn,
 		lit:        [2]*Object{r.regexpLitMethod(false), r.regexpLitMethod(true)}}
-	s.root.strMatch, s.root.strSplit, s.root.strSearch = r.strMatchFn, r.strSplitFn, r.strSearchFn
+	s.root.strMatch, s.root.strSplit, s.root.strSearch, s.root.strReplaceAll = r.strMatchFn, r.strSplitFn, r.strSearchFn, r.strReplaceAllFn
 	if e != nil {
 		d.learned, d.failed = true, slices.Clip(e.failed)
 	}
@@ -269,7 +271,8 @@ func deriveLeaf(s *jitSnapshot) {
 		return
 	}
 	src := jitLeafSrc{p: s.p, rc: s.rc, fn: s.fb.fn, calls: &s.d.calls, realm: d.realm,
-		strReplace: d.strReplace, strMatch: s.root.strMatch, strSplit: s.root.strSplit, strSearch: s.root.strSearch,
+		strReplace: d.strReplace, strReplaceAll: s.root.strReplaceAll,
+		strMatch: s.root.strMatch, strSplit: s.root.strSplit, strSearch: s.root.strSearch,
 		lit: d.lit, learned: d.learned, failed: d.failed}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {

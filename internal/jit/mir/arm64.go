@@ -6672,6 +6672,10 @@ func (c *a64Compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 			if t := c.enc.GoStubs[abi.GoStubRegExpReplace]; t != 0 {
 				target = t
 			}
+		case ssa.LeafRegExpReplaceAll:
+			if t := c.enc.GoStubs[abi.GoStubRegExpReplaceAll]; t != 0 {
+				target = t
+			}
 		case ssa.LeafRegExpSplit:
 			if t := c.enc.GoStubs[abi.GoStubRegExpSplit]; t != 0 {
 				target = t

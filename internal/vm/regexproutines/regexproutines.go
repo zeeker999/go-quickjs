@@ -13,6 +13,7 @@ const (
 	RoutineMatch
 	RoutineSplit
 	RoutineSearch
+	RoutineReplaceAll
 	NumRoutines
 )
 

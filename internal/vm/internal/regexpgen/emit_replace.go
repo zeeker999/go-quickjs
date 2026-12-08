@@ -49,16 +49,26 @@ func (e *emitter) emitStoreKeepStr(strReg vreg) {
 	e.emitStorePtr(r0, r1)
 }
 
-// emitReplace emits RoutineReplace: String.prototype.replace(re, repl) native
-// glue for flat ASCII subjects and intrinsic RegExps, supporting both plain
+// emitReplace emits RoutineReplace and RoutineReplaceAll:
+// String.prototype.replace(re, repl) and String.prototype.replaceAll(re, repl)
+// native glue for ASCII subjects and intrinsic RegExps, supporting both plain
 // and $-template ASCII replacements (once and global, dead and live) plus
 // native match collection for function replacements.
-func (e *emitter) emitReplace(lReplace label) {
+func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m := e.m
+	replaceCommon := m.NewLabel()
+
 	m.Align(16)
 	m.Bind(lReplace)
+	m.MovImm(r7, 0)
+	m.Jmp(replaceCommon)
 
-	// Entry: rRX = ctx, r0 = back, r1 = st.
+	m.Align(16)
+	m.Bind(lReplaceAll)
+	m.MovImm(r7, flagReplaceAll)
+
+	m.Bind(replaceCommon)
+	// Entry: rRX = ctx, r0 = back, r1 = st, r7 = initial flags (0 or flagReplaceAll).
 	// Fast prologue checks (bailEarly if any fails).
 	m.Load(r2, rRX, e.offCtxHost) // r2 = r (*Runtime)
 	m.Load(r8, r2, e.offRTMeter)
@@ -84,22 +94,38 @@ func (e *emitter) emitReplace(lReplace label) {
 	m.Store(r4, e.offRxSaveCtx, rRX)
 	m.Store(r4, e.offRxSaveSt, r1)
 	m.Store(r4, e.offRxSaveBack, r0)
+	m.Store(r4, e.offRxSaveFlag, r7)
 	m.MovRR(r9, rRX) // r9 = ctx
 	m.MovRR(rRX, r4) // rRX = *jitRegExpScratch
 
-	// GoArgs[1] (this = subject): must be a flat ASCII String.
+	// GoArgs[1] (this = subject): ASCII String (flatten in place if rope).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
 	m.MovImm(r10, e.stringBits)
 	m.Op(aluCmp, r8, r10, true)
 	m.Jcc(condNE, e.bail)
 	m.Load(r4, r9, e.offCtxGoArgs+24) // r4 = subj (*String)
-	m.Load(r8, r4, e.offStrLeft)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bail)
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, e.bail)
 	m.Store(rRX, e.offRxSaveSubj, r4)
+	repSubjFlat := m.NewLabel()
+	m.Load(r8, r4, e.offStrLeft)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, repSubjFlat)
+	m.MovImm(r1, uint64(e.refillPrepSubj))
+	afterPrepRepSubj := m.NewLabel()
+	m.LeaLabel(r0, afterPrepRepSubj)
+	m.Load(r8, rRX, e.offRxRefill)
+	m.JmpReg(r8)
+	m.Bind(afterPrepRepSubj)
+	m.Load(r1, rRX, e.offRxSaveSt)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r5, r2, e.offRTRealm)
+	m.Load(r6, r5, e.offRealmRx)
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.Load(r9, rRX, e.offRxSaveCtx)
+	m.Bind(repSubjFlat)
 
 	// GoArgs[2] (arg0 = RegExp): intrinsic RegExp with pristine RegExp.prototype.
 	m.Load(r8, r9, e.offCtxGoArgs+32)
@@ -121,24 +147,41 @@ func (e *emitter) emitReplace(lReplace label) {
 	m.Jcc(condE, e.bail)
 	m.Store(rRX, e.offRxSaveRec, r3)
 
-	// GoArgs[3] (arg1 = replacement): flat ASCII String OR ClassFunction Object.
-	m.MovImm(r7, 0) // r7 = saveFlag
+	// GoArgs[3] (arg1 = replacement): ASCII String (flatten if rope) OR ClassFunction Object.
 	m.Load(r8, r9, e.offCtxGoArgs+48)
 	m.MovImm(r10, e.stringBits)
 	checkFnArg := m.NewLabel()
 	argOK := m.NewLabel()
 	m.Op(aluCmp, r8, r10, true)
 	m.Jcc(condNE, checkFnArg)
-	// Flat ASCII replacement string:
+	// ASCII replacement string:
 	m.Load(r11, r9, e.offCtxGoArgs+56) // r11 = tv (*String)
-	m.Load(r8, r11, e.offStrLeft)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bail)
 	m.LoadU8(r8, r11, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, e.bail)
 	m.Store(rRX, e.offRxSaveTv, r11)
-	// Check st.Unused -> flagUnused (only for string replacement).
+	repTvFlat := m.NewLabel()
+	m.Load(r8, r11, e.offStrLeft)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, repTvFlat)
+	m.MovImm(r1, uint64(e.refillPrepTv))
+	afterPrepRepTv := m.NewLabel()
+	m.LeaLabel(r0, afterPrepRepTv)
+	m.Load(r8, rRX, e.offRxRefill)
+	m.JmpReg(r8)
+	m.Bind(afterPrepRepTv)
+	m.Load(r1, rRX, e.offRxSaveSt)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r5, r2, e.offRTRealm)
+	m.Load(r6, r5, e.offRealmRx)
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.Load(r11, rRX, e.offRxSaveTv)
+	m.Bind(repTvFlat)
+	// Check st.Unused -> flagUnused (only for replace string replacement, not replaceAll).
+	m.OpImm(aluTest, r7, flagReplaceAll, false)
+	m.Jcc(condNE, argOK)
 	m.LoadU8(r8, r1, e.offStUnused)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, argOK)
@@ -189,8 +232,14 @@ func (e *emitter) emitReplace(lReplace label) {
 	m.Op(aluCmp, r11, r8, true)
 	m.Jcc(condAE, e.bail)
 
-	// Load fast.Flags into r9.
+	// Load fast.Flags into r9; replaceAll requires FlagGlobal != 0.
 	m.LoadU32(r9, r10, e.offFastFlags)
+	repAllOK := m.NewLabel()
+	m.OpImm(aluTest, r7, flagReplaceAll, false)
+	m.Jcc(condE, repAllOK)
+	m.OpImm(aluTest, r9, e.flagGlobal, false)
+	m.Jcc(condE, e.bail)
+	m.Bind(repAllOK)
 
 	// Interrupt / deadline check:
 	// If r.abort != nil or r.ctx has a cancellation channel, bail on global
@@ -507,16 +556,37 @@ func (e *emitter) emitReplace(lReplace label) {
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condA, matchEnd) // pos > subjLen -> done
 
-	// Check spans room: spansUsed + width <= spansMax (else bail cleanly).
+	// Check spans room: spansUsed + width <= spansCap; grow dynamically if needed.
 	m.Load(r0, rRX, e.offRxSaveIdx) // r0 = spansUsed
 	m.Load(r1, rRX, e.offRxSaveWid)
 	m.MovRR(r5, r0)
 	m.Op(aluAdd, r5, r1, true)
-	m.OpImm(aluCmp, r5, e.spansMax, true)
+	m.Load(r6, rRX, e.offRxSpansCap)
+	repSpansOK := m.NewLabel()
+	m.Op(aluCmp, r5, r6, true)
+	m.Jcc(condBE, repSpansOK)
+	m.Store(rRX, e.offRxSaveNeed, r5)
+	m.MovImm(r1, uint64(e.refillGrowSpans))
+	afterRepGrow := m.NewLabel()
+	m.LeaLabel(r0, afterRepGrow)
+	m.Load(r6, rRX, e.offRxRefill)
+	m.JmpReg(r6)
+	m.Bind(afterRepGrow)
+	m.Load(r0, rRX, e.offRxSaveIdx)
+	m.Load(r1, rRX, e.offRxSaveWid)
+	m.MovRR(r5, r0)
+	m.Op(aluAdd, r5, r1, true)
+	m.Load(r6, rRX, e.offRxSpansCap)
+	m.Op(aluCmp, r5, r6, true)
 	m.Jcc(condA, e.bail)
-	// capsPtr = &rx.spans[spansUsed].
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r2, r4, e.offStrS)
+	m.Load(r3, r4, e.offStrLen)
+	m.Load(r11, rRX, e.offRxSavePos)
+	m.Bind(repSpansOK)
+	// capsPtr = &spansPtr[spansUsed].
 	m.ShiftImm(shiftLeft, r0, 3, true)
-	m.Lea(r5, rRX, e.offRxSpans)
+	m.Load(r5, rRX, e.offRxSpansPtr)
 	m.Op(aluAdd, r0, r5, true) // r0 = capsPtr
 	m.Store(rRX, e.offRxSaveCaps, r0)
 
@@ -985,7 +1055,7 @@ func (e *emitter) emitReplace(lReplace label) {
 	m.Load(r6, rRX, e.offRxSaveCnt)    // r6 = count
 	m.Load(r7, rRX, e.offRxSaveWid)    // r7 = width
 	m.ShiftImm(shiftLeft, r7, 3, true) // r7 = widthBytes = width * 8
-	m.Lea(r5, rRX, e.offRxSpans)       // r5 = &spans[0]
+	m.Load(r5, rRX, e.offRxSpansPtr)   // r5 = &spans[0]
 	m.Load(r9, rRX, e.offRxSavePcs)    // r9 = numPieces (0 if plain)
 
 	lenPieces := m.NewLabel()
@@ -1124,7 +1194,7 @@ func (e *emitter) emitReplace(lReplace label) {
 	m.Bind(chkStickyLI)
 	m.OpImm(aluTest, r9, e.flagSticky, false)
 	m.Jcc(condE, commitLI)
-	m.Lea(r4, rRX, e.offRxSpans)
+	m.Load(r4, rRX, e.offRxSpansPtr)
 	m.Load(r0, r4, 8) // caps[1] of the single match
 	m.CvtI64ToF(f0, r0)
 	m.MovFToGPR(r0, f0)
@@ -1139,7 +1209,7 @@ func (e *emitter) emitReplace(lReplace label) {
 	m.Load(r1, rRX, e.offRxSaveIdx)
 	m.Op(aluSub, r1, r8, true) // spansUsed - width
 	m.ShiftImm(shiftLeft, r1, 3, true)
-	m.Lea(r2, rRX, e.offRxSpans)
+	m.Load(r2, rRX, e.offRxSpansPtr)
 	m.Op(aluAdd, r1, r2, true) // src = &spans[lastMatch]
 	legCopy := m.NewLabel()
 	legCopyDone := m.NewLabel()
@@ -1308,7 +1378,7 @@ func (e *emitter) emitReplace(lReplace label) {
 	//   r11 = tvLen (plain) OR numPieces ($-template)
 	m.Load(r4, rRX, e.offRxSaveSubj)
 	m.Load(r4, r4, e.offStrS)
-	m.Lea(r5, rRX, e.offRxSpans)
+	m.Load(r5, rRX, e.offRxSpansPtr)
 	m.MovImm(r6, 0)
 	m.Load(r7, rRX, e.offRxSaveWid)
 	m.ShiftImm(shiftLeft, r7, 3, true)

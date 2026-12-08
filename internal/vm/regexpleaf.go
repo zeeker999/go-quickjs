@@ -70,6 +70,9 @@ var regexpLeafOnce sync.Once
 // (objectLeaves).
 func regexpLeaves[_ any](r *Runtime, p *Object, search NativeFunc) {
 	r.jitRecordStrSearch(r.defMethod(p, "search", 1, search))
+	if v := p.getOwn(r.atoms.intern("replaceAll")).value(); v.IsObject() {
+		r.strReplaceAllFn = v.Object()
+	}
 	regexpLeafOnce.Do(regexpLeafChecks[struct{}])
 	if fd := r.regexpExecFn.fn(); fd != nil && fd.native != nil {
 		l := &regexpLeaf[struct{}]{slow: fd.native}

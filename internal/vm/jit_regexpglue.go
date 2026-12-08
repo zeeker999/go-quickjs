@@ -27,26 +27,39 @@ const jitRegExpPoolCap = 64
 // in jitRegExpScratch for direct compiled pattern code invocation.
 const jitRegExpStackLen = 256
 
-// jitRxSpansMax is the maximum number of int64 capture slots buffered in
-// jitRegExpScratch.spans for a native global replace before falling back to Go.
-const jitRxSpansMax = 512
+// jitRxSpansMax is the inline int64 capture slot buffer size in
+// jitRegExpScratch.spans; larger global matches dynamically grow spansBuf up
+// to jitRxSpansLimit and shrink back when exceeding jitRxSpansShrink.
+const (
+	jitRxSpansMax    = 512
+	jitRxSpansShrink = 16384
+	jitRxSpansLimit  = 1 << 22
+	jitRxArrMax      = 1 << 20
+)
 
 // jitRxPiecesMax is the maximum number of parsed $-template pieces buffered
 // in jitRegExpScratch.pieces for a native replace.
 const jitRxPiecesMax = 32
 
 // Pooled ASCII string block classes for native replace output strings, plus
-// pooled plain Array blocks for native match/split result arrays.
+// pooled plain Array blocks for native match/split result arrays and
+// jitRegExpRefillStub action codes.
 const (
-	jitRxStrClasses   = 4
-	jitRxStrRoom0     = 32
-	jitRxStrRoom1     = 80
-	jitRxStrRoom2     = 256
-	jitRxStrRoom3     = 1024
-	jitRxRefillStr0   = 10 // jitRegExpRefillStub code for strPools[0..3] (10..13)
-	jitRxArrPoolMax   = 8  // pooled plain arrays of 1..8 elements
-	jitRxRefillArr0   = 20 // jitRegExpRefillStub code for arrPools[0..7] (20..27)
-	jitRxRefillAlloc0 = jitRxStrRoom3 + 1
+	jitRxStrClasses        = 4
+	jitRxStrRoom0          = 32
+	jitRxStrRoom1          = 80
+	jitRxStrRoom2          = 256
+	jitRxStrRoom3          = 1024
+	jitRxRefillStr0        = 10 // jitRegExpRefillStub code for strPools[0..3] (10..13)
+	jitRxArrPoolMax        = 8  // pooled plain arrays of 1..8 elements
+	jitRxRefillArr0        = 20 // jitRegExpRefillStub code for arrPools[0..7] (20..27)
+	jitRxRefillPrepSubj    = 30 // flatten saveSubj (and cache UTF-16 units if non-ASCII)
+	jitRxRefillPrepTv      = 31 // flatten saveTv
+	jitRxRefillGrowSpans   = 32 // grow spansBuf to at least saveNeed int64 slots
+	jitRxRefillShrinkSpans = 33 // release oversized spansBuf back to inline spans
+	jitRxRefillMatchAlloc  = 34 // allocate match result (saveArrObj, saveStrsObj) for saveN in 5..32
+	jitRxRefillEmptyArr    = 35 // allocate empty Array (saveArrObj)
+	jitRxRefillAlloc0      = jitRxStrRoom3 + 1
 )
 
 // rxStrSlot wraps String with a leading zero-size non-comparable field so
@@ -163,6 +176,10 @@ type jitRegExpScratch struct {
 	saveLimit   int64
 	saveP       int64
 	saveHasLast int64
+	saveNeed    int64
+	spansPtr    uintptr
+	spansCap    int64
+	spansBuf    []int64
 
 	// Handoff cache for function replacements: RoutineReplace collects all
 	// match spans natively and hands them to regExpReplace on the immediate
@@ -224,14 +241,17 @@ func (r *Runtime) jitRegExpEnsure() {
 	}
 	if s.rx == nil {
 		bgCtx, todoCtx := context.Background(), context.TODO()
-		s.rx = &jitRegExpScratch{
+		rx := &jitRegExpScratch{
 			rt:          r,
 			leafFast:    jitLeafFastAddr(),
 			emptyStr:    uintptr(unsafe.Pointer(emptyString)),
 			refillMatch: jitRegExpRefillStubAddr(),
 			bgCtxItab:   *(*uintptr)(unsafe.Pointer(&bgCtx)),
 			todoCtxItab: *(*uintptr)(unsafe.Pointer(&todoCtx)),
+			spansCap:    jitRxSpansMax,
 		}
+		rx.spansPtr = uintptr(unsafe.Pointer(&rx.spans[0]))
+		s.rx = rx
 	}
 	if r.Realm.rx == nil {
 		rx := &jitRegExpRealm{}
@@ -304,7 +324,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	}
 	if n < 0 {
 		k := int(-n)
-		if k < 1 || k > jitRxSpansMax/2 {
+		if k < 1 || k > jitRxArrMax {
 			rx.saveArrObj = nil
 			rx.saveStrsObj = nil
 			return
@@ -316,6 +336,81 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		}
 		rx.saveArrObj = arr
 		rx.saveStrsObj = &strs[0]
+		return
+	}
+	switch n {
+	case jitRxRefillPrepSubj:
+		if rx.saveSubj != 0 {
+			s := (*String)(unsafe.Pointer(rx.saveSubj))
+			s.flatten()
+			if !s.ascii && s.length > 0 && s.aux == nil {
+				s.cachedUnits()
+			}
+		}
+		return
+	case jitRxRefillPrepTv:
+		if rx.saveTv != 0 {
+			tv := (*String)(unsafe.Pointer(rx.saveTv))
+			tv.flatten()
+		}
+		return
+	case jitRxRefillGrowSpans:
+		need := rx.saveNeed
+		if need <= rx.spansCap {
+			return
+		}
+		if need > jitRxSpansLimit {
+			return
+		}
+		newCap := rx.spansCap * 2
+		if newCap < need {
+			newCap = need
+		}
+		if newCap > jitRxSpansLimit {
+			newCap = jitRxSpansLimit
+		}
+		old := unsafe.Slice((*int64)(unsafe.Pointer(rx.spansPtr)), rx.spansCap)
+		next := make([]int64, newCap)
+		copy(next, old)
+		rx.spansBuf = next
+		rx.spansPtr = uintptr(unsafe.Pointer(&next[0]))
+		rx.spansCap = newCap
+		return
+	case jitRxRefillShrinkSpans:
+		rx.spansBuf = nil
+		rx.spansPtr = uintptr(unsafe.Pointer(&rx.spans[0]))
+		rx.spansCap = jitRxSpansMax
+		return
+	case jitRxRefillMatchAlloc:
+		k := int(rx.saveN)
+		rx.saveArrObj = nil
+		rx.saveStrsObj = nil
+		if k < 1 || k > jitRegExpCapMax/2 {
+			return
+		}
+		t := r.jitRegExpEnsureMatchLayout()
+		if t == nil || t.shape == nil || t.shape.proto != r.proto.array {
+			return
+		}
+		var arr *Object
+		var strs []String
+		if k <= matchBlockMax {
+			arr, strs = matchBlockOf[struct{}](r.proto.array, k, k)
+		} else {
+			arr, _ = newMatchResult(r.proto.array, k, false)
+			strs = make([]String, k)
+		}
+		arr.setVals(arr.vals()[:3])
+		arr.shape = t.shape
+		arr.vals()[2] = Undefined
+		for i := range strs {
+			strs[i].ascii = true
+		}
+		rx.saveArrObj = arr
+		rx.saveStrsObj = &strs[0]
+		return
+	case jitRxRefillEmptyArr:
+		rx.saveArrObj = newArrayObject(r.proto.array, 0)
 		return
 	}
 	if n >= jitRxRefillAlloc0 {
@@ -494,8 +589,14 @@ func jitTakeFnSpansImpl[_ any](r *Runtime, o *Object, s *String, global bool, sp
 	} else {
 		spans = spans[:base+n]
 	}
+	src := unsafe.Slice((*int64)(unsafe.Pointer(rx.spansPtr)), n)
 	for i := range n {
-		spans[base+i] = int(rx.spans[i])
+		spans[base+i] = int(src[i])
+	}
+	if rx.spansCap > jitRxSpansShrink {
+		rx.spansBuf = nil
+		rx.spansPtr = uintptr(unsafe.Pointer(&rx.spans[0]))
+		rx.spansCap = jitRxSpansMax
 	}
 	r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
 	return spans, true
@@ -509,6 +610,8 @@ func jitRegExpStringLeafForm[_ any](r *Runtime, st *abi.GoCallState, o *Object, 
 	var check func(r *Runtime, this Value, args []Value) bool
 	var native NativeFunc
 	switch {
+	case o == r.strReplaceAllFn && argc == 2:
+		check, native = jitReplaceAllLeafObj.check, jitReplaceLeafs[0].native
 	case o == r.strMatchFn && argc == 1:
 		check, native = jitMatchLeafObj.check, jitMatchLeafObj.native
 	case o == r.strSplitFn && (argc == 1 || argc == 2):
@@ -527,15 +630,25 @@ func jitRegExpStringLeafForm[_ any](r *Runtime, st *abi.GoCallState, o *Object, 
 	return form
 }
 
+type jitReplaceAllLeaf[_ any] struct{}
 type jitMatchLeaf[_ any] struct{}
 type jitSplitLeaf[_ any] struct{}
 type jitSearchLeaf[_ any] struct{}
 
 var (
-	jitMatchLeafObj  jitMatchLeaf[struct{}]
-	jitSplitLeafObj  jitSplitLeaf[struct{}]
-	jitSearchLeafObj jitSearchLeaf[struct{}]
+	jitReplaceAllLeafObj jitReplaceAllLeaf[struct{}]
+	jitMatchLeafObj      jitMatchLeaf[struct{}]
+	jitSplitLeafObj      jitSplitLeaf[struct{}]
+	jitSearchLeafObj     jitSearchLeaf[struct{}]
 )
+
+func (jitReplaceAllLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
+	if !jitReplaceLeafs[0].check(r, this, args) {
+		return false
+	}
+	fl, ok := r.builtinFlagBits(args[0])
+	return ok && fl&regexp.FlagGlobal != 0 && propsIntact(r.proto.regexp, r.regexpSymMatchProps)
+}
 
 func (jitMatchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	if r.Realm.rx == nil {

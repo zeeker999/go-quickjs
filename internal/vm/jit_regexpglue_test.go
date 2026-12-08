@@ -918,3 +918,197 @@ func TestJITRegExpGlueMatchSplitSearchSemantics(t *testing.T) {
 		})
 	}
 }
+
+const regexpGlueGeneralTestSrc = `
+function makeRope(mid) {
+	return "a".repeat(50) + mid + "b".repeat(50);
+}
+function gExecMany5(s) {
+	var re = /^(https?):\/\/([^/:]+)(?::(\d+))?(\/[^?#]*)?(?:\?([^#]*))?(?:#(.*))?$/;
+	var m;
+	for (var i = 0; i < 4; i++) m = re.exec(s);
+	return m ? m.length + "|" + m[1] + "|" + m[2] + "|" + m[3] + "|" + m[4] + "|" + m[5] + "|" + m[6] + "|idx=" + m.index : "null";
+}
+function gExecMany18(s) {
+	var re = /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)(p)(q)(r)/;
+	var m;
+	for (var i = 0; i < 4; i++) m = re.exec(s);
+	return m ? m.length + "|" + m[1] + m[10] + m[18] + "|s9=" + RegExp.$9 : "null";
+}
+function gLargeReplace(n) {
+	var s = "a1,".repeat(n);
+	var r;
+	for (var i = 0; i < 3; i++) r = s.replace(/(\d+),/g, "[$1];");
+	return r.length + "|" + r.slice(0, 10) + "|" + r.slice(-10) + "|s1=" + RegExp.$1;
+}
+function gLargeMatch(n) {
+	var s = "ab".repeat(n);
+	var r;
+	for (var i = 0; i < 3; i++) r = s.match(/a/g);
+	return (r ? r.length + "|" + r[0] + ":" + r[r.length - 1] : "null") + "|lm=" + RegExp.lastMatch;
+}
+function gLargeSplit(n) {
+	var s = "x,".repeat(n) + "y";
+	var r;
+	for (var i = 0; i < 3; i++) r = s.split(/,/);
+	return r.length + "|" + r[0] + ":" + r[r.length - 1];
+}
+function gRopeAll() {
+	var r1 = makeRope("needle");
+	var r2 = makeRope("12-34");
+	var r3 = makeRope(",mid,");
+	var replRope = "X".repeat(40) + "$1" + "Y".repeat(40);
+	var a = /needle/.test(r1);
+	var b = /(need)(le)/.exec(r1);
+	var c = r2.replace(/(\d+)-(\d+)/g, replRope);
+	var d = r2.replaceAll(/(\d+)/g, replRope);
+	var e = r2.match(/(\d+)/g);
+	var f = r2.match(/(\d+)-(\d+)/);
+	var g = r3.split(/,/);
+	var h = r1.search(/needle/);
+	return a + "|" + (b ? b[1] + ":" + b[2] + "@" + b.index : "null") + "|" +
+		c.length + "|" + d.length + "|" + e.join(",") + "|" +
+		(f ? f[0] + ":" + f[2] + "@" + f.index : "null") + "|" +
+		g.length + ":" + g[1] + "|" + h;
+}
+function gNonGlobalMatch(s, re, li) {
+	var m;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; m = s.match(re); }
+	return (m ? m.length + "|" + m[0] + "|" + m[1] + "|" + m[2] + "@" + m.index + "|" + m.input : "null") + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch;
+}
+function gSplitEmpty(s, re) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.split(re);
+	return "[" + r.length + ":" + r.join("|") + "]|lm=" + JSON.stringify(RegExp.lastMatch);
+}
+function gSplitLim(s, re, lim) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.split(re, lim);
+	return "[" + r.length + ":" + r.join("|") + "]|lm=" + JSON.stringify(RegExp.lastMatch);
+}
+function gReplaceAll(s, re, repl) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replaceAll(re, repl);
+	return r + "|li=" + re.lastIndex + "|lm=" + RegExp.lastMatch + "|s1=" + RegExp.$1;
+}
+function gReplaceAllNonGlobal(s) {
+	try { return "ok:" + s.replaceAll(/a/, "b"); } catch (e) { return e.name + ":" + e.message; }
+}
+function gReplaceAllFn(s, re) {
+	var calls = 0;
+	var r = s.replaceAll(re, function(m, g1) { calls++; return "<" + m + ":" + (g1 || "") + ">"; });
+	return r + "|calls=" + calls + "|li=" + re.lastIndex;
+}
+`
+
+// TestJITRegExpGlueGeneralPaths verifies the general real-world RegExp paths
+// added on top of the core glue: >4 captures (up to 31 groups), dynamically
+// growing & shrinking spans (>256 and >16384 slots), rope subjects/replacements,
+// non-global String.prototype.match, empty/limit-0 split, and replaceAll.
+func TestJITRegExpGlueGeneralPaths(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	calls := []string{
+		`gExecMany5("https://example.com:8443/a/b?k=v#top")`,
+		`gExecMany5("http://localhost/path")`,
+		`gExecMany5("not a url")`,
+		`gExecMany18("zzabcdefghijklmnopqrzz")`,
+		`gLargeReplace(400)`,
+		`gLargeReplace(9000)`,
+		`gLargeMatch(400)`,
+		`gLargeMatch(9000)`,
+		`gLargeSplit(400)`,
+		`gLargeSplit(9000)`,
+		`gRopeAll()`,
+		`gNonGlobalMatch("xx12-34yy", /(\d+)-(\d+)/, 0)`,
+		`gNonGlobalMatch("xx12-34yy", /(\d+)-(\d+)/y, 2)`,
+		`gNonGlobalMatch("xx12-34yy", /(\d+)-(\d+)/y, 0)`,
+		`gNonGlobalMatch("xx12-34yy", /(a)(b)(c)(d)(e)/, 0)`,
+		`gSplitEmpty("", /(?:)/)`,
+		`gSplitEmpty("", /a/)`,
+		`gSplitLim("a,b,c", /,/, 0)`,
+		`gSplitLim("a,b,c", /,/, -0)`,
+		`gSplitLim("a,b,c", /,/, 0.5)`,
+		`gReplaceAll("foo bar foo", /foo/g, "baz")`,
+		`gReplaceAll("2024-01, 2025-12", /(\d+)-(\d+)/g, "$2/$1")`,
+		`gReplaceAll("foo bar", /zzz/g, "baz")`,
+		`gReplaceAllNonGlobal("aba")`,
+		`gReplaceAllFn("a1 b2", /(\w)(\d)/g)`,
+		`gReplaceAllFn("none", /(\d)/g)`,
+	}
+
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rts := regNativeRuntimes(t, regexpGlueGeneralTestSrc)
+			rJIT, rPlain := rts[0], rts[1]
+			rJIT.SetJITWarmUp(1, 1)
+			for round := range 24 {
+				for _, call := range calls {
+					// Run the 9000-element shrink tests twice per marking mode to keep test runtime fast.
+					if round > 2 && strings.Contains(call, "(9000)") {
+						continue
+					}
+					fn := compileForTest(t, "''+("+call+")")
+					vJIT, errJIT := rJIT.Run(fn)
+					vPlain, errPlain := rPlain.Run(fn)
+					got := regNativeShow(rJIT, vJIT, errJIT)
+					want := regNativeShow(rPlain, vPlain, errPlain)
+					if got != want {
+						t.Fatalf("marking=%v round=%d %s:\n  JIT:   %q\n  plain: %q", marking, round, call, got, want)
+					}
+				}
+			}
+			// Verify oversized dynamic spansBuf (>16384) shrinks back to inline spans.
+			if _, err := rJIT.Run(compileForTest(t, `gLargeReplace(9000)`)); err != nil {
+				t.Fatal(err)
+			}
+			if rJIT.jit.rx != nil && rJIT.jit.rx.spansCap != jitRxSpansMax {
+				t.Errorf("marking=%v: spansCap=%d after shrink, want %d", marking, rJIT.jit.rx.spansCap, jitRxSpansMax)
+			}
+			// Verify every new path actually executes natively (rxNative increases).
+			for _, probe := range []struct {
+				name, call string
+			}{
+				{"exec_6_groups", `gExecMany5("https://example.com:8443/a/b?k=v#top")`},
+				{"exec_18_groups", `gExecMany18("zzabcdefghijklmnopqrzz")`},
+				{"large_replace", `gLargeReplace(400)`},
+				{"large_match", `gLargeMatch(400)`},
+				{"large_split", `gLargeSplit(400)`},
+				{"ropes", `gRopeAll()`},
+				{"nonglobal_match", `gNonGlobalMatch("xx12-34yy", /(\d+)-(\d+)/, 0)`},
+				{"split_empty", `gSplitEmpty("", /(?:)/)`},
+				{"split_lim0", `gSplitLim("a,b,c", /,/, 0)`},
+				{"replaceAll", `gReplaceAll("2024-01, 2025-12", /(\d+)-(\d+)/g, "$2/$1")`},
+			} {
+				pr := newTestRuntime(t, Config{JIT: true})
+				pr.SetJITWarmUp(1, 1)
+				if _, err := pr.Run(compileForTest(t, regexpGlueGeneralTestSrc)); err != nil {
+					t.Fatal(err)
+				}
+				fn := compileForTest(t, probe.call)
+				for range 5 {
+					if _, err := pr.Run(fn); err != nil {
+						t.Fatalf("%s: %v", probe.name, err)
+					}
+				}
+				before := pr.jit.rxNative
+				for range 5 {
+					if _, err := pr.Run(fn); err != nil {
+						t.Fatalf("%s: %v", probe.name, err)
+					}
+				}
+				if pr.jit.rxNative <= before {
+					t.Errorf("marking=%v: %s did not run natively (rxNative %d -> %d, leafFast=%d)",
+						marking, probe.name, before, pr.jit.rxNative, pr.jit.leafFast)
+				}
+			}
+		})
+	}
+}

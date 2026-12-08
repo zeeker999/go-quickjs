@@ -4088,6 +4088,8 @@ func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 	switch o {
 	case fb.r.strReplaceFn:
 		return ssa.LeafRegExpReplace
+	case fb.r.strReplaceAllFn:
+		return ssa.LeafRegExpReplaceAll
 	case fb.r.strMatchFn:
 		return ssa.LeafRegExpMatch
 	case fb.r.strSplitFn:

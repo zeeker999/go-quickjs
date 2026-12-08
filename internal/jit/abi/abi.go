@@ -2250,6 +2250,7 @@ const (
 	GoStubRegExpMatch
 	GoStubRegExpSplit
 	GoStubRegExpSearch
+	GoStubRegExpReplaceAll
 	// NumGoStubs is how many there are.
 	NumGoStubs
 )

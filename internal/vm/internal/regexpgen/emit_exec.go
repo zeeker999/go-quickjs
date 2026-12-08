@@ -4,12 +4,13 @@ import "math"
 
 // Bit flags stored in jitRegExpScratch.saveFlag.
 const (
-	flagTest     = 1 << 0 // RegExp.prototype.test (vs exec)
-	flagUnused   = 1 << 1 // st.Unused != 0 (RMarkDead: dummy array / truthy string on hit)
-	flagWide     = 1 << 2 // subject is UTF-16 (subj.ascii == 0)
-	flagReuse    = 1 << 3 // RMarkReuse entry hit
-	flagStateful = 1 << 4 // global or sticky flag set on pattern
-	flagReplFn   = 1 << 5 // replace with callable Object (function replacement)
+	flagTest       = 1 << 0 // RegExp.prototype.test (vs exec)
+	flagUnused     = 1 << 1 // st.Unused != 0 (RMarkDead: dummy array / truthy string on hit)
+	flagWide       = 1 << 2 // subject is UTF-16 (subj.ascii == 0)
+	flagReuse      = 1 << 3 // RMarkReuse entry hit
+	flagStateful   = 1 << 4 // global or sticky flag set on pattern
+	flagReplFn     = 1 << 5 // replace with callable Object (function replacement)
+	flagReplaceAll = 1 << 6 // String.prototype.replaceAll (requires FlagGlobal)
 )
 
 const (
@@ -34,7 +35,9 @@ type emitter struct {
 	scanLitWideSub   label // shared UTF-16 ASCII-literal search
 	scanFoldSub      label // shared ASCII fold-literal search
 	copyBytesSub     label // shared ASCII byte copy (r0=dst, r1=src, r2=n, r8=ret)
-	fillArrAndReturn label // shared match/split result Array builder from rx.spans[0..2*K)
+	fillArrAndReturn label // shared match/split result Array builder from spansPtr[0..2*K)
+	execFromMatch    label // shared non-global match -> exec entry after prologue guards
+	returnEmptyArr   label // shared empty Array return for split limit==0 / empty-string match
 	afterNativeA     label // return point from ASCII pattern native code
 	afterNativeW     label // return point from UTF-16 pattern native code
 
@@ -180,6 +183,9 @@ type emitter struct {
 	offRxSaveLimit   int32
 	offRxSaveP       int32
 	offRxSaveHasLast int32
+	offRxSaveNeed    int32
+	offRxSpansPtr    int32
+	offRxSpansCap    int32
 	offRxFnRx        int32
 	offRxFnSubj      int32
 	offRxFnLastIdx   int32
@@ -220,47 +226,54 @@ type emitter struct {
 	offFastEmptyChk int32
 
 	// Sizes & constants:
-	sizePool      int32
-	sizeREnt      int32
-	sizeStr       int32
-	objectBits    uint64
-	stringBits    uint64
-	nullBits      uint64
-	undefBits     uint64
-	trueBits      uint64
-	falseBits     uint64
-	numberLimit   uint64
-	maxStrLen     uint64
-	fastOffset    int32
-	nativePoll    uint64
-	nativeFailed  int32
-	nativeMatched int32
-	nativeLit     int32
-	kindCode      int32
-	kindLitASCII  int32
-	kindClassA    int32
-	kindFoldA     int32
-	kindLitNonA   int32
-	flagGlobal    int32
-	flagSticky    int32
-	flagUnicode   int32
-	flagHasIdx    int32
-	capMax        int32
-	poolMax       int32
-	stackLen      int32
-	spansMax      int32
-	piecesMax     int32
-	strRoom0      int32
-	strRoom1      int32
-	strRoom2      int32
-	strRoom3      int32
-	refillStr0    int32
-	arrPoolMax    int32
-	refillArr0    int32
-	goOpArgcShift int32
-	classFunction int32
-	matchBlockMax int32
-	reuseTableLen int32
+	sizePool          int32
+	sizeREnt          int32
+	sizeStr           int32
+	objectBits        uint64
+	stringBits        uint64
+	nullBits          uint64
+	undefBits         uint64
+	trueBits          uint64
+	falseBits         uint64
+	numberLimit       uint64
+	maxStrLen         uint64
+	fastOffset        int32
+	nativePoll        uint64
+	nativeFailed      int32
+	nativeMatched     int32
+	nativeLit         int32
+	kindCode          int32
+	kindLitASCII      int32
+	kindClassA        int32
+	kindFoldA         int32
+	kindLitNonA       int32
+	flagGlobal        int32
+	flagSticky        int32
+	flagUnicode       int32
+	flagHasIdx        int32
+	capMax            int32
+	poolMax           int32
+	stackLen          int32
+	spansMax          int32
+	spansShrink       int32
+	piecesMax         int32
+	strRoom0          int32
+	strRoom1          int32
+	strRoom2          int32
+	strRoom3          int32
+	refillStr0        int32
+	arrPoolMax        int32
+	refillArr0        int32
+	refillPrepSubj    int32
+	refillPrepTv      int32
+	refillGrowSpans   int32
+	refillShrinkSpans int32
+	refillMatchAlloc  int32
+	refillEmptyArr    int32
+	goOpArgcShift     int32
+	classFunction     int32
+	matchBlockMax     int32
+	reuseTableLen     int32
 }
 
 func newEmitter(arch string, l *Layout) (*emitter, error) {
@@ -419,6 +432,9 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxSaveLimit = r.off("jitRegExpScratch.saveLimit")
 	e.offRxSaveP = r.off("jitRegExpScratch.saveP")
 	e.offRxSaveHasLast = r.off("jitRegExpScratch.saveHasLast")
+	e.offRxSaveNeed = r.off("jitRegExpScratch.saveNeed")
+	e.offRxSpansPtr = r.off("jitRegExpScratch.spansPtr")
+	e.offRxSpansCap = r.off("jitRegExpScratch.spansCap")
 	e.offRxFnRx = r.off("jitRegExpScratch.fnRx")
 	e.offRxFnSubj = r.off("jitRegExpScratch.fnSubj")
 	e.offRxFnLastIdx = r.off("jitRegExpScratch.fnLastIdx")
@@ -485,6 +501,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.poolMax = int32(r.konst("poolMax"))
 	e.stackLen = int32(r.konst("stackLen"))
 	e.spansMax = int32(r.konst("spansMax"))
+	e.spansShrink = int32(r.konst("spansShrink"))
 	e.piecesMax = int32(r.konst("piecesMax"))
 	e.strRoom0 = int32(r.konst("strRoom0"))
 	e.strRoom1 = int32(r.konst("strRoom1"))
@@ -493,6 +510,12 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillStr0 = int32(r.konst("refillStr0"))
 	e.arrPoolMax = int32(r.konst("arrPoolMax"))
 	e.refillArr0 = int32(r.konst("refillArr0"))
+	e.refillPrepSubj = int32(r.konst("refillPrepSubj"))
+	e.refillPrepTv = int32(r.konst("refillPrepTv"))
+	e.refillGrowSpans = int32(r.konst("refillGrowSpans"))
+	e.refillShrinkSpans = int32(r.konst("refillShrinkSpans"))
+	e.refillMatchAlloc = int32(r.konst("refillMatchAlloc"))
+	e.refillEmptyArr = int32(r.konst("refillEmptyArr"))
 	e.goOpArgcShift = int32(r.konst("goOpArgcShift"))
 	e.classFunction = int32(r.konst("classFunction"))
 	e.matchBlockMax = int32(r.konst("matchBlockMax"))
@@ -545,6 +568,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	lExec := m.NewLabel()
 	lTest := m.NewLabel()
 	lReplace := m.NewLabel()
+	lReplaceAll := m.NewLabel()
 	lMatch := m.NewLabel()
 	lSplit := m.NewLabel()
 	lSearch := m.NewLabel()
@@ -560,6 +584,8 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.scanFoldSub = m.NewLabel()
 	e.copyBytesSub = m.NewLabel()
 	e.fillArrAndReturn = m.NewLabel()
+	e.execFromMatch = m.NewLabel()
+	e.returnEmptyArr = m.NewLabel()
 	e.afterNativeA = m.NewLabel()
 	e.afterNativeW = m.NewLabel()
 
@@ -599,9 +625,6 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, e.bailEarly)
-	m.Load(r8, r4, e.offStrLeft)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bailEarly)
 	m.Bind(skipEarlyASCII)
 
 	m.Load(r2, rRX, e.offCtxHost) // r2 = *Runtime
@@ -645,11 +668,26 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condNE, e.bail)
 	m.Load(r4, r9, e.offCtxGoArgs+40) // r4 = subj (*String)
 	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.Store(rRX, e.offRxSaveFlag, r7)
 
-	// Flat string check: subj.left == nil.
+	// Flatten rope subject in place via refill stub if subj.left != nil.
+	subjFlat := m.NewLabel()
 	m.Load(r8, r4, e.offStrLeft)
 	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bail)
+	m.Jcc(condE, subjFlat)
+	m.MovImm(r1, uint64(e.refillPrepSubj))
+	afterPrepExec := m.NewLabel()
+	m.LeaLabel(r0, afterPrepExec)
+	m.Load(r8, rRX, e.offRxRefill)
+	m.JmpReg(r8)
+	m.Bind(afterPrepExec)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r5, r2, e.offRTRealm)
+	m.Load(r6, r5, e.offRealmRx)
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.Bind(subjFlat)
 
 	// Fast RegExp shape check: o.shape == rxRealm.initShape && ro.rd.realm != nil.
 	m.Load(r8, r3, e.offObjShape)
@@ -696,16 +734,39 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condNE, isASCII)
-	// Live exec on UTF-16 cannot build the match array natively: bail before
+	// Live exec on UTF-16 cannot build the match array natively yet: bail before
 	// matching so jitLeafFast does not match a second time.
 	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
 	m.Jcc(condE, e.bail)
 	m.OpImm(aluOr, r7, flagWide, false)
-	// UTF-16 subject must already have aux (*uint16) materialized.
+	m.Store(rRX, e.offRxSaveFlag, r7)
+	// Materialize UTF-16 code units (subj.aux) if not yet cached.
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, isASCII)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, isASCII)
+	m.MovImm(r1, uint64(e.refillPrepSubj))
+	afterWidePrep := m.NewLabel()
+	m.LeaLabel(r0, afterWidePrep)
+	m.Load(r8, rRX, e.offRxRefill)
+	m.JmpReg(r8)
+	m.Bind(afterWidePrep)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r5, r2, e.offRTRealm)
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r8, r4, e.offStrAux)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, e.bail)
 	m.Bind(isASCII)
+
+	// Entry point shared by non-global RoutineMatch (r2=rt, r3=rec, r4=subj,
+	// r5=realm, r7=flag, r10=fast; saveRec/saveSubj/saveFast/saveN stored).
+	m.Bind(e.execFromMatch)
 
 	// Live exec on patterns with named groups or /d (hasIndices) cannot build
 	// the match array natively: bail before matching to avoid double-matching.
@@ -1368,11 +1429,12 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Store(rRX, e.offRxSaveFlag, r7)
 	m.Jmp(commitHit)
 
-	// Fresh matchBlock pool (n = 1..4):
+	// Fresh matchBlock pool (n = 1..4) or single-alloc refill (n = 5..32):
 	m.Bind(tryPool)
 	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
+	allocLargeMatch := m.NewLabel()
 	m.OpImm(aluCmp, r6, e.poolMax, true)
-	m.Jcc(condA, e.bail)
+	m.Jcc(condA, allocLargeMatch)
 
 	// pool = &rxRealm.matchPools[n-1]
 	m.Load(r2, rRX, e.offRxRT)
@@ -1403,6 +1465,19 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluAdd, r4, r3, true)
 	m.Load(r5, r4, e.offPoolCount)
 	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+	m.Jmp(commitHit)
+
+	// Large capture count (n = 5..32): allocate via jitRegExpRefillStub BEFORE commitHit.
+	m.Bind(allocLargeMatch)
+	m.MovImm(r1, uint64(e.refillMatchAlloc))
+	afterMatchAlloc := m.NewLabel()
+	m.LeaLabel(r0, afterMatchAlloc)
+	m.Load(r2, rRX, e.offRxRefill)
+	m.JmpReg(r2)
+	m.Bind(afterMatchAlloc)
+	m.Load(r3, rRX, e.offRxSaveArrObj)
+	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, e.bail)
 
 	// ------------------------------------------------------------------
@@ -1499,9 +1574,13 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitStoreKeepObj(r3)
 	m.Jmp(fillArr)
 
-	// Fresh pool path (n = 1..4): pop arr from rxRealm.matchPools[n-1].
+	// Fresh pool path (n = 1..4) or pre-allocated large match (n = 5..32):
 	m.Bind(isPool)
 	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
+	useLargeMatch := m.NewLabel()
+	m.OpImm(aluCmp, r6, e.poolMax, true)
+	m.Jcc(condA, useLargeMatch)
+
 	m.Load(r2, rRX, e.offRxRT)
 	m.Load(r2, r2, e.offRTRealm)
 	m.Load(r2, r2, e.offRealmRx)
@@ -1537,6 +1616,19 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.ShiftImm(shiftLeft, r5, 3, true)
 	m.Lea(r0, r4, e.offPoolObjects)
 	m.Op(aluAdd, r0, r5, true)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+	m.Jmp(fillArr)
+
+	// Large match path (n = 5..32): root saveArrObj in Keep, clear saveArrObj.
+	// Keep saveStrsObj rooted until fillDone completes.
+	m.Bind(useLargeMatch)
+	m.Load(r3, rRX, e.offRxSaveArrObj)
+	m.Store(rRX, e.offRxSaveArr, r3)
+	m.Load(r8, rRX, e.offRxSaveStrsObj)
+	m.Store(rRX, e.offRxSaveStrs, r8)
+	e.emitStoreKeepObj(r3)
+	m.Lea(r0, rRX, e.offRxSaveArrObj)
 	m.MovImm(r1, 0)
 	e.emitStorePtr(r0, r1)
 
@@ -1685,6 +1777,15 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Lea(r0, r9, 24)
 	m.Load(r1, rRX, e.offRxSaveSubj)
 	e.emitStorePtr(r0, r1)
+	// Clear saveStrsObj if set (large match path n = 5..32).
+	matchStrsDone := m.NewLabel()
+	m.Load(r0, rRX, e.offRxSaveStrsObj)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condE, matchStrsDone)
+	m.Lea(r0, rRX, e.offRxSaveStrsObj)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+	m.Bind(matchStrsDone)
 	m.MovImm(r8, e.objectBits)
 	m.Jmp(e.giveAndReturn)
 
@@ -1758,6 +1859,21 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r8, rRX, e.offRxSaveIdx)
 
 	m.Bind(fastRet)
+	// Release oversized dynamic spansBuf (> spansShrink) so peak heap stays bounded.
+	noShrinkSpans := m.NewLabel()
+	m.Load(r2, rRX, e.offRxSpansCap)
+	m.OpImm(aluCmp, r2, e.spansShrink, true)
+	m.Jcc(condBE, noShrinkSpans)
+	m.Store(rRX, e.offRxSaveIdx, r8)
+	m.MovImm(r1, uint64(e.refillShrinkSpans))
+	afterShrink := m.NewLabel()
+	m.LeaLabel(r0, afterShrink)
+	m.Load(r2, rRX, e.offRxRefill)
+	m.JmpReg(r2)
+	m.Bind(afterShrink)
+	m.Load(r8, rRX, e.offRxSaveIdx)
+	m.Bind(noShrinkSpans)
+
 	// Count native RegExp hit in r.jit.rxNative.
 	m.Load(r2, rRX, e.offRxRT)
 	m.Load(r2, r2, e.offRTJIT)
@@ -1838,9 +1954,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitCopyBytes()
 
 	// ------------------------------------------------------------------
-	// Entry 2: String.prototype.replace(re, repl) native glue
+	// Entry 2 & 6: String.prototype.replace / replaceAll(re, repl) native glue
 	// ------------------------------------------------------------------
-	e.emitReplace(lReplace)
+	e.emitReplace(lReplace, lReplaceAll)
 
 	// ------------------------------------------------------------------
 	// Shared result Array builder and Entries 3..5: match, split, search
@@ -1861,6 +1977,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		uint32(m.Offset(lMatch)),
 		uint32(m.Offset(lSplit)),
 		uint32(m.Offset(lSearch)),
+		uint32(m.Offset(lReplaceAll)),
 	}
 	return code, offs, nil
 }
