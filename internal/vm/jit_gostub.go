@@ -812,5 +812,7 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubStep] = uint64(jitStepStubAddr())
 	s[abi.GoStubForIn] = uint64(jitForInStubAddr())
 	s[abi.GoStubCompare] = uint64(jitCompareStubAddr())
+	s[abi.GoStubRegExpExec] = jitRegExpStubAddr(0)
+	s[abi.GoStubRegExpTest] = jitRegExpStubAddr(1)
 	return s
 }

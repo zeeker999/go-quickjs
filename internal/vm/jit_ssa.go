@@ -4105,6 +4105,10 @@ func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 		return ssa.LeafStringOf
 	case elemNumToString:
 		return ssa.LeafNumberToString
+	case elemRegExpExec:
+		return ssa.LeafRegExpExec
+	case elemRegExpTest:
+		return ssa.LeafRegExpTest
 	}
 	return ssa.LeafOther
 }

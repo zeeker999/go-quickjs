@@ -30,6 +30,8 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 	form := (*jitLeafForm)(st.LeafForm)
 	if form == nil && r != nil {
 		form = r.jitLeafFormOf(st)
+	} else if form != nil && r != nil && r.Realm.rx == nil && (st.Leaf == uintptr(unsafe.Pointer(r.regexpExecFn)) || st.Leaf == uintptr(unsafe.Pointer(r.regexpTestFn))) {
+		r.jitRegExpEnsure()
 	}
 	if form != nil {
 		this := Undefined
@@ -96,6 +98,11 @@ type jitLeafForm struct {
 	give    *abi.ObjectPool
 	test    bool
 	giveArg bool
+	// reuseSite is the resolved execReuseSite for an RMarkReuse exec call
+	// (jitReuseForm), read by native RegExp glue; reuseNone marks a site
+	// whose result cannot be reused.
+	reuseSite *execReuseSite
+	reuseNone bool
 }
 
 // jitLeafFormOf makes the form of the leaf's call st describes, keeping it
@@ -125,6 +132,7 @@ func (r *Runtime) jitLeafFormOf(st *abi.GoCallState) *jitLeafForm {
 			// A RegExp's exec or test, called once: a global or a sticky
 			// RegExp's call passes too (regexpNativeChecks).
 			form.check = c
+			r.jitRegExpEnsure()
 		}
 		if st.Unused || st.Reuse != 0 {
 			// Nothing reads the result (jit_regexpdead.go), or exec's at a

@@ -1084,6 +1084,8 @@ const (
 	LeafNumberIsSafeInteger
 	LeafStringOf
 	LeafNumberToString
+	LeafRegExpExec
+	LeafRegExpTest
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
@@ -1242,6 +1244,7 @@ func (b *builder) createPool(pc int, fn uintptr, site *CallSite) {
 func (b *builder) leafMade(blk *Block, pc int, fn uintptr, c *CallSite, args []*Value, site *CallSite, gd *guarder, dest int, assign bool) {
 	f := b.f
 	kind := b.leafKind(fn)
+	site.LeafKind = kind
 	if kind == LeafStringOf && c.Argc == 1 && !c.Method || kind == LeafNumberToString && c.Argc == 0 && c.Method {
 		// String(x), x.toString(): x's string natively where it is a
 		// number, the leaf's call otherwise.
@@ -2573,7 +2576,8 @@ type CallSite struct {
 	// is falsy -- or negates it. Go may then give back, for an object the
 	// leaf would make, another object that nothing else can reach
 	// (abi.GoCallState's Unused).
-	Unused bool
+	Unused   bool
+	LeafKind LeafKind
 	// Reuse, of a leaf's call of exec, is what ExecReuseFeedback says of
 	// the call (abi.GoCallState's Reuse): its array made again in the
 	// memory of the call's last, by the frame that made the last. It takes

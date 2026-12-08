@@ -1,0 +1,2072 @@
+package regexpgen
+
+import "math"
+
+// Bit flags stored in jitRegExpScratch.saveFlag.
+const (
+	flagTest     = 1 << 0 // RegExp.prototype.test (vs exec)
+	flagUnused   = 1 << 1 // st.Unused != 0 (RMarkDead: dummy array on hit)
+	flagWide     = 1 << 2 // subject is UTF-16 (subj.ascii == 0)
+	flagReuse    = 1 << 3 // RMarkReuse entry hit
+	flagStateful = 1 << 4 // global or sticky flag set on pattern
+)
+
+type emitter struct {
+	m masm
+	r *reader
+
+	// Shared internal subroutines and exit labels:
+	bailEarly      label // fallback to jitLeafFast before rRX switched
+	bail           label // fallback to jitLeafFast after rRX switched
+	returnMiss     label // write miss result + optional literal pool return + jump back
+	returnHit      label // write hit result (r8 = num, result already in Keep) + Give + jump back
+	giveAndReturn  label // optional literal pool return (st.Give) then jump back (r8 = num)
+	storePtrSlow   label // out-of-line marking barrier for storePtr
+	scanLitSub     label // shared ASCII literal search
+	scanLitWideSub label // shared UTF-16 ASCII-literal search
+	scanFoldSub    label // shared ASCII fold-literal search
+	afterNativeA   label // return point from ASCII pattern native code
+	afterNativeW   label // return point from UTF-16 pattern native code
+
+	// Cached layout offsets and constants:
+	offCtxGoArgs   int32
+	offCtxKeep     int32
+	offCtxHost     int32
+	offCtxLocals   int32
+	offCtxStatus   int32
+	offCtxConsts7  int32
+	offStKeep      int32
+	offStUnused    int32
+	offStReuse     int32
+	offStInline    int32
+	offStGive      int32
+	offStLeafForm  int32
+	offFormSite    int32
+	offFormNone    int32
+	offRTMeter     int32
+	offRTJIT       int32
+	offRTRealm     int32
+	offRTAbort     int32
+	offRTCtx       int32
+	offRTDebug     int32
+	offRTGoWork    int32
+	offJITRx       int32
+	offJITRxNative int32
+	offJITEncLeaf  int32
+	offJITEncStore int32
+	offRealmRx     int32
+	offRealmProtoR int32
+	offRealmProtoA int32
+	offRealmProtoS int32
+	offRealmML     int32
+	offRealmLegInv int32
+	offRealmLegIn  int32
+	offRealmLegSub int32
+	offRealmLegBuf int32
+	offRealmLegWh  int32
+	offRealmLegN   int32
+	offRxRealmPool int32
+	offRxRealmInit int32
+	offRxRealmDum  int32
+	offRxRealmRTbl int32
+	offObjShape    int32
+	offObjValp     int32
+	offObjElems    int32
+	offRORdRe      int32
+	offRORdRealm   int32
+	offRORe        int32
+	offShapeProto  int32
+	offShapePrist  int32
+	offStrS        int32
+	offStrLeft     int32
+	offStrAux      int32
+	offStrLen      int32
+	offStrASCII    int32
+	offStrEndsH    int32
+	offStrStartsL  int32
+	offMLShape     int32
+	offPoolObjects int32
+	offPoolCount   int32
+	offPoolSize    int32
+	offPoolProto   int32
+	offRTblEntries int32
+	offRTblClean   int32
+	offREntSite    int32
+	offREntN       int32
+	offREntArr     int32
+	offREntStrs    int32
+	offREntHeld    int32
+	offREntSHeld   int32
+	offREntCell    int32
+	offSiteL       int32
+	offSiteS       int32
+	offSiteStrs    int32
+	offSiteSlot    int32
+	offCellValid   int32
+	offMatchFields int32
+	offMatchInline int32
+
+	// NativeCtx offsets (relative to rRX, since ctx is at offset 0):
+	offNCSubj    int32
+	offNCEnd     int32
+	offNCCaps    int32
+	offNCCtrs    int32
+	offNCMarks   int32
+	offNCStkBase int32
+	offNCStkLim  int32
+	offNCTop     int32
+	offNCCur     int32
+	offNCLeft    int32
+	offNCResume  int32
+	offNCStatus  int32
+	offNCSticky  int32
+	offNCLitAt   int32
+	offNCRetAddr int32
+
+	// jitRegExpScratch offsets:
+	offRxCounters int32
+	offRxMarks    int32
+	offRxStack    int32
+	offRxRT       int32
+	offRxLeafFast int32
+	offRxEmptyStr int32
+	offRxRefill   int32
+	offRxBgCtx    int32
+	offRxTodoCtx  int32
+	offRxSaveCtx  int32
+	offRxSaveSt   int32
+	offRxSaveBack int32
+	offRxSaveRec  int32
+	offRxSaveSubj int32
+	offRxSaveFast int32
+	offRxSaveArr  int32
+	offRxSaveCaps int32
+	offRxSaveN    int32
+	offRxSaveFlag int32
+	offRxSaveStt  int32
+	offRxSaveIdx  int32
+	offRxSaveStrs int32
+	offRxSaveWh   int32
+
+	// NativeFast offsets:
+	offFastFlags    int32
+	offFastGrpCnt   int32
+	offFastKind     int32
+	offFastHasNamed int32
+	offFastHasReq   int32
+	offFastAnchored int32
+	offFastNFA      int32
+	offFastNFW      int32
+	offFastLitPtr   int32
+	offFastLitLen   int32
+	offFastLitRare  int32
+	offFastReqPtr   int32
+	offFastReqLen   int32
+	offFastReqRare  int32
+	offFastReqMin   int32
+	offFastClsBits  int32
+	offFastASCIIC   int32
+	offFastWideC    int32
+	offFastASCIIMP  int32
+	offFastWideMP   int32
+	offFastCounters int32
+	offFastEmptyChk int32
+
+	// Sizes & constants:
+	sizePool      int32
+	sizeREnt      int32
+	sizeStr       int32
+	objectBits    uint64
+	stringBits    uint64
+	nullBits      uint64
+	undefBits     uint64
+	trueBits      uint64
+	falseBits     uint64
+	numberLimit   uint64
+	maxStrLen     uint64
+	fastOffset    int32
+	nativePoll    uint64
+	nativeFailed  int32
+	nativeMatched int32
+	nativeLit     int32
+	kindCode      int32
+	kindLitASCII  int32
+	kindClassA    int32
+	kindFoldA     int32
+	kindLitNonA   int32
+	flagGlobal    int32
+	flagSticky    int32
+	flagUnicode   int32
+	flagHasIdx    int32
+	capMax        int32
+	poolMax       int32
+	stackLen      int32
+	matchBlockMax int32
+	reuseTableLen int32
+}
+
+func newEmitter(arch string, l *Layout) (*emitter, error) {
+	m := newMasm(arch)
+	r := newReader(l)
+	e := &emitter{m: m, r: r}
+
+	e.offCtxGoArgs = int32(r.konst("offContextGoArgs"))
+	e.offCtxKeep = int32(r.konst("offContextKeep"))
+	e.offCtxHost = int32(r.konst("offContextHost"))
+	e.offCtxLocals = int32(r.konst("offContextLocals"))
+	e.offCtxStatus = int32(r.konst("offContextStatus"))
+	e.offCtxConsts7 = int32(r.konst("offContextConsts7"))
+
+	e.offStKeep = r.off("GoCallState.Keep")
+	e.offStUnused = r.off("GoCallState.Unused")
+	e.offStReuse = r.off("GoCallState.Reuse")
+	e.offStInline = r.off("GoCallState.Inline")
+	e.offStGive = r.off("GoCallState.Give")
+	e.offStLeafForm = r.off("GoCallState.LeafForm")
+	e.offFormSite = r.off("jitLeafForm.reuseSite")
+	e.offFormNone = r.off("jitLeafForm.reuseNone")
+
+	e.offRTMeter = r.off("Runtime.meter")
+	e.offRTJIT = r.off("Runtime.jit")
+	e.offRTRealm = r.off("Runtime.Realm")
+	e.offRTAbort = r.off("Runtime.abort")
+	e.offRTCtx = r.off("Runtime.ctx")
+	e.offRTDebug = r.off("Runtime.debug")
+	e.offRTGoWork = r.off("Runtime.jitTest") + r.off("jitTestConfig.goCallWork")
+
+	e.offJITRx = r.off("jitState.rx")
+	e.offJITRxNative = r.off("jitState.rxNative")
+	e.offJITEncLeaf = r.off("jitState.enc") + r.off("Encoding.LeafFast")
+	e.offJITEncStore = r.off("jitState.enc") + r.off("Encoding.StoreRef")
+
+	e.offRealmRx = r.off("Realm.rx")
+	e.offRealmProtoR = r.off("Realm.proto") + r.off("intrinsics.regexp")
+	e.offRealmProtoA = r.off("Realm.proto") + r.off("intrinsics.array")
+	e.offRealmProtoS = r.off("Realm.regexpProtoShape")
+	e.offRealmML = r.off("Realm.matchLayout")
+	leg := r.off("Realm.legacyRegExp")
+	e.offRealmLegInv = leg + r.off("legacyRegExpStatics.invalid")
+	e.offRealmLegIn = leg + r.off("legacyRegExpStatics.input")
+	e.offRealmLegSub = leg + r.off("legacyRegExpStatics.subject")
+	e.offRealmLegBuf = leg + r.off("legacyRegExpStatics.bufs")
+	e.offRealmLegWh = leg + r.off("legacyRegExpStatics.which")
+	e.offRealmLegN = leg + r.off("legacyRegExpStatics.n")
+
+	e.offRxRealmPool = r.off("jitRegExpRealm.matchPools")
+	e.offRxRealmInit = r.off("jitRegExpRealm.initShape")
+	e.offRxRealmDum = r.off("jitRegExpRealm.dummy")
+	e.offRxRealmRTbl = r.off("jitRegExpRealm.reuseTable")
+
+	e.offObjShape = r.off("Object.shape")
+	e.offObjValp = r.off("Object.valp")
+	e.offObjElems = r.size("Object") + r.off("objectExt.elems")
+	e.offRORdRe = r.off("regexpObject.rd") + r.off("regexpData.re")
+	e.offRORdRealm = r.off("regexpObject.rd") + r.off("regexpData.realm")
+	e.offRORe = r.off("regexpObject.re")
+	e.offShapeProto = r.off("shape.proto")
+	e.offShapePrist = r.off("shape.pristine")
+
+	e.offStrS = r.off("String.s")
+	e.offStrLeft = r.off("String.left")
+	e.offStrAux = r.off("String.aux")
+	e.offStrLen = r.off("String.length")
+	e.offStrASCII = r.off("String.ascii")
+	e.offStrEndsH = r.off("String.endsHigh")
+	e.offStrStartsL = r.off("String.startsLow")
+
+	e.offMLShape = r.off("argsLayout.shape")
+
+	e.offPoolObjects = r.off("ObjectPool.Objects")
+	e.offPoolCount = r.off("ObjectPool.Count")
+	e.offPoolSize = r.off("ObjectPool.Size")
+	e.offPoolProto = r.off("ObjectPool.Proto")
+
+	e.offRTblEntries = r.off("execReuseTable.e")
+	e.offRTblClean = r.off("execReuseTable.clean")
+	e.offREntSite = r.off("execReuseEntry.site")
+	e.offREntN = r.off("execReuseEntry.n")
+	e.offREntArr = r.off("execReuseEntry.arr")
+	e.offREntStrs = r.off("execReuseEntry.strs")
+	e.offREntHeld = r.off("execReuseEntry.held")
+	e.offREntSHeld = r.off("execReuseEntry.sHeld")
+	e.offREntCell = r.off("execReuseEntry.cell")
+	e.offSiteL = r.off("execReuseSite.l")
+	e.offSiteS = r.off("execReuseSite.s")
+	e.offSiteStrs = r.off("execReuseSite.strs")
+	e.offSiteSlot = r.off("execReuseSite.slot")
+	e.offCellValid = r.off("protoCell.valid")
+
+	e.offMatchFields = int32(r.konst("offMatchFields"))
+	e.offMatchInline = int32(r.konst("offMatchInline"))
+
+	e.offNCSubj = r.off("nativeCtx.subject")
+	e.offNCEnd = r.off("nativeCtx.end")
+	e.offNCCaps = r.off("nativeCtx.caps")
+	e.offNCCtrs = r.off("nativeCtx.counters")
+	e.offNCMarks = r.off("nativeCtx.marks")
+	e.offNCStkBase = r.off("nativeCtx.stackBase")
+	e.offNCStkLim = r.off("nativeCtx.stackLimit")
+	e.offNCTop = r.off("nativeCtx.top")
+	e.offNCCur = r.off("nativeCtx.cur")
+	e.offNCLeft = r.off("nativeCtx.left")
+	e.offNCResume = r.off("nativeCtx.resume")
+	e.offNCStatus = r.off("nativeCtx.status")
+	e.offNCSticky = r.off("nativeCtx.sticky")
+	e.offNCLitAt = r.off("nativeCtx.litAt")
+	e.offNCRetAddr = r.off("nativeCtx.retAddr")
+
+	e.offRxCounters = r.off("jitRegExpScratch.counters")
+	e.offRxMarks = r.off("jitRegExpScratch.marks")
+	e.offRxStack = r.off("jitRegExpScratch.stack")
+	e.offRxRT = r.off("jitRegExpScratch.rt")
+	e.offRxLeafFast = r.off("jitRegExpScratch.leafFast")
+	e.offRxEmptyStr = r.off("jitRegExpScratch.emptyStr")
+	e.offRxRefill = r.off("jitRegExpScratch.refillMatch")
+	e.offRxBgCtx = r.off("jitRegExpScratch.bgCtxItab")
+	e.offRxTodoCtx = r.off("jitRegExpScratch.todoCtxItab")
+	e.offRxSaveCtx = r.off("jitRegExpScratch.saveCtx")
+	e.offRxSaveSt = r.off("jitRegExpScratch.saveSt")
+	e.offRxSaveBack = r.off("jitRegExpScratch.saveBack")
+	e.offRxSaveRec = r.off("jitRegExpScratch.saveRec")
+	e.offRxSaveSubj = r.off("jitRegExpScratch.saveSubj")
+	e.offRxSaveFast = r.off("jitRegExpScratch.saveFast")
+	e.offRxSaveArr = r.off("jitRegExpScratch.saveArr")
+	e.offRxSaveCaps = r.off("jitRegExpScratch.saveCaps")
+	e.offRxSaveN = r.off("jitRegExpScratch.saveN")
+	e.offRxSaveFlag = r.off("jitRegExpScratch.saveFlag")
+	e.offRxSaveStt = r.off("jitRegExpScratch.saveStart")
+	e.offRxSaveIdx = r.off("jitRegExpScratch.saveIdx")
+	e.offRxSaveStrs = r.off("jitRegExpScratch.saveStrs")
+	e.offRxSaveWh = r.off("jitRegExpScratch.saveWhich")
+
+	e.offFastFlags = r.off("NativeFast.Flags")
+	e.offFastGrpCnt = r.off("NativeFast.GroupCount")
+	e.offFastKind = r.off("NativeFast.Kind")
+	e.offFastHasNamed = r.off("NativeFast.HasNamed")
+	e.offFastHasReq = r.off("NativeFast.HasReqLit")
+	e.offFastAnchored = r.off("NativeFast.Anchored")
+	e.offFastNFA = r.off("NativeFast.NeverFailsA")
+	e.offFastNFW = r.off("NativeFast.NeverFailsW")
+	e.offFastLitPtr = r.off("NativeFast.LitPtr")
+	e.offFastLitLen = r.off("NativeFast.LitLen")
+	e.offFastLitRare = r.off("NativeFast.LitRare")
+	e.offFastReqPtr = r.off("NativeFast.ReqLitPtr")
+	e.offFastReqLen = r.off("NativeFast.ReqLitLen")
+	e.offFastReqRare = r.off("NativeFast.ReqLitRare")
+	e.offFastReqMin = r.off("NativeFast.ReqLitMinOff")
+	e.offFastClsBits = r.off("NativeFast.ClassBits")
+	e.offFastASCIIC = r.off("NativeFast.ASCIICode")
+	e.offFastWideC = r.off("NativeFast.WideCode")
+	e.offFastASCIIMP = r.off("NativeFast.ASCIIMaxPush")
+	e.offFastWideMP = r.off("NativeFast.WideMaxPush")
+	e.offFastCounters = r.off("NativeFast.Counters")
+	e.offFastEmptyChk = r.off("NativeFast.EmptyChecks")
+
+	e.sizePool = r.size("ObjectPool")
+	e.sizeREnt = r.size("execReuseEntry")
+	e.sizeStr = r.size("String")
+	e.objectBits = r.konst("objectBits")
+	e.stringBits = r.konst("stringBits")
+	e.nullBits = r.konst("nullBits")
+	e.undefBits = r.konst("undefBits")
+	e.trueBits = r.konst("trueBits")
+	e.falseBits = r.konst("falseBits")
+	e.numberLimit = r.konst("numberLimit")
+	e.maxStrLen = r.konst("maxStringLength")
+	e.fastOffset = int32(r.konst("nativeFastOffset"))
+	e.nativePoll = r.konst("nativePoll")
+	e.nativeFailed = int32(r.konst("nativeFailed"))
+	e.nativeMatched = int32(r.konst("nativeMatched"))
+	e.nativeLit = int32(r.konst("nativeLit"))
+	e.kindCode = int32(r.konst("kindCode"))
+	e.kindLitASCII = int32(r.konst("kindLitASCII"))
+	e.kindClassA = int32(r.konst("kindClassASCII"))
+	e.kindFoldA = int32(r.konst("kindFoldASCII"))
+	e.kindLitNonA = int32(r.konst("kindLitNonASCII"))
+	e.flagGlobal = int32(r.konst("flagGlobal"))
+	e.flagSticky = int32(r.konst("flagSticky"))
+	e.flagUnicode = int32(r.konst("flagUnicode"))
+	e.flagHasIdx = int32(r.konst("flagHasIndices"))
+	e.capMax = int32(r.konst("capMax"))
+	e.poolMax = int32(r.konst("poolMax"))
+	e.stackLen = int32(r.konst("stackLen"))
+	e.matchBlockMax = int32(r.konst("matchBlockMax"))
+	e.reuseTableLen = int32(r.konst("reuseTableLen"))
+
+	if err := r.err(); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// emitStorePtr stores the pointer in valReg into [addrReg + 0], calling
+// storeRef if the collector is marking and the slot value changes.
+// Preserves rRX; clobbers all other vregs (safe under StoreRefClobber).
+func (e *emitter) emitStorePtr(addrReg, valReg vreg) {
+	m := e.m
+	// Move into canonical (r0=addr, r1=val) without clobbering either.
+	switch {
+	case addrReg == r0 && valReg == r1:
+	case addrReg == r1 && valReg == r0:
+		m.MovRR(r2, r0)
+		m.MovRR(r0, r1)
+		m.MovRR(r1, r2)
+	case valReg == r0:
+		m.MovRR(r1, valReg)
+		m.MovRR(r0, addrReg)
+	default:
+		m.MovRR(r0, addrReg)
+		m.MovRR(r1, valReg)
+	}
+	done := m.NewLabel()
+	m.Load(r2, rRX, e.offRxSaveCtx)
+	m.Load(r2, r2, e.offCtxConsts7)
+	m.LoadU8(r2, r2, 0)
+	m.Op(aluTest, r2, r2, false)
+	slow := m.NewLabel()
+	m.Jcc(condNE, slow)
+	m.Store(r0, 0, r1)
+	m.Jmp(done)
+	m.Bind(slow)
+	m.LeaLabel(r8, done)
+	m.Jmp(e.storePtrSlow)
+	m.Bind(done)
+}
+
+// emitExecTest emits both RoutineExec and RoutineTest and returns their
+// code offsets.
+func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
+	m := e.m
+	lExec := m.NewLabel()
+	lTest := m.NewLabel()
+	common := m.NewLabel()
+	e.bailEarly = m.NewLabel()
+	e.bail = m.NewLabel()
+	e.returnMiss = m.NewLabel()
+	e.returnHit = m.NewLabel()
+	e.giveAndReturn = m.NewLabel()
+	e.storePtrSlow = m.NewLabel()
+	e.scanLitSub = m.NewLabel()
+	e.scanLitWideSub = m.NewLabel()
+	e.scanFoldSub = m.NewLabel()
+	e.afterNativeA = m.NewLabel()
+	e.afterNativeW = m.NewLabel()
+
+	// Entry 0: RegExp.prototype.exec (flag = 0)
+	m.Bind(lExec)
+	m.MovImm(r7, 0)
+	m.Jmp(common)
+
+	// Entry 1: RegExp.prototype.test (flag = flagTest)
+	m.Align(16)
+	m.Bind(lTest)
+	m.MovImm(r7, flagTest)
+
+	// ------------------------------------------------------------------
+	// Common entry: rRX = ctx, r0 = back, r1 = st, r7 = initial flags
+	// ------------------------------------------------------------------
+	m.Bind(common)
+	m.Load(r2, rRX, e.offCtxHost) // r2 = *Runtime
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condE, e.bailEarly)
+	m.Load(r3, r2, e.offRTMeter)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condNE, e.bailEarly)
+	m.Load(r3, r2, e.offRTGoWork)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condNE, e.bailEarly)
+	m.Load(r3, r2, e.offRTJIT) // r3 = *jitState
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, e.bailEarly)
+	m.Load(r4, r3, e.offJITRx) // r4 = *jitRegExpScratch
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condE, e.bailEarly)
+	m.Load(r5, r2, e.offRTRealm) // r5 = *Realm
+	m.Load(r6, r5, e.offRealmRx) // r6 = *jitRegExpRealm
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, e.bailEarly)
+
+	// Switch rRX to *jitRegExpScratch (r4) and save caller registers.
+	m.Store(r4, e.offRxSaveCtx, rRX)
+	m.Store(r4, e.offRxSaveSt, r1)
+	m.Store(r4, e.offRxSaveBack, r0)
+	m.MovRR(r9, rRX) // r9 = ctx
+	m.MovRR(rRX, r4) // rRX = *jitRegExpScratch
+
+	// If exec (not test), check st.Unused -> flagUnused.
+	notTest := m.NewLabel()
+	m.OpImm(aluTest, r7, flagTest, false)
+	m.Jcc(condNE, notTest)
+	m.LoadU8(r8, r1, e.offStUnused)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, notTest)
+	m.OpImm(aluOr, r7, flagUnused, false)
+	m.Bind(notTest)
+
+	// Check receiver GoArgs[1] is Object, arg0 GoArgs[2] is flat String.
+	m.Load(r8, r9, e.offCtxGoArgs+16)
+	m.MovImm(r10, e.objectBits)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r3, r9, e.offCtxGoArgs+24) // r3 = o (*Object / *regexpObject)
+	m.Store(rRX, e.offRxSaveRec, r3)
+
+	m.Load(r8, r9, e.offCtxGoArgs+32)
+	m.MovImm(r10, e.stringBits)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r4, r9, e.offCtxGoArgs+40) // r4 = subj (*String)
+	m.Store(rRX, e.offRxSaveSubj, r4)
+
+	// Flat string check: subj.left == nil.
+	m.Load(r8, r4, e.offStrLeft)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bail)
+
+	// Fast RegExp shape check: o.shape == rxRealm.initShape && ro.rd.realm != nil.
+	m.Load(r8, r3, e.offObjShape)
+	m.Load(r10, r6, e.offRxRealmInit)
+	m.Op(aluCmp, r8, r10, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r8, r3, e.offRORdRealm)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
+
+	// For test: require RegExp.prototype.shape.pristine != 0 (execIsBuiltin).
+	protoOK := m.NewLabel()
+	m.OpImm(aluTest, r7, flagTest, false)
+	m.Jcc(condE, protoOK)
+	m.Load(r8, r5, e.offRealmProtoR)
+	m.Load(r8, r8, e.offObjShape)
+	m.LoadU8(r8, r8, e.offShapePrist)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Bind(protoOK)
+
+	// Load re = ro.rd.re, core = *re, fast = core + fastOffset.
+	m.Load(r8, r3, e.offRORdRe)
+	m.Load(r8, r8, 0)
+	m.Lea(r10, r8, e.fastOffset) // r10 = *regexp.NativeFast
+	m.Store(rRX, e.offRxSaveFast, r10)
+
+	// Check groupCount, counters, emptyChecks bounds.
+	m.LoadU32(r8, r10, e.offFastGrpCnt)
+	m.OpImm(aluAdd, r8, 1, true) // n = groupCount + 1
+	m.OpImm(aluCmp, r8, e.capMax/2, true)
+	m.Jcc(condA, e.bail)
+	m.Store(rRX, e.offRxSaveN, r8)
+
+	m.LoadU32(r8, r10, e.offFastCounters)
+	m.OpImm(aluCmp, r8, 32, false)
+	m.Jcc(condA, e.bail)
+	m.LoadU32(r8, r10, e.offFastEmptyChk)
+	m.OpImm(aluCmp, r8, 32, false)
+	m.Jcc(condA, e.bail)
+
+	// Check subj.ascii -> flagWide.
+	isASCII := m.NewLabel()
+	m.LoadU8(r8, r4, e.offStrASCII)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condNE, isASCII)
+	m.OpImm(aluOr, r7, flagWide, false)
+	// UTF-16 subject must already have aux (*uint16) materialized.
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
+	m.Bind(isASCII)
+
+	// Interrupt / deadline check: if r.abort != nil or r.ctx has a
+	// cancellation channel (not nil, Background, or TODO), require NeverFails.
+	noInt := m.NewLabel()
+	hasInt := m.NewLabel()
+	m.Load(r8, r2, e.offRTAbort)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, hasInt)
+	m.Load(r11, r2, e.offRTCtx) // interface itab word of r.ctx
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxBgCtx)
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxTodoCtx)
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condE, noInt)
+	m.Bind(hasInt)
+	chkWideNF := m.NewLabel()
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, chkWideNF)
+	m.LoadU8(r8, r10, e.offFastNFA)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Jmp(noInt)
+	m.Bind(chkWideNF)
+	m.LoadU8(r8, r10, e.offFastNFW)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Bind(noInt)
+
+	// Check lastIndex (o.valp[0]) is a number (num < numberLimit).
+	m.Load(r8, r3, e.offObjValp)
+	m.Load(r11, r8, 0) // r11 = lastIndex num bits
+	m.MovImm(r8, e.numberLimit)
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condAE, e.bail)
+
+	// Check flags & (Global | Sticky) -> flagStateful, compute start.
+	m.LoadU32(r9, r10, e.offFastFlags) // r9 = fast.Flags
+	notStateful := m.NewLabel()
+	haveStart := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagGlobal|e.flagSticky, false)
+	m.Jcc(condE, notStateful)
+
+	m.OpImm(aluOr, r7, flagStateful, false)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+
+	// ToLength(lastIndex) clamped to maxStringLength + 1:
+	liZero := m.NewLabel()
+	liClamp := m.NewLabel()
+	m.MovGPRToF(f0, r11)
+	m.FCmpLEZeroOrNaN(f0, liZero)
+	m.MovImm(r8, math.Float64bits(float64(e.maxStrLen)))
+	m.MovGPRToF(f1, r8)
+	m.FCmpGT(f0, f1, liClamp)
+	m.CvtFToI64Trunc(r11, f0) // r11 = start in [0, maxStringLength]
+	m.Jmp(haveStart)
+
+	m.Bind(liZero)
+	m.MovImm(r11, 0)
+	m.Jmp(haveStart)
+
+	m.Bind(liClamp)
+	m.MovImm(r11, e.maxStrLen+1)
+	m.Jmp(haveStart)
+
+	m.Bind(notStateful)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+	m.MovImm(r11, 0)
+
+	m.Bind(haveStart)
+	// r11 = start, r4 = subj, r5 = realm, r7 = saveFlag, r9 = fast.Flags, r10 = fast.
+	m.Load(r8, r4, e.offStrLen) // r8 = subj.length
+	m.Op(aluCmp, r11, r8, true)
+	inRange := m.NewLabel()
+	m.Jcc(condBE, inRange)
+	// start > subj.length: reset lastIndex = 0 and return miss!
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r3, r3, e.offObjValp)
+	m.StoreImm(r3, 0, 0)
+	m.Jmp(e.returnMiss)
+
+	m.Bind(inRange)
+	// KI-39: if wide && (flags & FlagUnicode) && start > 0 && start < subj.length:
+	// if u16[start] is low surrogate (0xDC00..0xDFFF) && u16[start-1] is high (0xD800..0xDBFF): start--.
+	pairDone := m.NewLabel()
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condE, pairDone)
+	m.OpImm(aluTest, r9, e.flagUnicode, false)
+	m.Jcc(condE, pairDone)
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condE, pairDone)
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condAE, pairDone)
+	m.Load(r0, r4, e.offStrAux) // r0 = *uint16
+	m.LoadIdx16(r1, r0, r11)    // u16[start]
+	m.OpImm(aluAnd, r1, 0xFC00, false)
+	m.OpImm(aluCmp, r1, 0xDC00, false)
+	m.Jcc(condNE, pairDone)
+	m.Lea(r2, r11, -1)
+	m.LoadIdx16(r1, r0, r2) // u16[start-1]
+	m.OpImm(aluAnd, r1, 0xFC00, false)
+	m.OpImm(aluCmp, r1, 0xD800, false)
+	m.Jcc(condNE, pairDone)
+	m.OpImm(aluSub, r11, 1, true)
+	m.Bind(pairDone)
+	m.Store(rRX, e.offRxSaveStt, r11)
+
+	// Prepare target capture buffer: realm.legacyRegExp.bufs[which ^ 1].
+	m.LoadU8(r0, r5, e.offRealmLegWh)
+	m.OpImm(aluXor, r0, 1, false)
+	m.Store(rRX, e.offRxSaveWh, r0)
+	// Slice header is 24 bytes: offset = target * 24. Check cap(bufs[target]) >= 2*n.
+	m.ImulImm(r1, r0, 24)
+	m.Lea(r2, r5, e.offRealmLegBuf)
+	m.Op(aluAdd, r2, r1, true) // r2 = &realm.legacyRegExp.bufs[target]
+	m.Load(r0, r2, 16)         // cap(bufs[target])
+	m.Load(r1, rRX, e.offRxSaveN)
+	m.ShiftImm(shiftLeft, r1, 1, true) // 2 * n
+	m.Op(aluCmp, r0, r1, true)
+	m.Jcc(condB, e.bail)
+	m.Load(r0, r2, 0) // r0 = unsafe.SliceData(bufs[target])
+	m.Store(rRX, e.offRxSaveCaps, r0)
+
+	// ------------------------------------------------------------------
+	// Match dispatch: ASCII vs UTF-16
+	// At this point: r4 = subj, r7 = saveFlag, r8 = subjLen, r9 = fast.Flags,
+	// r10 = fast, r11 = start, r0 = capsPtr.
+	// ------------------------------------------------------------------
+	matchHit := m.NewLabel()
+	matchMiss := m.NewLabel()
+	wideMatch := m.NewLabel()
+
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, wideMatch)
+
+	// ==== ASCII match ====
+	m.Load(r2, r4, e.offStrS) // r2 = subjPtr
+	m.MovRR(r3, r8)           // r3 = subjLen
+	m.LoadU8(r1, r10, e.offFastKind)
+
+	// Kind == ClassASCII (works for both sticky and non-sticky!)
+	notClass := m.NewLabel()
+	m.OpImm(aluCmp, r1, e.kindClassA, false)
+	m.Jcc(condNE, notClass)
+	// end = subjLen; if sticky && start < end { end = start + 1 }
+	m.MovRR(r4, r3) // r4 = end
+	classNotSticky := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condE, classNotSticky)
+	m.Lea(r5, r11, 1)
+	m.Op(aluCmp, r5, r4, true)
+	m.Jcc(condAE, classNotSticky)
+	m.MovRR(r4, r5)
+	m.Bind(classNotSticky)
+	m.Load(r5, r10, e.offFastClsBits)   // b0
+	m.Load(r6, r10, e.offFastClsBits+8) // b1
+	m.MovRR(r7, r11)                    // i = start
+	clsLoop := m.NewLabel()
+	clsHit := m.NewLabel()
+	clsHi := m.NewLabel()
+	clsNext := m.NewLabel()
+	m.Bind(clsLoop)
+	m.Op(aluCmp, r7, r4, true)
+	m.Jcc(condAE, matchMiss)
+	m.LoadIdx8(r1, r2, r7) // u = subjPtr[i] (r1 = RCX for ShiftReg!)
+	m.OpImm(aluCmp, r1, 64, false)
+	m.Jcc(condAE, clsHi)
+	m.MovImm(r8, 1)
+	m.ShiftReg(shiftLeft, r8, r1, true)
+	m.Op(aluTest, r5, r8, true)
+	m.Jcc(condNE, clsHit)
+	m.Jmp(clsNext)
+	m.Bind(clsHi)
+	m.OpImm(aluSub, r1, 64, false)
+	m.MovImm(r8, 1)
+	m.ShiftReg(shiftLeft, r8, r1, true)
+	m.Op(aluTest, r6, r8, true)
+	m.Jcc(condNE, clsHit)
+	m.Bind(clsNext)
+	m.OpImm(aluAdd, r7, 1, true)
+	m.Jmp(clsLoop)
+	m.Bind(clsHit)
+	m.Store(r0, 0, r7)
+	m.OpImm(aluAdd, r7, 1, true)
+	m.Store(r0, 8, r7)
+	m.Jmp(matchHit)
+
+	// Non-sticky literal fast kinds:
+	m.Bind(notClass)
+	asciiNative := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condNE, asciiNative)
+
+	// Kind == LitNonASCII -> always miss on ASCII
+	m.OpImm(aluCmp, r1, e.kindLitNonA, false)
+	m.Jcc(condE, matchMiss)
+
+	// Kind == LitASCII
+	notLitA := m.NewLabel()
+	m.OpImm(aluCmp, r1, e.kindLitASCII, false)
+	m.Jcc(condNE, notLitA)
+	m.Load(r6, r10, e.offFastLitLen)
+	m.Op(aluTest, r6, r6, true)
+	litNonEmpty := m.NewLabel()
+	m.Jcc(condNE, litNonEmpty)
+	// Empty literal: matches (start, start) immediately.
+	m.Store(r0, 0, r11)
+	m.Store(r0, 8, r11)
+	m.Jmp(matchHit)
+	m.Bind(litNonEmpty)
+	m.MovRR(r4, r11) // from = start
+	m.Load(r5, r10, e.offFastLitPtr)
+	m.LoadU32(r7, r10, e.offFastLitRare)
+	litRet := m.NewLabel()
+	m.LeaLabel(r8, litRet)
+	m.Jmp(e.scanLitSub)
+	m.Bind(litRet)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchMiss)
+	m.Load(r1, rRX, e.offRxSaveCaps)
+	m.Store(r1, 0, r0)
+	m.Op(aluAdd, r0, r6, true)
+	m.Store(r1, 8, r0)
+	m.Jmp(matchHit)
+
+	// Kind == FoldASCII
+	m.Bind(notLitA)
+	m.OpImm(aluCmp, r1, e.kindFoldA, false)
+	m.Jcc(condNE, asciiNative)
+	m.MovRR(r4, r11)
+	m.Load(r5, r10, e.offFastLitPtr)
+	m.Load(r6, r10, e.offFastLitLen)
+	m.LoadU32(r7, r10, e.offFastLitRare)
+	foldRet := m.NewLabel()
+	m.LeaLabel(r8, foldRet)
+	m.Jmp(e.scanFoldSub)
+	m.Bind(foldRet)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchMiss)
+	m.Load(r1, rRX, e.offRxSaveCaps)
+	m.Store(r1, 0, r0)
+	m.Op(aluAdd, r0, r6, true)
+	m.Store(r1, 8, r0)
+	m.Jmp(matchHit)
+
+	// ==== ASCII compiled pattern code ====
+	// r2 = subjPtr, r3 = subjLen, r9 = fast.Flags, r10 = fast, r11 = start, r0 = capsPtr
+	m.Bind(asciiNative)
+	// Effective sticky: 1 if FlagSticky or Anchored != 0.
+	m.MovImm(r4, 0) // r4 = effSticky
+	notSt := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condE, notSt)
+	m.MovImm(r4, 1)
+	m.Bind(notSt)
+
+	// Anchored check (prog.anchored):
+	notAnch := m.NewLabel()
+	m.LoadU8(r5, r10, e.offFastAnchored)
+	m.Op(aluTest, r5, r5, false)
+	m.Jcc(condE, notAnch)
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condNE, matchMiss) // anchored && start != 0 -> miss!
+	m.MovImm(r4, 1)          // effSticky = 1
+	m.OpImm(aluCmp, r5, 2, false)
+	m.Jcc(condNE, notAnch)
+	// Anchored == 2: check first unit against ClassBits.
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, matchMiss)
+	m.LoadU8(r1, r2, 0) // r1 = subjPtr[0] (RCX)
+	anchHi := m.NewLabel()
+	m.OpImm(aluCmp, r1, 64, false)
+	m.Jcc(condAE, anchHi)
+	m.Load(r6, r10, e.offFastClsBits)
+	m.MovImm(r7, 1)
+	m.ShiftReg(shiftLeft, r7, r1, true)
+	m.Op(aluTest, r6, r7, true)
+	m.Jcc(condE, matchMiss)
+	m.Jmp(notAnch)
+	m.Bind(anchHi)
+	m.OpImm(aluSub, r1, 64, false)
+	m.Load(r6, r10, e.offFastClsBits+8)
+	m.MovImm(r7, 1)
+	m.ShiftReg(shiftLeft, r7, r1, true)
+	m.Op(aluTest, r6, r7, true)
+	m.Jcc(condE, matchMiss)
+	m.Bind(notAnch)
+
+	// Required literal BEFORE ASCIICode check: patterns whose required
+	// literal is absent miss natively even before native pattern code is made.
+	m.Store(rRX, e.offNCSticky, r4)
+	m.StoreImm(rRX, e.offNCLitAt, 0)
+	reqDone := m.NewLabel()
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condNE, reqDone)
+	m.LoadU8(r7, r10, e.offFastHasReq)
+	m.Op(aluTest, r7, r7, false)
+	m.Jcc(condE, reqDone)
+	m.OpImm(aluCmp, r7, 2, false)
+	m.Jcc(condE, matchMiss) // non-ASCII required literal -> miss on ASCII!
+	// HasReqLit == 1: scan for ReqLit starting at start + ReqLitMinOff.
+	m.LoadS32(r4, r10, e.offFastReqMin)
+	m.Op(aluAdd, r4, r11, true) // from = start + minOff
+	m.Load(r5, r10, e.offFastReqPtr)
+	m.Load(r6, r10, e.offFastReqLen)
+	m.LoadU32(r7, r10, e.offFastReqRare)
+	reqRet := m.NewLabel()
+	m.LeaLabel(r8, reqRet)
+	m.Jmp(e.scanLitSub)
+	m.Bind(reqRet)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchMiss)
+	m.Store(rRX, e.offNCLitAt, r0)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.Load(r11, rRX, e.offRxSaveStt)
+	m.Load(r0, rRX, e.offRxSaveCaps)
+	m.Bind(reqDone)
+
+	// Check ASCIICode != 0 and ASCIIMaxPush <= stackLen - 16.
+	m.Load(r5, r10, e.offFastASCIIC)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+	m.LoadU32(r6, r10, e.offFastASCIIMP)
+	m.OpImm(aluCmp, r6, e.stackLen-16, false)
+	m.Jcc(condA, e.bail)
+
+	// Fill rx.ctx for ASCII compiled pattern code and jump!
+	m.Store(rRX, e.offNCSubj, r2)
+	m.MovRR(r7, r2)
+	m.Op(aluAdd, r7, r3, true)
+	m.Store(rRX, e.offNCEnd, r7)
+	m.Store(rRX, e.offNCCaps, r0)
+	m.Lea(r7, rRX, e.offRxCounters)
+	m.Store(rRX, e.offNCCtrs, r7)
+	m.Lea(r7, rRX, e.offRxMarks)
+	m.Store(rRX, e.offNCMarks, r7)
+	m.Lea(r7, rRX, e.offRxStack)
+	m.Store(rRX, e.offNCStkBase, r7)
+	m.MovImm(r8, uint64(e.stackLen))
+	m.Op(aluSub, r8, r6, true)
+	m.ShiftImm(shiftLeft, r8, 3, true)
+	m.Op(aluAdd, r7, r8, true)
+	m.Store(rRX, e.offNCStkLim, r7)
+	m.StoreImm(rRX, e.offNCTop, 0)
+	m.Store(rRX, e.offNCCur, r11)
+	m.MovImm(r7, e.nativePoll)
+	m.Store(rRX, e.offNCLeft, r7)
+	m.StoreImm(rRX, e.offNCResume, 0)
+	m.LeaLabel(r7, e.afterNativeA)
+	m.Store(rRX, e.offNCRetAddr, r7)
+	m.JmpReg(r5)
+
+	// Return from ASCII compiled pattern code (rRX is still *jitRegExpScratch):
+	m.Bind(e.afterNativeA)
+	m.Load(r0, rRX, e.offNCStatus)
+	m.OpImm(aluCmp, r0, e.nativeMatched, false)
+	m.Jcc(condE, matchHit)
+	m.OpImm(aluCmp, r0, e.nativeFailed, false)
+	m.Jcc(condE, matchMiss)
+	m.OpImm(aluCmp, r0, e.nativeLit, false)
+	m.Jcc(condNE, e.bail) // nativeLimit / nativeGrow -> fallback to Go!
+	// nativeLit: find next ReqLit from ctx.cur + ReqLitMinOff and resume!
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r2, r4, e.offStrS)
+	m.Load(r3, r4, e.offStrLen)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.Load(r4, rRX, e.offNCCur)
+	m.LoadS32(r1, r10, e.offFastReqMin)
+	m.Op(aluAdd, r4, r1, true)
+	m.Load(r5, r10, e.offFastReqPtr)
+	m.Load(r6, r10, e.offFastReqLen)
+	m.LoadU32(r7, r10, e.offFastReqRare)
+	reqNextRet := m.NewLabel()
+	m.LeaLabel(r8, reqNextRet)
+	m.Jmp(e.scanLitSub)
+	m.Bind(reqNextRet)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchMiss)
+	m.Store(rRX, e.offNCLitAt, r0)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.Load(r5, r10, e.offFastASCIIC)
+	m.JmpReg(r5)
+
+	// ==== UTF-16 match ====
+	// r4 = subj, r8 = subjLen, r9 = fast.Flags, r10 = fast, r11 = start, r0 = capsPtr
+	m.Bind(wideMatch)
+	// Non-sticky ASCII literal fast path over UTF-16 code units:
+	wideNative := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condNE, wideNative)
+	m.LoadU8(r1, r10, e.offFastKind)
+	m.OpImm(aluCmp, r1, e.kindLitASCII, false)
+	m.Jcc(condNE, wideNative)
+	m.Load(r6, r10, e.offFastLitLen)
+	wideLitNonEmpty := m.NewLabel()
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condNE, wideLitNonEmpty)
+	m.Store(r0, 0, r11)
+	m.Store(r0, 8, r11)
+	m.Jmp(matchHit)
+	m.Bind(wideLitNonEmpty)
+	m.Load(r2, r4, e.offStrAux) // r2 = *uint16
+	m.MovRR(r3, r8)             // r3 = u16Len
+	m.MovRR(r4, r11)            // r4 = from
+	m.Load(r5, r10, e.offFastLitPtr)
+	m.LoadU32(r7, r10, e.offFastLitRare)
+	wideLitRet := m.NewLabel()
+	m.LeaLabel(r8, wideLitRet)
+	m.Jmp(e.scanLitWideSub)
+	m.Bind(wideLitRet)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, matchMiss)
+	m.Load(r1, rRX, e.offRxSaveCaps)
+	m.Store(r1, 0, r0)
+	m.Op(aluAdd, r0, r6, true)
+	m.Store(r1, 8, r0)
+	m.Jmp(matchHit)
+
+	m.Bind(wideNative)
+	m.LoadU8(r1, r10, e.offFastHasReq)
+	m.Op(aluTest, r1, r1, false)
+	m.Jcc(condNE, e.bail)
+	m.Load(r5, r10, e.offFastWideC)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+	m.LoadU32(r6, r10, e.offFastWideMP)
+	m.OpImm(aluCmp, r6, e.stackLen-16, false)
+	m.Jcc(condA, e.bail)
+
+	m.MovImm(r3, 0) // effSticky
+	wNotSt := m.NewLabel()
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condE, wNotSt)
+	m.MovImm(r3, 1)
+	m.Bind(wNotSt)
+	wNotAnch := m.NewLabel()
+	m.LoadU8(r1, r10, e.offFastAnchored)
+	m.Op(aluTest, r1, r1, false)
+	m.Jcc(condE, wNotAnch)
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condNE, matchMiss)
+	m.MovImm(r3, 1)
+	m.Bind(wNotAnch)
+
+	m.Load(r2, r4, e.offStrAux) // subject = *uint16
+	m.Store(rRX, e.offNCSubj, r2)
+	m.MovRR(r7, r8)
+	m.ShiftImm(shiftLeft, r7, 1, true) // byte len = 2 * subjLen
+	m.Op(aluAdd, r7, r2, true)
+	m.Store(rRX, e.offNCEnd, r7)
+	m.Store(rRX, e.offNCCaps, r0)
+	m.Lea(r7, rRX, e.offRxCounters)
+	m.Store(rRX, e.offNCCtrs, r7)
+	m.Lea(r7, rRX, e.offRxMarks)
+	m.Store(rRX, e.offNCMarks, r7)
+	m.Lea(r7, rRX, e.offRxStack)
+	m.Store(rRX, e.offNCStkBase, r7)
+	m.MovImm(r1, uint64(e.stackLen))
+	m.Op(aluSub, r1, r6, true)
+	m.ShiftImm(shiftLeft, r1, 3, true)
+	m.Op(aluAdd, r7, r1, true)
+	m.Store(rRX, e.offNCStkLim, r7)
+	m.StoreImm(rRX, e.offNCTop, 0)
+	m.ShiftImm(shiftLeft, r11, 1, true) // cur = start * 2
+	m.Store(rRX, e.offNCCur, r11)
+	m.MovImm(r7, e.nativePoll)
+	m.Store(rRX, e.offNCLeft, r7)
+	m.StoreImm(rRX, e.offNCResume, 0)
+	m.Store(rRX, e.offNCSticky, r3)
+	m.StoreImm(rRX, e.offNCLitAt, 0)
+	m.LeaLabel(r7, e.afterNativeW)
+	m.Store(rRX, e.offNCRetAddr, r7)
+	m.JmpReg(r5)
+
+	m.Bind(e.afterNativeW)
+	m.Load(r0, rRX, e.offNCStatus)
+	m.OpImm(aluCmp, r0, e.nativeMatched, false)
+	m.Jcc(condE, matchHit)
+	m.OpImm(aluCmp, r0, e.nativeFailed, false)
+	m.Jcc(condE, matchMiss)
+	m.Jmp(e.bail)
+
+	// ------------------------------------------------------------------
+	// Match miss: update lastIndex = 0 if stateful, then returnMiss.
+	// ------------------------------------------------------------------
+	m.Bind(matchMiss)
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagStateful, false)
+	m.Jcc(condE, e.returnMiss)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r3, r3, e.offObjValp)
+	m.StoreImm(r3, 0, 0)
+	m.Jmp(e.returnMiss)
+
+	// ------------------------------------------------------------------
+	// Match hit: check result-building eligibility BEFORE mutating
+	// lastIndex or legacyRegExp!
+	// ------------------------------------------------------------------
+	m.Bind(matchHit)
+	commitHit := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	// test -> always infallible.
+	m.OpImm(aluTest, r7, flagTest, false)
+	m.Jcc(condNE, commitHit)
+	// unused (dead) -> need rxRealm.dummy != nil.
+	notUnused := m.NewLabel()
+	m.OpImm(aluTest, r7, flagUnused, false)
+	m.Jcc(condE, notUnused)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Load(r3, r2, e.offRxRealmDum)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, e.bail)
+	m.Jmp(commitHit)
+
+	// Live exec result array: check eligibility (ASCII, no named groups, no /d).
+	m.Bind(notUnused)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, e.bail)
+	m.Load(r10, rRX, e.offRxSaveFast)
+	m.LoadU8(r0, r10, e.offFastHasNamed)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, e.bail)
+	m.LoadU32(r0, r10, e.offFastFlags)
+	m.OpImm(aluTest, r0, e.flagHasIdx, false)
+	m.Jcc(condNE, e.bail)
+
+	// Check RMarkReuse first (Octane RegExp Exec!).
+	tryPool := m.NewLabel()
+	m.Load(r1, rRX, e.offRxSaveSt)
+	m.LoadU32(r0, r1, e.offStReuse)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, tryPool)
+	m.LoadU8(r0, r1, e.offStInline)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, tryPool)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r0, r2, e.offRTDebug)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condNE, tryPool)
+	m.Load(r3, rRX, e.offRxSaveCtx)
+	m.Load(r3, r3, e.offCtxLocals) // r3 = ctx.Locals
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, tryPool)
+	m.Load(r4, r1, e.offStLeafForm) // r4 = *jitLeafForm
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condE, e.bail) // first call resolves reuseSite!
+	m.LoadU8(r0, r4, e.offFormNone)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, tryPool)
+	m.Load(r5, r4, e.offFormSite) // r5 = *execReuseSite
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+	// Require site.strs != 0 and n <= matchBlockMax.
+	m.LoadU8(r0, r5, e.offSiteStrs)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, tryPool)
+	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
+	m.OpImm(aluCmp, r6, e.matchBlockMax, true)
+	m.Jcc(condA, e.bail)
+
+	// Load reuseTable, clean cell, matchLayout.shape.
+	m.Load(r8, r2, e.offRTRealm) // r8 = *Realm
+	m.Load(r9, r8, e.offRealmRx) // r9 = *jitRegExpRealm
+	m.Load(r10, r9, e.offRxRealmRTbl)
+	m.Op(aluTest, r10, r10, true)
+	m.Jcc(condE, e.bail)
+	m.Load(r11, r10, e.offRTblClean) // r11 = tb.clean
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condE, e.bail)
+	m.LoadU8(r0, r11, e.offCellValid)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condE, e.bail)
+	m.Load(r8, r8, e.offRealmML) // r8 = matchLayout
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
+	m.Load(r8, r8, e.offMLShape) // r8 = matchLayout.shape
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
+
+	// Index e = &tb.e[(site.slot ^ n) & (reuseTableLen-1)].
+	m.LoadU8(r0, r5, e.offSiteSlot)
+	m.Op(aluXor, r0, r6, true)
+	m.OpImm(aluAnd, r0, e.reuseTableLen-1, true)
+	m.ImulImm(r0, r0, e.sizeREnt)
+	m.Lea(r10, r10, e.offRTblEntries)
+	m.Op(aluAdd, r10, r0, true) // r10 = *execReuseEntry
+
+	// Verify e.site == site, e.n == n, e.cell == clean, e.arr != nil, e.arr.shape == ml.shape.
+	m.Load(r0, r10, e.offREntSite)
+	m.Op(aluCmp, r0, r5, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r0, r10, e.offREntN)
+	m.Op(aluCmp, r0, r6, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r0, r10, e.offREntCell)
+	m.Op(aluCmp, r0, r11, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r9, r10, e.offREntArr) // r9 = e.arr
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, e.bail)
+	m.Load(r0, r9, e.offObjShape)
+	m.Op(aluCmp, r0, r8, true)
+	m.Jcc(condNE, e.bail)
+
+	// Verify e.held == &locals[site.l] (this frame owns the reused entry).
+	m.Load(r0, r5, e.offSiteL)
+	m.ShiftImm(shiftLeft, r0, 4, true)
+	m.Op(aluAdd, r0, r3, true) // r0 = held
+	m.Load(r1, r10, e.offREntHeld)
+	m.Op(aluCmp, r0, r1, true)
+	m.Jcc(condNE, e.bail)
+
+	// Verify len(e.strs) >= n and !piecesIn(e.sHeld, e.strs).
+	m.Load(r0, r10, e.offREntStrs+8) // len(e.strs)
+	m.Op(aluCmp, r0, r6, true)
+	m.Jcc(condB, e.bail)
+	m.Load(r4, r10, e.offREntStrs) // r4 = &e.strs[0]
+
+	piecesOK := m.NewLabel()
+	m.Load(r1, r10, e.offREntSHeld) // r1 = e.sHeld
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condE, piecesOK)
+	m.Load(r0, r1, 0) // e.sHeld.num
+	m.MovImm(r2, e.stringBits)
+	m.Op(aluCmp, r0, r2, true)
+	m.Jcc(condNE, piecesOK)
+	m.Load(r0, r1, 8) // e.sHeld.ref (*String)
+	m.Op(aluCmp, r0, r4, true)
+	m.Jcc(condB, piecesOK)
+	// last = &e.strs[len-1]
+	m.Load(r2, r10, e.offREntStrs+8)
+	m.OpImm(aluSub, r2, 1, true)
+	m.ImulImm(r2, r2, e.sizeStr)
+	m.Op(aluAdd, r2, r4, true)
+	m.Op(aluCmp, r0, r2, true)
+	m.Jcc(condBE, e.bail) // e.sHeld holds a piece of e.strs -> bail!
+	m.Bind(piecesOK)
+
+	// Reuse entry hit! Save arr and strs, mark flagReuse.
+	m.Store(rRX, e.offRxSaveArr, r9)
+	m.Store(rRX, e.offRxSaveStrs, r4)
+	m.OpImm(aluOr, r7, flagReuse, false)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+	m.Jmp(commitHit)
+
+	// Fresh matchBlock pool (n = 1..4):
+	m.Bind(tryPool)
+	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
+	m.OpImm(aluCmp, r6, e.poolMax, true)
+	m.Jcc(condA, e.bail)
+
+	// pool = &rxRealm.matchPools[n-1]
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmPool)
+	m.Op(aluAdd, r4, r3, true) // r4 = pool
+	m.Load(r5, r4, e.offPoolCount)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condNE, commitHit)
+	// Refill pool via jitRegExpRefillStub(rRX, n, returnLabel)!
+	refillDone := m.NewLabel()
+	m.MovRR(r1, r6) // r1 = n
+	m.LeaLabel(r0, refillDone)
+	m.Load(r2, rRX, e.offRxRefill)
+	m.JmpReg(r2)
+	m.Bind(refillDone)
+	// Re-check pool.Count > 0.
+	m.Load(r6, rRX, e.offRxSaveN)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmPool)
+	m.Op(aluAdd, r4, r3, true)
+	m.Load(r5, r4, e.offPoolCount)
+	m.Op(aluTest, r5, r5, true)
+	m.Jcc(condE, e.bail)
+
+	// ------------------------------------------------------------------
+	// Commit side effects (100% infallible from here!)
+	// ------------------------------------------------------------------
+	m.Bind(commitHit)
+	// 1. Update lastIndex = caps[1] if stateful.
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	skipLI := m.NewLabel()
+	m.OpImm(aluTest, r7, flagStateful, false)
+	m.Jcc(condE, skipLI)
+	m.Load(r0, rRX, e.offRxSaveCaps)
+	m.Load(r1, r0, 8) // caps[1]
+	m.CvtI64ToF(f0, r1)
+	m.MovFToGPR(r1, f0)
+	m.Load(r3, rRX, e.offRxSaveRec)
+	m.Load(r3, r3, e.offObjValp)
+	m.Store(r3, 0, r1)
+	m.Bind(skipLI)
+
+	// 2. Update legacyRegExp: invalid=0, which=saveWhich, n=2*saveN,
+	// len(bufs[target])=2*saveN (cap was verified >= 2*saveN), input/subject=subj.
+	m.Load(r5, rRX, e.offRxRT)
+	m.Load(r5, r5, e.offRTRealm)
+	m.MovImm(r0, 0)
+	m.Store8(r5, e.offRealmLegInv, r0)
+	m.Load(r0, rRX, e.offRxSaveWh)
+	m.Store8(r5, e.offRealmLegWh, r0)
+	m.Load(r1, rRX, e.offRxSaveN)
+	m.ShiftImm(shiftLeft, r1, 1, true)
+	m.Store(r5, e.offRealmLegN, r1)
+	m.ImulImm(r2, r0, 24)
+	m.Lea(r3, r5, e.offRealmLegBuf)
+	m.Op(aluAdd, r3, r2, true)
+	m.Store(r3, 8, r1) // len(bufs[target]) = 2*n
+
+	// legacyRegExp.input = subj (skip write if unchanged).
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	skipLegIn := m.NewLabel()
+	m.Load(r2, r5, e.offRealmLegIn)
+	m.Op(aluCmp, r2, r4, true)
+	m.Jcc(condE, skipLegIn)
+	m.Lea(r0, r5, e.offRealmLegIn)
+	e.emitStorePtr(r0, r4)
+	m.Bind(skipLegIn)
+
+	// legacyRegExp.subject = subj (skip write if unchanged).
+	m.Load(r5, rRX, e.offRxRT)
+	m.Load(r5, r5, e.offRTRealm)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	skipLegSub := m.NewLabel()
+	m.Load(r2, r5, e.offRealmLegSub)
+	m.Op(aluCmp, r2, r4, true)
+	m.Jcc(condE, skipLegSub)
+	m.Lea(r0, r5, e.offRealmLegSub)
+	e.emitStorePtr(r0, r4)
+	m.Bind(skipLegSub)
+
+	// ------------------------------------------------------------------
+	// Build & store result into ctx.Keep[st.Keep]
+	// ------------------------------------------------------------------
+	m.Load(r7, rRX, e.offRxSaveFlag)
+
+	// Case A: test -> return True.
+	notTestHit := m.NewLabel()
+	m.OpImm(aluTest, r7, flagTest, false)
+	m.Jcc(condE, notTestHit)
+	e.emitStoreKeepScalar(e.trueBits)
+	m.MovImm(r8, e.trueBits)
+	m.Jmp(e.giveAndReturn)
+
+	// Case B: unused (dead) -> return Obj(rxRealm.dummy).
+	m.Bind(notTestHit)
+	notDeadHit := m.NewLabel()
+	m.OpImm(aluTest, r7, flagUnused, false)
+	m.Jcc(condE, notDeadHit)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Load(r3, r2, e.offRxRealmDum)
+	e.emitStoreKeepObj(r3)
+	m.MovImm(r8, e.objectBits)
+	m.Jmp(e.giveAndReturn)
+
+	// Case C: live exec (reuseHit OR pooled fresh matchBlock).
+	m.Bind(notDeadHit)
+	isPool := m.NewLabel()
+	fillArr := m.NewLabel()
+	m.OpImm(aluTest, r7, flagReuse, false)
+	m.Jcc(condE, isPool)
+
+	// Reuse path: arr is in saveArr, strs in saveStrs. Root arr in Keep first.
+	m.Load(r3, rRX, e.offRxSaveArr)
+	e.emitStoreKeepObj(r3)
+	m.Jmp(fillArr)
+
+	// Fresh pool path (n = 1..4): pop arr from rxRealm.matchPools[n-1].
+	m.Bind(isPool)
+	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmPool)
+	m.Op(aluAdd, r4, r3, true) // r4 = pool
+	m.Load(r5, r4, e.offPoolCount)
+	m.OpImm(aluSub, r5, 1, true) // cnt = pool.Count - 1
+	m.Lea(r2, r4, e.offPoolObjects)
+	m.LoadIdx64(r3, r2, r5) // r3 = arr = pool.Objects[cnt]
+	m.Store(rRX, e.offRxSaveArr, r3)
+	// strs = arr + offMatchInline + n*16
+	m.MovRR(r7, r6)
+	m.ShiftImm(shiftLeft, r7, 4, true)
+	m.Lea(r8, r3, e.offMatchInline)
+	m.Op(aluAdd, r8, r7, true)
+	m.Store(rRX, e.offRxSaveStrs, r8)
+	// FIRST root arr in ctx.Keep[st.Keep] before clearing the pool slot.
+	e.emitStoreKeepObj(r3)
+	// SECOND decrement pool.Count and clear pool.Objects[cnt] = nil.
+	m.Load(r6, rRX, e.offRxSaveN)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTRealm)
+	m.Load(r2, r2, e.offRealmRx)
+	m.Lea(r3, r6, -1)
+	m.ImulImm(r3, r3, e.sizePool)
+	m.Lea(r4, r2, e.offRxRealmPool)
+	m.Op(aluAdd, r4, r3, true)
+	m.Load(r5, r4, e.offPoolCount)
+	m.OpImm(aluSub, r5, 1, true)
+	m.Store(r4, e.offPoolCount, r5)
+	m.ShiftImm(shiftLeft, r5, 3, true)
+	m.Lea(r0, r4, e.offPoolObjects)
+	m.Op(aluAdd, r0, r5, true)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+
+	// Shared fill loop for both reuseHit (n = 1..16) and fresh pool (n = 1..4).
+	m.Bind(fillArr)
+	m.StoreImm(rRX, e.offRxSaveIdx, 0)
+	fillLoop := m.NewLabel()
+	fillDone := m.NewLabel()
+	fillNext := m.NewLabel()
+	m.Bind(fillLoop)
+	m.Load(r6, rRX, e.offRxSaveIdx) // r6 = i
+	m.Load(r7, rRX, e.offRxSaveN)   // r7 = n
+	m.Op(aluCmp, r6, r7, true)
+	m.Jcc(condAE, fillDone)
+
+	// Load lo = caps[2*i], hi = caps[2*i+1].
+	m.Load(r2, rRX, e.offRxSaveCaps)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 4, true) // 2*i*8 = i*16
+	m.Op(aluAdd, r2, r3, true)
+	m.Load(r4, r2, 0) // r4 = lo
+	m.Load(r5, r2, 8) // r5 = hi
+
+	// elemAddr = arr.extAt().elems + i*16.
+	m.Load(r8, rRX, e.offRxSaveArr)
+	m.Load(r8, r8, e.offObjElems)
+	m.Op(aluAdd, r8, r3, true) // r8 = &elems[i]
+
+	// Case 1: lo < 0 || hi < 0 -> Undefined.
+	participated := m.NewLabel()
+	m.MovRR(r0, r4)
+	m.Op(aluOr, r0, r5, true)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condNS, participated)
+	m.MovImm(r0, e.undefBits)
+	m.Store(r8, 0, r0)
+	m.Load(r1, r8, 8)
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condE, fillNext)
+	m.Lea(r0, r8, 8)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+	m.Jmp(fillNext)
+
+	// Case 2: lo == hi -> emptyString.
+	m.Bind(participated)
+	notEmptyCap := m.NewLabel()
+	m.Op(aluCmp, r4, r5, true)
+	m.Jcc(condNE, notEmptyCap)
+	m.MovImm(r0, e.stringBits)
+	m.Store(r8, 0, r0)
+	m.Lea(r0, r8, 8)
+	m.Load(r1, rRX, e.offRxEmptyStr)
+	e.emitStorePtr(r0, r1)
+	m.Jmp(fillNext)
+
+	// Case 3: lo == 0 && hi == subj.length -> subj itself.
+	m.Bind(notEmptyCap)
+	sliceCap := m.NewLabel()
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condNE, sliceCap)
+	m.Load(r9, rRX, e.offRxSaveSubj)
+	m.Load(r10, r9, e.offStrLen)
+	m.Op(aluCmp, r5, r10, true)
+	m.Jcc(condNE, sliceCap)
+	m.MovImm(r0, e.stringBits)
+	m.Store(r8, 0, r0)
+	m.Lea(r0, r8, 8)
+	e.emitStorePtr(r0, r9)
+	m.Jmp(fillNext)
+
+	// Case 4: proper ASCII substring [lo, hi) in &strs[i].
+	m.Bind(sliceCap)
+	m.ImulImm(r9, r6, e.sizeStr)
+	m.Load(r10, rRX, e.offRxSaveStrs)
+	m.Op(aluAdd, r9, r10, true) // r9 = &strs[i]
+	m.MovRR(r11, r5)
+	m.Op(aluSub, r11, r4, true) // r11 = hi - lo
+	m.Store(r9, e.offStrS+8, r11)
+	m.Store(r9, e.offStrLen, r11)
+	m.MovImm(r0, 1)
+	m.Store8(r9, e.offStrASCII, r0)
+	m.MovImm(r0, 0)
+	m.Store8(r9, e.offStrEndsH, r0)
+	m.Store8(r9, e.offStrStartsL, r0)
+
+	// Clear strs[i].aux if non-nil (possible on reused String after UTF-16).
+	auxClear := m.NewLabel()
+	m.Load(r0, r9, e.offStrAux)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condE, auxClear)
+	m.Lea(r0, r9, e.offStrAux)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+	// Reload r6=i, r9=&strs[i], r4=lo after storePtr!
+	m.Load(r6, rRX, e.offRxSaveIdx)
+	m.ImulImm(r9, r6, e.sizeStr)
+	m.Load(r10, rRX, e.offRxSaveStrs)
+	m.Op(aluAdd, r9, r10, true)
+	m.Load(r2, rRX, e.offRxSaveCaps)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Op(aluAdd, r2, r3, true)
+	m.Load(r4, r2, 0) // lo
+	m.Bind(auxClear)
+
+	// strs[i].s.ptr = subj.s.ptr + lo (pointer store through barrier!).
+	m.Load(r10, rRX, e.offRxSaveSubj)
+	m.Load(r1, r10, e.offStrS)
+	m.Op(aluAdd, r1, r4, true) // r1 = subj.s.ptr + lo
+	m.Lea(r0, r9, e.offStrS)
+	e.emitStorePtr(r0, r1)
+
+	// elems[i] = Str(&strs[i]).
+	m.Load(r6, rRX, e.offRxSaveIdx)
+	m.MovRR(r3, r6)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Load(r8, rRX, e.offRxSaveArr)
+	m.Load(r8, r8, e.offObjElems)
+	m.Op(aluAdd, r8, r3, true) // &elems[i]
+	m.MovImm(r0, e.stringBits)
+	m.Store(r8, 0, r0)
+	m.ImulImm(r1, r6, e.sizeStr)
+	m.Load(r10, rRX, e.offRxSaveStrs)
+	m.Op(aluAdd, r1, r10, true) // &strs[i]
+	m.Lea(r0, r8, 8)
+	e.emitStorePtr(r0, r1)
+
+	m.Bind(fillNext)
+	m.Load(r6, rRX, e.offRxSaveIdx)
+	m.OpImm(aluAdd, r6, 1, true)
+	m.Store(rRX, e.offRxSaveIdx, r6)
+	m.Jmp(fillLoop)
+
+	// Finish array fields: vals[0] = Int(caps[0]), vals[1] = Str(subj).
+	m.Bind(fillDone)
+	m.Load(r8, rRX, e.offRxSaveArr)
+	m.Load(r9, r8, e.offObjValp)
+	m.Load(r2, rRX, e.offRxSaveCaps)
+	m.Load(r0, r2, 0) // caps[0]
+	m.CvtI64ToF(f0, r0)
+	m.MovFToGPR(r0, f0)
+	m.Store(r9, 0, r0) // vals[0].num = Int(caps[0]); vals[0].ref already nil
+	m.MovImm(r0, e.stringBits)
+	m.Store(r9, 16, r0) // vals[1].num = stringBits
+	m.Lea(r0, r9, 24)
+	m.Load(r1, rRX, e.offRxSaveSubj)
+	e.emitStorePtr(r0, r1)
+	m.MovImm(r8, e.objectBits)
+	m.Jmp(e.giveAndReturn)
+
+	// ------------------------------------------------------------------
+	// returnMiss: store False (test) or Null (exec) into Keep, then Give.
+	// ------------------------------------------------------------------
+	m.Bind(e.returnMiss)
+	missExec := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagTest, false)
+	m.Jcc(condE, missExec)
+	e.emitStoreKeepScalar(e.falseBits)
+	m.MovImm(r8, e.falseBits)
+	m.Jmp(e.giveAndReturn)
+
+	m.Bind(missExec)
+	e.emitStoreKeepScalar(e.nullBits)
+	m.MovImm(r8, e.nullBits)
+
+	// ------------------------------------------------------------------
+	// giveAndReturn: optional literal pool return (st.Give != 0), then
+	// return to JIT caller with r8 = result num bits, rRX = ctx.
+	// ------------------------------------------------------------------
+	m.Bind(e.giveAndReturn)
+	fastRet := m.NewLabel()
+	m.Load(r1, rRX, e.offRxSaveSt)
+	m.Load(r2, r1, e.offStGive) // r2 = *abi.ObjectPool
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condE, fastRet)
+
+	// Slow path: return RegExp literal receiver to its pool (jitRegExpLeafGive).
+	m.Store(rRX, e.offRxSaveIdx, r8) // preserve result num word across storePtr
+	giveDone := m.NewLabel()
+	m.Load(r3, r2, e.offPoolCount)
+	m.Load(r4, r2, e.offPoolSize)
+	m.Op(aluCmp, r3, r4, true)
+	m.Jcc(condAE, giveDone)
+	// Check r.proto.regexp.shape == r.regexpProtoShape && pristine != 0.
+	m.Load(r5, rRX, e.offRxRT)
+	m.Load(r5, r5, e.offRTRealm)
+	m.Load(r6, r5, e.offRealmProtoR)
+	m.Load(r7, r6, e.offObjShape)
+	m.Load(r9, r5, e.offRealmProtoS)
+	m.Op(aluCmp, r7, r9, true)
+	m.Jcc(condNE, giveDone)
+	m.LoadU8(r9, r7, e.offShapePrist)
+	m.Op(aluTest, r9, r9, false)
+	m.Jcc(condE, giveDone)
+	// Check pool.Proto == r.proto.regexp, ro.rd.re == &ro.re, ro.rd.realm == r.Realm.
+	m.Load(r9, r2, e.offPoolProto)
+	m.Op(aluCmp, r9, r6, true)
+	m.Jcc(condNE, giveDone)
+	m.Load(r10, rRX, e.offRxSaveRec) // o (*regexpObject)
+	m.Load(r9, r10, e.offRORdRe)
+	m.Lea(r11, r10, e.offRORe)
+	m.Op(aluCmp, r9, r11, true)
+	m.Jcc(condNE, giveDone)
+	m.Load(r9, r10, e.offRORdRealm)
+	m.Op(aluCmp, r9, r5, true)
+	m.Jcc(condNE, giveDone)
+	// Reset o.valp[0] = 0.0, push o to pool.Objects[count], increment pool.Count.
+	m.Load(r9, r10, e.offObjValp)
+	m.StoreImm(r9, 0, 0)
+	m.Lea(r9, r3, 1)
+	m.Store(r2, e.offPoolCount, r9)
+	m.ShiftImm(shiftLeft, r3, 3, true)
+	m.Lea(r0, r2, e.offPoolObjects)
+	m.Op(aluAdd, r0, r3, true)
+	e.emitStorePtr(r0, r10)
+	m.Bind(giveDone)
+	m.Load(r8, rRX, e.offRxSaveIdx)
+
+	m.Bind(fastRet)
+	// Count native RegExp hit in r.jit.rxNative.
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTJIT)
+	m.Load(r3, r2, e.offJITRxNative)
+	m.OpImm(aluAdd, r3, 1, true)
+	m.Store(r2, e.offJITRxNative, r3)
+	m.Load(r0, rRX, e.offRxSaveBack)
+	m.Load(rRX, rRX, e.offRxSaveCtx)
+	m.StoreImm(rRX, e.offCtxStatus, 0)
+	m.JmpReg(r0)
+
+	// ------------------------------------------------------------------
+	// Fallback paths to jitLeafFast
+	// ------------------------------------------------------------------
+	m.Bind(e.bail)
+	m.Load(r2, rRX, e.offRxLeafFast)
+	m.Load(r0, rRX, e.offRxSaveBack)
+	m.Load(r1, rRX, e.offRxSaveSt)
+	m.Load(rRX, rRX, e.offRxSaveCtx)
+	m.JmpReg(r2)
+
+	m.Bind(e.bailEarly)
+	// rRX = ctx, r0 = back, r1 = st; load r.jit.enc.LeafFast.
+	m.Load(r2, rRX, e.offCtxHost)
+	m.Load(r2, r2, e.offRTJIT)
+	m.Load(r2, r2, e.offJITEncLeaf)
+	m.JmpReg(r2)
+
+	// ------------------------------------------------------------------
+	// Shared out-of-line marking barrier for emitStorePtr:
+	// r0 = slot addr, r1 = new ptr, r8 = return label, rRX = *jitRegExpScratch.
+	// ------------------------------------------------------------------
+	m.Bind(e.storePtrSlow)
+	m.Load(r2, r0, 0)
+	m.Op(aluCmp, r2, r1, true)
+	skipWB := m.NewLabel()
+	m.Jcc(condE, skipWB)
+	m.Load(r2, rRX, e.offRxRT)
+	m.Load(r2, r2, e.offRTJIT)
+	m.Load(r2, r2, e.offJITEncStore)
+	m.JmpReg(r2) // storeRef(r0=addr, r1=val, r8=ret, rRX=preserved)
+	m.Bind(skipWB)
+	m.JmpReg(r8)
+
+	// ------------------------------------------------------------------
+	// Shared ASCII literal search subroutine (scanLitSub):
+	// Inputs:  r2=subjPtr, r3=subjLen, r4=from, r5=litPtr, r6=litLen,
+	//          r7=litRare, r8=return addr.
+	// Output:  r0 = match offset (>= 0) or -1.
+	// Preserves rRX, r2, r3, r5, r6, r7, r8.
+	// ------------------------------------------------------------------
+	e.emitScanLitASCII()
+
+	// ------------------------------------------------------------------
+	// Shared ASCII literal search over UTF-16 code units (scanLitWideSub):
+	// Inputs:  r2=u16Ptr, r3=u16Len, r4=from, r5=litPtr (ASCII),
+	//          r6=litLen (> 0), r7=litRare, r8=return addr.
+	// Output:  r0 = match unit index (>= 0) or -1.
+	// Preserves rRX, r2, r3, r5, r6, r7, r8.
+	// ------------------------------------------------------------------
+	e.emitScanLitWide()
+
+	// ------------------------------------------------------------------
+	// Shared ASCII case-insensitive literal search (scanFoldSub):
+	// Inputs:  r2=subjPtr, r3=subjLen, r4=from, r5=litPtr (lowercase),
+	//          r6=litLen, r7=litRare, r8=return addr.
+	// Output:  r0 = match offset (>= 0) or -1.
+	// Preserves rRX, r2, r3, r5, r6, r7, r8.
+	// ------------------------------------------------------------------
+	e.emitScanFoldASCII()
+
+	code, err = m.Finish()
+	if err != nil {
+		return nil, nil, err
+	}
+	offs = []uint32{
+		uint32(m.Offset(lExec)),
+		uint32(m.Offset(lTest)),
+	}
+	return code, offs, nil
+}
+
+// emitStoreKeepScalar stores a non-pointer Value (numBits, ref=nil) into
+// ctx.Keep[st.Keep], clearing any previous non-nil ref through storePtr.
+func (e *emitter) emitStoreKeepScalar(numBits uint64) {
+	m := e.m
+	m.Load(r2, rRX, e.offRxSaveCtx)
+	m.Load(r3, rRX, e.offRxSaveSt)
+	m.Load(r3, r3, e.offStKeep)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Lea(r0, r2, e.offCtxKeep)
+	m.Op(aluAdd, r0, r3, true) // r0 = &ctx.Keep[keep]
+	m.MovImm(r1, numBits)
+	m.Store(r0, 0, r1)
+	done := m.NewLabel()
+	m.Load(r1, r0, 8)
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condE, done)
+	m.OpImm(aluAdd, r0, 8, true)
+	m.MovImm(r1, 0)
+	e.emitStorePtr(r0, r1)
+	m.Bind(done)
+}
+
+// emitStoreKeepObj stores Obj(objReg) into ctx.Keep[st.Keep] via storePtr.
+func (e *emitter) emitStoreKeepObj(objReg vreg) {
+	m := e.m
+	m.MovRR(r1, objReg)
+	m.Load(r2, rRX, e.offRxSaveCtx)
+	m.Load(r3, rRX, e.offRxSaveSt)
+	m.Load(r3, r3, e.offStKeep)
+	m.ShiftImm(shiftLeft, r3, 4, true)
+	m.Lea(r0, r2, e.offCtxKeep)
+	m.Op(aluAdd, r0, r3, true)
+	m.MovImm(r4, e.objectBits)
+	m.Store(r0, 0, r4)
+	m.OpImm(aluAdd, r0, 8, true)
+	e.emitStorePtr(r0, r1)
+}
+
+func (e *emitter) emitScanLitASCII() {
+	m := e.m
+	m.Bind(e.scanLitSub)
+	miss := m.NewLabel()
+	// Save r3 (subjLen) in saveIdx so r3 is free throughout the scan.
+	m.Store(rRX, e.offRxSaveIdx, r3)
+	// last = subjLen - litLen; if from < 0 || from > last -> miss.
+	m.MovRR(r9, r3)
+	m.Op(aluSub, r9, r6, true) // r9 = last
+	m.Op(aluCmp, r4, r9, true)
+	m.Jcc(condG, miss)
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condS, miss)
+
+	// pos = from + litRare; endPos = last + litRare (inclusive).
+	m.Op(aluAdd, r4, r7, true) // r4 = pos
+	m.Op(aluAdd, r9, r7, true) // r9 = endPos
+
+	reBroadcast := m.NewLabel()
+	simdLoop := m.NewLabel()
+	simdHit := m.NewLabel()
+	byteLoop := m.NewLabel()
+	checkCand := m.NewLabel()
+	candMiss := m.NewLabel()
+
+	m.LoadIdx8(r10, r5, r7)
+	m.VSplat8(f0, r10)
+	m.Jmp(simdLoop)
+
+	m.Bind(reBroadcast)
+	m.LoadIdx8(r10, r5, r7)
+
+	// 32-byte SIMD scan loop (SSE2 / NEON).
+	m.Bind(simdLoop)
+	m.Lea(r0, r4, 31)
+	m.Op(aluCmp, r0, r9, true)
+	m.Jcc(condG, byteLoop)
+	m.MovRR(r1, r2)
+	m.Op(aluAdd, r1, r4, true)
+	m.VScan32Eq8(r1, f0, simdHit)
+	m.OpImm(aluAdd, r4, 32, true)
+	m.Jmp(simdLoop)
+
+	m.Bind(simdHit)
+	m.LoadIdx8(r0, r2, r4)
+	m.Op(aluCmp, r0, r10, false)
+	m.Jcc(condE, checkCand)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(simdHit)
+
+	// Tail byte loop (< 32 bytes remaining).
+	m.Bind(byteLoop)
+	m.Op(aluCmp, r4, r9, true)
+	m.Jcc(condG, miss)
+	m.LoadIdx8(r0, r2, r4)
+	m.Op(aluCmp, r0, r10, false)
+	m.Jcc(condE, checkCand)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(byteLoop)
+
+	// Candidate p = pos - litRare: compare litLen bytes (8-byte chunks + tail).
+	m.Bind(checkCand)
+	hit := m.NewLabel()
+	m.OpImm(aluCmp, r6, 1, true)
+	m.Jcc(condE, hit)
+	m.MovRR(r0, r4)
+	m.Op(aluSub, r0, r7, true)
+	m.Op(aluAdd, r0, r2, true) // r0 = subjPtr + p
+	m.MovRR(r1, r5)            // r1 = litPtr
+	m.MovRR(r3, r6)            // r3 = remaining
+	cmp8 := m.NewLabel()
+	cmp1 := m.NewLabel()
+	m.Bind(cmp8)
+	m.OpImm(aluCmp, r3, 8, true)
+	m.Jcc(condB, cmp1)
+	m.Load(r10, r0, 0)
+	m.Load(r11, r1, 0)
+	m.Op(aluCmp, r10, r11, true)
+	m.Jcc(condNE, candMiss)
+	m.OpImm(aluAdd, r0, 8, true)
+	m.OpImm(aluAdd, r1, 8, true)
+	m.OpImm(aluSub, r3, 8, true)
+	m.Jmp(cmp8)
+	m.Bind(cmp1)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, hit)
+	m.LoadU8(r10, r0, 0)
+	m.LoadU8(r11, r1, 0)
+	m.Op(aluCmp, r10, r11, false)
+	m.Jcc(condNE, candMiss)
+	m.OpImm(aluAdd, r0, 1, true)
+	m.OpImm(aluAdd, r1, 1, true)
+	m.OpImm(aluSub, r3, 1, true)
+	m.Jmp(cmp1)
+
+	m.Bind(candMiss)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(reBroadcast)
+
+	m.Bind(hit)
+	m.MovRR(r0, r4)
+	m.Op(aluSub, r0, r7, true) // r0 = p
+	m.Load(r3, rRX, e.offRxSaveIdx)
+	m.JmpReg(r8)
+
+	m.Bind(miss)
+	m.MovImm(r0, ^uint64(0)) // -1
+	m.Load(r3, rRX, e.offRxSaveIdx)
+	m.JmpReg(r8)
+}
+
+func (e *emitter) emitScanLitWide() {
+	m := e.m
+	m.Bind(e.scanLitWideSub)
+	miss := m.NewLabel()
+	m.Store(rRX, e.offRxSaveIdx, r3)
+	// last = u16Len - litLen; if from < 0 || from > last -> miss.
+	m.MovRR(r9, r3)
+	m.Op(aluSub, r9, r6, true)
+	m.Op(aluCmp, r4, r9, true)
+	m.Jcc(condG, miss)
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condS, miss)
+
+	// pos = from + k; endPos = last + k (inclusive).
+	m.Op(aluAdd, r4, r7, true)
+	m.Op(aluAdd, r9, r7, true)
+
+	reBroadcast := m.NewLabel()
+	simdLoop := m.NewLabel()
+	simdHit := m.NewLabel()
+	unitLoop := m.NewLabel()
+	checkCand := m.NewLabel()
+	candMiss := m.NewLabel()
+	hit := m.NewLabel()
+
+	m.Bind(reBroadcast)
+	m.LoadIdx8(r10, r5, r7)
+	m.VSplat16(f0, r10)
+
+	// 16-unit (32-byte) SIMD scan loop (SSE2 / NEON).
+	m.Bind(simdLoop)
+	m.Lea(r0, r4, 15)
+	m.Op(aluCmp, r0, r9, true)
+	m.Jcc(condG, unitLoop)
+	m.MovRR(r1, r4)
+	m.ShiftImm(shiftLeft, r1, 1, true)
+	m.Op(aluAdd, r1, r2, true)
+	m.VScan32Eq16(r1, f0, simdHit)
+	m.OpImm(aluAdd, r4, 16, true)
+	m.Jmp(simdLoop)
+
+	m.Bind(simdHit)
+	m.LoadIdx16(r0, r2, r4)
+	m.Op(aluCmp, r0, r10, false)
+	m.Jcc(condE, checkCand)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(simdHit)
+
+	m.Bind(unitLoop)
+	m.Op(aluCmp, r4, r9, true)
+	m.Jcc(condG, miss)
+	m.LoadIdx16(r0, r2, r4)
+	m.Op(aluCmp, r0, r10, false)
+	m.Jcc(condE, checkCand)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(unitLoop)
+
+	m.Bind(checkCand)
+	m.OpImm(aluCmp, r6, 1, true)
+	m.Jcc(condE, hit)
+	m.MovRR(r0, r4)
+	m.Op(aluSub, r0, r7, true)
+	m.ShiftImm(shiftLeft, r0, 1, true)
+	m.Op(aluAdd, r0, r2, true) // r0 = &u16[p]
+	m.MovRR(r1, r5)            // r1 = litPtr
+	m.MovRR(r3, r6)            // r3 = remaining
+	cmpLoop := m.NewLabel()
+	m.Bind(cmpLoop)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, hit)
+	m.LoadU16(r10, r0, 0)
+	m.LoadU8(r11, r1, 0)
+	m.Op(aluCmp, r10, r11, false)
+	m.Jcc(condNE, candMiss)
+	m.OpImm(aluAdd, r0, 2, true)
+	m.OpImm(aluAdd, r1, 1, true)
+	m.OpImm(aluSub, r3, 1, true)
+	m.Jmp(cmpLoop)
+
+	// Switch filter offset k to rejecting index j = litLen - remaining.
+	m.Bind(candMiss)
+	m.Op(aluSub, r4, r7, true) // p
+	m.Op(aluSub, r9, r7, true) // last
+	m.MovRR(r7, r6)
+	m.Op(aluSub, r7, r3, true) // j
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Op(aluAdd, r4, r7, true) // (p + 1) + j
+	m.Op(aluAdd, r9, r7, true) // last + j
+	m.Jmp(reBroadcast)
+
+	m.Bind(hit)
+	m.MovRR(r0, r4)
+	m.Op(aluSub, r0, r7, true)
+	m.Load(r3, rRX, e.offRxSaveIdx)
+	m.JmpReg(r8)
+
+	m.Bind(miss)
+	m.MovImm(r0, ^uint64(0))
+	m.Load(r3, rRX, e.offRxSaveIdx)
+	m.JmpReg(r8)
+}
+
+func (e *emitter) emitScanFoldASCII() {
+	m := e.m
+	m.Bind(e.scanFoldSub)
+	miss := m.NewLabel()
+	m.Store(rRX, e.offRxSaveIdx, r3)
+	// last = subjLen - litLen; if from < 0 || from > last -> miss.
+	m.MovRR(r9, r3)
+	m.Op(aluSub, r9, r6, true) // r9 = last
+	m.Op(aluCmp, r4, r9, true)
+	m.Jcc(condG, miss)
+	m.Op(aluTest, r4, r4, true)
+	m.Jcc(condS, miss)
+
+	// pos = from + k; endPos = last + k (inclusive).
+	m.Op(aluAdd, r4, r7, true)
+	m.Op(aluAdd, r9, r7, true)
+
+	reLoad := m.NewLabel()
+	simdLoop := m.NewLabel()
+	simdHit := m.NewLabel()
+	tailLoop := m.NewLabel()
+	checkCand := m.NewLabel()
+	candMiss := m.NewLabel()
+	hit := m.NewLabel()
+
+	m.LoadIdx8(r10, r5, r7) // r10 = lo
+	m.MovRR(r11, r10)       // r11 = up
+	notAlpha := m.NewLabel()
+	m.Lea(r0, r10, -'a')
+	m.OpImm(aluCmp, r0, 'z'-'a', false)
+	m.Jcc(condA, notAlpha)
+	m.OpImm(aluSub, r11, 32, false)
+	m.Bind(notAlpha)
+	m.VSplat8(f0, r10)
+	m.VSplat8(f1, r11)
+	m.Jmp(simdLoop)
+
+	m.Bind(reLoad)
+	m.LoadIdx8(r10, r5, r7)
+	m.MovRR(r11, r10)
+	notAlpha2 := m.NewLabel()
+	m.Lea(r0, r10, -'a')
+	m.OpImm(aluCmp, r0, 'z'-'a', false)
+	m.Jcc(condA, notAlpha2)
+	m.OpImm(aluSub, r11, 32, false)
+	m.Bind(notAlpha2)
+
+	// 32-byte SIMD pair scan (lo or up).
+	m.Bind(simdLoop)
+	m.Lea(r0, r4, 31)
+	m.Op(aluCmp, r0, r9, true)
+	m.Jcc(condG, tailLoop)
+	m.MovRR(r1, r2)
+	m.Op(aluAdd, r1, r4, true)
+	m.VScan32Eq8Pair(r1, f0, f1, simdHit)
+	m.OpImm(aluAdd, r4, 32, true)
+	m.Jmp(simdLoop)
+
+	m.Bind(simdHit)
+	m.LoadIdx8(r0, r2, r4)
+	m.Op(aluCmp, r0, r10, false)
+	m.Jcc(condE, checkCand)
+	m.Op(aluCmp, r0, r11, false)
+	m.Jcc(condE, checkCand)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(simdHit)
+
+	m.Bind(tailLoop)
+	m.Op(aluCmp, r4, r9, true)
+	m.Jcc(condG, miss)
+	m.LoadIdx8(r0, r2, r4)
+	m.Op(aluCmp, r0, r10, false)
+	m.Jcc(condE, checkCand)
+	m.Op(aluCmp, r0, r11, false)
+	m.Jcc(condE, checkCand)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(tailLoop)
+
+	// Verify equalFoldASCII(subj[p:p+litLen], lit[0:litLen]).
+	m.Bind(checkCand)
+	m.OpImm(aluCmp, r6, 1, true)
+	m.Jcc(condE, hit)
+	m.MovRR(r0, r4)
+	m.Op(aluSub, r0, r7, true)
+	m.Op(aluAdd, r0, r2, true) // r0 = subjPtr + p
+	m.MovRR(r1, r5)            // r1 = litPtr
+	m.MovRR(r3, r6)            // r3 = remaining
+	cmpLoop := m.NewLabel()
+	cmpNext := m.NewLabel()
+	m.Bind(cmpLoop)
+	m.Op(aluTest, r3, r3, true)
+	m.Jcc(condE, hit)
+	m.LoadU8(r10, r0, 0) // c = subj[p+k]
+	m.LoadU8(r11, r1, 0) // l = lit[k]
+	m.Op(aluCmp, r10, r11, false)
+	m.Jcc(condE, cmpNext)
+	// Require l in 'a'..'z' && c == l - 32.
+	m.OpImm(aluSub, r11, 'a', false)
+	m.OpImm(aluCmp, r11, 'z'-'a', false)
+	m.Jcc(condA, candMiss)
+	m.OpImm(aluSub, r10, 'A', false)
+	m.Op(aluCmp, r10, r11, false)
+	m.Jcc(condNE, candMiss)
+	m.Bind(cmpNext)
+	m.OpImm(aluAdd, r0, 1, true)
+	m.OpImm(aluAdd, r1, 1, true)
+	m.OpImm(aluSub, r3, 1, true)
+	m.Jmp(cmpLoop)
+
+	m.Bind(candMiss)
+	m.OpImm(aluAdd, r4, 1, true)
+	m.Jmp(reLoad)
+
+	m.Bind(hit)
+	m.MovRR(r0, r4)
+	m.Op(aluSub, r0, r7, true)
+	m.Load(r3, rRX, e.offRxSaveIdx)
+	m.JmpReg(r8)
+
+	m.Bind(miss)
+	m.MovImm(r0, ^uint64(0))
+	m.Load(r3, rRX, e.offRxSaveIdx)
+	m.JmpReg(r8)
+}
