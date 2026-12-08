@@ -32,15 +32,19 @@ type emitter struct {
 	returnHit        label // write hit result (r8 = num, result already in Keep) + Give + jump back
 	giveAndReturn    label // optional literal pool return (st.Give) then jump back (r8 = num)
 	storePtrSlow     label // out-of-line marking barrier for storePtr
-	scanLitSub       label // shared ASCII literal search
-	scanLitWideSub   label // shared UTF-16 ASCII-literal search
-	scanFoldSub      label // shared ASCII fold-literal search
-	copyBytesSub     label // shared ASCII byte copy (r0=dst, r1=src, r2=n, r8=ret)
-	fillArrAndReturn label // shared match/split result Array builder from spansPtr[0..2*K)
-	execFromMatch    label // shared non-global match -> exec entry after prologue guards
-	returnEmptyArr   label // shared empty Array return for split limit==0 / empty-string match
-	afterNativeA     label // return point from ASCII pattern native code
-	afterNativeW     label // return point from UTF-16 pattern native code
+	scanLitSub         label // shared ASCII literal search
+	scanLitWideSub     label // shared UTF-16 ASCII-literal search
+	scanLitUnitsSub    label // shared UTF-16 []uint16 literal search
+	scanFoldSub        label // shared ASCII fold-literal search
+	scanFoldWideSub    label // shared UTF-16 ASCII fold-literal search
+	copyBytesSub       label // shared byte copy (r0=dst, r1=src, r2=n, r8=ret)
+	utf16UnitToByteSub label // shared monotonic UTF-16 unit -> WTF-8 byte converter
+	countUTF16UnitsSub label // shared WTF-8 byte slice -> UTF-16 unit counter
+	checkSegUTF16Sub   label // shared UTF-16 replace segment validator & meta accumulator
+	fillArrAndReturn   label // shared match/split result Array builder from spansPtr[0..2*K)
+	execFromMatch      label // shared non-global match -> exec entry after prologue guards
+	returnEmptyArr     label // shared empty Array return for split limit==0 / empty-string match
+	afterNativeA       label // return point from ASCII pattern native code
 
 	// Cached layout offsets and constants:
 	offCtxGoArgs      int32
@@ -195,6 +199,12 @@ type emitter struct {
 	offRxSaveP       int32
 	offRxSaveHasLast int32
 	offRxSaveNeed    int32
+	offRxCurUnit     int32
+	offRxCurByte     int32
+	offRxSliceLo     int32
+	offRxSliceHi     int32
+	offRxOutUnits    int32
+	offRxOutMeta     int32
 	offRxSpansPtr    int32
 	offRxSpansCap    int32
 	offRxFnRx        int32
@@ -223,6 +233,7 @@ type emitter struct {
 	offFastLitPtr   int32
 	offFastLitLen   int32
 	offFastLitRare  int32
+	offFastClsASCII int32
 	offFastReqPtr   int32
 	offFastReqLen   int32
 	offFastReqRare  int32
@@ -284,6 +295,7 @@ type emitter struct {
 	refillEmptyArr     int32
 	refillGroupsLayout int32
 	refillGrpAlloc     int32
+	refillUTF16Slice   int32
 	groupsPoolMax      int32
 	refillGrp0         int32
 	goOpArgcShift      int32
@@ -459,6 +471,12 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxSaveP = r.off("jitRegExpScratch.saveP")
 	e.offRxSaveHasLast = r.off("jitRegExpScratch.saveHasLast")
 	e.offRxSaveNeed = r.off("jitRegExpScratch.saveNeed")
+	e.offRxCurUnit = r.off("jitRegExpScratch.curUnit")
+	e.offRxCurByte = r.off("jitRegExpScratch.curByte")
+	e.offRxSliceLo = r.off("jitRegExpScratch.sliceLo")
+	e.offRxSliceHi = r.off("jitRegExpScratch.sliceHi")
+	e.offRxOutUnits = r.off("jitRegExpScratch.outUnits")
+	e.offRxOutMeta = r.off("jitRegExpScratch.outMeta")
 	e.offRxSpansPtr = r.off("jitRegExpScratch.spansPtr")
 	e.offRxSpansCap = r.off("jitRegExpScratch.spansCap")
 	e.offRxFnRx = r.off("jitRegExpScratch.fnRx")
@@ -485,6 +503,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offFastLitPtr = r.off("NativeFast.LitPtr")
 	e.offFastLitLen = r.off("NativeFast.LitLen")
 	e.offFastLitRare = r.off("NativeFast.LitRare")
+	e.offFastClsASCII = r.off("NativeFast.ClassASCIIOnly")
 	e.offFastReqPtr = r.off("NativeFast.ReqLitPtr")
 	e.offFastReqLen = r.off("NativeFast.ReqLitLen")
 	e.offFastReqRare = r.off("NativeFast.ReqLitRare")
@@ -545,6 +564,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillEmptyArr = int32(r.konst("refillEmptyArr"))
 	e.refillGroupsLayout = int32(r.konst("refillGroupsLayout"))
 	e.refillGrpAlloc = int32(r.konst("refillGrpAlloc"))
+	e.refillUTF16Slice = int32(r.konst("refillUTF16Slice"))
 	e.groupsPoolMax = int32(r.konst("groupsPoolMax"))
 	e.refillGrp0 = int32(r.konst("refillGrp0"))
 	e.goOpArgcShift = int32(r.konst("goOpArgcShift"))
@@ -658,13 +678,17 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.storePtrSlow = m.NewLabel()
 	e.scanLitSub = m.NewLabel()
 	e.scanLitWideSub = m.NewLabel()
+	e.scanLitUnitsSub = m.NewLabel()
 	e.scanFoldSub = m.NewLabel()
+	e.scanFoldWideSub = m.NewLabel()
 	e.copyBytesSub = m.NewLabel()
+	e.utf16UnitToByteSub = m.NewLabel()
+	e.countUTF16UnitsSub = m.NewLabel()
+	e.checkSegUTF16Sub = m.NewLabel()
 	e.fillArrAndReturn = m.NewLabel()
 	e.execFromMatch = m.NewLabel()
 	e.returnEmptyArr = m.NewLabel()
 	e.afterNativeA = m.NewLabel()
-	e.afterNativeW = m.NewLabel()
 
 	// Entry 0: RegExp.prototype.exec (flag = 0)
 	m.Bind(lExec)
@@ -690,19 +714,6 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condE, notLiveExec)
 	m.OpImm(aluOr, r7, flagUnused, false)
 	m.Bind(notLiveExec)
-
-	skipEarlyASCII := m.NewLabel()
-	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
-	m.Jcc(condNE, skipEarlyASCII)
-	m.Load(r8, rRX, e.offCtxGoArgs+32)
-	m.MovImm(r10, e.stringBits)
-	m.Op(aluCmp, r8, r10, true)
-	m.Jcc(condNE, e.bailEarly)
-	m.Load(r4, rRX, e.offCtxGoArgs+40)
-	m.LoadU8(r8, r4, e.offStrASCII)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bailEarly)
-	m.Bind(skipEarlyASCII)
 
 	m.Load(r2, rRX, e.offCtxHost) // r2 = *Runtime
 	m.Op(aluTest, r2, r2, true)
@@ -811,10 +822,6 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condNE, isASCII)
-	// Live exec on UTF-16 cannot build the match array natively yet: bail before
-	// matching so jitLeafFast does not match a second time.
-	m.OpImm(aluTest, r7, flagTest|flagUnused, false)
-	m.Jcc(condE, e.bail)
 	m.OpImm(aluOr, r7, flagWide, false)
 	m.Store(rRX, e.offRxSaveFlag, r7)
 	// Materialize UTF-16 code units (subj.aux) if not yet cached.
@@ -1259,101 +1266,15 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// ==== UTF-16 match ====
 	// r4 = subj, r8 = subjLen, r9 = fast.Flags, r10 = fast, r11 = start, r0 = capsPtr
 	m.Bind(wideMatch)
-	// Non-sticky ASCII literal fast path over UTF-16 code units:
-	wideNative := m.NewLabel()
-	m.OpImm(aluTest, r9, e.flagSticky, false)
-	m.Jcc(condNE, wideNative)
-	m.LoadU8(r1, r10, e.offFastKind)
-	m.OpImm(aluCmp, r1, e.kindLitASCII, false)
-	m.Jcc(condNE, wideNative)
-	m.Load(r6, r10, e.offFastLitLen)
-	wideLitNonEmpty := m.NewLabel()
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condNE, wideLitNonEmpty)
-	m.Store(r0, 0, r11)
-	m.Store(r0, 8, r11)
-	m.Jmp(matchHit)
-	m.Bind(wideLitNonEmpty)
 	m.Load(r2, r4, e.offStrAux) // r2 = *uint16
 	m.MovRR(r3, r8)             // r3 = u16Len
-	m.MovRR(r4, r11)            // r4 = from
-	m.Load(r5, r10, e.offFastLitPtr)
-	m.LoadU32(r7, r10, e.offFastLitRare)
-	wideLitRet := m.NewLabel()
-	m.LeaLabel(r8, wideLitRet)
-	m.Jmp(e.scanLitWideSub)
-	m.Bind(wideLitRet)
-	m.Op(aluTest, r0, r0, true)
-	m.Jcc(condS, matchMiss)
-	m.Load(r1, rRX, e.offRxSaveCaps)
-	m.Store(r1, 0, r0)
-	m.Op(aluAdd, r0, r6, true)
-	m.Store(r1, 8, r0)
-	m.Jmp(matchHit)
-
-	m.Bind(wideNative)
-	m.LoadU8(r1, r10, e.offFastHasReq)
-	m.Op(aluTest, r1, r1, false)
-	m.Jcc(condNE, e.bail)
-	m.Load(r5, r10, e.offFastWideC)
-	m.Op(aluTest, r5, r5, true)
-	m.Jcc(condE, e.bail)
-	m.LoadU32(r6, r10, e.offFastWideMP)
-	m.OpImm(aluCmp, r6, e.stackLen-16, false)
-	m.Jcc(condA, e.bail)
-
-	m.MovImm(r3, 0) // effSticky
-	wNotSt := m.NewLabel()
-	m.OpImm(aluTest, r9, e.flagSticky, false)
-	m.Jcc(condE, wNotSt)
-	m.MovImm(r3, 1)
-	m.Bind(wNotSt)
-	wNotAnch := m.NewLabel()
-	m.LoadU8(r1, r10, e.offFastAnchored)
-	m.Op(aluTest, r1, r1, false)
-	m.Jcc(condE, wNotAnch)
-	m.Op(aluTest, r11, r11, true)
-	m.Jcc(condNE, matchMiss)
-	m.MovImm(r3, 1)
-	m.Bind(wNotAnch)
-
-	m.Load(r2, r4, e.offStrAux) // subject = *uint16
-	m.Store(rRX, e.offNCSubj, r2)
-	m.MovRR(r7, r8)
-	m.ShiftImm(shiftLeft, r7, 1, true) // byte len = 2 * subjLen
-	m.Op(aluAdd, r7, r2, true)
-	m.Store(rRX, e.offNCEnd, r7)
-	m.Store(rRX, e.offNCCaps, r0)
-	m.Lea(r7, rRX, e.offRxCounters)
-	m.Store(rRX, e.offNCCtrs, r7)
-	m.Lea(r7, rRX, e.offRxMarks)
-	m.Store(rRX, e.offNCMarks, r7)
-	m.Lea(r7, rRX, e.offRxStack)
-	m.Store(rRX, e.offNCStkBase, r7)
-	m.MovImm(r1, uint64(e.stackLen))
-	m.Op(aluSub, r1, r6, true)
-	m.ShiftImm(shiftLeft, r1, 3, true)
-	m.Op(aluAdd, r7, r1, true)
-	m.Store(rRX, e.offNCStkLim, r7)
-	m.StoreImm(rRX, e.offNCTop, 0)
-	m.ShiftImm(shiftLeft, r11, 1, true) // cur = start * 2
-	m.Store(rRX, e.offNCCur, r11)
-	m.MovImm(r7, e.nativePoll)
-	m.Store(rRX, e.offNCLeft, r7)
-	m.StoreImm(rRX, e.offNCResume, 0)
-	m.Store(rRX, e.offNCSticky, r3)
-	m.StoreImm(rRX, e.offNCLitAt, 0)
-	m.LeaLabel(r7, e.afterNativeW)
-	m.Store(rRX, e.offNCRetAddr, r7)
-	m.JmpReg(r5)
-
-	m.Bind(e.afterNativeW)
-	m.Load(r0, rRX, e.offNCStatus)
-	m.OpImm(aluCmp, r0, e.nativeMatched, false)
-	m.Jcc(condE, matchHit)
-	m.OpImm(aluCmp, r0, e.nativeFailed, false)
-	m.Jcc(condE, matchMiss)
-	m.Jmp(e.bail)
+	e.emitWideMatchStep(wideMatchCfg{
+		allowSticky: true,
+		preserveIdx: false,
+		posOff:      e.offRxSaveStt,
+		hit:         matchHit,
+		miss:        matchMiss,
+	})
 
 	// ------------------------------------------------------------------
 	// Match miss: update lastIndex = 0 if stateful, then returnMiss.
@@ -1389,10 +1310,8 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condE, e.bail)
 	m.Jmp(commitHit)
 
-	// Live exec result array: check eligibility (ASCII, no /d).
+	// Live exec result array: check eligibility (no /d).
 	m.Bind(notUnused)
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condNE, e.bail)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU32(r0, r10, e.offFastFlags)
 	m.OpImm(aluTest, r0, e.flagHasIdx, false)
@@ -1777,9 +1696,11 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.MovImm(r1, 0)
 	e.emitStorePtr(r0, r1)
 
-	// Shared fill loop for both reuseHit (n = 1..16) and fresh pool (n = 1..4).
+	// Shared fill loop for both reuseHit (n = 1..16) and fresh pool (n = 1..4) / large (5..32).
 	m.Bind(fillArr)
 	m.StoreImm(rRX, e.offRxSaveIdx, 0)
+	m.StoreImm(rRX, e.offRxCurUnit, 0)
+	m.StoreImm(rRX, e.offRxCurByte, 0)
 	fillLoop := m.NewLabel()
 	fillDone := m.NewLabel()
 	fillNext := m.NewLabel()
@@ -1845,8 +1766,12 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitStorePtr(r0, r9)
 	m.Jmp(fillNext)
 
-	// Case 4: proper ASCII substring [lo, hi) in &strs[i].
+	// Case 4: proper substring [lo, hi) in &strs[i] (or UTF-16 slice).
 	m.Bind(sliceCap)
+	wideSliceCap := m.NewLabel()
+	m.Load(r0, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r0, flagWide, false)
+	m.Jcc(condNE, wideSliceCap)
 	m.ImulImm(r9, r6, e.sizeStr)
 	m.Load(r10, rRX, e.offRxSaveStrs)
 	m.Op(aluAdd, r9, r10, true) // r9 = &strs[i]
@@ -1901,6 +1826,10 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluAdd, r1, r10, true) // &strs[i]
 	m.Lea(r0, r8, 8)
 	e.emitStorePtr(r0, r1)
+	m.Jmp(fillNext)
+
+	m.Bind(wideSliceCap)
+	e.emitFillUTF16Slice(true, fillNext)
 
 	m.Bind(fillNext)
 	m.Load(r6, rRX, e.offRxSaveIdx)
@@ -2226,6 +2155,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// Preserves rRX, r2, r3, r5, r6, r7, r8.
 	// ------------------------------------------------------------------
 	e.emitScanLitWide()
+	e.emitScanLitUnits()
 
 	// ------------------------------------------------------------------
 	// Shared ASCII case-insensitive literal search (scanFoldSub):
@@ -2235,14 +2165,15 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// Preserves rRX, r2, r3, r5, r6, r7, r8.
 	// ------------------------------------------------------------------
 	e.emitScanFoldASCII()
+	e.emitScanFoldWide()
 
 	// ------------------------------------------------------------------
-	// Shared ASCII byte copy (copyBytesSub):
-	// Inputs:  r0=dstPtr, r1=srcPtr, r2=len (>= 0), r8=return addr.
-	// Output:  r0 = dstPtr + len.
-	// Clobbers: r1, r2, r3. Preserves: rRX, r4..r11.
+	// Shared byte copy and UTF-16 WTF-8 helpers:
 	// ------------------------------------------------------------------
 	e.emitCopyBytes()
+	e.emitUTF16UnitToByte()
+	e.emitCountUTF16Units()
+	e.emitCheckSegUTF16()
 
 	// ------------------------------------------------------------------
 	// Entry 2 & 6: String.prototype.replace / replaceAll(re, repl) native glue

@@ -1272,3 +1272,239 @@ func TestJITRegExpGlueNamedGroups(t *testing.T) {
 		})
 	}
 }
+
+const regexpGlueUTF16TestSrc = `
+function u16Codes(s) {
+	var out = [];
+	for (var i = 0; i < s.length; i++) out.push(s.charCodeAt(i).toString(16));
+	return out.join(",");
+}
+function u16Exec(s, re, li) {
+	var m;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; m = re.exec(s); }
+	if (!m) return "null|li=" + re.lastIndex;
+	var g = m.groups ? Object.keys(m.groups).map(function(k) { return k + "=" + m.groups[k]; }).join(",") : "-";
+	return m.length + "|" + u16Codes(m[0]) + "|" + (m.length > 1 ? (m[1] === undefined ? "U" : u16Codes(m[1])) : "-") +
+		"|idx=" + m.index + "|li=" + re.lastIndex + "|g=" + g + "|lm=" + u16Codes(RegExp.lastMatch);
+}
+function u16ExecSplitPair(s) {
+	var re = /(.)/g;
+	var out = [];
+	var m;
+	while ((m = re.exec(s)) !== null) out.push(m[0].length + ":" + u16Codes(m[0]) + "@" + m.index);
+	return out.join("|");
+}
+function u16Test(s, re, li) {
+	var r;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; r = re.test(s); }
+	return r + "|li=" + re.lastIndex + "|lm=" + u16Codes(RegExp.lastMatch);
+}
+function u16Search(s, re, li) {
+	var r;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; r = s.search(re); }
+	return r + "|li=" + re.lastIndex + "|lm=" + u16Codes(RegExp.lastMatch);
+}
+function u16Match(s, re) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.match(re);
+	if (!r) return "null|li=" + re.lastIndex;
+	var parts = [];
+	for (var j = 0; j < r.length; j++) parts.push(r[j] === undefined ? "U" : u16Codes(r[j]));
+	return r.length + "|" + parts.join(";") + "|idx=" + r.index + "|li=" + re.lastIndex + "|lm=" + u16Codes(RegExp.lastMatch);
+}
+function u16Split(s, re, lim) {
+	var r;
+	for (var i = 0; i < 4; i++) r = (lim === undefined) ? s.split(re) : s.split(re, lim);
+	var parts = [];
+	for (var j = 0; j < r.length; j++) parts.push(r[j] === undefined ? "U" : u16Codes(r[j]));
+	return r.length + "|" + parts.join(";");
+}
+function u16Replace(s, re, repl) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, repl);
+	return r.length + "|" + u16Codes(r) + "|li=" + re.lastIndex + "|lm=" + u16Codes(RegExp.lastMatch);
+}
+function u16ReplaceAll(s, re, repl) {
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replaceAll(re, repl);
+	return r.length + "|" + u16Codes(r) + "|li=" + re.lastIndex + "|lm=" + u16Codes(RegExp.lastMatch);
+}
+function u16ReplaceSticky(s, re, repl, li) {
+	var r;
+	for (var i = 0; i < 4; i++) { re.lastIndex = li; r = s.replace(re, repl); }
+	return r.length + "|" + u16Codes(r) + "|li=" + re.lastIndex;
+}
+function u16ReplaceDead(s, re, repl) {
+	for (var i = 0; i < 4; i++) s.replace(re, repl);
+	return "li=" + re.lastIndex + "|lm=" + u16Codes(RegExp.lastMatch);
+}
+function u16ReplaceFn(s, re) {
+	var calls = 0;
+	var r = s.replace(re, function(m, g1) { calls++; return "【" + m + ":" + (g1 || "") + "】"; });
+	return r.length + "|" + u16Codes(r) + "|calls=" + calls + "|li=" + re.lastIndex;
+}
+function u16SurrogateConcat() {
+	var a = ("a\uD83D").replace(/a/, "b") + "\uDE00";
+	var b = "\uD83D" + ("\uDE00a").replace(/a/, "b");
+	var c = ("\uD83Da\uDE00").replace(/a/, "");
+	var d = ("\uD83Da").replace(/a/, "\uDE00");
+	var e = ("a\uDE00").replace(/a/, "\uD83D");
+	var f = ("😀").replace(/./, "X");
+	var g = ("日本語abc").replace(/日本語/, "");
+	return (a === "b😀") + "|" + (b === "😀b") + "|" + (c === "😀") + "|" +
+		(d === "😀") + "|" + (e === "😀") + "|" + u16Codes(f) + "|" + (g === "abc");
+}
+function u16RopeReplace() {
+	var s = "あ".repeat(40) + "世界42" + "い".repeat(40);
+	var repl = "「".repeat(25) + "$1" + "」".repeat(25);
+	var re = /世界(\d+)/g;
+	var r;
+	for (var i = 0; i < 4; i++) r = s.replace(re, repl);
+	return r.length + "|" + u16Codes(r.slice(0, 3)) + "|" + u16Codes(r.slice(40, 43)) + "|" + u16Codes(r.slice(-3));
+}
+function u16LargeReplace() {
+	var s = "日本語123,".repeat(120);
+	var r;
+	for (var i = 0; i < 3; i++) r = s.replace(/(\d+),/g, "《$1》");
+	return r.length + "|" + u16Codes(r.slice(0, 8)) + "|" + u16Codes(r.slice(-8));
+}
+`
+
+// TestJITRegExpGlueUTF16 verifies native UTF-16 support across exec, test,
+// search, match (global & non-global), split, replace, and replaceAll:
+// CJK/European/emoji subjects, non-ASCII literals & required literals, fold
+// literals, ASCII-only classes, named groups with non-ASCII names, /u & /v
+// surrogate-pair backup & empty-match advance, split 4-byte supplementary
+// code points, lone-surrogate boundary merges, ropes, and large (>1024 B)
+// UTF-16 outputs.
+func TestJITRegExpGlueUTF16(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	calls := []string{
+		`u16Exec("こんにちは世界123", /世界(\d+)/, 0)`,
+		`u16Exec("日本語foo42世界", /foo(\d+)/, 0)`,
+		`u16Exec("世界HELLO世界", /hello/i, 0)`,
+		`u16Exec('<div title="日本語">', /["'&<>]/, 0)`,
+		`u16Exec("a😀b🚀c", /😀/u, 0)`,
+		`u16Exec("a😀b🚀c", /./uy, 2)`,
+		`u16Exec("a😀b🚀c", /./vy, 2)`,
+		`u16Exec("値:42", /(?<名前>[\u4e00-\u9fff]+):(?<数値>\d+)/, 0)`,
+		`u16Exec("café naïve résumé", /([a-z\u00e0-\u00ff]+)/g, 5)`,
+		`u16ExecSplitPair("a😀b")`,
+		`u16Test("こんにちは世界", /世界/, 0)`,
+		`u16Test("日本語Hello世界", /hello/i, 0)`,
+		`u16Test("a😀b", /🚀/u, 0)`,
+		`u16Search("こんにちは世界123", /世界/, 5)`,
+		`u16Search("日本語Hello世界", /hello/i, 3)`,
+		`u16Search("日本語<a>&<b>", /[<>&]/, 2)`,
+		`u16Search("日本語世界42", /世界\d+/, 4)`,
+		`u16Search("日本語", /missing/, 1)`,
+		`u16Match("甲12乙34丙", /[\u4e00-\u9fff]\d+/g)`,
+		`u16Match("世界と世界", /世界/g)`,
+		`u16Match("あFOOいfooう", /foo/gi)`,
+		`u16Match("日本語<a>&<b>", /[<>&]/g)`,
+		`u16Match("a😀b", /(?:)/gu)`,
+		`u16Match("a😀b", /(?:)/gv)`,
+		`u16Match("a😀b", /(?:)/g)`,
+		`u16Match("😀", /./g)`,
+		`u16Match("値:42", /(?<名前>[\u4e00-\u9fff]+):(?<数値>\d+)/)`,
+		`u16Split("甲、乙、丙", /、/)`,
+		`u16Split("甲12乙34丙", /(\d+)/)`,
+		`u16Split("甲、乙、丙", /、/, 2)`,
+		`u16Split("a😀b", /(?:)/u)`,
+		`u16Split("a😀b", /(?:)/v)`,
+		`u16Split("a😀b", /(?:)/)`,
+		`u16Replace("hello world", /world/, "世界")`,
+		`u16Replace("a,b,c", /,/g, "—")`,
+		`u16Replace("foo", /(f)(oo)/, "🎉$2-$1🎉")`,
+		`u16Replace("日本語<a>&<b>", /[<>&]/g, "X")`,
+		`u16Replace("こんにちは世界", /世界/, "world")`,
+		`u16Replace("甲=1,乙=2", /([\u4e00-\u9fff])=(\d+)/g, "【$1→$2】")`,
+		`u16Replace("値:42", /(?<名前>[\u4e00-\u9fff]+):(?<数値>\d+)/, "[$<名前>=$<数値>]")`,
+		`u16Replace("a😀b", /(?:)/gu, "|")`,
+		`u16Replace("a😀b", /(?:)/gv, "|")`,
+		`u16Replace("日本語世界42", /世界(\d+)/, "[$` + "`" + `|$&|$'|$1]")`,
+		`u16ReplaceAll("甲=1,乙=2", /([\u4e00-\u9fff])=(\d+)/g, "【$1→$2】")`,
+		`u16ReplaceAll("foo,bar,baz", /,/g, "・")`,
+		`u16ReplaceSticky("a😀b", /./uy, "X", 2)`,
+		`u16ReplaceDead("こんにちは世界", /世界/g, "宇宙")`,
+		`u16ReplaceFn("甲1乙2", /(\d+)/g)`,
+		`u16ReplaceFn("日本語", /(\d+)/g)`,
+		`u16SurrogateConcat()`,
+		`u16RopeReplace()`,
+		`u16LargeReplace()`,
+	}
+
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			rts := regNativeRuntimes(t, regexpGlueUTF16TestSrc)
+			rJIT, rPlain := rts[0], rts[1]
+			rJIT.SetJITWarmUp(1, 1)
+			for round := range 24 {
+				for _, call := range calls {
+					fn := compileForTest(t, "''+("+call+")")
+					vJIT, errJIT := rJIT.Run(fn)
+					vPlain, errPlain := rPlain.Run(fn)
+					got := regNativeShow(rJIT, vJIT, errJIT)
+					want := regNativeShow(rPlain, vPlain, errPlain)
+					if got != want {
+						t.Fatalf("marking=%v round=%d %s:\n  JIT:   %q\n  plain: %q", marking, round, call, got, want)
+					}
+				}
+			}
+
+			// Verify native execution (rxNative increases) across every UTF-16 routine family.
+			for _, probe := range []struct {
+				name, call string
+			}{
+				{"exec_u16_reqlit", `u16Exec("こんにちは世界123", /世界(\d+)/, 0)`},
+				{"exec_u16_named", `u16Exec("値:42", /(?<名前>[\u4e00-\u9fff]+):(?<数値>\d+)/, 0)`},
+				{"exec_u16_split_pair", `u16ExecSplitPair("a😀b")`},
+				{"test_u16_lit", `u16Test("こんにちは世界", /世界/, 0)`},
+				{"search_u16_lit", `u16Search("こんにちは世界123", /世界/, 5)`},
+				{"search_u16_fold", `u16Search("日本語Hello世界", /hello/i, 3)`},
+				{"match_u16_global", `u16Match("甲12乙34丙", /[\u4e00-\u9fff]\d+/g)`},
+				{"match_u16_nonglobal_named", `u16Match("値:42", /(?<名前>[\u4e00-\u9fff]+):(?<数値>\d+)/)`},
+				{"match_u16_empty_u", `u16Match("a😀b", /(?:)/gu)`},
+				{"split_u16_lit", `u16Split("甲、乙、丙", /、/)`},
+				{"split_u16_caps", `u16Split("甲12乙34丙", /(\d+)/)`},
+				{"split_u16_empty_u", `u16Split("a😀b", /(?:)/u)`},
+				{"replace_ascii_to_u16", `u16Replace("a,b,c", /,/g, "—")`},
+				{"replace_u16_to_ascii", `u16Replace("日本語<a>&<b>", /[<>&]/g, "X")`},
+				{"replace_u16_named", `u16Replace("値:42", /(?<名前>[\u4e00-\u9fff]+):(?<数値>\d+)/, "[$<名前>=$<数値>]")`},
+				{"replaceAll_u16", `u16ReplaceAll("甲=1,乙=2", /([\u4e00-\u9fff])=(\d+)/g, "【$1→$2】")`},
+				{"replace_u16_large", `u16LargeReplace()`},
+				{"replace_u16_rope", `u16RopeReplace()`},
+			} {
+				pr := newTestRuntime(t, Config{JIT: true})
+				pr.SetJITWarmUp(1, 1)
+				if _, err := pr.Run(compileForTest(t, regexpGlueUTF16TestSrc)); err != nil {
+					t.Fatal(err)
+				}
+				fn := compileForTest(t, probe.call)
+				for range 6 {
+					if _, err := pr.Run(fn); err != nil {
+						t.Fatalf("%s: %v", probe.name, err)
+					}
+				}
+				before := pr.jit.rxNative
+				for range 5 {
+					if _, err := pr.Run(fn); err != nil {
+						t.Fatalf("%s: %v", probe.name, err)
+					}
+				}
+				if pr.jit.rxNative <= before {
+					t.Errorf("marking=%v: %s did not run natively (rxNative %d -> %d, leafFast=%d)",
+						marking, probe.name, before, pr.jit.rxNative, pr.jit.leafFast)
+				}
+			}
+		})
+	}
+}

@@ -158,6 +158,7 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"refillEmptyArr":     jitRxRefillEmptyArr,
 		"refillGroupsLayout": jitRxRefillGroupsLayout,
 		"refillGrpAlloc":     jitRxRefillGrpAlloc,
+		"refillUTF16Slice":   jitRxRefillUTF16Slice,
 		"groupsPoolMax":      jitRxGroupsPoolMax,
 		"refillGrp0":         jitRxRefillGrp0,
 		"classFunction":      uint64(ClassFunction),

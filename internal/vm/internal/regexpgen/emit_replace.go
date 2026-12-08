@@ -98,20 +98,35 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovRR(r9, rRX) // r9 = ctx
 	m.MovRR(rRX, r4) // rRX = *jitRegExpScratch
 
-	// GoArgs[1] (this = subject): ASCII String (flatten in place if rope).
+	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
 	m.MovImm(r10, e.stringBits)
 	m.Op(aluCmp, r8, r10, true)
 	m.Jcc(condNE, e.bail)
 	m.Load(r4, r9, e.offCtxGoArgs+24) // r4 = subj (*String)
+	m.Store(rRX, e.offRxSaveSubj, r4)
+	repSubjASCII := m.NewLabel()
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.Jcc(condNE, repSubjASCII)
+	m.OpImm(aluOr, r7, flagWide, false)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+	m.Bind(repSubjASCII)
+
+	repSubjNeedPrep := m.NewLabel()
 	repSubjFlat := m.NewLabel()
 	m.Load(r8, r4, e.offStrLeft)
 	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, repSubjNeedPrep)
+	m.OpImm(aluTest, r7, flagWide, false)
 	m.Jcc(condE, repSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, repSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, repSubjFlat)
+	m.Bind(repSubjNeedPrep)
 	m.MovImm(r1, uint64(e.refillPrepSubj))
 	afterPrepRepSubj := m.NewLabel()
 	m.LeaLabel(r0, afterPrepRepSubj)
@@ -125,6 +140,14 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r6, r5, e.offRealmRx)
 	m.Load(r7, rRX, e.offRxSaveFlag)
 	m.Load(r9, rRX, e.offRxSaveCtx)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condE, repSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, repSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
 	m.Bind(repSubjFlat)
 
 	// GoArgs[2] (arg0 = RegExp): intrinsic RegExp with pristine RegExp.prototype.
@@ -147,18 +170,15 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jcc(condE, e.bail)
 	m.Store(rRX, e.offRxSaveRec, r3)
 
-	// GoArgs[3] (arg1 = replacement): ASCII String (flatten if rope) OR ClassFunction Object.
+	// GoArgs[3] (arg1 = replacement): String (ASCII or UTF-16, flatten if rope) OR ClassFunction Object.
 	m.Load(r8, r9, e.offCtxGoArgs+48)
 	m.MovImm(r10, e.stringBits)
 	checkFnArg := m.NewLabel()
 	argOK := m.NewLabel()
 	m.Op(aluCmp, r8, r10, true)
 	m.Jcc(condNE, checkFnArg)
-	// ASCII replacement string:
+	// Replacement string (ASCII or UTF-16):
 	m.Load(r11, r9, e.offCtxGoArgs+56) // r11 = tv (*String)
-	m.LoadU8(r8, r11, e.offStrASCII)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
 	m.Store(rRX, e.offRxSaveTv, r11)
 	repTvFlat := m.NewLabel()
 	m.Load(r8, r11, e.offStrLeft)
@@ -261,7 +281,15 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Bind(hasInt)
 	m.OpImm(aluTest, r9, e.flagGlobal, false)
 	m.Jcc(condNE, e.bail)
+	repChkWideNF := m.NewLabel()
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, repChkWideNF)
 	m.LoadU8(r8, r10, e.offFastNFA)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Jmp(noInt)
+	m.Bind(repChkWideNF)
+	m.LoadU8(r8, r10, e.offFastNFW)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, e.bail)
 	m.Bind(noInt)
@@ -310,6 +338,29 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jmp(e.giveAndReturn)
 
 	m.Bind(posOK)
+	// KI-39: if wide && (flags & FlagUnicode) && pos > 0 && pos < subjLen:
+	// back up if pos splits a surrogate pair (sticky non-global start).
+	repPairDone := m.NewLabel()
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condE, repPairDone)
+	m.OpImm(aluTest, r9, e.flagUnicode, false)
+	m.Jcc(condE, repPairDone)
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condE, repPairDone)
+	m.Op(aluCmp, r11, r8, true)
+	m.Jcc(condAE, repPairDone)
+	m.Load(r0, r4, e.offStrAux)
+	m.LoadIdx16(r1, r0, r11)
+	m.OpImm(aluAnd, r1, 0xFC00, false)
+	m.OpImm(aluCmp, r1, 0xDC00, false)
+	m.Jcc(condNE, repPairDone)
+	m.Lea(r2, r11, -1)
+	m.LoadIdx16(r1, r0, r2)
+	m.OpImm(aluAnd, r1, 0xFC00, false)
+	m.OpImm(aluCmp, r1, 0xD800, false)
+	m.Jcc(condNE, repPairDone)
+	m.OpImm(aluSub, r11, 1, true)
+	m.Bind(repPairDone)
 	m.Store(rRX, e.offRxSavePos, r11)
 
 	// ------------------------------------------------------------------
@@ -325,7 +376,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jcc(condNE, tmplDone)
 
 	m.Load(r5, rRX, e.offRxSaveTv)
-	m.Load(r6, r5, e.offStrLen) // r6 = tvLen
+	m.Load(r6, r5, e.offStrS+8) // r6 = len(tv.s) (bytes)
 	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condE, tmplDone)
 	m.Load(r5, r5, e.offStrS) // r5 = tvPtr
@@ -545,7 +596,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluSub, r9, r2, true) // consumed = (end + 1) - i
 	m.Lea(r4, rRX, e.offRxPieces)
 	m.Load(r5, rRX, e.offRxSaveTv)
-	m.Load(r6, r5, e.offStrLen)
+	m.Load(r6, r5, e.offStrS+8)
 	m.Load(r5, r5, e.offStrS)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU32(r11, r10, e.offFastGrpCnt)
@@ -558,7 +609,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r3, rRX, e.offRxSaveOutLen)
 	m.Lea(r4, rRX, e.offRxPieces)
 	m.Load(r5, rRX, e.offRxSaveTv)
-	m.Load(r6, r5, e.offStrLen)
+	m.Load(r6, r5, e.offStrS+8)
 	m.Load(r5, r5, e.offStrS)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU32(r11, r10, e.offFastGrpCnt)
@@ -716,6 +767,12 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU32(r9, r10, e.offFastFlags)
+
+	// Dispatch UTF-16 subjects to unified emitWideMatchStep.
+	repWideMatch := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, repWideMatch)
 
 	// ---- Case 1: TrimTail == 1 && FlagGlobal != 0 ----
 	notTrim := m.NewLabel()
@@ -1097,6 +1154,17 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r5, r10, e.offFastASCIIC)
 	m.JmpReg(r5)
 
+	// ---- UTF-16 match step for replace / replaceAll ----
+	m.Bind(repWideMatch)
+	m.Load(r2, r4, e.offStrAux) // r2 = *uint16 (r3 = u16Len, r11 = pos, r10 = fast, r0 = capsPtr)
+	e.emitWideMatchStep(wideMatchCfg{
+		allowSticky: true,
+		preserveIdx: true,
+		posOff:      e.offRxSavePos,
+		hit:         matchGot,
+		miss:        matchEnd,
+	})
+
 	// ---- Recorded a match in rx.spans[spansUsed..spansUsed+width) ----
 	m.Bind(matchGot)
 	m.Load(r0, rRX, e.offRxSaveIdx)
@@ -1112,14 +1180,15 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.OpImm(aluTest, r9, e.flagGlobal, false)
 	m.Jcc(condE, matchEnd)
 
-	// Advance pos = caps[1]; if caps[0] == caps[1] { pos++ }.
+	// Advance pos = caps[1]; if caps[0] == caps[1] { pos = AdvanceStringIndex(subj, pos, unicode) }.
 	m.Load(r4, rRX, e.offRxSaveCaps)
 	m.Load(r5, r4, 0) // caps[0]
 	m.Load(r6, r4, 8) // caps[1]
 	notEmptyMatch := m.NewLabel()
 	m.Op(aluCmp, r5, r6, true)
 	m.Jcc(condNE, notEmptyMatch)
-	m.OpImm(aluAdd, r6, 1, true)
+	e.emitUnicodeAdvance(r6)
+	m.Jmp(matchLoop)
 	m.Bind(notEmptyMatch)
 	m.Store(rRX, e.offRxSavePos, r6)
 	m.Jmp(matchLoop)
@@ -1170,10 +1239,21 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jmp(e.bail)
 
 	// ------------------------------------------------------------------
-	// String replacement with count > 0: compute exact outLen BEFORE
-	// mutating lastIndex or legacyRegExp.
+	// String replacement with count > 0: compute exact outBytes/outUnits/outMeta
+	// BEFORE mutating lastIndex or legacyRegExp.
 	// ------------------------------------------------------------------
 	m.Bind(notFnRepl)
+	lenUTF16 := m.NewLabel()
+	haveOutLen := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, lenUTF16)
+	m.Load(r0, rRX, e.offRxSaveTv)
+	m.LoadU8(r1, r0, e.offStrASCII)
+	m.Op(aluTest, r1, r1, false)
+	m.Jcc(condE, lenUTF16)
+
+	// ---- Pure ASCII fast length pass ----
 	m.Load(r4, rRX, e.offRxSaveSubj)
 	m.Load(r3, r4, e.offStrLen)        // r3 = subjLen
 	m.Load(r6, rRX, e.offRxSaveCnt)    // r6 = count
@@ -1183,21 +1263,19 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r9, rRX, e.offRxSavePcs)    // r9 = numPieces (0 if plain)
 
 	lenPieces := m.NewLabel()
-	haveOutLen := m.NewLabel()
+	haveOutLenASCII := m.NewLabel()
 	m.Op(aluTest, r9, r9, true)
 	m.Jcc(condNE, lenPieces)
 
 	// Plain template: outLen = subjLen + count*tvLen - sum(hi - lo).
 	m.Load(r0, rRX, e.offRxSaveTv)
 	m.Load(r0, r0, e.offStrLen) // r0 = tvLen
-	// Compute count * tvLen carefully (use loop accumulation to avoid needing mul).
-	// Wait: add tvLen - (hi - lo) per match into outLen = subjLen!
-	m.MovRR(r2, r3) // r2 = outLen = subjLen
-	m.MovRR(r8, r6) // r8 = remaining matches
+	m.MovRR(r2, r3)             // r2 = outLen = subjLen
+	m.MovRR(r8, r6)             // r8 = remaining matches
 	plainLenLoop := m.NewLabel()
 	m.Bind(plainLenLoop)
 	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, haveOutLen)
+	m.Jcc(condE, haveOutLenASCII)
 	m.Load(r10, r5, 0) // lo
 	m.Load(r11, r5, 8) // hi
 	m.Op(aluSub, r11, r10, true)
@@ -1217,7 +1295,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	tmplLenMatch := m.NewLabel()
 	m.Bind(tmplLenMatch)
 	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, haveOutLen)
+	m.Jcc(condE, haveOutLenASCII)
 	m.Load(r10, r5, 0) // caps[0]
 	m.Load(r11, r5, 8) // caps[1]
 	m.Op(aluSub, r11, r10, true)
@@ -1327,8 +1405,271 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.OpImm(aluSub, r8, 1, true)
 	m.Jmp(tmplLenMatch)
 
-	m.Bind(haveOutLen)
+	m.Bind(haveOutLenASCII)
 	m.Store(rRX, e.offRxSaveOutLen, r2)
+	m.Store(rRX, e.offRxOutUnits, r2)
+	m.StoreImm(rRX, e.offRxOutMeta, outMetaASCII)
+	m.Jmp(haveOutLen)
+
+	// ---- UTF-16 length + safety pass (UTF-16 subject and/or UTF-16 tv) ----
+	// Walks every output segment in order, verifying no 4-byte pair is split
+	// and no boundary merges endsHigh + startsLow, while computing exact
+	// outBytes (saveOutLen), outUnits, and outMeta before committing anything.
+	m.Bind(lenUTF16)
+	m.StoreImm(rRX, e.offRxSaveOutLen, 0)
+	m.StoreImm(rRX, e.offRxOutUnits, 0)
+	m.StoreImm(rRX, e.offRxOutMeta, outMetaASCII)
+	m.StoreImm(rRX, e.offRxCurUnit, 0)
+	m.StoreImm(rRX, e.offRxCurByte, 0)
+
+	// Helper: validate subject slice [lo, hi) in UTF-16 units (r0=lo, r1=hi).
+	// Preserves rRX, r5, r6, r7, r9, r10, r11; clobbers r0..r4, r8.
+	emitCheckSubjSlice := func(loReg, hiReg vreg) {
+		skip := m.NewLabel()
+		if loReg != r0 || hiReg != r1 {
+			if hiReg == r0 {
+				m.MovRR(r2, hiReg)
+				m.MovRR(r0, loReg)
+				m.MovRR(r1, r2)
+			} else {
+				m.MovRR(r0, loReg)
+				m.MovRR(r1, hiReg)
+			}
+		}
+		m.Op(aluCmp, r0, r1, true)
+		m.Jcc(condAE, skip)
+		m.Store(rRX, e.offRxSliceLo, r0)
+		m.Store(rRX, e.offRxSliceHi, r1)
+		isASCII := m.NewLabel()
+		m.Load(r2, rRX, e.offRxSaveFlag)
+		m.OpImm(aluTest, r2, flagWide, false)
+		m.Jcc(condE, isASCII)
+
+		// UTF-16 subject: convert lo -> bLo and hi -> bHi (bail on split).
+		m.Load(r1, rRX, e.offRxSaveSubj)
+		m.Load(r1, r1, e.offStrS)
+		retLo := m.NewLabel()
+		m.LeaLabel(r8, retLo)
+		m.Jmp(e.utf16UnitToByteSub)
+		m.Bind(retLo)
+		m.Op(aluTest, r1, r1, false)
+		m.Jcc(condNE, e.bail)
+		m.Store(rRX, e.offRxSaveNeed, r0) // save bLo
+
+		m.Load(r0, rRX, e.offRxSliceHi)
+		m.Load(r1, rRX, e.offRxSaveSubj)
+		m.Load(r1, r1, e.offStrS)
+		retHi := m.NewLabel()
+		m.LeaLabel(r8, retHi)
+		m.Jmp(e.utf16UnitToByteSub)
+		m.Bind(retHi)
+		m.Op(aluTest, r1, r1, false)
+		m.Jcc(condNE, e.bail)
+		// r0 = bHi, saveNeed = bLo.
+		m.Load(r3, rRX, e.offRxSaveNeed)
+		m.MovRR(r1, r0)
+		m.Op(aluSub, r1, r3, true) // segBytes = bHi - bLo
+		m.Load(r2, rRX, e.offRxSliceHi)
+		m.Load(r4, rRX, e.offRxSliceLo)
+		m.Op(aluSub, r2, r4, true) // segUnits = uHi - uLo
+		m.Load(r0, rRX, e.offRxSaveSubj)
+		m.Load(r0, r0, e.offStrS)
+		m.Op(aluAdd, r0, r3, true) // segPtr = subjPtr + bLo
+		m.LeaLabel(r8, skip)
+		m.Jmp(e.checkSegUTF16Sub)
+
+		// ASCII subject (with UTF-16 tv): bytes == units directly!
+		m.Bind(isASCII)
+		m.Op(aluSub, r1, r0, true) // segBytes = segUnits = hi - lo
+		m.MovRR(r2, r1)
+		m.Load(r3, rRX, e.offRxSaveSubj)
+		m.Load(r3, r3, e.offStrS)
+		m.Op(aluAdd, r0, r3, true) // segPtr = subjPtr + lo
+		m.LeaLabel(r8, skip)
+		m.Jmp(e.checkSegUTF16Sub)
+
+		m.Bind(skip)
+	}
+
+	// Register invariants across UTF-16 length pass:
+	//   r5 = &spans[k*width], r6 = next (unit), r7 = widthBytes, r9 = remaining matches.
+	m.Load(r5, rRX, e.offRxSpansPtr)
+	m.MovImm(r6, 0)
+	m.Load(r7, rRX, e.offRxSaveWid)
+	m.ShiftImm(shiftLeft, r7, 3, true)
+	m.Load(r9, rRX, e.offRxSaveCnt)
+
+	u16LenLoop := m.NewLabel()
+	u16LenTail := m.NewLabel()
+	u16LenTmpl := m.NewLabel()
+	u16LenNext := m.NewLabel()
+
+	m.Bind(u16LenLoop)
+	m.Op(aluTest, r9, r9, true)
+	m.Jcc(condE, u16LenTail)
+
+	// 1. Pre-match slice subj[next : caps[0]].
+	m.Load(r1, r5, 0)
+	emitCheckSubjSlice(r6, r1)
+
+	// 2. Replacement: plain tv OR $-template pieces.
+	m.Load(r0, rRX, e.offRxSavePcs)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condNE, u16LenTmpl)
+
+	// Plain tv: segPtr=tv.s.ptr, segBytes=len(tv.s), segUnits=tv.length.
+	m.Load(r3, rRX, e.offRxSaveTv)
+	m.Load(r0, r3, e.offStrS)
+	m.Load(r1, r3, e.offStrS+8)
+	m.Load(r2, r3, e.offStrLen)
+	retPlainTv := m.NewLabel()
+	m.LeaLabel(r8, retPlainTv)
+	m.Jmp(e.checkSegUTF16Sub)
+	m.Bind(retPlainTv)
+	m.Jmp(u16LenNext)
+
+	// $-template pieces: save r6 (next), r7 (widthBytes), r9 (remaining matches).
+	m.Bind(u16LenTmpl)
+	m.Store(rRX, e.offRxSaveP, r6)
+	m.Store(rRX, e.offRxSavePos, r7)
+	m.Store(rRX, e.offRxSaveStt, r9)
+	m.Lea(r6, rRX, e.offRxPieces)
+	m.Load(r7, rRX, e.offRxSavePcs)
+	u16PcsLoop := m.NewLabel()
+	u16PcsDone := m.NewLabel()
+	u16PcsAdv := m.NewLabel()
+
+	m.Bind(u16PcsLoop)
+	m.Op(aluTest, r7, r7, true)
+	m.Jcc(condE, u16PcsDone)
+	m.LoadU8(r0, r6, e.offPieceKind)
+	u16NotText := m.NewLabel()
+	u16NotGrp := m.NewLabel()
+	u16NotBef := m.NewLabel()
+	u16NotAft := m.NewLabel()
+
+	// rxPieceText: tv.s[lo:hi].
+	m.OpImm(aluCmp, r0, rxPieceText, false)
+	m.Jcc(condNE, u16NotText)
+	m.Load(r1, r6, e.offPieceLo)
+	m.Load(r2, r6, e.offPieceHi)
+	m.Op(aluSub, r2, r1, true) // segBytes
+	m.Op(aluTest, r2, r2, true)
+	m.Jcc(condE, u16PcsAdv)
+	m.Load(r3, rRX, e.offRxSaveTv)
+	m.Load(r4, r3, e.offStrS)
+	m.Op(aluAdd, r1, r4, true) // r1 = segPtr = tvPtr + lo
+	m.LoadU8(r3, r3, e.offStrASCII)
+	tvTextUTF16 := m.NewLabel()
+	m.Op(aluTest, r3, r3, false)
+	m.Jcc(condE, tvTextUTF16)
+	// ASCII tv piece: segUnits == segBytes.
+	m.MovRR(r0, r1)
+	m.MovRR(r1, r2)
+	m.LeaLabel(r8, u16PcsAdv)
+	m.Jmp(e.checkSegUTF16Sub)
+	m.Bind(tvTextUTF16)
+	// UTF-16 tv piece: count UTF-16 units in [r1 .. r1+r2), preserving segPtr/segBytes in r10/r11.
+	m.MovRR(r10, r1)
+	m.MovRR(r11, r2)
+	retCnt := m.NewLabel()
+	m.LeaLabel(r8, retCnt)
+	m.Jmp(e.countUTF16UnitsSub)
+	m.Bind(retCnt)
+	m.MovRR(r2, r0)  // segUnits
+	m.MovRR(r0, r10) // segPtr
+	m.MovRR(r1, r11) // segBytes
+	m.LeaLabel(r8, u16PcsAdv)
+	m.Jmp(e.checkSegUTF16Sub)
+
+	// rxPieceGroup: caps[2g..2g+1].
+	m.Bind(u16NotText)
+	m.OpImm(aluCmp, r0, rxPieceGroup, false)
+	m.Jcc(condNE, u16NotGrp)
+	m.Load(r2, r6, e.offPieceLo)
+	m.ShiftImm(shiftLeft, r2, 4, true)
+	m.Op(aluAdd, r2, r5, true)
+	m.Load(r0, r2, 0)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, u16PcsAdv)
+	m.Load(r1, r2, 8)
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condS, u16PcsAdv)
+	emitCheckSubjSlice(r0, r1)
+	m.Jmp(u16PcsAdv)
+
+	// rxPieceBefore: subj[0 : caps[0]].
+	m.Bind(u16NotGrp)
+	m.OpImm(aluCmp, r0, rxPieceBefore, false)
+	m.Jcc(condNE, u16NotBef)
+	m.MovImm(r0, 0)
+	m.Load(r1, r5, 0)
+	emitCheckSubjSlice(r0, r1)
+	m.Jmp(u16PcsAdv)
+
+	// rxPieceAfter: subj[caps[1] : subjLen].
+	m.Bind(u16NotBef)
+	m.OpImm(aluCmp, r0, rxPieceAfter, false)
+	m.Jcc(condNE, u16NotAft)
+	m.Load(r0, r5, 8)
+	m.Load(r1, rRX, e.offRxSaveSubj)
+	m.Load(r1, r1, e.offStrLen)
+	emitCheckSubjSlice(r0, r1)
+	m.Jmp(u16PcsAdv)
+
+	// rxPieceNamed: first participating group in gl.groups[lo].
+	m.Bind(u16NotAft)
+	m.Load(r2, r6, e.offPieceLo)
+	m.ImulImm(r2, r2, 24)
+	m.Load(r3, rRX, e.offRxSaveGL)
+	m.Load(r3, r3, e.offGLGroups)
+	m.Op(aluAdd, r2, r3, true)
+	m.Load(r10, r2, 0) // gsPtr
+	m.Load(r11, r2, 8) // gsLen
+	u16NmScan := m.NewLabel()
+	u16NmNext := m.NewLabel()
+	m.Bind(u16NmScan)
+	m.Op(aluTest, r11, r11, true)
+	m.Jcc(condE, u16PcsAdv)
+	m.Load(r2, r10, 0) // gIdx
+	m.ShiftImm(shiftLeft, r2, 4, true)
+	m.Op(aluAdd, r2, r5, true)
+	m.Load(r0, r2, 0)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, u16NmNext)
+	m.Load(r1, r2, 8)
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condS, u16NmNext)
+	emitCheckSubjSlice(r0, r1)
+	m.Jmp(u16PcsAdv)
+	m.Bind(u16NmNext)
+	m.OpImm(aluAdd, r10, 8, true)
+	m.OpImm(aluSub, r11, 1, true)
+	m.Jmp(u16NmScan)
+
+	m.Bind(u16PcsAdv)
+	m.OpImm(aluAdd, r6, e.sizeRxPiece, true)
+	m.OpImm(aluSub, r7, 1, true)
+	m.Jmp(u16PcsLoop)
+
+	m.Bind(u16PcsDone)
+	m.Load(r6, rRX, e.offRxSaveP)
+	m.Load(r7, rRX, e.offRxSavePos)
+	m.Load(r9, rRX, e.offRxSaveStt)
+
+	m.Bind(u16LenNext)
+	m.Load(r6, r5, 8) // next = caps[1]
+	m.Op(aluAdd, r5, r7, true)
+	m.OpImm(aluSub, r9, 1, true)
+	m.Jmp(u16LenLoop)
+
+	// 3. Tail slice subj[next : subjLen].
+	m.Bind(u16LenTail)
+	m.Load(r1, rRX, e.offRxSaveSubj)
+	m.Load(r1, r1, e.offStrLen)
+	emitCheckSubjSlice(r6, r1)
+
+	m.Bind(haveOutLen)
 
 	// Check legacyRegExp.bufs[which ^ 1] cap >= width BEFORE mutating anything.
 	m.Load(r5, rRX, e.offRxRT)
@@ -1525,14 +1866,66 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	e.emitStorePtr(r0, r1)
 
 	// ------------------------------------------------------------------
-	// Write outLen into out (*String) and copy all replacement pieces!
+	// Write outBytes, outUnits, and ASCII/surrogate flags into out (*String),
+	// convert UTF-16 spans in place to WTF-8 byte offsets if flagWide, and
+	// copy all replacement pieces!
 	// ------------------------------------------------------------------
 	m.Bind(haveOutStr)
 	m.Load(r9, rRX, e.offRxSaveArr)    // r9 = out (*String)
-	m.Load(r2, rRX, e.offRxSaveOutLen) // r2 = outLen
-	m.Store(r9, e.offStrS+8, r2)       // out.s.len = outLen
-	m.Store(r9, e.offStrLen, r2)       // out.length = outLen
-	m.Load(r0, r9, e.offStrS)          // r0 = dstPtr
+	m.Load(r2, rRX, e.offRxSaveOutLen) // r2 = outBytes
+	m.Store(r9, e.offStrS+8, r2)       // out.s.len = outBytes
+	m.Load(r2, rRX, e.offRxOutUnits)   // r2 = outUnits
+	m.Store(r9, e.offStrLen, r2)       // out.length = outUnits
+	m.Load(r3, rRX, e.offRxOutMeta)
+	m.MovRR(r2, r3)
+	m.OpImm(aluAnd, r2, outMetaASCII, false)
+	m.Store8(r9, e.offStrASCII, r2)
+	m.MovRR(r2, r3)
+	m.ShiftImm(shiftRight, r2, 1, false)
+	m.OpImm(aluAnd, r2, 1, false)
+	m.Store8(r9, e.offStrStartsL, r2)
+	m.MovRR(r2, r3)
+	m.ShiftImm(shiftRight, r2, 2, false)
+	m.OpImm(aluAnd, r2, 1, false)
+	m.Store8(r9, e.offStrEndsH, r2)
+
+	// If flagWide != 0, convert spansPtr[0..spansUsed) in place from UTF-16
+	// unit offsets to WTF-8 byte offsets (lastIndex & legacyRegExp are already
+	// committed, and every referenced offset was verified non-split above).
+	spansReady := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condE, spansReady)
+	m.StoreImm(rRX, e.offRxCurUnit, 0)
+	m.StoreImm(rRX, e.offRxCurByte, 0)
+	m.Load(r5, rRX, e.offRxSpansPtr)
+	m.Load(r6, rRX, e.offRxSaveIdx) // spansUsed
+	m.Load(r7, rRX, e.offRxSaveSubj)
+	m.Load(r7, r7, e.offStrS) // subjBytesPtr
+	cvLoop := m.NewLabel()
+	cvNext := m.NewLabel()
+	m.Bind(cvLoop)
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, spansReady)
+	m.Load(r0, r5, 0)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condS, cvNext)
+	m.MovRR(r1, r7)
+	cvRet := m.NewLabel()
+	m.LeaLabel(r8, cvRet)
+	m.Jmp(e.utf16UnitToByteSub)
+	m.Bind(cvRet)
+	m.Op(aluTest, r1, r1, false)
+	m.Jcc(condNE, cvNext)
+	m.Store(r5, 0, r0)
+	m.Bind(cvNext)
+	m.OpImm(aluAdd, r5, 8, true)
+	m.OpImm(aluSub, r6, 1, true)
+	m.Jmp(cvLoop)
+
+	m.Bind(spansReady)
+	m.Load(r9, rRX, e.offRxSaveArr) // r9 = out (*String)
+	m.Load(r0, r9, e.offStrS)       // r0 = dstPtr
 
 	// Registers preserved across copyBytesSub (r4..r11):
 	//   r4 = subjPtr
@@ -1558,7 +1951,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jcc(condNE, copyTmpl)
 
 	// ---- Plain template copy loop ----
-	m.Load(r11, r10, e.offStrLen) // tvLen
+	m.Load(r11, r10, e.offStrS+8) // len(tv.s) (bytes)
 	m.Load(r10, r10, e.offStrS)   // tvPtr
 	plainCopyLoop := m.NewLabel()
 	m.Bind(plainCopyLoop)
@@ -1656,10 +2049,10 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	ctNotAft := m.NewLabel()
 	m.OpImm(aluCmp, r1, rxPieceAfter, false)
 	m.Jcc(condNE, ctNotAft)
-	// rxPieceAfter: subj[caps[1] : subjLen]
+	// rxPieceAfter: subj.s[caps[1] : len(subj.s)]
 	m.Load(r1, r5, 8) // caps[1]
 	m.Load(r2, rRX, e.offRxSaveSubj)
-	m.Load(r2, r2, e.offStrLen)
+	m.Load(r2, r2, e.offStrS+8)
 	m.Op(aluSub, r2, r1, true)
 	m.Op(aluAdd, r1, r4, true)
 	m.Jmp(ctDoCopy)
@@ -1713,10 +2106,10 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.OpImm(aluSub, r9, 1, true)
 	m.Jmp(tmplCopyLoop)
 
-	// ---- Copy trailing subj[next : subjLen] and return Str(out) ----
+	// ---- Copy trailing subj.s[next : len(subj.s)] and return Str(out) ----
 	m.Bind(copyTail)
 	m.Load(r2, rRX, e.offRxSaveSubj)
-	m.Load(r2, r2, e.offStrLen)
+	m.Load(r2, r2, e.offStrS+8)
 	m.Op(aluSub, r2, r6, true)
 	m.MovRR(r1, r4)
 	m.Op(aluAdd, r1, r6, true)

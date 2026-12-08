@@ -62,6 +62,7 @@ const (
 	jitRxRefillEmptyArr     = 35 // allocate empty Array (saveArrObj)
 	jitRxRefillGroupsLayout = 36 // initialize regexpAnnex.groups and eagerly build groupsLayout.shape
 	jitRxRefillGrpAlloc     = 37 // allocate blank groups object (saveGrpObj) for >8 named groups
+	jitRxRefillUTF16Slice   = 38 // allocate UTF-16 slice (saveOut) when cutting inside a 4-byte pair
 	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
 	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
 	jitRxRefillAlloc0       = jitRxStrRoom3 + 1
@@ -186,6 +187,12 @@ type jitRegExpScratch struct {
 	saveP       int64
 	saveHasLast int64
 	saveNeed    int64
+	curUnit     int64  // monotonic UTF-16 code-unit cursor for WTF-8 slicing
+	curByte     int64  // monotonic WTF-8 byte offset cursor matching curUnit
+	sliceLo     int64  // UTF-16 slice start / saved byte offset
+	sliceHi     int64  // UTF-16 slice end
+	outUnits    int64  // UTF-16 code-unit length of replace output
+	outMeta     uint64 // bit 0: ascii, bit 1: startsLow, bit 2: endsHigh, bit 3: nonEmpty
 	spansPtr    uintptr
 	spansCap    int64
 	spansBuf    []int64
@@ -460,6 +467,17 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		o.valn = uint32(m)
 		rx.saveGrpObj = o
 		return
+	case jitRxRefillUTF16Slice:
+		rx.saveOut = nil
+		if rx.saveSubj != 0 {
+			s := (*String)(unsafe.Pointer(rx.saveSubj))
+			u := s.cachedUnits()
+			lo, hi := int(rx.sliceLo), int(rx.sliceHi)
+			if lo >= 0 && hi >= lo && hi <= len(u) {
+				rx.saveOut = fromUnits(u[lo:hi])
+			}
+		}
+		return
 	}
 	if n >= jitRxRefillGrp0 && n < jitRxRefillGrp0+jitRxGroupsPoolMax {
 		if r.Realm.rx == nil {
@@ -643,13 +661,14 @@ func jitTakeFnSpansImpl[_ any](r *Runtime, o *Object, s *String, global bool, sp
 	if !hit {
 		return nil, false
 	}
+	src := unsafe.Slice((*int64)(unsafe.Pointer(rx.spansPtr)), n)
 	d := o.dataOf().(*regexpData)
 	if global {
 		if err := r.setLastIndex(o, Int(0)); err != nil {
 			return nil, false
 		}
 	} else if d.re.Flags()&regexp.FlagSticky != 0 {
-		if err := r.setLastIndex(o, Int(int(rx.spans[1]))); err != nil {
+		if err := r.setLastIndex(o, Int(int(src[1]))); err != nil {
 			return nil, false
 		}
 	}
@@ -661,7 +680,6 @@ func jitTakeFnSpansImpl[_ any](r *Runtime, o *Object, s *String, global bool, sp
 	} else {
 		spans = spans[:base+n]
 	}
-	src := unsafe.Slice((*int64)(unsafe.Pointer(rx.spansPtr)), n)
 	for i := range n {
 		spans[base+i] = int(src[i])
 	}

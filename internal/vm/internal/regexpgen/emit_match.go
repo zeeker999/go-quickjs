@@ -133,6 +133,8 @@ func (e *emitter) emitFillArrAndReturn() {
 	// ---- Fill loop: i = 0 .. K-1 ----
 	m.Bind(haveArr)
 	m.StoreImm(rRX, e.offRxSaveIdx, 0)
+	m.StoreImm(rRX, e.offRxCurUnit, 0)
+	m.StoreImm(rRX, e.offRxCurByte, 0)
 	fillLoop := m.NewLabel()
 	fillDone := m.NewLabel()
 	fillNext := m.NewLabel()
@@ -191,8 +193,12 @@ func (e *emitter) emitFillArrAndReturn() {
 	e.emitStorePtr(r0, r9)
 	m.Jmp(fillNext)
 
-	// Case 4: proper ASCII substring [lo, hi) in &strs[i] (ascii already true).
+	// Case 4: proper substring [lo, hi) in &strs[i] (or UTF-16 slice).
 	m.Bind(slicePiece)
+	wideSlicePiece := m.NewLabel()
+	m.Load(r0, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r0, flagWide, false)
+	m.Jcc(condNE, wideSlicePiece)
 	m.ImulImm(r9, r6, e.sizeStr)
 	m.Load(r10, rRX, e.offRxSaveStrs)
 	m.Op(aluAdd, r9, r10, true) // r9 = &strs[i]
@@ -222,6 +228,10 @@ func (e *emitter) emitFillArrAndReturn() {
 	m.Op(aluAdd, r1, r10, true)
 	m.Lea(r0, r8, 8)
 	e.emitStorePtr(r0, r1)
+	m.Jmp(fillNext)
+
+	m.Bind(wideSlicePiece)
+	e.emitFillUTF16Slice(false, fillNext)
 
 	m.Bind(fillNext)
 	m.Load(r6, rRX, e.offRxSaveIdx)
@@ -740,20 +750,36 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.MovRR(r9, rRX)
 	m.MovRR(rRX, r4)
 
-	// GoArgs[1] (this = subject): ASCII String (flatten if rope).
+	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
 	m.MovImm(r10, e.stringBits)
 	m.Op(aluCmp, r8, r10, true)
 	m.Jcc(condNE, e.bail)
 	m.Load(r4, r9, e.offCtxGoArgs+24)
+	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.MovImm(r7, 0)
+	matchSubjASCII := m.NewLabel()
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.Jcc(condNE, matchSubjASCII)
+	m.MovImm(r7, flagWide)
+	m.Bind(matchSubjASCII)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+
+	matchNeedPrep := m.NewLabel()
 	matchSubjFlat := m.NewLabel()
 	m.Load(r8, r4, e.offStrLeft)
 	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, matchNeedPrep)
+	m.OpImm(aluTest, r7, flagWide, false)
 	m.Jcc(condE, matchSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, matchSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, matchSubjFlat)
+	m.Bind(matchNeedPrep)
 	m.MovImm(r1, uint64(e.refillPrepSubj))
 	afterPrepMatch := m.NewLabel()
 	m.LeaLabel(r0, afterPrepMatch)
@@ -765,7 +791,16 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.Load(r4, rRX, e.offRxSaveSubj)
 	m.Load(r5, r2, e.offRTRealm)
 	m.Load(r6, r5, e.offRealmRx)
+	m.Load(r7, rRX, e.offRxSaveFlag)
 	m.Load(r9, rRX, e.offRxSaveCtx)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condE, matchSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, matchSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
 	m.Bind(matchSubjFlat)
 
 	// GoArgs[2] (arg0 = RegExp): intrinsic RegExp with pristine RegExp.prototype.
@@ -816,13 +851,12 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.OpImm(aluCmp, r8, 32, false)
 	m.Jcc(condA, e.bail)
 
-	// Non-global match: identical to RegExp.prototype.exec(re, subj).
+	// Non-global match: identical to RegExp.prototype.exec(re, subj) (preserves flagWide!).
 	matchGlobal := m.NewLabel()
 	m.LoadU32(r9, r10, e.offFastFlags)
 	m.OpImm(aluTest, r9, e.flagGlobal, false)
 	m.Jcc(condNE, matchGlobal)
-	m.MovImm(r7, 0)
-	m.Store(rRX, e.offRxSaveFlag, r7)
+	m.Load(r7, rRX, e.offRxSaveFlag)
 	m.Jmp(e.execFromMatch)
 
 	m.Bind(matchGlobal)
@@ -856,17 +890,31 @@ func (e *emitter) emitMatch(lMatch label) {
 
 	m.Bind(loop)
 	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r2, r4, e.offStrS)
 	m.Load(r3, r4, e.offStrLen)
 	m.Load(r11, rRX, e.offRxSavePos)
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condA, done)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r0, rRX, e.offRxSaveCaps)
+	matchWideStep := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, matchWideStep)
+	m.Load(r2, r4, e.offStrS)
 
 	e.emitASCIIMatchStep(asciiMatchCfg{
 		allowSticky: true,
 		useTrimTail: true,
+		hit:         got,
+		miss:        done,
+	})
+
+	m.Bind(matchWideStep)
+	m.Load(r2, r4, e.offStrAux)
+	e.emitWideMatchStep(wideMatchCfg{
+		allowSticky: true,
+		preserveIdx: false,
+		posOff:      e.offRxSavePos,
 		hit:         got,
 		miss:        done,
 	})
@@ -924,11 +972,12 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.Jmp(copyLast)
 	m.Bind(copyLastDone)
 
-	// pos = hi; if lo == hi { pos++ }.
+	// pos = hi; if lo == hi { pos = AdvanceStringIndex(subj, hi, unicode) }.
 	notEmptyM := m.NewLabel()
 	m.Op(aluCmp, r1, r2, true)
 	m.Jcc(condNE, notEmptyM)
-	m.OpImm(aluAdd, r2, 1, true)
+	e.emitUnicodeAdvance(r2)
+	m.Jmp(loop)
 	m.Bind(notEmptyM)
 	m.Store(rRX, e.offRxSavePos, r2)
 	m.Jmp(loop)
@@ -992,20 +1041,36 @@ func (e *emitter) emitSplit(lSplit label) {
 	m.MovRR(r9, rRX)
 	m.MovRR(rRX, r4)
 
-	// GoArgs[1] (this = subject): ASCII String (flatten if rope; empty handled below).
+	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
 	m.MovImm(r10, e.stringBits)
 	m.Op(aluCmp, r8, r10, true)
 	m.Jcc(condNE, e.bail)
 	m.Load(r4, r9, e.offCtxGoArgs+24)
+	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.MovImm(r7, 0)
+	splitSubjASCII := m.NewLabel()
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.Jcc(condNE, splitSubjASCII)
+	m.MovImm(r7, flagWide)
+	m.Bind(splitSubjASCII)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+
+	splitNeedPrep := m.NewLabel()
 	splitSubjFlat := m.NewLabel()
 	m.Load(r8, r4, e.offStrLeft)
 	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, splitNeedPrep)
+	m.OpImm(aluTest, r7, flagWide, false)
 	m.Jcc(condE, splitSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, splitSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, splitSubjFlat)
+	m.Bind(splitNeedPrep)
 	m.MovImm(r1, uint64(e.refillPrepSubj))
 	afterPrepSplit := m.NewLabel()
 	m.LeaLabel(r0, afterPrepSplit)
@@ -1017,7 +1082,16 @@ func (e *emitter) emitSplit(lSplit label) {
 	m.Load(r4, rRX, e.offRxSaveSubj)
 	m.Load(r5, r2, e.offRTRealm)
 	m.Load(r6, r5, e.offRealmRx)
+	m.Load(r7, rRX, e.offRxSaveFlag)
 	m.Load(r9, rRX, e.offRxSaveCtx)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condE, splitSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, splitSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
 	m.Bind(splitSubjFlat)
 
 	// GoArgs[2] (arg0 = RegExp): intrinsic RegExp, pristine RegExp.prototype
@@ -1181,18 +1255,32 @@ func (e *emitter) emitSplit(lSplit label) {
 
 	m.Bind(loop)
 	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r2, r4, e.offStrS)
 	m.Load(r3, r4, e.offStrLen)
 	m.Load(r11, rRX, e.offRxSavePos) // q
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condAE, loopEnd) // q >= size -> break
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r0, rRX, e.offRxSaveCaps)
+	splitWideStep := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, splitWideStep)
+	m.Load(r2, r4, e.offStrS)
 
 	// Non-sticky search from q (split ignores FlagSticky).
 	e.emitASCIIMatchStep(asciiMatchCfg{
 		allowSticky: false,
 		useTrimTail: false,
+		hit:         got,
+		miss:        loopEnd,
+	})
+
+	m.Bind(splitWideStep)
+	m.Load(r2, r4, e.offStrAux)
+	e.emitWideMatchStep(wideMatchCfg{
+		allowSticky: false,
+		preserveIdx: false,
+		posOff:      e.offRxSavePos,
 		hit:         got,
 		miss:        loopEnd,
 	})
@@ -1235,9 +1323,8 @@ func (e *emitter) emitSplit(lSplit label) {
 	notZeroProg := m.NewLabel()
 	m.Op(aluCmp, r2, r5, true)
 	m.Jcc(condNE, notZeroProg)
-	// e == p: empty match making no progress -> q = at + 1, continue.
-	m.OpImm(aluAdd, r1, 1, true)
-	m.Store(rRX, e.offRxSavePos, r1)
+	// e == p: empty match making no progress -> q = AdvanceStringIndex(subj, at, unicode), continue.
+	e.emitUnicodeAdvance(r1)
 	m.Jmp(loop)
 
 	m.Bind(notZeroProg)
@@ -1428,20 +1515,36 @@ func (e *emitter) emitSearch(lSearch label) {
 	m.MovRR(r9, rRX)
 	m.MovRR(rRX, r4)
 
-	// GoArgs[1] (this = subject): ASCII String (flatten if rope).
+	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
 	m.MovImm(r10, e.stringBits)
 	m.Op(aluCmp, r8, r10, true)
 	m.Jcc(condNE, e.bail)
 	m.Load(r4, r9, e.offCtxGoArgs+24)
+	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.MovImm(r7, 0)
+	searchSubjASCII := m.NewLabel()
 	m.LoadU8(r8, r4, e.offStrASCII)
 	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Store(rRX, e.offRxSaveSubj, r4)
+	m.Jcc(condNE, searchSubjASCII)
+	m.MovImm(r7, flagWide)
+	m.Bind(searchSubjASCII)
+	m.Store(rRX, e.offRxSaveFlag, r7)
+
+	searchNeedPrep := m.NewLabel()
 	searchSubjFlat := m.NewLabel()
 	m.Load(r8, r4, e.offStrLeft)
 	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, searchNeedPrep)
+	m.OpImm(aluTest, r7, flagWide, false)
 	m.Jcc(condE, searchSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, searchSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, searchSubjFlat)
+	m.Bind(searchNeedPrep)
 	m.MovImm(r1, uint64(e.refillPrepSubj))
 	afterPrepSearch := m.NewLabel()
 	m.LeaLabel(r0, afterPrepSearch)
@@ -1453,7 +1556,16 @@ func (e *emitter) emitSearch(lSearch label) {
 	m.Load(r4, rRX, e.offRxSaveSubj)
 	m.Load(r5, r2, e.offRTRealm)
 	m.Load(r6, r5, e.offRealmRx)
+	m.Load(r7, rRX, e.offRxSaveFlag)
 	m.Load(r9, rRX, e.offRxSaveCtx)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condE, searchSubjFlat)
+	m.Load(r8, r4, e.offStrLen)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, searchSubjFlat)
+	m.Load(r8, r4, e.offStrAux)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condE, e.bail)
 	m.Bind(searchSubjFlat)
 
 	// GoArgs[2] (arg0 = RegExp): intrinsic RegExp with pristine RegExp.prototype.
@@ -1520,7 +1632,16 @@ func (e *emitter) emitSearch(lSearch label) {
 	m.Op(aluCmp, r6, r8, true)
 	m.Jcc(condE, noInt)
 	m.Bind(hasInt)
+	sChkWideNF := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, sChkWideNF)
 	m.LoadU8(r8, r10, e.offFastNFA)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condE, e.bail)
+	m.Jmp(noInt)
+	m.Bind(sChkWideNF)
+	m.LoadU8(r8, r10, e.offFastNFW)
 	m.Op(aluTest, r8, r8, false)
 	m.Jcc(condE, e.bail)
 	m.Bind(noInt)
@@ -1539,16 +1660,30 @@ func (e *emitter) emitSearch(lSearch label) {
 	// Single match from start = 0, respecting FlagSticky.
 	m.StoreImm(rRX, e.offRxSavePos, 0)
 	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r2, r4, e.offStrS)
 	m.Load(r3, r4, e.offStrLen)
 	m.MovImm(r11, 0)
 	m.Load(r10, rRX, e.offRxSaveFast)
 
 	hit := m.NewLabel()
 	miss := m.NewLabel()
+	searchWideStep := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagWide, false)
+	m.Jcc(condNE, searchWideStep)
+	m.Load(r2, r4, e.offStrS)
 	e.emitASCIIMatchStep(asciiMatchCfg{
 		allowSticky: true,
 		useTrimTail: false,
+		hit:         hit,
+		miss:        miss,
+	})
+
+	m.Bind(searchWideStep)
+	m.Load(r2, r4, e.offStrAux)
+	e.emitWideMatchStep(wideMatchCfg{
+		allowSticky: true,
+		preserveIdx: false,
+		posOff:      e.offRxSavePos,
 		hit:         hit,
 		miss:        miss,
 	})

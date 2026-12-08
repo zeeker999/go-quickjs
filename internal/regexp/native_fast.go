@@ -29,13 +29,16 @@ type NativeFast struct {
 	TrimTail    uint8 // 1 if trimTailOf(prog, sticky) matches (e.g. /^\s+|\s+$/g)
 	TrimMin     uint8 // trimTail.min (0..255)
 
-	// Literal bytes for NativeKindLitASCII / NativeKindFoldASCII.
-	LitPtr  unsafe.Pointer
-	LitLen  int64
-	LitRare int32
-	_       int32
+	// Literal bytes for NativeKindLitASCII / NativeKindFoldASCII, or
+	// UTF-16 code units (*uint16) for NativeKindLitNonASCII.
+	LitPtr         unsafe.Pointer
+	LitLen         int64
+	LitRare        int32
+	ClassASCIIOnly uint8 // 1 if NativeKindClassASCII matches only units < 128 (non-unicode)
+	_              [3]byte
 
-	// Required literal bytes for HasReqLit == 1.
+	// Required literal bytes for HasReqLit == 1, or UTF-16 code units
+	// (*uint16) for HasReqLit == 2.
 	ReqLitPtr    unsafe.Pointer
 	ReqLitLen    int64
 	ReqLitRare   int32
@@ -95,6 +98,21 @@ func (c *core) initNativeFast() {
 	case p.classOnly:
 		f.Kind = NativeKindClassASCII
 		f.ClassBits = p.asciiClasses[0]
+		if c.flags&(FlagUnicode|FlagUnicodeSets) == 0 && len(p.classes) > 0 && p.classes[0] != nil {
+			cls := p.classes[0]
+			if !cls.negated && !cls.wordComplement {
+				asciiOnly := true
+				for _, rg := range cls.ranges {
+					if rg.hi >= 0x80 {
+						asciiOnly = false
+						break
+					}
+				}
+				if asciiOnly {
+					f.ClassASCIIOnly = 1
+				}
+			}
+		}
 	case p.litOnly != nil:
 		if p.litOnly.isASCII {
 			f.Kind = NativeKindLitASCII
@@ -105,6 +123,11 @@ func (c *core) initNativeFast() {
 			}
 		} else {
 			f.Kind = NativeKindLitNonASCII
+			if len(p.litOnly.units) > 0 {
+				f.LitPtr = unsafe.Pointer(unsafe.SliceData(p.litOnly.units))
+				f.LitLen = int64(len(p.litOnly.units))
+				f.LitRare = int32(p.litOnly.rare)
+			}
 		}
 	case p.foldLit != nil && p.foldLit.isASCII && len(p.foldLit.ascii) > 0:
 		f.Kind = NativeKindFoldASCII
@@ -131,8 +154,12 @@ func (c *core) initNativeFast() {
 			f.ReqLitLen = int64(len(p.lit.ascii))
 			f.ReqLitRare = int32(p.lit.rare)
 			f.ReqLitMinOff = int32(p.lit.minOff)
-		} else if !p.lit.isASCII {
+		} else if !p.lit.isASCII && len(p.lit.units) > 0 {
 			f.HasReqLit = 2
+			f.ReqLitPtr = unsafe.Pointer(unsafe.SliceData(p.lit.units))
+			f.ReqLitLen = int64(len(p.lit.units))
+			f.ReqLitRare = int32(p.lit.rare)
+			f.ReqLitMinOff = int32(p.lit.minOff)
 		}
 	}
 
