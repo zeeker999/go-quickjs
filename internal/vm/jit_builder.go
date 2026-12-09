@@ -26,9 +26,14 @@ import "unsafe"
 // (0..strAppendRopes-1), strPrefixMark (0x40), or strRooted (0x80).
 const strJITBuilderMark = 0x20
 
-// jitBuilder records a live building string for jitFreezeBuilders.
-type jitBuilder struct {
-	s, tail *String
+// jitBuilderTail embeds a strTail with a 40-byte inline initial buffer
+// (112 bytes total: Go's 112-byte size class, matching the former 80-byte
+// strTail plus 32-byte slice in one allocation instead of two). When the
+// builder outgrows 40 bytes, growStringBuffer replaces buf with a heap slice.
+type jitBuilderTail struct {
+	strTail
+	_ [0]func()
+	b [40]byte
 }
 
 // jitAppend is ssa.GoAppend's answer for s += x: s grown in place, if it is
@@ -95,17 +100,30 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 		head = s.s
 	}
 	n := len(head) + len(xs)
-	buf := make([]byte, n, max(32, 2*n))
-	copy(buf[copy(buf, head):], xs)
-	t := &strTail{
-		String: String{
-			s:         unsafe.String(unsafe.SliceData(buf), n),
-			length:    x.length,
-			ascii:     x.ascii,
-			endsHigh:  x.endsHigh,
-			startsLow: x.startsLow,
-		},
-		buf: buf,
+	var t *strTail
+	if n <= 32 {
+		bt := new(jitBuilderTail)
+		copy(bt.b[copy(bt.b[:], head):], xs)
+		bt.buf = bt.b[:n:len(bt.b)]
+		bt.s = unsafe.String(&bt.b[0], n)
+		bt.length = x.length
+		bt.ascii = x.ascii
+		bt.endsHigh = x.endsHigh
+		bt.startsLow = x.startsLow
+		t = &bt.strTail
+	} else {
+		buf := make([]byte, n, max(64, 2*n))
+		copy(buf[copy(buf, head):], xs)
+		t = &strTail{
+			String: String{
+				s:         unsafe.String(unsafe.SliceData(buf), n),
+				length:    x.length,
+				ascii:     x.ascii,
+				endsHigh:  x.endsHigh,
+				startsLow: x.startsLow,
+			},
+			buf: buf,
+		}
 	}
 	b := &t.String
 	switch {
@@ -120,15 +138,15 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 	if len(j.builders) >= 64 {
 		// The ones native code has frozen since Go last froze them all.
 		kept := j.builders[:0]
-		for _, x := range j.builders {
-			if x.s.building {
-				kept = append(kept, x)
+		for _, s := range j.builders {
+			if s.building {
+				kept = append(kept, s)
 			}
 		}
 		clear(j.builders[len(kept):])
 		j.builders = kept
 	}
-	j.builders = append(j.builders, jitBuilder{s: b, tail: &t.String})
+	j.builders = append(j.builders, b)
 	return b, true
 }
 
@@ -136,8 +154,8 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 // for Go, which may hold any of them now, in a frame.
 func (r *Runtime) jitFreezeBuilders() {
 	j := r.jit
-	for i := range j.builders {
-		j.builders[i].s.building = false
+	for _, s := range j.builders {
+		s.building = false
 	}
 	clear(j.builders)
 	j.builders = j.builders[:0]
