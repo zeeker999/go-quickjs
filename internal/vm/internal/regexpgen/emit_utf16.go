@@ -20,7 +20,9 @@ type wideMatchCfg struct {
 
 // emitScanLitUnits emits scanLitUnitsSub: UTF-16 literal search over []uint16.
 // Inputs:  r2=u16Ptr, r3=u16Len, r4=from, r5=litPtr (*uint16),
-//          r6=litLen (> 0), r7=litRare, r8=return addr.
+//
+//	r6=litLen (> 0), r7=litRare, r8=return addr.
+//
 // Output:  r0 = match unit index (>= 0) or -1.
 // Preserves rRX, r2, r3, r5, r6, r8 (saves/restores r3 in rx.saveIdx).
 func (e *emitter) emitScanLitUnits() {
@@ -129,7 +131,9 @@ func (e *emitter) emitScanLitUnits() {
 // emitScanFoldWide emits scanFoldWideSub: ASCII case-insensitive literal search
 // over UTF-16 code units (exact mirror of indexFoldUnits).
 // Inputs:  r2=u16Ptr, r3=u16Len, r4=from, r5=litPtr (lowercase ASCII),
-//          r6=litLen (> 0), r7=litRare, r8=return addr.
+//
+//	r6=litLen (> 0), r7=litRare, r8=return addr.
+//
 // Output:  r0 = match unit index (>= 0) or -1.
 // Preserves rRX, r2, r3, r5, r6, r7, r8 (saves/restores r3 in rx.saveIdx).
 func (e *emitter) emitScanFoldWide() {
@@ -858,7 +862,7 @@ func (e *emitter) emitFillUTF16Slice(clearAux bool, nextLabel label) {
 	m.Op(aluSub, r11, r5, true) // r11 = byteLen = toB - fromB
 	m.Load(r4, rRX, e.offRxSliceHi)
 	m.Load(r2, rRX, e.offRxSliceLo)
-	m.Op(aluSub, r4, r2, true) // r4 = unitLen = hi - lo
+	m.Op(aluSub, r4, r2, true)       // r4 = unitLen = hi - lo
 	m.Store(rRX, e.offRxSliceLo, r5) // save fromB across auxClear/storePtr
 
 	m.Load(r6, rRX, e.offRxSaveIdx)

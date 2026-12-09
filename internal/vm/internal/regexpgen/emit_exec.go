@@ -26,12 +26,12 @@ type emitter struct {
 	r *reader
 
 	// Shared internal subroutines and exit labels:
-	bailEarly        label // fallback to jitLeafFast before rRX switched
-	bail             label // fallback to jitLeafFast after rRX switched
-	returnMiss       label // write miss result + optional literal pool return + jump back
-	returnHit        label // write hit result (r8 = num, result already in Keep) + Give + jump back
-	giveAndReturn    label // optional literal pool return (st.Give) then jump back (r8 = num)
-	storePtrSlow     label // out-of-line marking barrier for storePtr
+	bailEarly          label // fallback to jitLeafFast before rRX switched
+	bail               label // fallback to jitLeafFast after rRX switched
+	returnMiss         label // write miss result + optional literal pool return + jump back
+	returnHit          label // write hit result (r8 = num, result already in Keep) + Give + jump back
+	giveAndReturn      label // optional literal pool return (st.Give) then jump back (r8 = num)
+	storePtrSlow       label // out-of-line marking barrier for storePtr
 	scanLitSub         label // shared ASCII literal search
 	scanLitWideSub     label // shared UTF-16 ASCII-literal search
 	scanLitUnitsSub    label // shared UTF-16 []uint16 literal search
