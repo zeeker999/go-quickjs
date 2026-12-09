@@ -776,6 +776,7 @@ func jitAtan2StubAddr() uintptr
 func jitHypotStubAddr() uintptr
 func jitMathStubAddr() uintptr
 func jitAppendStubAddr() uintptr
+func jitAppendSlowStubAddr() uintptr
 func jitAddStubAddr() uintptr
 func jitConcatStubAddr() uintptr
 func jitDeleteStubAddr() uintptr
@@ -798,7 +799,7 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubAtan2] = uint64(jitAtan2StubAddr())
 	s[abi.GoStubHypot] = uint64(jitHypotStubAddr())
 	s[abi.GoStubMath] = uint64(jitMathStubAddr())
-	s[abi.GoStubAppend] = uint64(jitAppendStubAddr())
+	s[abi.GoStubAppend] = jitStringStubAddr(2, jitAppendStubAddr())
 	s[abi.GoStubAdd] = jitStringStubAddr(1, jitAddStubAddr())
 	s[abi.GoStubConcat] = jitStringStubAddr(0, jitConcatStubAddr())
 	s[abi.GoStubDelete] = uint64(jitDeleteStubAddr())

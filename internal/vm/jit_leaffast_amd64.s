@@ -300,3 +300,4 @@ TEXT ·jitStrRefillStub(SB), NOSPLIT|NOFRAME, $0-0
 	JMP AX
 
 STUB_ADDR(·jitStrRefillStubAddr, ·jitStrRefillStub)
+STUB_ADDR(·jitAppendSlowStubAddr, ·jitAppendSlowStub)

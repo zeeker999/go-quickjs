@@ -306,3 +306,4 @@ TEXT ·jitStrRefillStub(SB), NOSPLIT|NOFRAME, $0-0
 	JMP (R15)
 
 STUB_ADDR(·jitStrRefillStubAddr, ·jitStrRefillStub)
+STUB_ADDR(·jitAppendSlowStubAddr, ·jitAppendSlowStub)
