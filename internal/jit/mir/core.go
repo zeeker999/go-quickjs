@@ -812,6 +812,8 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 		*c = core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, ws: w, sched: &w.sched, cs: &w.calls,
 			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
 		c.cs.records = c.cs.records[:0]
+		c.cs.goArgs = c.cs.goArgs[:0]
+		c.cs.callees = c.cs.callees[:0]
 	} else {
 		c = &core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, cs: new(callScratch)}
 		c.sched = &c.own
@@ -1041,14 +1043,6 @@ func (c *core) split(v *ssa.Value) (reg, slot int, ok bool) {
 	}
 	l := c.locs[v.ID]
 	return l.reg, l.spill, l.reg >= 0 && l.spill >= 0
-}
-
-// viewExits sets exitView, for what reads a frame state, and returns what
-// sets it back: c.viewExits()() in a defer.
-func (c *core) viewExits() func() {
-	was := c.exitView
-	c.exitView = true
-	return func() { c.exitView = was }
 }
 
 // chainDep reports whether the code takes the prototype chain whose first
@@ -5246,10 +5240,10 @@ var TableExits = true
 // once (exitNode) and shared by the descriptions of every state that has
 // it, as the states share it.
 func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackReg uint8) *abi.ExitDescriptor {
-	defer c.viewExits()()
+	was := c.exitView
+	c.exitView = true
 	f := c.exitLayout()
-	d := abi.ExitDescriptor{Kind: uint32(kind), PC: uint32(s.PC), Depth: uint32(s.Depth), Site: int32(s.Site),
-		Frame: f, LocalsReg: localsReg, StackReg: stackReg}
+	var rootOff uint32
 	root, h := s.Tree()
 	if root != nil {
 		if len(c.exitNodes) < c.f.NumSlotNodes() {
@@ -5257,10 +5251,14 @@ func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackRe
 		}
 		x := c.exitNode(root, h, 0)
 		if x.fail {
+			c.exitView = was
 			return nil
 		}
-		d.Root = x.off
+		rootOff = x.off
 	}
+	var inlAt uint32
+	var inlN uint16
+	dKind := uint32(kind)
 	if s.Inline != nil {
 		// The callees' frames, appended to the frame's, or the run the
 		// description before that wrote them made, if alike: the guards
@@ -5268,14 +5266,28 @@ func (c *core) exitDescriptor(s *ssa.FrameState, kind uint64, localsReg, stackRe
 		// state, and so to the same frames.
 		at, n := c.exitInlines(s.Inline, kind, true)
 		c.exitInlineLast = at
-		d.InlineAt, d.InlineN = uint32(at), uint16(n)
-		d.Kind = uint32(abi.ExitHost)
+		inlAt, inlN = uint32(at), uint16(n)
+		dKind = uint32(abi.ExitHost)
 	}
+	c.exitView = was
 	if len(c.exitDescs) == cap(c.exitDescs) {
 		c.exitDescs = make([]abi.ExitDescriptor, 0, max(min(2*cap(c.exitDescs), 32), 4))
 	}
-	c.exitDescs = append(c.exitDescs, d)
-	return &c.exitDescs[len(c.exitDescs)-1]
+	c.exitDescs = c.exitDescs[:len(c.exitDescs)+1]
+	d := &c.exitDescs[len(c.exitDescs)-1]
+	*d = abi.ExitDescriptor{
+		Kind:      dKind,
+		PC:        uint32(s.PC),
+		Depth:     uint32(s.Depth),
+		Site:      int32(s.Site),
+		Root:      rootOff,
+		InlineAt:  inlAt,
+		InlineN:   inlN,
+		Frame:     f,
+		LocalsReg: localsReg,
+		StackReg:  stackReg,
+	}
+	return d
 }
 
 // reserveExitDescs has exitDescs room for n more descriptions, a block of
@@ -5452,25 +5464,6 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 	}
 	// A leaf: the slots its values are written to, described.
 	slots, words := len(f.Slots), len(f.Words)
-	undo := func() *exitNodeInfo {
-		// Each entry it added unchained from its slot's chain, wherever
-		// it has come to be in it.
-		for i := len(f.Slots) - 1; i >= slots; i-- {
-			at, k := &c.exitHead[exitHash(&f.Slots[i])&uint64(len(c.exitHead)-1)], int32(i+1)
-			for *at != k {
-				at = &c.exitNext[*at-1]
-			}
-			*at = c.exitNext[i]
-		}
-		c.exitNext = c.exitNext[:slots]
-		for _, w := range f.Words[words:] {
-			delete(c.exitWords, w)
-		}
-		f.Slots, f.Words = f.Slots[:slots], f.Words[:words]
-		c.exitKids = c.exitKids[:at]
-		x.fail = true
-		return x
-	}
 	m := nd.Mask()
 	for _, v := range nd.Vals() {
 		i := base + bits.TrailingZeros64(m)
@@ -5484,10 +5477,10 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 			// A BigInt's box, made of the BigInt unboxed, which a state
 			// at a loop's header names before the box is made there.
 			if e.Value, ok = c.exitBig(b); !ok {
-				return undo()
+				return c.exitNodeUndo(x, slots, words, at)
 			}
 		} else if e.Value, ok = c.exitValue(v); !ok {
-			return undo()
+			return c.exitNodeUndo(x, slots, words, at)
 		}
 		if e.Value.Kind == abi.ExitConst {
 			e.Value.N = c.exitWord(c.constWord(v.Const))
@@ -5496,7 +5489,7 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 			// Its pointer word is made of it too.
 		} else if v.Shadow != nil {
 			if e.Shadow, ok = c.exitSource(v.Shadow); !ok {
-				return undo()
+				return c.exitNodeUndo(x, slots, words, at)
 			}
 		} else if o, has := c.origin.Of(v); has && o >= 0 {
 			e.Origin, e.Load = int32(o), v.Op == ssa.OpLoadSlot
@@ -5519,6 +5512,26 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 	}
 	x.off = c.exitTreeNode(c.exitKids[at:], true)
 	c.exitKids = c.exitKids[:at]
+	return x
+}
+
+// exitNodeUndo rolls back the entries a failed leaf exitNode added.
+func (c *core) exitNodeUndo(x *exitNodeInfo, slots, words, at int) *exitNodeInfo {
+	f := c.exitFrame
+	for i := len(f.Slots) - 1; i >= slots; i-- {
+		head, k := &c.exitHead[exitHash(&f.Slots[i])&uint64(len(c.exitHead)-1)], int32(i+1)
+		for *head != k {
+			head = &c.exitNext[*head-1]
+		}
+		*head = c.exitNext[i]
+	}
+	c.exitNext = c.exitNext[:slots]
+	for _, w := range f.Words[words:] {
+		delete(c.exitWords, w)
+	}
+	f.Slots, f.Words = f.Slots[:slots], f.Words[:words]
+	c.exitKids = c.exitKids[:at]
+	x.fail = true
 	return x
 }
 
@@ -5736,7 +5749,7 @@ func genericMask(site *ssa.CallSite) uint64 {
 // function past the sites (gen), a call through Function.prototype.call, a
 // super(). A forwarding call, f.apply(x, arguments) (Forward), leaves f out
 // as a plain call does its function: its sites are f's.
-func windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) []uintptr {
+func (c *core) windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) []uintptr {
 	if site.Window == 0 || gen || len(sites) == 0 || site.Via != 0 || site.Super {
 		return nil
 	}
@@ -5745,10 +5758,14 @@ func windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) []uintpt
 			return nil
 		}
 	}
-	out := make([]uintptr, len(sites))
+	start := len(c.cs.callees)
+	c.cs.callees = slices.Grow(c.cs.callees, len(sites))[:start+len(sites)]
+	out := c.cs.callees[start : start+len(sites) : start+len(sites)]
 	for i, t := range sites {
 		if t.ByCode == 0 {
 			out[i] = t.Callee
+		} else {
+			out[i] = 0
 		}
 	}
 	return out
@@ -5764,7 +5781,8 @@ func windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) []uintpt
 // records, references first, in the core's scratch (callScratch's out),
 // which the next callState reuses.
 func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window, operands int) (*abi.CallState, []callRecord) {
-	defer c.viewExits()()
+	was := c.exitView
+	c.exitView = true
 	saves := c.savesOf(v)
 	if len(c.callSlab) == cap(c.callSlab) {
 		c.callSlab = make([]abi.CallState, 0, max(min(2*cap(c.callSlab), 32), 4))
@@ -5811,6 +5829,7 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 		// Past the context's room for them (abi.MaxRecords): only a
 		// function of more slots than that, which nothing else bounds,
 		// has such a state.
+		c.exitView = was
 		panic(fmt.Sprintf("mir: a call's state of %d records", len(refRecs)+len(restRecs)))
 	}
 	start := len(cs.records)
@@ -5826,19 +5845,50 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	}
 	c.calls = append(c.calls, st)
 	cs.out = append(append(cs.out[:0], refs...), rest...)
+	c.exitView = was
 	return st, cs.out
 }
 
-// finishCalls gives the code's calls' records an array of their own, as
-// long as all they hold: they are built in the workspace, as a call's
-// state's address is in the code but not its records'.
+// finishCalls gives the code's calls' records, window callees and Go-call
+// argument lists arrays of their own, as long as all they hold: they are
+// built in the workspace, as a call's state's address is in the code but
+// not its slices'.
 func (c *core) finishCalls() {
-	all := make([]abi.CallRecord, len(c.cs.records))
-	off := 0
-	for _, st := range c.calls {
-		n := copy(all[off:], st.Records)
-		st.Records = all[off : off+n : off+n]
-		off += n
+	if len(c.cs.records) > 0 {
+		all := make([]abi.CallRecord, len(c.cs.records))
+		off := 0
+		for _, st := range c.calls {
+			if len(st.Records) == 0 {
+				continue
+			}
+			n := copy(all[off:], st.Records)
+			st.Records = all[off : off+n : off+n]
+			off += n
+		}
+	}
+	if len(c.cs.callees) > 0 {
+		all := make([]uintptr, len(c.cs.callees))
+		off := 0
+		for _, st := range c.calls {
+			if len(st.Callees) == 0 {
+				continue
+			}
+			n := copy(all[off:], st.Callees)
+			st.Callees = all[off : off+n : off+n]
+			off += n
+		}
+	}
+	if len(c.cs.goArgs) > 0 {
+		all := make([]abi.GoCallArg, len(c.cs.goArgs))
+		off := 0
+		for _, st := range c.goCalls {
+			if len(st.Args) == 0 {
+				continue
+			}
+			n := copy(all[off:], st.Args)
+			st.Args = all[off : off+n : off+n]
+			off += n
+		}
 	}
 }
 
@@ -5853,8 +5903,9 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 	if len(c.goSlab) == cap(c.goSlab) {
 		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 8), 2))
 	}
-	c.goSlab = append(c.goSlab, abi.GoCallState{Op: op, Keep: uint64(keep), Enc: c.encoding()})
+	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]
+	*st = abi.GoCallState{Op: op, Keep: uint64(keep), Enc: c.encoding()}
 	if v != nil && (ssa.GoOp(op&0xff) == ssa.GoCall || ssa.GoOp(op&0xff) == ssa.GoHost) {
 		// A call's, or an instruction's Go makes on the frame (GoHost):
 		// the instruction Go finds at the PC.
@@ -5888,7 +5939,9 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 		clear(c.goWritten)
 	}
 	written := c.goWritten
-	st.Args = make([]abi.GoCallArg, len(args))
+	start := len(c.cs.goArgs)
+	c.cs.goArgs = slices.Grow(c.cs.goArgs, len(args))[:start+len(args)]
+	st.Args = c.cs.goArgs[start : start+len(args) : start+len(args)]
 	for i, x := range args {
 		a, ok := c.goArgOf(x)
 		if !ok {
@@ -6097,19 +6150,20 @@ func exact[T any](s []T) []T {
 	return slices.Clone(s)
 }
 
+func (c *core) exitValAt(x *ssa.Value, reg, spill uint8) (abi.ExitLoc, bool) {
+	l, ok := c.loc(x)
+	switch {
+	case !ok || c.isLazy(x):
+		return abi.ExitLoc{}, false
+	case l.reg >= 0:
+		return abi.ExitLoc{Kind: reg, N: int32(l.reg)}, true
+	}
+	return abi.ExitLoc{Kind: spill, N: int32(l.spill)}, true
+}
+
 // exitValue is where an exit finds a tagged value's word: its register or
 // spill slot, or what it is made from (materialize).
 func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
-	at := func(x *ssa.Value, reg, spill uint8) (abi.ExitLoc, bool) {
-		l, ok := c.loc(x)
-		switch {
-		case !ok || c.isLazy(x):
-			return abi.ExitLoc{}, false
-		case l.reg >= 0:
-			return abi.ExitLoc{Kind: reg, N: int32(l.reg)}, true
-		}
-		return abi.ExitLoc{Kind: spill, N: int32(l.spill)}, true
-	}
 	switch v.Op {
 	case ssa.OpConst:
 		// Its word is the description's (exitDescriptor).
@@ -6119,16 +6173,16 @@ func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 			// The number of an int32: from the int32, where a loop
 			// header's state names it before its conversion is made, or
 			// where it is never made (findLazy).
-			return at(x, abi.ExitI32Reg, abi.ExitI32Spill)
+			return c.exitValAt(x, abi.ExitI32Reg, abi.ExitI32Spill)
 		}
-		return at(v.Args[0], abi.ExitF64Reg, abi.ExitF64Spill)
+		return c.exitValAt(v.Args[0], abi.ExitF64Reg, abi.ExitF64Spill)
 	case ssa.OpBoxBool:
-		return at(v.Args[0], abi.ExitBoolReg, abi.ExitBoolSpill)
+		return c.exitValAt(v.Args[0], abi.ExitBoolReg, abi.ExitBoolSpill)
 	}
 	if isFloat(v) {
 		return abi.ExitLoc{}, false
 	}
-	return at(v, abi.ExitReg, abi.ExitSpill)
+	return c.exitValAt(v, abi.ExitReg, abi.ExitSpill)
 }
 
 // bigKept is the unboxed BigInt v, a tagged value, is the box of (ssa's

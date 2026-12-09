@@ -2515,7 +2515,8 @@ func (c *compiler) windowWriteBack(from, n int32) {
 // described them: the words of each slot's value the code keeps nowhere
 // else.
 func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) {
-	defer c.viewExits()()
+	was := c.exitView
+	c.exitView = true
 	for k, r := range recs {
 		at := abi.OffRecord + int32(k)*32
 		if r.big {
@@ -2542,6 +2543,7 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) {
 			c.a.Store(regCtx, abi.OffRecordRef+int32(k)*8, scratchB)
 		}
 	}
+	c.exitView = was
 }
 
 // call calls natively the function a call calls, if it is one of those it
@@ -2970,7 +2972,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// Register code's call of functions none of which reads its function
 	// object leaves it out of the callee's window, for Go to find where it
 	// makes a frame of the callee's level (windowCallees).
-	callees := windowCallees(site, sites, gen)
+	callees := c.windowCallees(site, sites, gen)
 	st.Callees, st.Which = callees, len(sites) > 1 || gen
 	c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
@@ -3082,14 +3084,15 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 		inC := true
 		// From the call's state, as its records are (exitView).
-		back := c.viewExits()
+		was := c.exitView
+		c.exitView = true
 		for i := 0; i < site.Params && args+i < sp && i < site.LocalCount; i++ {
 			c.directOperand(v, s.Slot(args+i), true, int32(i)*vs, &inC)
 		}
 		if receiver {
 			c.directOperand(v, s.Slot(this), false, abi.OffThis, &inC)
 		}
-		back()
+		c.exitView = was
 	}
 	// What is live across the call, in registers, is saved -- but what the
 	// frame holds throughout (frameResident); nothing else is in a register
@@ -9637,7 +9640,6 @@ func (c *compiler) exitTo(s *ssa.FrameState, kind uint64) {
 // returning to Go: the records are applied first (recordsTail), which a
 // caller of it makes sure they are, the collector not marking.
 func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
-	defer c.viewExits()()
 	if then == nil && c.opts.TableExits {
 		// To Go, which writes the frame from the exit's description.
 		if d := c.exitDescriptor(s, kind, uint8(regLocals), uint8(regStack)); d != nil {
@@ -9650,6 +9652,8 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 			return
 		}
 	}
+	was := c.exitView
+	c.exitView = true
 	c.recordRoom(s)
 	c.recorded = false
 	c.movImm(scratchC, 0)
@@ -9770,12 +9774,14 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 	}
 	if len(deferred) == 0 {
 		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
+		c.exitView = was
 		return
 	}
 	applied := c.a.NewLabel()
 	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
 	c.a.Bind(applied)
 	c.exitScalars(deferred, *then)
+	c.exitView = was
 }
 
 // exitScalars writes, for an exit that goes on natively, the slots whose

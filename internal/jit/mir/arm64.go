@@ -809,7 +809,6 @@ func (c *a64Compiler) exitTo(s *ssa.FrameState, kind uint64) {
 // exitThen is exitTo, going on at then, if it is not nil, instead of
 // returning to Go, as amd64's does.
 func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label) {
-	defer c.viewExits()()
 	if then == nil && c.opts.TableExits {
 		if d := c.exitDescriptor(s, kind, uint8(a64Locals), uint8(a64Stack)); d != nil {
 			c.exits = append(c.exits, d)
@@ -821,6 +820,8 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			return
 		}
 	}
+	was := c.exitView
+	c.exitView = true
 	c.recordRoom(s)
 	c.recorded = false
 	c.a.Store(a64Ctx, abi.OffRecords, arm64.ZR)
@@ -923,12 +924,14 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 	}
 	if len(deferred) == 0 {
 		c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), then)
+		c.exitView = was
 		return
 	}
 	applied := c.a.NewLabel()
 	c.record(kind, uint64(s.PC), uint64(s.Depth), uint64(int64(s.Site)), &applied)
 	c.a.Bind(applied)
 	c.exitScalars(deferred, *then)
+	c.exitView = was
 }
 
 // exitScalars is amd64's: the slots whose values the exit found
@@ -4626,7 +4629,8 @@ func (c *a64Compiler) poolShade(sites []*ssa.CallSite) {
 
 // callRecords is amd64's: a native call's records written.
 func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
-	defer c.viewExits()()
+	was := c.exitView
+	c.exitView = true
 	for k, r := range recs {
 		at := abi.OffRecord + int32(k)*32
 		if r.big {
@@ -4652,6 +4656,7 @@ func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) {
 			c.a.Store(a64Ctx, abi.OffRecordRef+int32(k)*8, a64B)
 		}
 	}
+	c.exitView = was
 }
 
 // genEntry is amd64's: the code's generator entry, the step's
@@ -5265,7 +5270,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	st, recs := c.callState(v, ds, skipLo, skipHi, site.Window, operands)
 	// As amd64's: the function left out of the window where no callee
 	// reads it (windowCallees).
-	callees := windowCallees(site, sites, gen)
+	callees := c.windowCallees(site, sites, gen)
 	st.Callees, st.Which = callees, len(sites) > 1 || gen
 	c.callRecords(v, recs)
 	c.movImm(a64A, uint64(uintptr(unsafe.Pointer(st))))
@@ -5356,7 +5361,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.a.Load(a64B, a64Ctx, abi.OffStackBase)
 		c.a.AddLsl(a64D, a64B, a64D, 4)
 		// From the call's state, as its records are (exitView).
-		back := c.viewExits()
+		was := c.exitView
+		c.exitView = true
 		for i := 0; i < site.Params && args+i < sp && i < site.LocalCount; i++ {
 			c.directOperand(v, s.Slot(args+i), a64D, int32(i)*vs)
 		}
@@ -5365,7 +5371,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.Load(a64D, a64Ctx, abi.OffNext)
 			c.directOperand(v, s.Slot(this), a64D, abi.OffThis)
 		}
-		back()
+		c.exitView = was
 	}
 	for _, sv := range c.savesOf(v) {
 		switch {
