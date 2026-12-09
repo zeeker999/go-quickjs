@@ -296,14 +296,23 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 		return nil, false
 	}
 	o := v.Object()
+	prev := fb.e.regLitReads[int32(rpc)]
+	if prev != nil && prev.ownShape == o.shape && prev.ownShape != noShape {
+		return prev, true
+	}
 	// Filled by the first read, answered by the second, in a cache on the
-	// stack: one is made only for a read the code is given. Each compile
-	// gets one of its own, filled anew, as the code it is made for reads
-	// what the read finds now.
+	// stack: one is made only for a read the code is given. Reuse an
+	// existing entry when it matches the freshly-probed cache so repeated
+	// compiles of the same site allocate nothing.
 	var tmp propCache
 	fb.r.cachedProp(&tmp, o, key)
 	if _, found := fb.r.cachedProp(&tmp, o, key); !found || tmp.getter {
 		return nil, false
+	}
+	if prev != nil && prev.shape == tmp.shape && prev.next == tmp.next &&
+		prev.p1 == tmp.p1 && prev.p2 == tmp.p2 && prev.s1 == tmp.s1 && prev.s2 == tmp.s2 &&
+		prev.cell == tmp.cell && prev.idx == tmp.idx && prev.getter == tmp.getter && prev.ownShape == tmp.ownShape {
+		return prev, true
 	}
 	c := new(propCache)
 	*c = tmp
@@ -950,7 +959,7 @@ func (f *jitRegFeedback) inlineTargets(pc int) []ssa.InlineSite {
 	if f.fb != nil {
 		q = f.callCtx()
 	}
-	return jitInlineTargetsOf(&q, pc, jitInlineLive{f})
+	return jitInlineTargetsOf(&q, pc, jitInlineLive{f}, f.scratch())
 }
 
 // askedOf is the answers f gave for its program's instruction pc, made
