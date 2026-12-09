@@ -15,12 +15,13 @@ type nativeRun struct{}
 type NativeCtx struct{}
 
 const (
-	NativePoll    = 1 << 16
-	NativeFailed  = 0
-	NativeMatched = 1
-	NativeLimit   = 2
-	NativeGrow    = 3
-	NativeLit     = 4
+	NativePoll          = 1 << 16
+	NativeCheckInterval = checkInterval
+	NativeFailed        = 0
+	NativeMatched       = 1
+	NativeLimit         = 2
+	NativeGrow          = 3
+	NativeLit           = 4
 )
 
 func (r *nativeRun) large() bool { return false }

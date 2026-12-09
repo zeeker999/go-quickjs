@@ -196,6 +196,9 @@ func (l *regexpLeaf[_]) match(r *Runtime, this Value, args []Value) (Value, erro
 // would match, errs with nothing made (errRegExpLeafAgain), to be made as
 // any other call is.
 func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Object, reuse execReuseCall, once bool) (Value, error) {
+	if once && r.stopped != nil {
+		return Undefined, errRegExpLeafAgain
+	}
 	if len(args) == 0 || !args[0].IsString() || !this.IsObject() {
 		if once {
 			return Undefined, errRegExpLeafAgain

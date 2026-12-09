@@ -65,6 +65,9 @@ var jitReplaceLeafs = [2]jitReplaceLeaf[struct{}]{{}, {dead: true}}
 // args[0] with the template args[1], as regExpReplace makes it, without a
 // frame, erring with nothing made where a match fails (errRegExpLeafAgain).
 func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
+	if r.stopped != nil {
+		return Undefined, errRegExpLeafAgain
+	}
 	s, rx, tv := this.String(), args[0], args[1].String()
 	o := rx.Object()
 	d := o.dataOf().(*regexpData)

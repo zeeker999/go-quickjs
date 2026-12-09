@@ -466,6 +466,10 @@ type NativeCtx = nativeCtx
 // yielding to Go.
 const NativePoll = nativePoll
 
+// NativeCheckInterval is the step count at which a checked matcher first asks
+// its interrupt check.
+const NativeCheckInterval = checkInterval
+
 // Native status codes returned in NativeCtx.status.
 const (
 	NativeFailed  = nativeFailed

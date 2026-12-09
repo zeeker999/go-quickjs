@@ -9,6 +9,7 @@ const (
 	flagWide       = 1 << 2 // subject is UTF-16 (subj.ascii == 0)
 	flagReuse      = 1 << 3 // RMarkReuse entry hit
 	flagStateful   = 1 << 4 // global or sticky flag set on pattern
+	flagHasInt     = 1 << 5 // r.abort != nil or cancellable r.ctx
 	flagReplaceAll = 1 << 6 // String.prototype.replaceAll (requires FlagGlobal)
 )
 
@@ -66,6 +67,8 @@ type emitter struct {
 	offRTRealm        int32
 	offRTAbort        int32
 	offRTCtx          int32
+	offRTStopped      int32
+	offRTIntCtr       int32
 	offRTDebug        int32
 	offRTGoWork       int32
 	offJITRx          int32
@@ -207,6 +210,7 @@ type emitter struct {
 	offRxSpansPtr    int32
 	offRxSpansCap    int32
 	offRxPollLeft    int32
+	offRxStepBudget  int32
 	offRxPollRegs    int32
 
 	// jitRxPiece offsets:
@@ -222,8 +226,6 @@ type emitter struct {
 	offFastHasNamed int32
 	offFastHasReq   int32
 	offFastAnchored int32
-	offFastNFA      int32
-	offFastNFW      int32
 	offFastTrimTail int32
 	offFastTrimMin  int32
 	offFastLitPtr   int32
@@ -258,6 +260,7 @@ type emitter struct {
 	fastOffset         int32
 	annexOffset        int32
 	nativePoll         uint64
+	checkInterval      uint64
 	nativeFailed       int32
 	nativeMatched      int32
 	nativeLit          int32
@@ -293,6 +296,7 @@ type emitter struct {
 	refillGrpAlloc     int32
 	refillUTF16Slice   int32
 	refillPoll         int32
+	refillTick         int32
 	groupsPoolMax      int32
 	refillGrp0         int32
 	goOpArgcShift      int32
@@ -327,6 +331,8 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRTRealm = r.off("Runtime.Realm")
 	e.offRTAbort = r.off("Runtime.abort")
 	e.offRTCtx = r.off("Runtime.ctx")
+	e.offRTStopped = r.off("Runtime.stopped")
+	e.offRTIntCtr = r.off("Runtime.interruptCounter")
 	e.offRTDebug = r.off("Runtime.debug")
 	e.offRTGoWork = r.off("Runtime.jitTest") + r.off("jitTestConfig.goCallWork")
 
@@ -416,6 +422,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offNCCur = r.off("nativeCtx.cur")
 	e.offNCLeft = r.off("nativeCtx.left")
 	e.offRxPollLeft = r.off("jitRegExpScratch.pollLeft")
+	e.offRxStepBudget = r.off("jitRegExpScratch.stepBudget")
 	e.offRxPollRegs = r.off("jitRegExpScratch.pollRegs")
 	e.offNCResume = r.off("nativeCtx.resume")
 	e.offNCStatus = r.off("nativeCtx.status")
@@ -489,8 +496,6 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offFastHasNamed = r.off("NativeFast.HasNamed")
 	e.offFastHasReq = r.off("NativeFast.HasReqLit")
 	e.offFastAnchored = r.off("NativeFast.Anchored")
-	e.offFastNFA = r.off("NativeFast.NeverFailsA")
-	e.offFastNFW = r.off("NativeFast.NeverFailsW")
 	e.offFastTrimTail = r.off("NativeFast.TrimTail")
 	e.offFastTrimMin = r.off("NativeFast.TrimMin")
 	e.offFastLitPtr = r.off("NativeFast.LitPtr")
@@ -524,6 +529,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.fastOffset = int32(r.konst("nativeFastOffset"))
 	e.annexOffset = int32(r.konst("nativeAnnexOffset"))
 	e.nativePoll = r.konst("nativePoll")
+	e.checkInterval = r.konst("nativeCheckInterval")
 	e.nativeFailed = int32(r.konst("nativeFailed"))
 	e.nativeMatched = int32(r.konst("nativeMatched"))
 	e.nativeLit = int32(r.konst("nativeLit"))
@@ -559,6 +565,10 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillGrpAlloc = int32(r.konst("refillGrpAlloc"))
 	e.refillUTF16Slice = int32(r.konst("refillUTF16Slice"))
 	e.refillPoll = int32(r.konst("refillPoll"))
+	e.refillTick = int32(r.konst("refillTick"))
+	if r.konst("flagHasInt") != flagHasInt {
+		panic("regexpgen: flagHasInt constant mismatch")
+	}
 	e.groupsPoolMax = int32(r.konst("groupsPoolMax"))
 	e.refillGrp0 = int32(r.konst("refillGrp0"))
 	e.goOpArgcShift = int32(r.konst("goOpArgcShift"))
@@ -620,8 +630,9 @@ func (e *emitter) emitPollStep() {
 	tmp := e.offRxPollRegs + 8*int32(r8)
 	keep, store, back := m.NewLabel(), m.NewLabel(), m.NewLabel()
 	m.Store(rRX, tmp, r8)
-	m.Load(r7, rRX, e.offNCLeft) // what the last entry left of its steps
-	m.MovImm(r8, e.nativePoll+1)
+	m.Load(r7, rRX, e.offNCLeft)       // what the last entry left of its steps
+	m.Load(r8, rRX, e.offRxStepBudget) // per-entry step budget (nativePoll or checkInterval-1)
+	m.OpImm(aluAdd, r8, 1, true)
 	m.Op(aluSub, r8, r7, true) // its steps, and one for the entry
 	m.Load(r7, rRX, e.offRxPollLeft)
 	m.Op(aluSub, r7, r8, true)
@@ -637,6 +648,10 @@ func (e *emitter) emitPollStep() {
 	m.Load(r8, rRX, e.offRxRefill)
 	m.JmpReg(r8)
 	m.Bind(back)
+	m.Load(r7, rRX, e.offRxRT)
+	m.Load(r7, r7, e.offRTStopped)
+	m.Op(aluTest, r7, r7, true)
+	m.Jcc(condNE, e.bail)
 	for v := r0; v <= r11; v++ {
 		if v != r7 {
 			m.Load(v, rRX, e.offRxPollRegs+8*int32(v))
@@ -648,8 +663,91 @@ func (e *emitter) emitPollStep() {
 	m.Load(r8, rRX, tmp)
 	m.Bind(store)
 	m.Store(rRX, e.offRxPollLeft, r7)
-	m.MovImm(r7, e.nativePoll)
+	m.Load(r7, rRX, e.offRxStepBudget)
 	m.Store(rRX, e.offNCLeft, r7)
+}
+
+// emitInterruptSetup detects whether the runtime has an active abort channel
+// or cancellable context (not nil, Background, or TODO). When active:
+//   - if r.stopped != nil, bail immediately to Go;
+//   - set flagHasInt in rx.saveFlag (and r7 when flagInR7 is true);
+//   - cap rx.stepBudget and ctx.left to checkInterval-1 so any single match
+//     attempt reaching checkInterval steps yields nativeLimit and bails to Go.
+//
+// Expects r2 = rt; clobbers r6 and r8 (and updates r7 when flagInR7).
+func (e *emitter) emitInterruptSetup(flagInR7 bool) {
+	m := e.m
+	noInt := m.NewLabel()
+	hasInt := m.NewLabel()
+	m.Load(r8, r2, e.offRTAbort)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, hasInt)
+	m.Load(r6, r2, e.offRTCtx) // interface itab word of r.ctx
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxBgCtx)
+	m.Op(aluCmp, r6, r8, true)
+	m.Jcc(condE, noInt)
+	m.Load(r8, rRX, e.offRxTodoCtx)
+	m.Op(aluCmp, r6, r8, true)
+	m.Jcc(condE, noInt)
+	m.Bind(hasInt)
+	m.Load(r8, r2, e.offRTStopped)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bail)
+	if flagInR7 {
+		m.OpImm(aluOr, r7, flagHasInt, false)
+		m.Store(rRX, e.offRxSaveFlag, r7)
+	} else {
+		m.Load(r8, rRX, e.offRxSaveFlag)
+		m.OpImm(aluOr, r8, flagHasInt, false)
+		m.Store(rRX, e.offRxSaveFlag, r8)
+	}
+	m.StoreImm(rRX, e.offRxStepBudget, int32(e.checkInterval-1))
+	m.StoreImm(rRX, e.offNCLeft, int32(e.checkInterval-1))
+	m.Bind(noInt)
+}
+
+// emitLoopTick performs Runtime.tick() between matches in global replace,
+// global match, and split loops whenever flagHasInt is set. If afterFirst is
+// true, the first match (saveCnt == 0) is skipped, matching jitReplaceMatches.
+// On the fast path it only clobbers r6, r7, r8; when jitRxRefillTick runs it
+// checks r.stopped (bailing on interrupt) and reloads r4 (subj), r3 (subjLen),
+// r11 (savePos), and optionally r2 (subj.s) when reloadSubjPtr is true.
+func (e *emitter) emitLoopTick(afterFirst, reloadSubjPtr bool) {
+	m := e.m
+	tickDone := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r7, flagHasInt, false)
+	m.Jcc(condE, tickDone)
+	if afterFirst {
+		m.Load(r8, rRX, e.offRxSaveCnt)
+		m.Op(aluTest, r8, r8, true)
+		m.Jcc(condE, tickDone)
+	}
+	m.Load(r6, rRX, e.offRxRT)
+	m.Load(r8, r6, e.offRTIntCtr)
+	m.OpImm(aluSub, r8, 1, true)
+	m.Store(r6, e.offRTIntCtr, r8)
+	m.OpImm(aluCmp, r8, 0, true)
+	m.Jcc(condG, tickDone)
+	m.MovImm(r1, uint64(e.refillTick))
+	afterTick := m.NewLabel()
+	m.LeaLabel(r0, afterTick)
+	m.Load(r8, rRX, e.offRxRefill)
+	m.JmpReg(r8)
+	m.Bind(afterTick)
+	m.Load(r6, rRX, e.offRxRT)
+	m.Load(r8, r6, e.offRTStopped)
+	m.Op(aluTest, r8, r8, true)
+	m.Jcc(condNE, e.bail)
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	if reloadSubjPtr {
+		m.Load(r2, r4, e.offStrS)
+	}
+	m.Load(r3, r4, e.offStrLen)
+	m.Load(r11, rRX, e.offRxSavePos)
+	m.Bind(tickDone)
 }
 
 // emitLoadGroupsLayout loads *groupsLayout for rx.saveRec's pattern from
@@ -783,6 +881,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.MovRR(rRX, r4) // rRX = *jitRegExpScratch
 	m.StoreImm(rRX, e.offNCLeft, int32(e.nativePoll))
 	m.StoreImm(rRX, e.offRxPollLeft, int32(e.nativePoll))
+	m.StoreImm(rRX, e.offRxStepBudget, int32(e.nativePoll))
 
 	// Check receiver GoArgs[1] is Object, arg0 GoArgs[2] is flat String.
 	m.Load(r8, r9, e.offCtxGoArgs+16)
@@ -930,34 +1029,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Bind(liveShapeOK)
 
 	// Interrupt / deadline check: if r.abort != nil or r.ctx has a
-	// cancellation channel (not nil, Background, or TODO), require NeverFails.
-	noInt := m.NewLabel()
-	hasInt := m.NewLabel()
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, hasInt)
-	m.Load(r11, r2, e.offRTCtx) // interface itab word of r.ctx
-	m.Op(aluTest, r11, r11, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r11, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r11, r8, true)
-	m.Jcc(condE, noInt)
-	m.Bind(hasInt)
-	chkWideNF := m.NewLabel()
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condNE, chkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFA)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Jmp(noInt)
-	m.Bind(chkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFW)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Bind(noInt)
+	// cancellation channel, cap pattern code runs to checkInterval-1 steps
+	// and bail immediately if already stopped.
+	e.emitInterruptSetup(true)
 
 	// Check lastIndex (o.valp[0]) is a number (num < numberLimit).
 	m.Load(r8, r3, e.offObjValp)

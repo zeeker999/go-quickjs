@@ -751,6 +751,7 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.MovRR(rRX, r4)
 	m.StoreImm(rRX, e.offNCLeft, int32(e.nativePoll))
 	m.StoreImm(rRX, e.offRxPollLeft, int32(e.nativePoll))
+	m.StoreImm(rRX, e.offRxStepBudget, int32(e.nativePoll))
 
 	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
@@ -863,21 +864,8 @@ func (e *emitter) emitMatch(lMatch label) {
 
 	m.Bind(matchGlobal)
 
-	// Interrupt check: global match ticks between matches, so bail if active.
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bail)
-	noInt := m.NewLabel()
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condNE, e.bail)
-	m.Bind(noInt)
+	// Interrupt check: cap pattern code runs and tick between global matches.
+	e.emitInterruptSetup(false)
 
 	// Global match loop into rx.curCaps, appending (caps[0], caps[1]) to rx.spans.
 	m.StoreImm(rRX, e.offRxSavePos, 0)
@@ -896,6 +884,7 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.Load(r11, rRX, e.offRxSavePos)
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condA, done)
+	e.emitLoopTick(true, false)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r0, rRX, e.offRxSaveCaps)
 	matchWideStep := m.NewLabel()
@@ -1047,6 +1036,7 @@ func (e *emitter) emitSplit(lSplit label) {
 	m.MovRR(rRX, r4)
 	m.StoreImm(rRX, e.offNCLeft, int32(e.nativePoll))
 	m.StoreImm(rRX, e.offRxPollLeft, int32(e.nativePoll))
+	m.StoreImm(rRX, e.offRxStepBudget, int32(e.nativePoll))
 
 	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
@@ -1184,21 +1174,8 @@ func (e *emitter) emitSplit(lSplit label) {
 	m.OpImm(aluCmp, r8, 32, false)
 	m.Jcc(condA, e.bail)
 
-	// Interrupt check: split loops and ticks between matches.
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, e.bail)
-	noInt := m.NewLabel()
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condNE, e.bail)
-	m.Bind(noInt)
+	// Interrupt check: cap pattern code runs and tick between split iterations.
+	e.emitInterruptSetup(false)
 
 	// Empty subject special case (limit > 0): single non-sticky match at 0.
 	// Hit -> commit legacyRegExp, return []; miss -> return [""].
@@ -1266,6 +1243,7 @@ func (e *emitter) emitSplit(lSplit label) {
 	m.Load(r11, rRX, e.offRxSavePos) // q
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condAE, loopEnd) // q >= size -> break
+	e.emitLoopTick(false, false)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Load(r0, rRX, e.offRxSaveCaps)
 	splitWideStep := m.NewLabel()
@@ -1524,6 +1502,7 @@ func (e *emitter) emitSearch(lSearch label) {
 	m.MovRR(rRX, r4)
 	m.StoreImm(rRX, e.offNCLeft, int32(e.nativePoll))
 	m.StoreImm(rRX, e.offRxPollLeft, int32(e.nativePoll))
+	m.StoreImm(rRX, e.offRxStepBudget, int32(e.nativePoll))
 
 	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
@@ -1626,35 +1605,8 @@ func (e *emitter) emitSearch(lSearch label) {
 	m.OpImm(aluCmp, r8, 32, false)
 	m.Jcc(condA, e.bail)
 
-	// Interrupt check: single match allows NeverFailsA.
-	noInt := m.NewLabel()
-	hasInt := m.NewLabel()
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, hasInt)
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Bind(hasInt)
-	sChkWideNF := m.NewLabel()
-	m.Load(r7, rRX, e.offRxSaveFlag)
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condNE, sChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFA)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Jmp(noInt)
-	m.Bind(sChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFW)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Bind(noInt)
+	// Interrupt check: cap pattern code runs to checkInterval-1 steps.
+	e.emitInterruptSetup(false)
 
 	// Target legacy capture buffer: bufs[which ^ 1].
 	e.emitCheckLegacyCap()

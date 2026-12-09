@@ -4,6 +4,8 @@ package vm
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -1707,6 +1709,171 @@ func TestJITRegExpGlueExact(t *testing.T) {
 				}
 				if mode != "interpreter" && !c.inGo && r.jit.rxNative == 0 {
 					t.Errorf("%s: no call made by a native routine", c.fn)
+				}
+			}
+		})
+	}
+}
+
+// TestJITRegExpGlueCancellation verifies that all RegExp glue routines —
+// including global replace/replaceAll, global match, split, and non-NeverFails
+// single-match patterns — run natively when a runtime carries a cancellable
+// context or an abort channel (as cmd/qjs always does), and still honor
+// cancellation promptly mid-loop or inside a backtracking match.
+func TestJITRegExpGlueCancellation(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+function repLit(s, n)     { var r; for (var i = 0; i < n; i++) r = s.replace(/a/g, "X"); return r; }
+function repCode(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/([a-z]+)=(\d+)/g, "$2:$1"); return r; }
+function repWide(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/\w+/g, "[$&]"); return r; }
+function repAll(s, n)     { var r; for (var i = 0; i < n; i++) r = s.replaceAll(/ab/g, "Z"); return r; }
+function matchGlob(s, n)  { var m; for (var i = 0; i < n; i++) m = s.match(/\w+/g); return m ? m.join(",") : "null"; }
+function matchWide(s, n)  { var m; for (var i = 0; i < n; i++) m = s.match(/é/g); return m ? m.length : 0; }
+function splitCode(s, n)  { var a; for (var i = 0; i < n; i++) a = s.split(/\s+/); return a.join("|"); }
+function splitEmpty(s, n) { var a; for (var i = 0; i < n; i++) a = s.split(/(?:)/); return a.length; }
+function splitWide(s, n)  { var a; for (var i = 0; i < n; i++) a = s.split(/é/); return a.join("|"); }
+function pollRep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/(?:a|ab)+c/g, "X"); return r; }
+function execCode(s, n)   { var m; for (var i = 0; i < n; i++) m = /(\w+)=(\d+)/.exec(s); return m ? m[1] + ":" + m[2] : "null"; }
+function testCode(s, n)   { var b; for (var i = 0; i < n; i++) b = /\w+=\d+/.test(s); return b; }
+function searchCode(s, n) { var k; for (var i = 0; i < n; i++) k = s.search(/\d+/); return k; }
+function repSingle(s, n)  { var r; for (var i = 0; i < n; i++) r = s.replace(/(\w+)=(\d+)/, "$2:$1"); return r; }
+function backtrackExec(s, n)   { var r; for (var i = 0; i < n; i++) r = /(a+)+b/.exec(s); return r; }
+function backtrackTest(s, n)   { var r; for (var i = 0; i < n; i++) r = /(a+)+b/.test(s); return r; }
+function backtrackSearch(s, n) { var r; for (var i = 0; i < n; i++) r = s.search(/(a+)+b/); return r; }
+function backtrackRep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replace(/(a+)+b/, "x"); return r; }
+`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+
+			// 1. Live cancellable context & open abort channel: every routine must
+			// take the native path (rxNative > 0) and return exact results.
+			for _, kind := range []string{"ctx", "abort"} {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				abort := make(chan struct{})
+				r := jitRuntimeForTest(t, Config{JIT: true})
+				r.SetJITWarmUp(1, 1)
+				if kind == "abort" {
+					r.SetAbort(abort)
+				} else {
+					r.SetContext(ctx)
+				}
+				if _, err := r.Run(compileForTest(t, src)); err != nil {
+					t.Fatal(err)
+				}
+				checks := []struct {
+					warm string
+					call string
+					want string
+				}{
+					{`repLit("abaca", 4)`, `repLit("abaca", 1)`, `XbXcX`},
+					{`repCode("a=1 b=22", 4)`, `repCode("a=1 b=22", 1)`, `1:a 22:b`},
+					{`repWide("café foo 42", 4)`, `repWide("café foo 42", 1)`, `[caf]é [foo] [42]`},
+					{`repAll("xabxabx", 4)`, `repAll("xabxabx", 1)`, `xZxZx`},
+					{`matchGlob("one two 3", 4)`, `matchGlob("one two 3", 1)`, `one,two,3`},
+					{`String(matchWide("café résumé", 4))`, `String(matchWide("café résumé", 1))`, `3`},
+					{`splitCode("a  b\tc", 4)`, `splitCode("a  b\tc", 1)`, `a|b|c`},
+					{`String(splitEmpty("baaa", 4))`, `String(splitEmpty("baaa", 1))`, `4`},
+					{`splitWide("aébéc", 4)`, `splitWide("aébéc", 1)`, `a|b|c`},
+					{`execCode("k=99", 4)`, `execCode("k=99", 1)`, `k:99`},
+					{`String(testCode("k=99", 4))`, `String(testCode("k=99", 1))`, `true`},
+					{`String(searchCode("abc42def", 4))`, `String(searchCode("abc42def", 1))`, `3`},
+					{`repSingle("a=1 b=2", 4)`, `repSingle("a=1 b=2", 1)`, `1:a b=2`},
+				}
+				for _, c := range checks {
+					warmFn := compileForTest(t, c.warm)
+					for range 4 {
+						v, err := r.Run(warmFn)
+						if err != nil {
+							t.Fatalf("%s/%s warmup: %v", kind, c.warm, err)
+						}
+						if got := v.String().Go(); got != c.want {
+							t.Fatalf("%s/%s: got %q, want %q", kind, c.warm, got, c.want)
+						}
+					}
+					callFn := compileForTest(t, c.call)
+					before := r.jit.rxNative
+					v, err := r.Run(callFn)
+					if err != nil {
+						t.Fatalf("%s/%s: %v", kind, c.call, err)
+					}
+					if got := v.String().Go(); got != c.want {
+						t.Fatalf("%s/%s: got %q, want %q", kind, c.call, got, c.want)
+					}
+					if r.jit.rxNative <= before {
+						t.Errorf("%s/%s: expected native routine hit (rxNative stayed %d, compiled=%d entries=%d leafFast=%d leafRefused=%d)", kind, c.call, before, r.jit.compiled, r.jit.entries, r.jit.leafFast, r.jit.leafRefused)
+					}
+				}
+			}
+
+			// 2. Mid-loop and backtracking cancellation: compile the wrappers first
+			// while uncancelled, then cancel ctx or close abort and run a call that
+			// exceeds interruptCounter (or checkInterval steps) inside the native
+			// routine and verify it stops with context.Canceled.
+			cancelCases := []struct {
+				name string
+				warm string
+				run  string
+			}{
+				{"repLit", `repLit("aaa", 4)`, `repLit("a".repeat(20000), 1)`},
+				{"repCode", `repCode("a=1 b=2", 4)`, `repCode("a=1 ".repeat(10000), 1)`},
+				{"repAll", `repAll("abab", 4)`, `repAll("ab".repeat(10000), 1)`},
+				{"matchGlob", `matchGlob("a b", 4)`, `matchGlob("a ".repeat(10000), 1)`},
+				{"splitCode", `splitCode("a b", 4)`, `splitCode("a ".repeat(10000), 1)`},
+				{"splitEmpty", `splitEmpty("aaa", 4)`, `splitEmpty("a".repeat(10000), 1)`},
+				{"pollRep", `pollRep("aaaaac", 4)`, `pollRep("aaaaaaaaac ".repeat(1000), 1)`},
+				{"backtrackExec", `backtrackExec("aaab", 4)`, `backtrackExec("a".repeat(28) + "c", 1)`},
+				{"backtrackTest", `backtrackTest("aaab", 4)`, `backtrackTest("a".repeat(28) + "c", 1)`},
+				{"backtrackSearch", `backtrackSearch("aaab", 4)`, `backtrackSearch("a".repeat(28) + "c", 1)`},
+				{"backtrackRep", `backtrackRep("aaab", 4)`, `backtrackRep("a".repeat(28) + "c", 1)`},
+			}
+			for _, kind := range []string{"ctx", "abort"} {
+				for _, tc := range cancelCases {
+					ctx, cancel := context.WithCancel(context.Background())
+					abort := make(chan struct{})
+					r := jitRuntimeForTest(t, Config{JIT: true})
+					r.SetJITWarmUp(1, 1)
+					if kind == "abort" {
+						r.SetAbort(abort)
+					} else {
+						r.SetContext(ctx)
+					}
+					if _, err := r.Run(compileForTest(t, src)); err != nil {
+						t.Fatal(err)
+					}
+					warmFn := compileForTest(t, tc.warm)
+					for range 4 {
+						if _, err := r.Run(warmFn); err != nil {
+							t.Fatalf("%s/%s warm: %v", kind, tc.name, err)
+						}
+					}
+					if r.jit.rxNative == 0 {
+						t.Fatalf("%s/%s: warmup did not reach native routine", kind, tc.name)
+					}
+					runFn := compileForTest(t, tc.run)
+					// Arm cancellation before invoking the compiled routine; the
+					// outer wrapper executes < 10 instructions (far below
+					// interruptCheckInterval=4096) so entry reaches the native
+					// routine with r.stopped == nil and cancellation is caught
+					// natively by emitLoopTick or nativeLimit.
+					r.interruptCounter = 64
+					if kind == "ctx" {
+						cancel()
+					} else {
+						close(abort)
+					}
+					_, err := r.Run(runFn)
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("%s/%s: got err=%v, want context.Canceled", kind, tc.name, err)
+					}
 				}
 			}
 		})

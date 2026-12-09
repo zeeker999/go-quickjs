@@ -100,6 +100,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovRR(rRX, r4) // rRX = *jitRegExpScratch
 	m.StoreImm(rRX, e.offNCLeft, int32(e.nativePoll))
 	m.StoreImm(rRX, e.offRxPollLeft, int32(e.nativePoll))
+	m.StoreImm(rRX, e.offRxStepBudget, int32(e.nativePoll))
 
 	// GoArgs[1] (this = subject): String (ASCII or UTF-16; flatten / cache units if needed).
 	m.Load(r8, r9, e.offCtxGoArgs+16)
@@ -252,38 +253,9 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jcc(condE, e.bail)
 	m.Bind(repAllOK)
 
-	// Interrupt / deadline check:
-	// If r.abort != nil or r.ctx has a cancellation channel, bail on global
-	// (tick checks between matches) or non-NeverFailsA.
-	noInt := m.NewLabel()
-	hasInt := m.NewLabel()
-	m.Load(r8, r2, e.offRTAbort)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, hasInt)
-	m.Load(r6, r2, e.offRTCtx)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Bind(hasInt)
-	m.OpImm(aluTest, r9, e.flagGlobal, false)
-	m.Jcc(condNE, e.bail)
-	repChkWideNF := m.NewLabel()
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condNE, repChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFA)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Jmp(noInt)
-	m.Bind(repChkWideNF)
-	m.LoadU8(r8, r10, e.offFastNFW)
-	m.Op(aluTest, r8, r8, false)
-	m.Jcc(condE, e.bail)
-	m.Bind(noInt)
+	// Interrupt / deadline check: when r.abort != nil or r.ctx is cancellable,
+	// cap pattern code runs to checkInterval-1 steps and tick between global matches.
+	e.emitInterruptSetup(true)
 
 	// Initial start position:
 	// Global -> 0. Non-global sticky -> ToLength(lastIndex). Non-global non-sticky -> 0.
@@ -718,6 +690,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r11, rRX, e.offRxSavePos)
 	m.Op(aluCmp, r11, r3, true)
 	m.Jcc(condA, matchEnd) // pos > subjLen -> done
+	e.emitLoopTick(true, true)
 
 	// Check spans room: spansUsed + width <= spansCap; grow dynamically if needed.
 	m.Load(r0, rRX, e.offRxSaveIdx) // r0 = spansUsed

@@ -66,7 +66,9 @@ const (
 	jitRxRefillPoll         = 39 // nothing: the routine's poll, a call of Go between matches
 	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
 	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
+	jitRxRefillTick         = 48 // interrupt check when r.interruptCounter expires in a global loop
 	jitRxRefillAlloc0       = jitRxStrRoom3 + 1
+	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort != nil or cancellable r.ctx
 )
 
 // rxStrSlot wraps String with a leading zero-size non-comparable field so
@@ -167,7 +169,7 @@ type jitRegExpScratch struct {
 	saveArr     uintptr
 	saveCaps    uintptr
 	saveN       int64
-	saveFlag    uint64 // bit 0: test, bit 1: unused(dead), bit 2: wide, bit 3: reuse, bit 4: stateful, bit 6: replaceAll
+	saveFlag    uint64 // bit 0: test, bit 1: unused(dead), bit 2: wide, bit 3: reuse, bit 4: stateful, bit 5: hasInt, bit 6: replaceAll
 	saveStart   int64
 	saveIdx     int64
 	saveStrs    uintptr
@@ -191,10 +193,12 @@ type jitRegExpScratch struct {
 	saveNeed    int64
 
 	// pollLeft is how many steps of pattern code a routine's matches may
-	// yet run before it calls Go to poll (regexpgen's emitPollStep), and
-	// pollRegs where it keeps its registers across that call.
-	pollLeft int64
-	pollRegs [13]uint64
+	// yet run before it calls Go to poll (regexpgen's emitPollStep),
+	// stepBudget is the per-entry step limit (nativePoll or checkInterval-1
+	// when cancellable), and pollRegs keeps registers across that call.
+	pollLeft   int64
+	stepBudget int64
+	pollRegs   [13]uint64
 
 	curUnit  int64  // monotonic UTF-16 code-unit cursor for WTF-8 slicing
 	curByte  int64  // monotonic WTF-8 byte offset cursor matching curUnit
@@ -406,6 +410,16 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		// where the goroutine may be preempted and the collector stop it,
 		// once a loop's matches have run nativePoll steps of pattern code.
 		rx.polls++
+		if rx.saveFlag&jitRxFlagHasInt != 0 {
+			if err := r.checkInterruptNow(); err != nil {
+				r.interruptCounter = 0
+			}
+		}
+		return
+	case jitRxRefillTick:
+		if err := r.checkInterruptNow(); err != nil {
+			r.interruptCounter = 0
+		}
 		return
 	case jitRxRefillShrinkSpans:
 		rx.spansBuf = nil
@@ -724,6 +738,9 @@ func (jitMatchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 }
 
 func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
+	if r.stopped != nil {
+		return Undefined, errRegExpLeafAgain
+	}
 	s, rx := this.String(), args[0]
 	o := rx.Object()
 	d := o.dataOf().(*regexpData)
@@ -815,6 +832,9 @@ func (jitSplitLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 }
 
 func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
+	if r.stopped != nil {
+		return Undefined, errRegExpLeafAgain
+	}
 	if !args[0].IsObject() {
 		return stringSplit(r, this, args)
 	}
@@ -908,6 +928,9 @@ func (jitSearchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 }
 
 func (jitSearchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
+	if r.stopped != nil {
+		return Undefined, errRegExpLeafAgain
+	}
 	s, o := this.String(), args[0].Object()
 	d := o.dataOf().(*regexpData)
 	re := d.re
