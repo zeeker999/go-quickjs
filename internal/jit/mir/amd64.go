@@ -251,6 +251,11 @@ const (
 	amd64ColdLengthStale
 	amd64ColdStringUnitGo
 	amd64ColdPopMarked
+	amd64ColdPropNone
+	amd64ColdBranchEdge
+	amd64ColdMegaProbe
+	amd64ColdStoreByFlag
+	amd64ColdPoolShade
 )
 
 // amd64Cold is a cold path as data, added (addCold) in place of a closure,
@@ -1791,6 +1796,36 @@ func (c *compiler) runCold(i int) {
 			c.a.Jcc(amd64.CondNE, yes)
 			c.a.Jmp(no)
 		}
+	case amd64ColdPropNone:
+		c.a.Bind(it.l0)
+		c.movImm(scratchA, 0)
+		c.a.Jmp(it.l1)
+	case amd64ColdBranchEdge:
+		c.a.Bind(it.l0)
+		// Only what the edge appends is its (setBudget).
+		c.budgetCold = len(c.cold)
+		c.edge(it.b, it.b.Succs[it.i0], nil)
+	case amd64ColdMegaProbe:
+		c.a.Bind(c.probe[it.i0])
+		c.megaProbe(it.i0 == 1)
+	case amd64ColdStoreByFlag:
+		c.a.Bind(it.l0)
+		c.ptrStore(true)
+		c.a.Jmp(it.l1)
+	case amd64ColdPoolShade:
+		c.a.Bind(it.l0)
+		empty := c.a.NewLabel()
+		c.movImm(scratchA, it.op)
+		c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondE, empty)
+		c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
+		c.a.Op(amd64.Add, scratchA, scratchB, true)
+		c.a.Lea(scratchA, scratchA, abi.OffPoolObjects-8)
+		c.a.Load(scratchC, scratchA, 0)
+		c.refStore()
+		c.a.Bind(empty)
+		c.a.Jmp(it.l1)
 	}
 }
 
@@ -7358,11 +7393,7 @@ func (c *compiler) storeByFlag() {
 	c.a.Jcc(amd64.CondNE, marked)
 	c.ptrStore(false)
 	c.a.Bind(done)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.ptrStore(true)
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdStoreByFlag, l0: marked, l1: done})
 }
 
 // keyedStore makes call v, an element's write Go makes from native code
@@ -9117,7 +9148,8 @@ func (c *compiler) poolTakeMarking(v *ssa.Value, site *ssa.CallSite) {
 // cell cleared, with none. It is made before anything else of the call,
 // nothing in a scratch register.
 func (c *compiler) poolShade(sites []*ssa.CallSite) {
-	var pools []uintptr
+	var poolsBuf [8]uintptr
+	pools := poolsBuf[:0]
 	for _, t := range sites {
 		if t.Pool != 0 && !slices.Contains(pools, t.Pool) {
 			pools = append(pools, t.Pool)
@@ -9131,9 +9163,14 @@ func (c *compiler) poolShade(sites []*ssa.CallSite) {
 	c.a.TestMem8(scratchB, 0, 0xFF)
 	c.a.Jcc(amd64.CondNE, marked)
 	c.a.Bind(back)
+	if len(pools) == 1 {
+		c.addCold(amd64Cold{kind: amd64ColdPoolShade, l0: marked, l1: back, op: uint64(pools[0])})
+		return
+	}
+	poolsCopy := slices.Clone(pools)
 	c.cold = append(c.cold, func() {
 		c.a.Bind(marked)
-		for _, pool := range pools {
+		for _, pool := range poolsCopy {
 			empty := c.a.NewLabel()
 			c.movImm(scratchA, uint64(pool))
 			c.a.Load(scratchB, scratchA, abi.OffPoolCount)
@@ -10420,15 +10457,16 @@ func (c *compiler) branch(b *ssa.Block, next *ssa.Block) {
 	type way struct {
 		to     *ssa.Block
 		label  amd64.Label
+		succ   int32
 		direct bool
 	}
-	at := func(to *ssa.Block) way {
+	at := func(to *ssa.Block, succ int32) way {
 		if c.emptyEdge(b, to) {
-			return way{to, c.labels[to.ID], true}
+			return way{to, c.labels[to.ID], succ, true}
 		}
-		return way{to, c.a.NewLabel(), false}
+		return way{to, c.a.NewLabel(), succ, false}
 	}
-	yes, no := at(b.Succs[0]), at(b.Succs[1])
+	yes, no := at(b.Succs[0], 0), at(b.Succs[1], 1)
 	ways := [2]way{no, yes}
 	if no.to == next && yes.to != next {
 		ways[0], ways[1] = yes, no
@@ -10454,12 +10492,7 @@ func (c *compiler) branch(b *ssa.Block, next *ssa.Block) {
 			continue
 		}
 		if out[i] {
-			c.cold = append(c.cold, func() {
-				c.a.Bind(w.label)
-				// Only what the edge appends is its (setBudget).
-				c.budgetCold = len(c.cold)
-				c.edge(b, w.to, nil)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdBranchEdge, l0: w.label, b: b, i0: w.succ})
 			continue
 		}
 		c.a.Bind(w.label)
@@ -11693,12 +11726,15 @@ func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label
 	// the first, and the last's none (holder); none for a literal's field,
 	// which its prototypes do not intercept; none where the code depends
 	// on the chain's validity cell (chainDep).
-	if chain := add.Chain(); !add.Define && (len(chain) == 0 || !c.chainDep(chain[0])) {
-		for _, h := range chain {
-			c.movImm(scratchC, uint64(h.Object))
-			c.a.Load(scratchB, scratchC, c.enc.ObjectShape)
-			c.cmpWord(scratchB, uint64(h.Shape))
-			c.a.Jcc(amd64.CondNE, miss)
+	if !add.Define {
+		var chainBuf [8]ssa.Holder
+		if chain := add.ChainInto(chainBuf[:0]); len(chain) == 0 || !c.chainDep(chain[0]) {
+			for _, h := range chain {
+				c.movImm(scratchC, uint64(h.Object))
+				c.a.Load(scratchB, scratchC, c.enc.ObjectShape)
+				c.cmpWord(scratchB, uint64(h.Shape))
+				c.a.Jcc(amd64.CondNE, miss)
+			}
 		}
 	}
 	// Room: the table's length below its capacity.
@@ -11925,10 +11961,7 @@ func (c *compiler) mega(v *ssa.Value, guard guardTo, found amd64.Label) {
 	write := b2i(v.Op == ssa.OpPropWrite)
 	if !c.probeUsed[write] {
 		c.probe[write], c.probeUsed[write] = c.a.NewLabel(), true
-		c.cold = append(c.cold, func() {
-			c.a.Bind(c.probe[write])
-			c.megaProbe(write == 1)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdMegaProbe, i0: int32(write)})
 	}
 	back := c.a.NewLabel()
 	c.a.StoreImm(regCtx, abi.OffProbeKey, int32(v.Key))
@@ -14710,7 +14743,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpChainCheck:
 		// The prototypes an addition to such a receiver found nothing on
 		// that intercepts it, as addAlong checks them, then none.
-		c.protoChain(v.Add().Chain(), guard, true)
+		var chainBuf [8]ssa.Holder
+		c.protoChain(v.Add().ChainInto(chainBuf[:0]), guard, true)
 	case ssa.OpProtoIs:
 		// A construction's receiver's prototype, as constructGuards checks
 		// it, against the one the code was compiled for.
@@ -14868,11 +14902,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.property(v, guardLabel(c, none))
 			c.a.Bind(found)
 			c.setG(v, scratchA)
-			c.cold = append(c.cold, func() {
-				c.a.Bind(none)
-				c.movImm(scratchA, 0)
-				c.a.Jmp(found)
-			})
+			c.addCold(amd64Cold{kind: amd64ColdPropNone, l0: none, l1: found})
 			break
 		}
 		c.property(v, c.guardFor(v))

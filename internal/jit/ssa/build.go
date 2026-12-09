@@ -3832,6 +3832,13 @@ type PropertyAdd struct {
 // slice of a's own Protos, not a copy: callers read it and never write
 // to its elements.
 func (a *PropertyAdd) Chain() []Holder {
+	return a.ChainInto(nil)
+}
+
+// ChainInto appends a's prototype chain into buf (if len(a.More) != 0) so
+// callers with a stack buffer avoid heap allocation. Without More it returns
+// a slice of a's own Protos without copying.
+func (a *PropertyAdd) ChainInto(buf []Holder) []Holder {
 	if len(a.More) == 0 {
 		if a.Protos[0].Object == 0 {
 			return nil
@@ -3841,7 +3848,7 @@ func (a *PropertyAdd) Chain() []Holder {
 		}
 		return a.Protos[:2:2]
 	}
-	chain := make([]Holder, 0, 2+len(a.More))
+	chain := buf[:0]
 	for _, h := range a.Protos {
 		if h.Object == 0 {
 			return chain
@@ -4053,7 +4060,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	if len(b.inlined) != 0 {
 		for _, pc := range sortedKeysInto(b.inlined, f.ints(len(b.inlined))[:0]) {
 			if fr := b.inlined[pc]; !fr.given && p.Code[pc].Op == ir.Host {
-				f.InlinedAt = append(f.InlinedAt, pc)
+				f.InlinedAt = f.appendInt(f.InlinedAt, pc)
 			}
 		}
 	}
@@ -11274,7 +11281,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// its cache learning the shape (unfed).
 			blk.ExitKind = ir.GuardExit
 			if b.cur == b.root {
-				f.UnfedGuards = append(f.UnfedGuards, pc)
+				f.UnfedGuards = f.appendInt(f.UnfedGuards, pc)
 			}
 			blk.State = state()
 			blk.State.addUse()
@@ -11293,7 +11300,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// A read of no shape that searches the receiver's own table,
 			// deoptimizing where it does not have the key: a site the code
 			// was compiled with no feedback for, as an unfed one.
-			f.UnfedGuards = append(f.UnfedGuards, pc)
+			f.UnfedGuards = f.appendInt(f.UnfedGuards, pc)
 		}
 		if in.Private {
 			// The key this evaluation of the class minted, the one the
