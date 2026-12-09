@@ -746,13 +746,13 @@ type Realm struct {
 	arrayIteratorSlot, arrayNextSlot int32
 	// strReplaceAllFn is String.prototype.replaceAll as the realm made it.
 	strReplaceAllFn *Object
+	// arrJoinFn is Array.prototype.join as the realm made it.
+	arrJoinFn *Object
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the
 	// JIT's fields, so that an empty one adds no padding.
 	primProps [64]primEntry
-	// arrJoinFn is Array.prototype.join as the realm made it.
-	arrJoinFn *Object
 }
 
 // intrinsics holds the built-in prototypes and constructors.

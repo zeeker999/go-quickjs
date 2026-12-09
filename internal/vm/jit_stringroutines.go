@@ -22,8 +22,8 @@ const (
 	jitStrRoom5   = 128
 
 	// jitStrRefillStub action codes.
-	jitStrRefill0           = 0 // refill strPools[0..5] (0..5)
-	jitStrRefillRope        = 6 // refill ropePool
+	jitStrRefill0           = 0  // refill strPools[0..5] (0..5)
+	jitStrRefillRope        = 6  // refill ropePool
 	jitStrRefillEnsureMemo  = 7  // allocate r.concatMemo if nil
 	jitStrRefillDisableMemo = 8  // turn off r.concatMemo and clear slots/recent
 	jitStrRefillPairMemo    = 9  // allocate r.concats (*pairMemo) if nil
@@ -236,16 +236,13 @@ func (jitArrayJoinLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	}
 	if len(args) > 0 {
 		a := args[0]
-		if !a.IsUndefined() && !a.IsString() && !a.IsNumber() && !a.IsBool() && !a.IsNull() {
+		if !a.IsUndefined() && !a.IsString() && !a.IsNumber() && !a.IsBool() && !a.IsNull() && !a.IsBigInt() {
 			return false
 		}
 	}
 	elems := o.elemsOf()
-	if len(elems) >= r.interruptCounter {
-		return false
-	}
 	for _, v := range elems {
-		if !v.IsString() && !v.IsNumber() && !v.IsBool() && !v.IsNullish() {
+		if !v.IsString() && !v.IsNumber() && !v.IsBool() && !v.IsNullish() && !v.IsBigInt() {
 			return false
 		}
 	}
