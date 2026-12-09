@@ -137,8 +137,12 @@ func (w *Workspace) scratchBytes() int {
 		capBytes(s.upvalueCand) + capBytes(s.keepUsers) + capBytes(s.keepNext) +
 		capBytes(s.incomplete) + capBytes(s.frameOf) + capBytes(s.defKeys) + capBytes(s.defVals) + capBytes(s.defSpareKeys) + capBytes(s.defSpareVals) + capBytes(s.marks) + capBytes(s.phiArgs) + capBytes(s.dirtyLists) + capBytes(s.mergeDiff) + capBytes(s.named) + capBytes(s.intTouched) + capBytes(s.sbUses) +
 		capBytes(s.inlineAsked) + capBytes(s.entryPCs) + capBytes(s.stale) + capBytes(s.heapKills) +
-		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered)
+		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered) +
+		capBytes(s.holderAt) + capBytes(s.holderIDs) + capBytes(s.holderVals) + capBytes(s.holderSets)
 	for _, l := range s.live {
+		n += capBytes(l)
+	}
+	for _, l := range s.holderSets {
 		n += capBytes(l)
 	}
 	return n + s.facts.bytes()
@@ -207,6 +211,13 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	clearTo(s.phiArgs, s.phiArgsUsed)
 	clearTo(s.stale, len(s.stale))
 	s.stale = s.stale[:0]
+	clearTo(s.holderVals, len(s.holderVals))
+	s.holderVals = s.holderVals[:0]
+	for i := range s.holderSets {
+		clear(s.holderSets[i])
+		s.holderSets[i] = s.holderSets[i][:0]
+	}
+	s.holderSets = s.holderSets[:0]
 	s.frameOfUsed, s.incompleteUsed, s.defUsed, s.phiArgsUsed = 0, 0, 0, 0
 	for _, m := range s.marks {
 		// The builder's block it marks with, which the workspace is not

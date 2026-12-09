@@ -382,14 +382,20 @@ func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 	// -- its keep cell holds it, which no store writes -- ending a walk.
 	var added []int
 	var roots []*Value
-	for i := range stores {
+	for i, s := range stores {
+		if storeChecked(s) == 0 || len(live[i]) == 0 {
+			continue
+		}
 		for _, c := range live[i] {
 			if mayBeHeld(c.Shadow) {
 				roots = f.appendValue(roots, c.Shadow)
 			}
 		}
 	}
-	hs := NewHolderSets(f, roots, func(h *Value) bool { return h.Op == OpKept })
+	var hs HolderSets
+	if len(roots) != 0 {
+		hs = newHolderSets(f, roots, true, nil, nil)
+	}
 	for i, s := range stores {
 		n := storeChecked(s)
 		if n == 0 || len(live[i]) == 0 {
@@ -403,33 +409,43 @@ func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 				added[c.ID] = i + 1
 			}
 		}
-		// check has the store check the cell at sh, where it may write it.
-		check := func(sh *Value) bool {
-			may := (s.Op == OpElemStore || s.Op == OpElemWrite) && a.mayElem(sh) || s.Op == OpPropWrite && a.may(s.Key, sh)
-			if !may || sh.ID < len(added) && added[sh.ID] == i+1 || sh.ID >= len(added) && slices.Contains(s.Args[n:], sh) {
-				return false
-			}
-			s.Args = f.appendValue(s.Args, sh)
-			sh.Uses++
-			if sh.ID < len(added) {
-				added[sh.ID] = i + 1
-			}
-			return false
-		}
+		isElem := s.Op == OpElemStore || s.Op == OpElemWrite
+		isProp := s.Op == OpPropWrite
+		key := s.Key
 		for _, c := range live[i] {
-			check(c.Shadow)
+			sh := c.Shadow
+			if isElem && a.mayElem(sh) || isProp && a.may(key, sh) {
+				if !(sh.ID < len(added) && added[sh.ID] == i+1 || sh.ID >= len(added) && slices.Contains(s.Args[n:], sh)) {
+					s.Args = f.appendValue(s.Args, sh)
+					sh.Uses++
+					if sh.ID < len(added) {
+						added[sh.ID] = i + 1
+					}
+				}
+			}
+			if len(hs.at) == 0 {
+				continue
+			}
 			// And the cells of the objects that hold it (Holder), which
 			// the store checks where they are its operands' to check: one
 			// found through a phi of cells, which no check can name past
 			// the phi, makes the code unsafe -- keepAcrossStores keeps such
 			// a value, but for where the keep cells ran out.
-			for _, r := range hs.Of(c.Shadow) {
-				if !r.ViaPhi {
-					check(r.Shadow)
+			for _, r := range hs.Of(sh) {
+				rsh := r.Shadow
+				if !(isElem && a.mayElem(rsh) || isProp && a.may(key, rsh)) {
 					continue
 				}
-				if (s.Op == OpElemStore || s.Op == OpElemWrite) && a.mayElem(r.Shadow) || s.Op == OpPropWrite && a.may(s.Key, r.Shadow) {
+				if r.ViaPhi {
 					f.Unsafe = "a store may write the cell of the object a value was read from, through a phi, with no keep cell left"
+					continue
+				}
+				if !(rsh.ID < len(added) && added[rsh.ID] == i+1 || rsh.ID >= len(added) && slices.Contains(s.Args[n:], rsh)) {
+					s.Args = f.appendValue(s.Args, rsh)
+					rsh.Uses++
+					if rsh.ID < len(added) {
+						added[rsh.ID] = i + 1
+					}
 				}
 			}
 		}
@@ -840,44 +856,116 @@ type HolderSets struct {
 // what they reach: a cell's holder's shadow, a phi of cells' arguments.
 // stop, if not nil, says which holders end a walk.
 func NewHolderSets(f *Func, roots []*Value, stop func(h *Value) bool) HolderSets {
-	if len(roots) == 0 {
-		return HolderSets{}
+	return newHolderSets(f, roots, false, nil, stop)
+}
+
+// resetHolderAt prepares sc.holderAt as an all-zero slice of length f.nextID,
+// clearing only the IDs written by the previous walk.
+func resetHolderAt(sc *scratch, n int) []int32 {
+	if cap(sc.holderAt) < n {
+		sc.holderAt = make([]int32, n, n+n/2)
+		sc.holderIDs = sc.holderIDs[:0]
+		return sc.holderAt
 	}
-	sc := f.scr()
-	if cap(sc.holderAt) < f.nextID {
-		sc.holderAt = make([]int32, f.nextID, f.nextID+f.nextID/2)
-	} else {
-		sc.holderAt = sc.holderAt[:f.nextID]
-		clear(sc.holderAt)
-	}
-	at := sc.holderAt
-	// vals are the cells and phis of cells the roots reach, found by a
-	// walk that marks each once; vals[from:] the walk's stack.
-	vals := sc.holderVals[:0]
-	reach := func(v *Value) {
-		if v == nil || v.ID >= len(at) || at[v.ID] != 0 || !(v.Op == OpPhi && v.Type == Source || v.Holder() != nil) {
-			return
+	full := sc.holderAt[:cap(sc.holderAt)]
+	for _, id := range sc.holderIDs {
+		if int(id) < len(full) {
+			full[id] = 0
 		}
-		vals = append(vals, v)
-		at[v.ID] = int32(len(vals))
 	}
+	sc.holderIDs = sc.holderIDs[:0]
+	sc.holderAt = full[:n]
+	return sc.holderAt
+}
+
+// holderBFS walks from roots, populating sc.holderAt, sc.holderIDs and
+// sc.holderVals, and reports whether any edge points back to an earlier BFS
+// node (requiring a multi-round fixpoint). When collectWant is true, it also
+// marks every unkept holder with a Shadow in wantOwn and returns its count.
+func holderBFS(f *Func, roots []*Value, stopKept bool, own []bool, stop func(h *Value) bool, collectWant bool) (hasBackEdge bool, wantOwn []bool, wantCount int) {
+	sc := f.scr()
+	at := resetHolderAt(sc, f.nextID)
+	vals := sc.holderVals[:0]
+	ids := sc.holderIDs[:0]
 	for _, r := range roots {
-		reach(r)
+		if r == nil || r.ID >= len(at) || at[r.ID] != 0 || !(r.Op == OpPhi && r.Type == Source || r.Holder() != nil) {
+			continue
+		}
+		vals = append(vals, r)
+		at[r.ID] = int32(len(vals))
+		ids = append(ids, int32(r.ID))
 	}
 	for i := 0; i < len(vals); i++ {
 		f.HolderSteps++
 		v := vals[i]
 		if v.Op == OpPhi {
 			for _, x := range v.Args {
-				reach(x)
+				if x == nil || x.ID >= len(at) {
+					continue
+				}
+				if idx := at[x.ID]; idx != 0 {
+					if int(idx) <= i+1 {
+						hasBackEdge = true
+					}
+					continue
+				}
+				if !(x.Op == OpPhi && x.Type == Source || x.Holder() != nil) {
+					continue
+				}
+				vals = append(vals, x)
+				at[x.ID] = int32(len(vals))
+				ids = append(ids, int32(x.ID))
 			}
 			continue
 		}
-		if h := v.Holder(); h.Shadow != nil && (stop == nil || !stop(h)) {
-			reach(h.Shadow)
+		h := v.Holder()
+		if h.Shadow == nil {
+			continue
 		}
+		if stopKept && (h.Op == OpKept || own != nil && h.ID < len(own) && own[h.ID]) || stop != nil && stop(h) {
+			continue
+		}
+		if collectWant && h.ID < f.nextID {
+			if wantOwn == nil {
+				wantOwn = f.bools(f.nextID)
+			}
+			if !wantOwn[h.ID] {
+				wantOwn[h.ID] = true
+				wantCount++
+			}
+		}
+		x := h.Shadow
+		if x.ID >= len(at) {
+			continue
+		}
+		if idx := at[x.ID]; idx != 0 {
+			if int(idx) <= i+1 {
+				hasBackEdge = true
+			}
+			continue
+		}
+		if !(x.Op == OpPhi && x.Type == Source || x.Holder() != nil) {
+			continue
+		}
+		vals = append(vals, x)
+		at[x.ID] = int32(len(vals))
+		ids = append(ids, int32(x.ID))
 	}
 	sc.holderVals = vals
+	sc.holderIDs = ids
+	return hasBackEdge, wantOwn, wantCount
+}
+
+// holderPropagate computes the holder sets over sc.holderVals populated by
+// holderBFS. When !hasBackEdge, every edge points to a strictly later BFS
+// index, so one reverse pass is already the exact fixpoint.
+func holderPropagate(f *Func, hasBackEdge bool, stopKept bool, own []bool, stop func(h *Value) bool) HolderSets {
+	sc := f.scr()
+	at := sc.holderAt
+	vals := sc.holderVals
+	if len(vals) == 0 {
+		return HolderSets{}
+	}
 	sets := sc.holderSets[:0]
 	for range vals {
 		if len(sets) < cap(sets) {
@@ -889,27 +977,8 @@ func NewHolderSets(f *Func, roots []*Value, stop func(h *Value) bool) HolderSets
 	}
 	sc.holderSets = sets
 	hs := HolderSets{at, sets}
-	// add puts r in v's set, a direct way taking the place of one
-	// through a phi, and says whether the set grew.
-	add := func(k int, r HolderRef) bool {
-		for i, x := range sets[k] {
-			if x.Shadow == r.Shadow {
-				if x.ViaPhi && !r.ViaPhi {
-					sets[k][i].ViaPhi = false
-					return true
-				}
-				return false
-			}
-		}
-		sets[k] = append(sets[k], r)
-		return true
-	}
-	// Each value's set is its holder's and what that reaches, or its
-	// arguments': in the walk's order, what a value reaches comes after
-	// it, so that the rounds go from the last back, and a round more
-	// finds nothing new but where phis close a loop.
-	for grew := true; grew; {
-		grew = false
+	for {
+		grew := false
 		for k := len(vals) - 1; k >= 0; k-- {
 			f.HolderSteps++
 			v := vals[k]
@@ -917,23 +986,57 @@ func NewHolderSets(f *Func, roots []*Value, stop func(h *Value) bool) HolderSets
 				for _, x := range v.Args {
 					for _, r := range hs.Of(x) {
 						f.HolderSteps++
-						grew = add(k, HolderRef{r.Shadow, true}) || grew
+						if addHolderRef(&sets[k], HolderRef{r.Shadow, true}) {
+							grew = true
+						}
 					}
 				}
 				continue
 			}
 			h := v.Holder()
-			if h.Shadow == nil || stop != nil && stop(h) {
+			if h.Shadow == nil || stopKept && (h.Op == OpKept || own != nil && h.ID < len(own) && own[h.ID]) || stop != nil && stop(h) {
 				continue
 			}
-			grew = add(k, HolderRef{h.Shadow, false}) || grew
+			if addHolderRef(&sets[k], HolderRef{h.Shadow, false}) {
+				grew = true
+			}
 			for _, r := range hs.Of(h.Shadow) {
 				f.HolderSteps++
-				grew = add(k, r) || grew
+				if addHolderRef(&sets[k], r) {
+					grew = true
+				}
 			}
+		}
+		if !hasBackEdge || !grew {
+			break
 		}
 	}
 	return hs
+}
+
+// addHolderRef puts r in *dst, a direct way taking the place of one through
+// a phi, and reports whether the set changed.
+func addHolderRef(dst *[]HolderRef, r HolderRef) bool {
+	s := *dst
+	for i, x := range s {
+		if x.Shadow == r.Shadow {
+			if x.ViaPhi && !r.ViaPhi {
+				s[i].ViaPhi = false
+				return true
+			}
+			return false
+		}
+	}
+	*dst = append(s, r)
+	return true
+}
+
+func newHolderSets(f *Func, roots []*Value, stopKept bool, own []bool, stop func(h *Value) bool) HolderSets {
+	if len(roots) == 0 {
+		return HolderSets{}
+	}
+	hasBackEdge, _, _ := holderBFS(f, roots, stopKept, own, stop, false)
+	return holderPropagate(f, hasBackEdge, stopKept, own, stop)
 }
 
 // mayBeHeld reports whether the cell at shadow is in an object whose

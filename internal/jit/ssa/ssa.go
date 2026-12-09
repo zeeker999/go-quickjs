@@ -1741,10 +1741,12 @@ type scratch struct {
 	aliases aliases
 	// facts is knownFacts' tables.
 	facts factScratch
-	// holderAt, holderVals and holderSets are NewHolderSets': by value
-	// ID 1 plus a cell's or a phi's index, the cells and phis, and their
-	// sets, which last until it runs again.
+	// holderAt, holderIDs, holderVals and holderSets are NewHolderSets':
+	// by value ID 1 plus a cell's or a phi's index, the IDs written into
+	// holderAt (for sparse clearing), the cells and phis, and their sets,
+	// which last until it runs again.
 	holderAt   []int32
+	holderIDs  []int32
 	holderVals []*Value
 	holderSets [][]HolderRef
 }
