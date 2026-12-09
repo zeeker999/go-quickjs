@@ -120,9 +120,6 @@ type core struct {
 	// recordSlots is the slots the frame keeps past its values for its native
 	// calls' frame records (recordRoomOf): 0 or abi.RecordRoom.
 	recordSlots int
-	// recSeen are the shadows stateReads has walked, kept from call to
-	// call of it.
-	recSeen map[*ssa.Value]bool
 	// walk walks the states' slots' nodes (findLazy, allocate): the
 	// workspace's, kept from compile to compile, or the core's own.
 	walk      *ssa.SlotWalk
@@ -749,43 +746,32 @@ type saved struct {
 	cold      bool
 }
 
-// frameResident reports whether x, live across native call v, is the word
-// of a frame's slot that holds it throughout the call, and which: a local's
-// or the receiver's value loaded at an entry (or a number it is unboxed
-// to), in a slot no closure assigns -- native code writes the frame only at
-// its exits, the callee its own frame -- and that v's state names it in
-// (or leaves out), so that Go, making this frame should the callee leave
-// native code (jit.ExpandCall), writes nothing else there. The call then
-// reads it back from there, as V8's code reloads a parameter from the slot
-// its caller pushed, and saves nothing: AWFY Towers' moveDisks had saved
-// its receiver and its unboxed count at each call.
-func (c *core) frameResident(x, v *ssa.Value) (int, bool) {
-	sites := v.Calls()
-	if v.Op != ssa.OpCall || len(sites) == 0 || sites[0].Go != 0 || len(sites[0].Gens) != 0 {
-		return 0, false
-	}
-	for _, t := range sites {
-		if t.Super {
-			// It binds the receiver, in the context's This, before what
-			// it saved is read back.
-			return 0, false
-		}
-	}
+// openSave is a live-in-register interval tracked across calls in PhaseSaves,
+// stored as a pointer-free value struct so compaction incurs no write barriers.
+type openSave struct {
+	end   int32
+	id    int32
+	frame int32 // >= 0 if candidate frameResident slot, else -1
+	reg   int16
+	flags uint16 // bit 0: float, bit 1: OpPhi
+}
+
+// frameResidentSlot returns the frame slot o if x is a frame-resident load
+// candidate (a local or receiver loaded at entry from a slot no closure
+// assigns), or -1 otherwise.
+func (c *core) frameResidentSlot(x *ssa.Value) int32 {
 	y := x
 	if x.Op == ssa.OpUnboxF64 {
 		y = x.Args[0]
 	}
 	if y.Op != ssa.OpLoadSlot {
-		return 0, false
+		return -1
 	}
 	o := y.Aux
-	if !(o >= 0 && o < c.f.FrameLocals && !c.f.Assigned(o) || o >= 0 && o == c.f.ThisSlot) {
-		return 0, false
+	if o >= 0 && (o < c.f.FrameLocals && !c.f.Assigned(o) || o == c.f.ThisSlot) {
+		return int32(o)
 	}
-	if s := v.State; s == nil || o >= s.Len() || s.Slot(o) != nil && s.Slot(o) != y {
-		return 0, false
-	}
-	return o, true
+	return -1
 }
 
 // schedule is phiSchedule's lists.
@@ -852,8 +838,6 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 	if err := c.allocate(); err != nil {
 		return nil, err
 	}
-	c.recordSlots = c.recordRoomOf()
-	c.homeParams()
 	c.lap(PhaseSaves)
 	return c, nil
 }
@@ -869,36 +853,18 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 // (ConstraintBuilder), so that spilling it stores nothing. Each such
 // parameter had been a store at every entry: Octane's compiles spill
 // 1,634 of them.
-func (c *core) homeParams() {
-	f := c.f
-	if !f.ParamsHome || f.Kinds != nil || f.GenEntry {
-		return
-	}
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if v.Op == ssa.OpPhi {
-				for _, a := range v.Args {
-					if a.Op == ssa.OpLoadSlot {
-						// Taken by a phi: its spill slot may be the phi's.
-						c.stateOther[a.ID] = true
-					}
-				}
-			}
+func (c *core) homeParams(paramLoads []*ssa.Value) {
+	for _, v := range paramLoads {
+		if c.stateOther[v.ID] {
+			continue
 		}
-	}
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			if v.Op != ssa.OpLoadSlot || v.Aux < 2 || v.Aux >= f.Params || c.captured(v.Aux) || c.isLazy(v) || c.stateOther[v.ID] || isFloat(v) {
-				continue
-			}
-			if l, ok := c.loc(v); !ok || l.reg >= 0 || l.spill < 0 {
-				continue
-			}
-			if _, _, split := c.split(v); split {
-				continue
-			}
-			c.lazy[v.ID] = true
+		if l, ok := c.loc(v); !ok || l.reg >= 0 || l.spill < 0 {
+			continue
 		}
+		if _, _, split := c.split(v); split {
+			continue
+		}
+		c.lazy[v.ID] = true
 	}
 }
 
@@ -1618,6 +1584,9 @@ func (c *core) allocate() error {
 	iv := c.intervalList(nv)
 	count, most := 0, 0
 	inOrder := c.bools(nb)
+	wantHome := c.f.ParamsHome && c.f.Kinds == nil && !c.f.GenEntry && c.f.Params > 2
+	var paramLoadsBuf [16]*ssa.Value
+	paramLoads := paramLoadsBuf[:0]
 	for _, b := range c.order {
 		inOrder[b.ID] = true
 		start[b.ID] = count
@@ -1635,6 +1604,8 @@ func (c *core) allocate() error {
 			if v.Op == ssa.OpPhi {
 				most += 1 + len(v.Args)
 				p = start[v.Block.ID]
+			} else if wantHome && v.Op == ssa.OpLoadSlot && v.Aux >= 2 && v.Aux < c.f.Params && !c.captured(v.Aux) && !c.isLazy(v) && !c.stateOther[v.ID] && !isFloat(v) {
+				paramLoads = append(paramLoads, v)
 			}
 			r := &rec[v.ID]
 			r.def = -1
@@ -1990,6 +1961,10 @@ func (c *core) allocate() error {
 			}
 			mv := member(&rec[v.ID], v.ID)
 			for i, a := range v.Args {
+				if wantHome && a.Op == ssa.OpLoadSlot {
+					// Taken by a phi: its spill slot may be the phi's.
+					c.stateOther[a.ID] = true
+				}
 				if e := predEnd[i]; e >= 0 {
 					cur = b.Preds[i]
 					use(a, int(e))
@@ -3204,13 +3179,17 @@ func (c *core) allocate() error {
 	// are kept as they are met, in their order, and dropped once they end.
 	// home is, by value ID, 1 plus the slot a value saved across a call
 	// is saved in, or 0.
-	var home []int
+	var home []int32
 	var freeBuf [16]int
 	free := freeBuf[:0]
-	open, next := c.intervalRefs(len(all))[:0], 0
+	var openBuf [32]openSave
+	open := openBuf[:0]
+	nf := c.f.NumValues()
+	next := 0
 	{
 		for _, v := range kv {
-			if !savingCall(v) && !goesLive(v) {
+			gl := goesLive(v)
+			if !savingCall(v) && !gl {
 				// A call, native or Go's; or a Math function's call of
 				// Go, which saves what lives across it too (mir's
 				// mathCall); or a value whose operation calls Go out of
@@ -3227,72 +3206,113 @@ func (c *core) allocate() error {
 				c.dropped[v.ID] = true
 			}
 			if home == nil {
-				home, c.saveAt = c.ints(nv), c.ints(2*nv)
+				home, c.saveAt = c.int32s(nv), c.ints(2*nv)
 			}
 			c.saveAt[2*v.ID] = len(c.saves)
 			p := pos[v.ID]
-			for ; next < len(all) && all[next].start < p; next++ {
-				// Only what is in a register is saved; nor is a budget
-				// loop's, whose loop calls nothing.
-				// Nor a split value's, which no such call follows before
-				// its last use but a frame state's (useRec's slotFar).
-				if it := all[next]; c.locs[it.v.ID].reg >= 0 && c.locs[it.v.ID].spill < 0 && it.v.ID < c.f.NumValues() {
-					open = append(open, it)
-				}
-			}
-			kept := open[:0]
-			c.steps += len(open)
 			// A value that goes live (goesLive) saves too what ends at it:
 			// what its state reads, which its refusal's exit reads after Go
 			// has had the registers (saved's cold).
-			last := p
-			if goesLive(v) {
-				last = p - 1
+			last := int32(p)
+			if gl {
+				last = int32(p - 1)
 			}
-			for _, it := range open {
-				if it.end > last {
-					kept = append(kept, it)
-				} else if s := home[it.v.ID]; s != 0 {
-					free = append(free, s-1)
-					home[it.v.ID] = 0
+			// Drop expired entries first so open never holds more than the
+			// active registers live across this call.
+			c.steps += len(open)
+			kept := 0
+			for i := range open {
+				oi := open[i]
+				if oi.end > last {
+					if kept != i {
+						open[kept] = oi
+					}
+					kept++
+				} else if s := home[oi.id]; s != 0 {
+					free = append(free, int(s)-1)
+					home[oi.id] = 0
 				}
 			}
-			open = kept
-			c.steps += len(open)
-			for _, it := range open {
-				l := c.locAt(it.v)
-				if l.reg < 0 || it.v.ID >= c.f.NumValues() {
-					// Not in a register; or a budget loop's, whose loop
-					// calls nothing: the call is in a block laid out
-					// among its blocks.
+			open = open[:kept]
+			for ; next < len(all) && all[next].start < p; next++ {
+				// Only what is live across this call and in a register is
+				// saved; nor is a budget loop's, whose loop calls nothing,
+				// nor a split value's, which no such call follows before
+				// its last use but a frame state's (useRec's slotFar).
+				it := all[next]
+				if int32(it.end) <= last {
 					continue
 				}
-				s := home[it.v.ID] - 1
+				id := it.v.ID
+				if id < nf {
+					if l := c.locs[id]; l.reg >= 0 && l.spill < 0 {
+						var fl uint16
+						if isFloat(it.v) {
+							fl |= 1
+						}
+						if it.v.Op == ssa.OpPhi {
+							fl |= 2
+						}
+						open = append(open, openSave{
+							end:   int32(it.end),
+							id:    int32(id),
+							frame: c.frameResidentSlot(it.v),
+							reg:   int16(l.reg),
+							flags: fl,
+						})
+					}
+				}
+			}
+			c.steps += len(open)
+			sites := v.Calls()
+			isGoCall := len(sites) != 0 && sites[0].Go != 0
+			canFrameRes := v.Op == ssa.OpCall && len(sites) != 0 && !isGoCall && len(sites[0].Gens) == 0 && v.State != nil
+			if canFrameRes {
+				for _, t := range sites {
+					if t.Super {
+						canFrameRes = false
+						break
+					}
+				}
+			}
+			vBlockID := int32(v.Block.ID) + 1
+			for i := range open {
+				oi := open[i]
+				s := int(home[oi.id]) - 1
 				if s < 0 {
-					switch {
-					case len(free) != 0:
+					if len(free) != 0 {
 						s, free = free[len(free)-1], free[:len(free)-1]
-					default:
+					} else {
 						s, spills = spills, spills+1
 					}
-					home[it.v.ID] = s + 1
+					home[oi.id] = int32(s) + 1
 				}
-				sv := saved{reg: l.reg, slot: s, float: isFloat(it.v), id: it.v.ID}
-				if o, ok := c.frameResident(it.v, v); ok {
-					sv.frame = o + 1
+				sv := saved{reg: int(oi.reg), slot: s, float: oi.flags&1 != 0, id: int(oi.id)}
+				if canFrameRes && oi.frame >= 0 {
+					o := int(oi.frame)
+					if st := v.State; o < st.Len() {
+						y := iv[oi.id].v
+						if y.Op == ssa.OpUnboxF64 {
+							y = y.Args[0]
+						}
+						if cur := st.Slot(o); cur == nil || cur == y {
+							sv.frame = o + 1
+						}
+					}
 				}
-				if it.end <= p {
+				if int(oi.end) <= p {
 					// Read after it by its refusal's exit alone: its own
 					// operands and state.
 					sv.cold = true
-				}
-				if r := &rec[it.v.ID]; len(v.Calls()) != 0 && v.Calls()[0].Go != 0 && it.v.Op != ssa.OpPhi && r.def == int32(v.Block.ID)+1 && it.end == p+1 && int(r.hot) <= p {
-					// A call of Go's, defined in the call's block before
-					// it and read after it only by its state, for its
-					// refusal: restored there alone (saved's cold), the
-					// code that goes on after the call not reading it
-					// before the block's next pass makes it again.
-					sv.cold = true
+				} else if isGoCall && oi.flags&2 == 0 {
+					if r := &rec[oi.id]; r.def == vBlockID && int(oi.end) == p+1 && int(r.hot) <= p {
+						// A call of Go's, defined in the call's block before
+						// it and read after it only by its state, for its
+						// refusal: restored there alone (saved's cold), the
+						// code that goes on after the call not reading it
+						// before the block's next pass makes it again.
+						sv.cold = true
+					}
 				}
 				c.saves = c.appendSaved(c.saves, sv)
 			}
@@ -3303,7 +3323,13 @@ func (c *core) allocate() error {
 	if c.opts.CheckAllocations {
 		c.checkAllocation(iv, rec, scanSpills)
 	}
-	err := c.colorKeeps(iv, pos, kv)
+	err := c.colorKeeps(iv, all, pos, kv)
+	if err == nil {
+		c.recordSlots = c.recordRoomOf(kv)
+		if len(paramLoads) != 0 {
+			c.homeParams(paramLoads)
+		}
+	}
 	c.keepKeepList(kv)
 	return err
 }
@@ -3436,17 +3462,17 @@ var ErrKeeps = errors.New("mir: more keep cells live at once than the context ha
 // reads after its write, a call's result no one uses, is live at the write
 // alone, and calls one after another share one. Cells whose intervals do
 // not meet share a cell, the first free, in the order they begin.
-func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
+func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.Value) error {
 	f := c.f
 	nk := f.Keeps
 	if nk == 0 {
 		return nil
 	}
-	lo, hi := c.ints(nk), c.ints(nk)
+	lo, hi := c.int32s(nk), c.int32s(nk)
 	for k := range lo {
 		lo[k], hi[k] = -1, -1
 	}
-	extend := func(k, a, b int) {
+	extend := func(k int, a, b int32) {
 		if lo[k] < 0 || a < lo[k] {
 			lo[k] = a
 		}
@@ -3454,47 +3480,51 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 			hi[k] = b
 		}
 	}
-	writes := (*ssa.Value).WritesKeepCell
+	nf := f.NumValues()
 	// cell is, by value ID, 1 plus the cell an address is of; for a cell
 	// a keep cell may hold, or a phi of such, minus 1 minus its index in
 	// sets, below.
-	cell := c.ints(f.NumValues())
+	cell := c.int32s(nf)
 	var phis []*ssa.Value
-	{
-		for _, v := range kv {
-			switch {
-			case writes(v):
-				if v.Index < 0 || v.Index >= nk {
-					return fmt.Errorf("%w: keep cell %d of %d", ErrUnsupported, v.Index, nk)
-				}
-				extend(v.Index, pos[v.ID], pos[v.ID])
-				if v.Op == ssa.OpKeep {
-					cell[v.ID] = v.Index + 1
-				}
-			case v.Op == ssa.OpCallCell, v.Op == ssa.OpBigCell:
-				if w := v.Args[0]; writes(w) {
-					cell[v.ID] = w.Index + 1
-				}
-			case v.Op == ssa.OpJoinCheck:
-				// The call's answer, which a check that fails reads from
-				// its cell (the backends' joinCheck).
-				if w := v.Args[0]; writes(w) {
-					extend(w.Index, pos[w.ID], pos[v.ID])
-				}
-			case v.Op == ssa.OpPhi && v.Type == ssa.Source:
-				phis = c.appendValue(phis, v)
+	var writers []*ssa.Value
+	hasLazyBigBox := false
+	for _, v := range kv {
+		switch {
+		case v.WritesKeepCell():
+			if v.Index < 0 || v.Index >= nk {
+				return fmt.Errorf("%w: keep cell %d of %d", ErrUnsupported, v.Index, nk)
 			}
+			p := int32(pos[v.ID])
+			extend(v.Index, p, p)
+			writers = c.appendValue(writers, v)
+			if v.Op == ssa.OpKeep {
+				cell[v.ID] = int32(v.Index) + 1
+			} else if v.Op == ssa.OpBigBox && c.isLazy(v) {
+				hasLazyBigBox = true
+			}
+		case v.Op == ssa.OpCallCell, v.Op == ssa.OpBigCell:
+			if w := v.Args[0]; w.WritesKeepCell() {
+				cell[v.ID] = int32(w.Index) + 1
+			}
+		case v.Op == ssa.OpJoinCheck:
+			// The call's answer, which a check that fails reads from
+			// its cell (the backends' joinCheck).
+			if w := v.Args[0]; w.WritesKeepCell() {
+				extend(w.Index, int32(pos[w.ID]), int32(pos[v.ID]))
+			}
+		case v.Op == ssa.OpPhi && v.Type == ssa.Source:
+			phis = c.appendValue(phis, v)
 		}
 	}
 	// Fast path when nk <= 64: keep-cell sets fit in a single uint64 bitmask,
 	// avoiding [][]int tables and linear slices.Contains scans.
 	if nk <= 64 {
-		var phiAt []int
+		var phiAt []int32
 		var mergedBits valueSet
 		if len(phis) != 0 {
-			phiAt, mergedBits = c.ints(f.NumValues()), c.words(len(phis))
+			phiAt, mergedBits = c.int32s(nf), c.words(len(phis))
 			for i, p := range phis {
-				phiAt[p.ID] = i + 1
+				phiAt[p.ID] = int32(i) + 1
 			}
 			for grew := true; grew; {
 				grew = false
@@ -3520,7 +3550,7 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 			n := 0
 			for _, x := range c.heldCells {
 				n++
-				cell[x.ID] = -n
+				cell[x.ID] = int32(-n)
 			}
 			var held []*ssa.Value
 			if len(phis) != 0 {
@@ -3533,9 +3563,9 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 						}
 						for _, a := range p.Args {
 							c.steps++
-							if a.ID < len(cell) && cell[a.ID] < 0 {
+							if a.ID < nf && cell[a.ID] < 0 {
 								n++
-								cell[p.ID] = -n
+								cell[p.ID] = int32(-n)
 								held = c.appendValue(held, p)
 								grew = true
 								break
@@ -3550,9 +3580,9 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 				for _, x := range c.heldCells {
 					c.steps++
 					sh := x.Holder().Shadow
-					cur := -cell[x.ID] - 1
+					cur := int(-cell[x.ID] - 1)
 					m := setBits[cur]
-					if sh != nil && sh.ID < len(cell) {
+					if sh != nil && sh.ID < nf {
 						if k := cell[sh.ID]; k > 0 {
 							m |= uint64(1) << (k - 1)
 						} else if k < 0 {
@@ -3570,10 +3600,10 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 					}
 				}
 				for _, p := range held {
-					i := -cell[p.ID] - 1
+					i := int(-cell[p.ID] - 1)
 					m := setBits[i]
 					for _, a := range p.Args {
-						if a.ID < len(cell) && cell[a.ID] < 0 {
+						if a.ID < nf && cell[a.ID] < 0 {
 							c.steps++
 							m |= setBits[-cell[a.ID]-1]
 						}
@@ -3588,13 +3618,28 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 				}
 			}
 		}
-		for i := range iv {
-			it := &iv[i]
-			if it.v == nil {
-				continue
+		if phiAt == nil && len(c.heldCells) == 0 {
+			for _, it := range all {
+				v := it.v
+				if v.ID >= nf {
+					continue
+				}
+				if k := cell[v.ID]; k > 0 {
+					extend(int(k)-1, int32(it.start), int32(it.end))
+				}
+				if sh := v.Shadow; sh != nil && sh.ID < nf {
+					if k := cell[sh.ID]; k > 0 {
+						extend(int(k)-1, int32(it.start), int32(it.end))
+					}
+				}
 			}
-			var m uint64
-			if v := it.v; v.ID < len(cell) {
+		} else {
+			for _, it := range all {
+				v := it.v
+				if v.ID >= nf {
+					continue
+				}
+				var m uint64
 				if k := cell[v.ID]; k > 0 {
 					m |= uint64(1) << (k - 1)
 				} else if k < 0 {
@@ -3605,23 +3650,26 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 						m |= mergedBits[j-1]
 					}
 				}
-			}
-			if sh := it.v.Shadow; sh != nil && sh.ID < len(cell) {
-				if k := cell[sh.ID]; k > 0 {
-					m |= uint64(1) << (k - 1)
-				} else if k < 0 {
-					m |= setBits[-k-1]
-				}
-				if phiAt != nil {
-					if j := phiAt[sh.ID]; j != 0 {
-						m |= mergedBits[j-1]
+				if sh := v.Shadow; sh != nil && sh.ID < nf {
+					if k := cell[sh.ID]; k > 0 {
+						m |= uint64(1) << (k - 1)
+					} else if k < 0 {
+						m |= setBits[-k-1]
+					}
+					if phiAt != nil {
+						if j := phiAt[sh.ID]; j != 0 {
+							m |= mergedBits[j-1]
+						}
 					}
 				}
-			}
-			for m != 0 {
-				k := bits.TrailingZeros64(m)
-				m &= m - 1
-				extend(k, it.start, it.end)
+				if m != 0 {
+					s, e := int32(it.start), int32(it.end)
+					for m != 0 {
+						k := bits.TrailingZeros64(m)
+						m &= m - 1
+						extend(k, s, e)
+					}
+				}
 			}
 		}
 	} else {
@@ -3629,18 +3677,18 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 		// arguments', through phis of phis, until none grows. phiAt is, by
 		// value ID, 1 plus a phi's index in phis, or 0; merged, by that index,
 		// its cells.
-		var phiAt []int
+		var phiAt []int32
 		var merged [][]int
 		if len(phis) != 0 {
-			phiAt, merged = c.ints(f.NumValues()), c.intSlices(len(phis))
+			phiAt, merged = c.int32s(nf), c.intSlices(len(phis))
 			for i, p := range phis {
-				phiAt[p.ID] = i + 1
+				phiAt[p.ID] = int32(i) + 1
 			}
 			for grew := true; grew; {
 				grew = false
 				for i, p := range phis {
 					for _, a := range p.Args {
-						if k := cell[a.ID]; k > 0 {
+						if k := int(cell[a.ID]); k > 0 {
 							if !slices.Contains(merged[i], k-1) {
 								merged[i] = c.appendInt(merged[i], k-1)
 								grew = true
@@ -3662,7 +3710,7 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 		// such cells' (cell's negative entries).
 		var sets [][]int
 		of := func(x *ssa.Value) []int {
-			if x == nil || x.ID >= len(cell) || cell[x.ID] >= 0 {
+			if x == nil || x.ID >= nf || cell[x.ID] >= 0 {
 				return nil
 			}
 			return sets[-cell[x.ID]-1]
@@ -3671,7 +3719,7 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 			n := 0
 			for _, x := range c.heldCells {
 				n++
-				cell[x.ID] = -n
+				cell[x.ID] = int32(-n)
 			}
 			var held []*ssa.Value
 			if len(phis) != 0 {
@@ -3684,9 +3732,9 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 						}
 						for _, a := range p.Args {
 							c.steps++
-							if a.ID < len(cell) && cell[a.ID] < 0 {
+							if a.ID < nf && cell[a.ID] < 0 {
 								n++
-								cell[p.ID] = -n
+								cell[p.ID] = int32(-n)
 								held = c.appendValue(held, p)
 								grew = true
 								break
@@ -3701,9 +3749,9 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 				for _, x := range c.heldCells {
 					c.steps++
 					sh := x.Holder().Shadow
-					cur := -cell[x.ID] - 1
-					if sh != nil && sh.ID < len(cell) {
-						if k := cell[sh.ID]; k > 0 {
+					cur := int(-cell[x.ID] - 1)
+					if sh != nil && sh.ID < nf {
+						if k := int(cell[sh.ID]); k > 0 {
 							if !slices.Contains(sets[cur], k-1) {
 								sets[cur] = c.appendInt(sets[cur], k-1)
 								grew = true
@@ -3729,7 +3777,7 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 					}
 				}
 				for _, p := range held {
-					i := -cell[p.ID] - 1
+					i := int(-cell[p.ID] - 1)
 					for _, a := range p.Args {
 						for _, k := range of(a) {
 							c.steps++
@@ -3745,27 +3793,28 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 				}
 			}
 		}
-		for i := range iv {
-			it := &iv[i]
-			if it.v == nil {
+		for _, it := range all {
+			v := it.v
+			if v.ID >= nf {
 				continue
 			}
-			for _, x := range [2]*ssa.Value{it.v, it.v.Shadow} {
-				if x == nil || x.ID >= len(cell) {
+			s, e := int32(it.start), int32(it.end)
+			for _, x := range [2]*ssa.Value{v, v.Shadow} {
+				if x == nil || x.ID >= nf {
 					continue
 				}
-				if k := cell[x.ID]; k > 0 {
-					extend(k-1, it.start, it.end)
+				if k := int(cell[x.ID]); k > 0 {
+					extend(k-1, s, e)
 				} else if k < 0 {
 					for _, kk := range sets[-k-1] {
 						c.steps++
-						extend(kk, it.start, it.end)
+						extend(kk, s, e)
 					}
 				}
 				if phiAt != nil {
 					if j := phiAt[x.ID]; j != 0 {
 						for _, kk := range merged[j-1] {
-							extend(kk, it.start, it.end)
+							extend(kk, s, e)
 						}
 					}
 				}
@@ -3775,37 +3824,59 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 	// A BigInt's box made only at its exits (findLazy) is written to its
 	// cell there, by an exit's code (bigRebox), wherever a state names its
 	// value: where the BigInt it boxes is live.
-	for _, v := range kv {
-		if v.Op != ssa.OpBigBox || !c.isLazy(v) {
-			continue
-		}
-		// The intervals are by value ID.
-		if it := &iv[v.Args[0].ID]; it.v != nil {
-			extend(v.Index, it.start, it.end)
+	if hasLazyBigBox {
+		for _, v := range writers {
+			if v.Op != ssa.OpBigBox || !c.isLazy(v) {
+				continue
+			}
+			// The intervals are by value ID.
+			if it := &iv[v.Args[0].ID]; it.v != nil {
+				extend(v.Index, int32(it.start), int32(it.end))
+			}
 		}
 	}
-	// In the order they begin, then by number.
-	order := c.ints(nk)[:0]
+	// In the order they begin, then by number: pack (lo[k], k) into uint64 so
+	// we can detect already-sorted lists and sort without a closure or indirect
+	// lo[a] lookups.
+	order := c.words(nk)[:0]
+	sorted := true
+	var prev uint64
 	for k := range nk {
 		if lo[k] >= 0 {
-			order = append(order, k)
+			w := uint64(uint32(lo[k]))<<32 | uint64(uint32(k))
+			if len(order) != 0 && w < prev {
+				sorted = false
+			}
+			prev = w
+			order = append(order, w)
 		}
 	}
-	slices.SortFunc(order, func(a, b int) int {
-		if lo[a] != lo[b] {
-			return lo[a] - lo[b]
+	if !sorted {
+		if len(order) <= 24 {
+			for i := 1; i < len(order); i++ {
+				x := order[i]
+				j := i - 1
+				for j >= 0 && order[j] > x {
+					order[j+1] = order[j]
+					j--
+				}
+				order[j+1] = x
+			}
+		} else {
+			slices.Sort(order)
 		}
-		return a - b
-	})
+	}
 	// Each cell taken is the first free: the cells live are a heap of
 	// their ends, shifted 32 bits, and numbers, those that end before a
 	// keep begins freed (free, a set of cells) as it is met.
-	phys := c.ints(nk)
+	phys := c.int32s(nk)
 	live := c.words(min(nk, abi.MaxKeeps))[:0]
 	var free [(abi.MaxKeeps + 63) / 64]uint64
 	n := 0
-	for _, k := range order {
-		for len(live) > 0 && int(live[0]>>32) < lo[k] {
+	for _, w := range order {
+		k := int(uint32(w))
+		lk := int32(w >> 32)
+		for len(live) > 0 && int32(live[0]>>32) < lk {
 			cell := uint32(live[0])
 			free[cell/64] |= 1 << (cell % 64)
 			last := len(live) - 1
@@ -3839,8 +3910,8 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 			}
 			at, n = n, n+1
 		}
-		phys[k] = at
-		live = append(live, uint64(hi[k])<<32|uint64(at))
+		phys[k] = int32(at)
+		live = append(live, uint64(uint32(hi[k]))<<32|uint64(at))
 		for i := len(live) - 1; i > 0; {
 			up := (i - 1) / 2
 			if live[i] >= live[up] {
@@ -3851,10 +3922,8 @@ func (c *core) colorKeeps(iv []interval, pos []int, kv []*ssa.Value) error {
 		}
 	}
 	c.rehomeDeadKeeps(phys)
-	for _, v := range kv {
-		if writes(v) {
-			v.Index = phys[v.Index]
-		}
+	for _, v := range writers {
+		v.Index = int(phys[v.Index])
 	}
 	f.Keeps = n
 	return nil
@@ -4096,34 +4165,121 @@ func (c *core) frameEnd() int { return c.frameSize() - c.recordSlots }
 // Gens) -- or its state names either slot, as a slot's value or as the
 // slot a value's reference is read from (its origin, or a shadow that may
 // be the slot), the code keeps two slots apart for every call's record.
-func (c *core) recordRoomOf() int {
-	// The shadows walked hold none of this compile's values past it.
-	defer func() {
-		if c.recSeen != nil {
-			clear(c.recSeen)
-		}
-	}()
+func (c *core) recordRoomOf(kv []*ssa.Value) int {
 	fe := c.frameSize()
 	rec := [2]int{c.frameSlot(fe - 2), c.frameSlot(fe - 1)}
-	for _, b := range c.f.Blocks {
-		for _, v := range b.Values {
-			if v.Op != ssa.OpCall {
+	var seenNodes, phiSeen []bool
+	type nodeAt struct {
+		nd *ssa.SlotNode
+		h  int
+	}
+	var stackBuf [16]nodeAt
+	var shadowPhiMay func(x *ssa.Value) bool
+	shadowPhiMay = func(x *ssa.Value) bool {
+		if phiSeen == nil {
+			phiSeen = c.bools(c.f.NumValues())
+		}
+		if x.ID < len(phiSeen) {
+			if phiSeen[x.ID] {
+				return false
+			}
+			phiSeen[x.ID] = true
+		}
+		for _, a := range x.Args {
+			if a == nil {
 				continue
 			}
-			sites := v.Calls()
-			if len(sites) == 0 || !nativeCallSite(sites[0]) {
+			switch a.Op {
+			case ssa.OpConstSource:
+				if a.Aux == rec[0] || a.Aux == rec[1] {
+					return true
+				}
+			case ssa.OpPhi:
+				if shadowPhiMay(a) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	checkVals := func(vals []*ssa.Value) bool {
+		for _, v := range vals {
+			if v == nil {
 				continue
 			}
-			site := sites[0]
-			if site.Window == 0 || site.Accessor != ssa.AccessorNone || len(site.Gens) != 0 {
+			if o, ok := c.origin.Of(v); ok && (o == rec[0] || o == rec[1]) {
+				return true
+			}
+			if sh := v.Shadow; sh != nil {
+				switch sh.Op {
+				case ssa.OpConstSource:
+					if sh.Aux == rec[0] || sh.Aux == rec[1] {
+						return true
+					}
+				case ssa.OpPhi:
+					if shadowPhiMay(sh) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	for _, v := range kv {
+		if v.Op != ssa.OpCall {
+			continue
+		}
+		sites := v.Calls()
+		if len(sites) == 0 || !nativeCallSite(sites[0]) {
+			continue
+		}
+		site := sites[0]
+		if site.Window == 0 || site.Accessor != ssa.AccessorNone || len(site.Gens) != 0 {
+			return abi.RecordRoom
+		}
+		s := v.State
+		if l := v.LeftOut(); l != nil {
+			s = l
+		}
+		if s == nil {
+			continue
+		}
+		if s.Slot(rec[0]) != nil || s.Slot(rec[1]) != nil {
+			return abi.RecordRoom
+		}
+		nd, h := s.Tree()
+		if nd == nil {
+			continue
+		}
+		if seenNodes == nil {
+			seenNodes = c.bools(c.f.NumSlotNodes())
+		}
+		if seenNodes[nd.ID()] {
+			continue
+		}
+		seenNodes[nd.ID()] = true
+		if h == 0 {
+			if checkVals(nd.Vals()) {
 				return abi.RecordRoom
 			}
-			s := v.State
-			if l := v.LeftOut(); l != nil {
-				s = l
-			}
-			if s != nil && c.stateReads(s, rec) {
-				return abi.RecordRoom
+			continue
+		}
+		stack := append(stackBuf[:0], nodeAt{nd, h})
+		for len(stack) > 0 {
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, kid := range top.nd.Kids() {
+				if seenNodes[kid.ID()] {
+					continue
+				}
+				seenNodes[kid.ID()] = true
+				if top.h == 1 {
+					if checkVals(kid.Vals()) {
+						return abi.RecordRoom
+					}
+				} else {
+					stack = append(stack, nodeAt{kid, top.h - 1})
+				}
 			}
 		}
 	}
@@ -4148,62 +4304,6 @@ func (c *core) frameSlot(j int) int {
 		return c.f.Locals - c.f.Scratch + (j - c.f.FrameLocals)
 	}
 	return c.f.Locals + (j - c.f.FrameLocals - c.f.Scratch)
-}
-
-// stateReads reports whether state s reads either of slots rec: as one of
-// its slots with a value, or as the slot a value's reference is read from
-// -- its origin, or a shadow that may be the slot.
-func (c *core) stateReads(s *ssa.FrameState, rec [2]int) bool {
-	var shadowMay func(x *ssa.Value) bool
-	shadowMay = func(x *ssa.Value) bool {
-		if x == nil {
-			return false
-		}
-		if c.recSeen == nil {
-			if c.ws != nil {
-				// The workspace's, kept from compile to compile.
-				if c.ws.recSeen == nil {
-					c.ws.recSeen = map[*ssa.Value]bool{}
-				}
-				c.recSeen = c.ws.recSeen
-			} else {
-				c.recSeen = map[*ssa.Value]bool{}
-			}
-		}
-		if c.recSeen[x] {
-			return false
-		}
-		c.recSeen[x] = true
-		switch x.Op {
-		case ssa.OpConstSource:
-			return x.Aux == rec[0] || x.Aux == rec[1]
-		case ssa.OpPhi:
-			for _, a := range x.Args {
-				if shadowMay(a) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for i, v := range s.All() {
-		if v == nil {
-			continue
-		}
-		if i == rec[0] || i == rec[1] {
-			return true
-		}
-		if o, ok := c.origin.Of(v); ok && (o == rec[0] || o == rec[1]) {
-			return true
-		}
-		if v.Shadow != nil {
-			clear(c.recSeen)
-			if shadowMay(v.Shadow) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // leftOutSkip is callSkipOf the state a deep call checked by an

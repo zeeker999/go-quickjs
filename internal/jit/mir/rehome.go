@@ -443,7 +443,7 @@ func collectRehomeSlots(f *abi.ExitFrame, off uint32, frame int32, out []abi.Exi
 // read Go finds at run time, and a cell one does is not emptied
 // (jit.Rehome). None where the code makes loops of built-ins' calls
 // (ssa.Func's Loops), whose loops keep cells of their own.
-func (c *core) rehomeDeadKeeps(phys []int) {
+func (c *core) rehomeDeadKeeps(phys []int32) {
 	if c.rehomes == nil || c.f.Loops || len(phys) == 0 {
 		return
 	}
