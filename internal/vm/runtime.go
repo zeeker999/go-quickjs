@@ -748,6 +748,11 @@ type Realm struct {
 	strReplaceAllFn *Object
 	// arrJoinFn is Array.prototype.join as the realm made it.
 	arrJoinFn *Object
+	// strSearchFn is String.prototype.search as the realm made it.
+	strSearchFn *Object
+	// regexpInitShape is the canonical initial shape of an intrinsic RegExp
+	// object ({lastIndex: writable}, proto == r.proto.regexp, ClassRegExp).
+	regexpInitShape *shape
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the

@@ -226,3 +226,317 @@ func TestRegNativeStringUnitKernels(t *testing.T) {
 		})
 	}
 }
+
+// TestRegNativeStrRegExpIntrinsics compares the native interpreter against the
+// Go handler table on String.prototype.{indexOf,includes,startsWith,endsWith,
+// search}, RegExp.prototype.test, RLit (/pattern/.test(s)), and
+// Array.prototype.join (0/1-element dense arrays) across ASCII, UTF-16, ropes,
+// stateful/global/sticky/anchored/fold RegExps, legacyRegExp statics, sparse
+// holes, overrides, and error paths, both idle and while marking.
+func TestRegNativeStrRegExpIntrinsics(t *testing.T) {
+	t.Parallel()
+	const src = `
+function runAll() {
+	var out = [];
+	function push(v) { out.push(String(v)); }
+
+	// String.prototype.{startsWith,endsWith,indexOf,includes}
+	var cases = [
+		["hello world", "hello"],
+		["hello world", "world"],
+		["hello world", "lo wo"],
+		["hello world", ""],
+		["", ""],
+		["", "a"],
+		["abc", "abcd"],
+		["aaab", "aab"],
+		["ababac", "abac"],
+		["café world", "world"],
+		["hello café", "café"],
+		["a".repeat(40) + "needle" + "b".repeat(40), "needle"],
+		["a".repeat(200) + "needle" + "b".repeat(200), "needle"],
+		["x".repeat(160) + "tail", "x".repeat(160)],
+		["head" + "y".repeat(160), "y".repeat(160)],
+	];
+	for (var i = 0; i < cases.length; i++) {
+		var s = cases[i][0], p = cases[i][1];
+		push(s.startsWith(p));
+		push(s.endsWith(p));
+		push(s.indexOf(p));
+		push(s.includes(p));
+	}
+	// Non-string arguments and RegExp TypeError on startsWith/endsWith/includes.
+	push("12345".startsWith(12));
+	push("12345".endsWith(45));
+	push("12345".indexOf(34));
+	push("12345".includes(23));
+	push("a/b/c".indexOf(/b/));
+	for (var m of ["startsWith", "endsWith", "includes"]) {
+		try { "abc"[m](/a/); push("noerr"); } catch (e) { push(e.name); }
+	}
+	// Bound string method.
+	var sw = String.prototype.startsWith.bind("foobar");
+	push(sw("foo") + ":" + sw("bar"));
+
+	// RegExp.prototype.test: LitASCII, ClassASCII, FoldASCII, LitNonASCII, Anchored miss/hit, Code.
+	var rLit = /world/;
+	var rEmp = /(?:)/;
+	var rCls = /[0-9]/;
+	var rClsHi = /[a-z]/;
+	var rFold = /a_1z/i;
+	var rNonA = /é/;
+	var rAnch = /^[0-9]+/;
+	var rCode = /a+b/;
+	var rReq1 = /target=\d+/;
+	var rReq2 = /café\d+/;
+	var rGlob = /ab/g;
+	var rStick = /ab/y;
+	var longASCII = "x".repeat(200) + "world" + "y".repeat(200);
+	var longFold = "x".repeat(100) + "A_1Z" + "y".repeat(100);
+	for (var round = 0; round < 3; round++) {
+		push(rLit.test("hello world") + "|" + RegExp.lastMatch + "|" + RegExp.leftContext + "|" + RegExp.rightContext);
+		push(rLit.test("no match") + "|" + RegExp.lastMatch);
+		push(rLit.test(longASCII) + "|" + RegExp.lastMatch);
+		push(rEmp.test("abc") + "|" + RegExp.lastMatch + "|" + RegExp.rightContext);
+		push(rCls.test("abc7def") + "|" + RegExp.lastMatch);
+		push(rCls.test("abcdef") + "|" + RegExp.lastMatch);
+		push(rCls.test(longASCII) + "|" + RegExp.lastMatch);
+		push(rClsHi.test("123x456") + "|" + RegExp.lastMatch);
+		// Verify FoldASCII does NOT fold non-letter bytes around 'A'-'Z'/'a'-'z' (@, [, ` + "`" + `, {).
+		push(rFold.test("xxA_1Zyy") + "|" + RegExp.lastMatch);
+		push(rFold.test("xx@_1{yy") + "|" + RegExp.lastMatch);
+		push(rFold.test(longFold) + "|" + RegExp.lastMatch);
+		push(rNonA.test("ascii only") + "|" + RegExp.lastMatch);
+		push(rNonA.test("café") + "|" + RegExp.lastMatch);
+		push(rAnch.test("abc123") + "|" + RegExp.lastMatch);
+		push(rAnch.test("123abc") + "|" + RegExp.lastMatch);
+		push(rCode.test("xxaaabyy") + "|" + RegExp.lastMatch);
+		// NativeKindCode with HasReqLit == 1 (ASCII required literal) and == 2 (non-ASCII).
+		push(rReq1.test("no match here") + "|" + RegExp.lastMatch);
+		push(rReq1.test("xx target=42 yy") + "|" + RegExp.lastMatch);
+		push(rReq1.test("target=") + "|" + RegExp.lastMatch);
+		push(rReq1.test(longASCII) + "|" + RegExp.lastMatch);
+		push(rReq2.test("ascii only") + "|" + RegExp.lastMatch);
+		push(rReq2.test("xx café9 yy") + "|" + RegExp.lastMatch);
+		// Global test loop advancing lastIndex and resetting to 0.
+		rGlob.lastIndex = 0;
+		var gHits = [];
+		while (rGlob.test("abxabyab")) gHits.push(rGlob.lastIndex + ":" + RegExp.leftContext);
+		push(gHits.join(",") + "|end=" + rGlob.lastIndex);
+		// Fractional, negative, NaN, out-of-range, string lastIndex on global test.
+		rGlob.lastIndex = 1.9;
+		push(rGlob.test("xxab") + ":" + rGlob.lastIndex);
+		rGlob.lastIndex = -5;
+		push(rGlob.test("ab") + ":" + rGlob.lastIndex);
+		rGlob.lastIndex = NaN;
+		push(rGlob.test("ab") + ":" + rGlob.lastIndex);
+		rGlob.lastIndex = 99;
+		push(rGlob.test("ab") + ":" + rGlob.lastIndex);
+		rGlob.lastIndex = "2";
+		push(rGlob.test("xxab") + ":" + rGlob.lastIndex);
+		// Sticky test.
+		rStick.lastIndex = 2;
+		push(rStick.test("xxab") + ":" + rStick.lastIndex);
+		rStick.lastIndex = 1;
+		push(rStick.test("xxab") + ":" + rStick.lastIndex);
+	}
+	// Own exec override on RegExp instance.
+	var rOwn = /abc/;
+	rOwn.exec = function() { return ["custom"]; };
+	push(rOwn.test("zzz"));
+	// Prototype exec override and restore.
+	var origExec = RegExp.prototype.exec;
+	var execLog = 0;
+	RegExp.prototype.exec = function(s) { execLog++; return origExec.call(this, s); };
+	try {
+		push(/abc/.test("xxabc") + "|log=" + execLog);
+		push(rLit.test("hello world") + "|log=" + execLog);
+	} finally {
+		RegExp.prototype.exec = origExec;
+	}
+
+	// String.prototype.search
+	for (var round = 0; round < 3; round++) {
+		var rSG = /world/g;
+		rSG.lastIndex = -0;
+		push("hello world".search(rSG) + "|li=" + Object.is(rSG.lastIndex, -0) + "|lm=" + RegExp.lastMatch);
+		push("hello".search(/world/) + "|lm=" + RegExp.lastMatch);
+		push("abc7def".search(/[0-9]/) + "|lm=" + RegExp.lastMatch);
+		push("xxA_1Zyy".search(/a_1z/i) + "|lm=" + RegExp.lastMatch);
+		push("ascii".search(/é/) + "|lm=" + RegExp.lastMatch);
+		push("abc".search(/^[0-9]+/) + "|lm=" + RegExp.lastMatch);
+		push("123".search(/^[0-9]+/) + "|lm=" + RegExp.lastMatch);
+		push("xxab".search(/ab/y));
+		push("abxx".search(/ab/y));
+		push("hello".search("ll"));
+		push("no match here".search(/target=\d+/) + "|lm=" + RegExp.lastMatch);
+		push("xx target=42 yy".search(/target=\d+/) + "|lm=" + RegExp.lastMatch);
+		push("ascii only".search(/café\d+/) + "|lm=" + RegExp.lastMatch);
+	}
+
+	// RLit (/pattern/.test(s))
+	for (var round = 0; round < 4; round++) {
+		push(/world/.test("hello world") + "|" + RegExp.lastMatch);
+		push(/world/.test("hello") + "|" + RegExp.lastMatch);
+		push(/world/.test(longASCII) + "|" + RegExp.lastMatch);
+		push(/[0-9]/.test("abc5def") + "|" + RegExp.lastMatch);
+		push(/AbC/i.test("xxaBcyy") + "|" + RegExp.lastMatch);
+		push(/a_1z/i.test(longFold) + "|" + RegExp.lastMatch);
+		push(/é/.test("ascii") + "|" + RegExp.lastMatch);
+		push(/^[0-9]+/.test("abc") + "|" + RegExp.lastMatch);
+		push(/target=\d+/.test("no match here") + "|" + RegExp.lastMatch);
+		push(/target=\d+/.test("xx target=99 yy") + "|" + RegExp.lastMatch);
+		push(/café\d+/.test("ascii only") + "|" + RegExp.lastMatch);
+		push(/world/g.test("hello world") + "|" + RegExp.lastMatch);
+		var deadHit = 0;
+		if (/foo/.test("xxfooyy")) deadHit = 1;
+		push(deadHit + "|" + RegExp.lastMatch);
+		push(/123/.test(91234));
+	}
+
+	// Array.prototype.join (0/1-element dense, nullish, sparse hole, cyclic, side-effect sep)
+	for (var round = 0; round < 3; round++) {
+		push("[" + [].join(",") + "]");
+		push("[" + [].join(undefined) + "]");
+		push("[" + ["solo"].join(",") + "]");
+		push("[" + [null].join(",") + "]");
+		push("[" + [undefined].join(",") + "]");
+		push("[" + [42].join(",") + "]");
+		push("[" + ["a", "b"].join("-") + "]");
+		var side = 0;
+		push("[" + [].join({ toString() { side++; return ","; } }) + "]|side=" + side);
+	}
+	var sp = [,];
+	Object.defineProperty(Array.prototype, 0, { value: "PROTO", configurable: true });
+	try {
+		push("sp=" + sp.join(","));
+	} finally {
+		delete Array.prototype[0];
+	}
+	var cyc = [];
+	cyc.push(cyc);
+	push("cyc=" + cyc.join(","));
+
+	return out.join("\n");
+}
+runAll() + "\n---\n" + runAll()
+`
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			// Serial: nativeMarking mutates package-wide native marking test state.
+			nativeMarking(t, marking)
+			want := nativeRunSrc(t, src, false)
+			got := nativeRunSrc(t, src, true)
+			if got != want {
+				t.Fatalf("native mismatch (marking=%v):\ngot:\n%s\nwant:\n%s", marking, got, want)
+			}
+		})
+	}
+}
+
+// TestRegNativeStrRegExpNoGoCalls verifies that hot loops of startsWith,
+// endsWith, indexOf, includes, RegExp.prototype.test, String.prototype.search,
+// RLit (/pattern/.test(s)), and 0/1-element Array.prototype.join run natively
+// in the register interpreter without calling the Go built-ins after warmup.
+func TestRegNativeStrRegExpNoGoCalls(t *testing.T) {
+	// Serial: nativeCounting counts package-wide native interpreter exits.
+	nativeCounting(t)
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			// Serial: nativeMarking and nativeCounting use package-wide state.
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, nativeConfig(true))
+			defer r.Close()
+
+			wrap := func(expr string) *int {
+				m, err := r.Run(compileForTest(t, expr))
+				if err != nil {
+					t.Fatal(err)
+				}
+				fd := m.Object().fn()
+				n, orig := 0, fd.native
+				fd.native = func(rt *Runtime, this Value, args []Value) (Value, error) {
+					n++
+					return orig(rt, this, args)
+				}
+				return &n
+			}
+			cSW := wrap("String.prototype.startsWith")
+			cEW := wrap("String.prototype.endsWith")
+			cIO := wrap("String.prototype.indexOf")
+			cInc := wrap("String.prototype.includes")
+			cTest := wrap("RegExp.prototype.test")
+			cSrch := wrap("String.prototype.search")
+			cJoin := wrap("Array.prototype.join")
+
+			before := nativeExitOps(t)
+			v, err := r.Run(compileForTest(t, `(function(){
+				var s = "the quick brown fox jumps over the lazy dog";
+				var reLit = /fox/;
+				var reCls = /[0-9]/;
+				var reFold = /BROWN/i;
+				var reAnch = /^[0-9]+/;
+				var reReq1 = /target=\d+/;
+				var reReq2 = /café\d+/;
+				var a0 = [], a1 = ["only"];
+				var h = 0;
+				for (var i = 0; i < 500; i++) {
+					if (s.startsWith("the")) h++;
+					if (s.endsWith("dog")) h++;
+					h += s.indexOf("fox");
+					if (s.includes("lazy")) h++;
+					if (reLit.test(s)) h++;
+					if (reCls.test(s)) h++;
+					if (reFold.test(s)) h++;
+					if (reAnch.test(s)) h++;
+					if (reReq1.test(s)) h++;
+					if (reReq2.test(s)) h++;
+					h += s.search(reLit);
+					h += s.search(reCls);
+					h += s.search(reReq1);
+					if (/jumps/.test(s)) h++;
+					if (/^[0-9]+/.test(s)) h++;
+					if (/target=\d+/.test(s)) h++;
+					if (/café\d+/.test(s)) h++;
+					if (a0.join(",") === "") h++;
+					if (a1.join(",") === "only") h++;
+				}
+				return "" + h + "|" + RegExp.lastMatch;
+			})()`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Per iter: startsWith(1)+endsWith(1)+indexOf(16)+includes(1)+
+			// reLit(1)+reCls(0)+reFold(1)+reAnch(0)+reReq1(0)+reReq2(0)+
+			// search(16)+search(-1)+search(-1)+
+			// /jumps/(1)+/^[0-9]+/(0)+/target=\d+/(0)+/café\d+/(0)+
+			// a0(1)+a1(1) = 38; 38*500 = 19000.
+			if got := v.String().Go(); got != "19000|jumps" {
+				t.Fatalf("got %q, want 19000|jumps", got)
+			}
+			// Allow 1 warmup call per call site (site cache fill + initial
+			// legacyRegExp.bufs[0..1] allocation on first 2 matches).
+			limits := map[string]struct {
+				got *int
+				max int
+			}{
+				"startsWith":    {cSW, 2},
+				"endsWith":      {cEW, 2},
+				"indexOf":       {cIO, 2},
+				"includes":      {cInc, 2},
+				"RegExp.test":   {cTest, 12}, // 6 re*.test + 4 RLit sites
+				"String.search": {cSrch, 4},  // 3 s.search sites
+				"Array.join":    {cJoin, 2},  // 2 join sites
+			}
+			for name, lim := range limits {
+				if *lim.got > lim.max {
+					t.Errorf("%s called Go built-in %d times in 500-iter loop (want <= %d)", name, *lim.got, lim.max)
+				}
+			}
+			after := nativeExitOps(t)
+			if n := after[bytecode.RLit] - before[bytecode.RLit]; n > 4 {
+				t.Errorf("RLit exited native code %d times in 500-iter loop (want <= 4)", n)
+			}
+		})
+	}
+}

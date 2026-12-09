@@ -1838,6 +1838,7 @@ function backtrackRep(s, n)    { var r; for (var i = 0; i < n; i++) r = s.replac
 			for _, kind := range []string{"ctx", "abort"} {
 				for _, tc := range cancelCases {
 					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
 					abort := make(chan struct{})
 					r := jitRuntimeForTest(t, Config{JIT: true})
 					r.SetJITWarmUp(1, 1)

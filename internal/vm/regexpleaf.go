@@ -69,7 +69,7 @@ var regexpLeafOnce sync.Once
 // their leaves' ops, and Object.prototype's hasOwnProperty its own
 // (objectLeaves).
 func regexpLeaves[_ any](r *Runtime, p *Object, search NativeFunc) {
-	r.jitRecordStrSearch(r.defMethod(p, "search", 1, search))
+	r.strSearchFn = r.defMethod(p, "search", 1, search)
 	if v := p.getOwn(r.atoms.intern("replaceAll")).value(); v.IsObject() {
 		r.strReplaceAllFn = v.Object()
 	}

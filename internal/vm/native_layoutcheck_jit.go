@@ -6,6 +6,7 @@ package vm
 
 import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/regexp"
 	"unsafe"
 )
 
@@ -15,20 +16,38 @@ import (
 // checks nothing at its start, and one whose layout changed since panics
 // there, before a handler reads a field where it no longer is.
 func init() {
-	if unsafe.Offsetof((*bytecode.Function)(nil).Generator) != 187 ||
+	if unsafe.Offsetof((*bytecode.Function)(nil).Constants) != 40 ||
+		unsafe.Offsetof((*bytecode.Function)(nil).Generator) != 187 ||
 		unsafe.Offsetof((*bytecode.Function)(nil).HasTailCall) != 205 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).Anchored) != 11 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).ClassBits) != 64 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).Flags) != 0 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).HasReqLit) != 10 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).Kind) != 8 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).LitLen) != 24 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).LitPtr) != 16 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).ReqLitLen) != 48 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).ReqLitMinOff) != 60 ||
+		unsafe.Offsetof((*regexp.NativeFast)(nil).ReqLitPtr) != 40 ||
 		unsafe.Offsetof((*Object)(nil).class) != 0 ||
 		unsafe.Offsetof((*Object)(nil).flags) != 2 ||
 		unsafe.Offsetof((*Object)(nil).shape) != 24 ||
 		unsafe.Offsetof((*Object)(nil).valc) != 20 ||
 		unsafe.Offsetof((*Object)(nil).valn) != 16 ||
 		unsafe.Offsetof((*Object)(nil).valp) != 8 ||
+		unsafe.Offsetof((*Realm)(nil).arrJoinFn) != 2792 ||
 		unsafe.Offsetof((*Realm)(nil).arrayIterCell) != 1096 ||
 		unsafe.Offsetof((*Realm)(nil).deep) != 2680 ||
 		unsafe.Offsetof((*Realm)(nil).genNextFn) != 2576 ||
 		unsafe.Offsetof((*Realm)(nil).global) != 72 ||
 		unsafe.Offsetof((*Realm)(nil).globalThis) != 656 ||
+		unsafe.Offsetof((*Realm)(nil).legacyRegExp) != 1208 ||
+		unsafe.Offsetof((*Realm)(nil).proto) != 216 ||
+		unsafe.Offsetof((*Realm)(nil).regexpInitShape) != 2808 ||
+		unsafe.Offsetof((*Realm)(nil).regexpProtoShape) != 2480 ||
 		unsafe.Offsetof((*Realm)(nil).shared) != 2672 ||
+		unsafe.Offsetof((*Realm)(nil).strSearchFn) != 2800 ||
+		unsafe.Offsetof((*bytecode.RegCode)(nil).Constants) != 464 ||
 		unsafe.Offsetof((*Runtime)(nil).Realm) != 0 ||
 		unsafe.Offsetof((*Runtime)(nil).argStack) != 1240 ||
 		unsafe.Offsetof((*Runtime)(nil).atoms) != 8 ||
@@ -47,10 +66,12 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).jit) != 10104 ||
 		unsafe.Offsetof((*Runtime)(nil).jitEnabled) != 10096 ||
 		unsafe.Offsetof((*Runtime)(nil).jitLazyTop) != 10480 ||
+		unsafe.Offsetof((*Runtime)(nil).joining) != 1312 ||
 		unsafe.Offsetof((*Runtime)(nil).keyAtoms) != 3704 ||
 		unsafe.Offsetof((*Runtime)(nil).latin1Strings) != 1648 ||
 		unsafe.Offsetof((*Runtime)(nil).maxFrames) != 160 ||
 		unsafe.Offsetof((*Runtime)(nil).meter) != 168 ||
+		unsafe.Offsetof((*Runtime)(nil).regexpLits) != 208 ||
 		unsafe.Offsetof((*Runtime)(nil).reuseQuiet) != 8156 ||
 		unsafe.Offsetof((*Runtime)(nil).stack) != 56 ||
 		unsafe.Offsetof((*Runtime)(nil).stackHigh) != 88 ||
@@ -163,6 +184,7 @@ func init() {
 		unsafe.Offsetof((*initCache)(nil).s2) != 40 ||
 		unsafe.Offsetof((*initCache)(nil).slots) != 56 ||
 		unsafe.Offsetof((*initCache)(nil).to) != 8 ||
+		unsafe.Offsetof((*intrinsics)(nil).regexp) != 80 ||
 		unsafe.Offsetof((*iterObject)(nil).st) != 32 ||
 		unsafe.Offsetof((*iterState)(nil).arr) != 32 ||
 		unsafe.Offsetof((*iterState)(nil).done) != 51 ||
@@ -223,6 +245,12 @@ func init() {
 		unsafe.Offsetof((*keyAtom)(nil).next) != 13 ||
 		unsafe.Offsetof((*keyAtom)(nil).none) != 12 ||
 		unsafe.Offsetof((*keyAtom)(nil).s) != 0 ||
+		unsafe.Offsetof((*legacyRegExpStatics)(nil).bufs) != 24 ||
+		unsafe.Offsetof((*legacyRegExpStatics)(nil).input) != 8 ||
+		unsafe.Offsetof((*legacyRegExpStatics)(nil).invalid) != 0 ||
+		unsafe.Offsetof((*legacyRegExpStatics)(nil).n) != 80 ||
+		unsafe.Offsetof((*legacyRegExpStatics)(nil).subject) != 16 ||
+		unsafe.Offsetof((*legacyRegExpStatics)(nil).which) != 72 ||
 		unsafe.Offsetof((*nativeCtx)(nil).after) != 520 ||
 		unsafe.Offsetof((*nativeCtx)(nil).applyAt) != 832 ||
 		unsafe.Offsetof((*nativeCtx)(nil).applyFn) != 808 ||
@@ -379,6 +407,7 @@ func init() {
 		unsafe.Offsetof((*regCode)(nil).newTarget) != 56 ||
 		unsafe.Offsetof((*regCode)(nil).numRegs) != 32 ||
 		unsafe.Offsetof((*regCode)(nil).params) != 40 ||
+		unsafe.Offsetof((*regCode)(nil).rc) != 136 ||
 		unsafe.Offsetof((*regCode)(nil).siteName) != 8 ||
 		unsafe.Offsetof((*regCode)(nil).switches) != 112 ||
 		unsafe.Offsetof((*regCode)(nil).tailTo) != 61 ||
@@ -398,6 +427,11 @@ func init() {
 		unsafe.Offsetof((*regSwitchTable)(nil).nums) != 88 ||
 		unsafe.Offsetof((*regSwitchTable)(nil).other) != 144 ||
 		unsafe.Offsetof((*regTypedCode)(nil).floats) != 304 ||
+		unsafe.Offsetof((*regexpData)(nil).re) != 0 ||
+		unsafe.Offsetof((*regexpData)(nil).realm) != 8 ||
+		unsafe.Offsetof((*regexpLiteral)(nil).c) != 0 ||
+		unsafe.Offsetof((*regexpLiteral)(nil).re) != 8 ||
+		unsafe.Offsetof((*regexpObject)(nil).rd) != 72 ||
 		unsafe.Offsetof((*shape)(nil).index) != 104 ||
 		unsafe.Offsetof((*shape)(nil).key) != 72 ||
 		unsafe.Offsetof((*shape)(nil).keys) != 48 ||
@@ -427,6 +461,7 @@ func init() {
 		unsafe.Offsetof((*typedArrayData)(nil).readonly) != 25 ||
 		unsafe.Offsetof((*upvalue)(nil).closed) != 8 ||
 		unsafe.Offsetof((*upvalue)(nil).slot) != 0 ||
+		unsafe.Sizeof(*(*bytecode.Constant)(nil)) != 56 ||
 		unsafe.Sizeof(*(*Object)(nil)) != 32 ||
 		unsafe.Sizeof(*(*bytecode.SwitchCase)(nil)) != 40 ||
 		unsafe.Sizeof(*(*deepAdd)(nil)) != 152 ||
@@ -438,6 +473,7 @@ func init() {
 		unsafe.Sizeof(*(*propKey)(nil)) != 8 ||
 		unsafe.Sizeof(*(*recentKey)(nil)) != 8 ||
 		unsafe.Sizeof(*(*regCallCache)(nil)) != 48 ||
+		unsafe.Sizeof(*(*regexpLiteral)(nil)) != 16 ||
 		unsafe.Sizeof(*(*sharedEntry)(nil)) != 56 ||
 		unsafe.Sizeof(*(*slotEntry)(nil)) != 8 {
 		panic("native handlers generated for an older layout: run go generate ./internal/vm")
