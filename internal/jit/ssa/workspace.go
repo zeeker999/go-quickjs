@@ -502,6 +502,14 @@ func (f *Func) appendBlock(s []*Block, b *Block) []*Block {
 	return append(s, b)
 }
 
+// int32s is n zero int32s: from the workspace, if the Func has one.
+func (f *Func) int32s(n int) []int32 {
+	if f.ws != nil {
+		return f.ws.int32s.Make(n)
+	}
+	return make([]int32, n)
+}
+
 // appendInt32 is append(s, x), growing s in the workspace if there is one.
 func (f *Func) appendInt32(s []int32, x int32) []int32 {
 	if f.ws != nil {

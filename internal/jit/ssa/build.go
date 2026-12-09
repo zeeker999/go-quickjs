@@ -1777,8 +1777,8 @@ type ArgumentsSite struct {
 
 // argumentsRead is ArgumentsFeedback's answer at pc.
 func (b *builder) argumentsRead(pc int) (ArgumentsSite, bool) {
-	f, ok := b.fb.(ArgumentsFeedback)
-	if !ok {
+	f := b.argumentsFB()
+	if f == nil {
 		return ArgumentsSite{}, false
 	}
 	return f.ArgumentsRead(pc)
@@ -1796,8 +1796,8 @@ type BigElementFeedback interface {
 // typedBigRead is BigElementFeedback's TypedBigRead, the Type the element
 // is read as: Int64, or Uint64 for a BigUint64Array's.
 func (b *builder) typedBigRead(pc int) (Type, bool) {
-	f, ok := b.fb.(BigElementFeedback)
-	if !ok {
+	f := b.bigElemFB()
+	if f == nil {
 		return None, false
 	}
 	unsigned, ok := f.TypedBigRead(pc)
@@ -1829,8 +1829,8 @@ func (b *builder) keyedWrite(pc int) bool {
 	if b.p.Code[pc].Op != ir.ArrayWrite || !b.goCalls() {
 		return false
 	}
-	f, ok := b.fb.(KeyedWriteFeedback)
-	return ok && f.KeyedWrite(pc)
+	f := b.keyedWriteFB()
+	return f != nil && f.KeyedWrite(pc)
 }
 
 // KeyedStoreFeedback is Feedback that knows the keyed stores' sites: an
@@ -1864,8 +1864,11 @@ type KeyedStoreSite struct {
 // tell its keys -- the VM's table of key strings is the code's to read --
 // and the store is the root frame's, whose block it splits (keyedStores).
 func (b *builder) keyedStore(pc int) (KeyedStoreSite, bool) {
-	kf, ok := b.fb.(KeyedStoreFeedback)
-	if !ok || b.cur != b.root || b.f.KeyAtoms == 0 {
+	if b.cur != b.root || b.f.KeyAtoms == 0 {
+		return KeyedStoreSite{}, false
+	}
+	kf := b.keyedStoreFB()
+	if kf == nil {
 		return KeyedStoreSite{}, false
 	}
 	s, ok := kf.KeyedStore(pc)
@@ -1973,8 +1976,8 @@ type StringElementFeedback interface {
 // stringReceiver reports whether the element read at pc is compiled for a
 // string's (StringElementFeedback).
 func (b *builder) stringReceiver(pc int) bool {
-	f, ok := b.fb.(StringElementFeedback)
-	return ok && f.StringRead(pc)
+	f := b.stringElemFB()
+	return f != nil && f.StringRead(pc)
 }
 
 // typedReceiver reports whether the element read at pc, of recv, is
@@ -1988,8 +1991,8 @@ func (b *builder) typedReceiver(pc int, recv *Value) bool {
 // typedRead reports whether the element read at pc has met typed arrays
 // (ElementFeedback).
 func (b *builder) typedRead(pc int) bool {
-	f, ok := b.fb.(ElementFeedback)
-	return ok && f.TypedRead(pc)
+	f := b.elemFB()
+	return f != nil && f.TypedRead(pc)
 }
 
 // TypedKindFeedback is Feedback that knows, for an element read or write
@@ -2020,8 +2023,8 @@ type TypedSite struct {
 // and its Key the element type plus one where that is a single type native
 // code makes (TypedKindOf).
 func (b *builder) typedSite(pc int, v *Value) {
-	f, ok := b.fb.(TypedKindFeedback)
-	if !ok {
+	f := b.typedKindFB()
+	if f == nil {
 		return
 	}
 	s, ok := f.TypedKind(pc)
@@ -2052,8 +2055,8 @@ func (b *builder) typedSite(pc int, v *Value) {
 // Go stored each, at a call from native code, which made a BigInt64Array
 // filled in a loop five times as slow with the JIT as without.
 func (b *builder) typedBigWrite(pc int) (unsigned, ok bool) {
-	f, ok := b.fb.(TypedKindFeedback)
-	if !ok {
+	f := b.typedKindFB()
+	if f == nil {
 		return false, false
 	}
 	s, ok := f.TypedKind(pc)
@@ -2090,8 +2093,8 @@ type UpvalueTypedFeedback interface {
 // as a typed array where the binding holds one (UpvalueTypedFeedback), as
 // what a global read found is marked.
 func (b *builder) typedUpvalue(pc int, v *Value) {
-	f, ok := b.fb.(UpvalueTypedFeedback)
-	if !ok {
+	f := b.upvalueTypedFB()
+	if f == nil {
 		return
 	}
 	kind, typed := f.UpvalueTyped(pc)
@@ -2138,8 +2141,8 @@ func (b *builder) keyedRead(pc int) bool {
 	if in.Op != ir.ArrayRead || !in.Reference || !b.goCalls() {
 		return false
 	}
-	f, ok := b.fb.(KeyedFeedback)
-	return ok && f.KeyedRead(pc)
+	f := b.keyedFB()
+	return f != nil && f.KeyedRead(pc)
 }
 
 // stringProperty is the feedback for a method read at pc whose receivers
@@ -2156,14 +2159,16 @@ func (b *builder) stringProperty(pc int) (PropertySite, bool) {
 // stringPropertyAt is stringProperty's answer where the frame keeps it,
 // nil if pc is no reference read, as propertyAt is property's.
 func (b *builder) stringPropertyAt(pc int) (*PropertySite, bool) {
-	f, ok := b.fb.(StringFeedback)
-	if !ok || b.p.Code[pc].Op != ir.ReferenceRead {
+	if b.p.Code[pc].Op != ir.ReferenceRead {
+		return nil, false
+	}
+	f := b.stringFB()
+	if f == nil {
 		return nil, false
 	}
 	a := b.answer(pc)
 	if a.asked&askedString == 0 {
 		s, ok := f.StringProperty(pc)
-		a = b.answer(pc)
 		a.str, a.strOK, a.asked = s, ok && s.Shape != 0, a.asked|askedString
 	}
 	return &a.str, a.strOK
@@ -4332,6 +4337,7 @@ type builder struct {
 	// feedback: the function's own (root), or an inlined callee's.
 	p      *ir.Program
 	fb     Feedback
+	fbc    fbCache
 	f      *Func
 	nslots int
 	// named is where stateSlots lists a state's slots; stating says a
@@ -4714,10 +4720,12 @@ func (b *builder) literal(pc int) (LiteralSite, int, bool) {
 		}
 	}
 	k := literalKeep{keep: -1}
-	if f, ok := b.fb.(LiteralFeedback); ok && b.f.Keeps < b.f.keepLimit() {
-		if site, ok := f.Literal(pc); ok && site.Pool != 0 {
-			k = literalKeep{site: site, keep: b.f.Keeps}
-			b.f.Keeps++
+	if b.f.Keeps < b.f.keepLimit() {
+		if f := b.literalFB(); f != nil {
+			if site, ok := f.Literal(pc); ok && site.Pool != 0 {
+				k = literalKeep{site: site, keep: b.f.Keeps}
+				b.f.Keeps++
+			}
 		}
 	}
 	fr.literals = b.f.appendLiteralEntry(fr.literals, literalEntry{pc: pc, keep: k})
@@ -4879,8 +4887,8 @@ func cellIndex(p *ir.Program, slot int) int {
 
 // stringCell is the cell of the string constant at pc (ConstantFeedback).
 func (b *builder) stringCell(pc int) (uintptr, bool) {
-	f, ok := b.fb.(ConstantFeedback)
-	if !ok {
+	f := b.constFB()
+	if f == nil {
 		return 0, false
 	}
 	cell, ok := f.StringCell(pc)
@@ -4893,8 +4901,8 @@ func (b *builder) stringCell(pc int) (uintptr, bool) {
 // literal inlined left native code at its first field at every call, and
 // the call was no longer inlined after jitInlineExits of them.
 func (b *builder) define(pc int) (*PropertyAdd, bool) {
-	f, ok := b.fb.(LiteralFeedback)
-	if !ok {
+	f := b.literalFB()
+	if f == nil {
 		return nil, false
 	}
 	add, ok := f.Define(pc)
@@ -4983,8 +4991,11 @@ const MinInliningFrequency = minInliningFrequency
 // translated being the root's, is made for each invocation of it, if known
 // (FrequencyFeedback).
 func (b *builder) siteFrequency(pc int) (float64, bool) {
-	ff, ok := b.fb.(FrequencyFeedback)
-	if b.cur != b.root || !ok {
+	if b.cur != b.root {
+		return 0, false
+	}
+	ff := b.freqFB()
+	if ff == nil {
 		return 0, false
 	}
 	return ff.Frequency(pc)
@@ -5192,7 +5203,7 @@ type frame struct {
 	// a search of the VM's caches -- a fifth of a build had been the same
 	// answers found again.
 	answers  []siteAnswer
-	answerAt []int
+	answerAt []int32
 	// answerOwner is, in a frame copied for a loop's peeled turn
 	// (cloneOne), the frame it copies, whose answers it asks and keeps:
 	// the same code's, of the same feedback.
@@ -5275,7 +5286,7 @@ func (b *builder) answer(pc int) *siteAnswer {
 		// Room for an answer at each property site, made once: an entry
 		// is 312 bytes, and a list grown by doubling had left each
 		// doubling's room behind in the workspace, half again as much.
-		fr.answerAt = b.f.ints(len(b.p.Code))
+		fr.answerAt = b.f.int32s(len(b.p.Code))
 		n := 0
 		for _, in := range b.p.Code {
 			if in.Op == ir.PropertyRead || in.Op == ir.PropertyWrite || in.Op == ir.ReferenceRead {
@@ -5287,8 +5298,14 @@ func (b *builder) answer(pc int) *siteAnswer {
 	if k := fr.answerAt[pc]; k != 0 {
 		return &fr.answers[k-1]
 	}
+	if len(fr.answers) < cap(fr.answers) {
+		i := len(fr.answers)
+		fr.answers = fr.answers[:i+1]
+		fr.answerAt[pc] = int32(i + 1)
+		return &fr.answers[i]
+	}
 	fr.answers = b.f.appendAnswer(fr.answers, siteAnswer{})
-	fr.answerAt[pc] = len(fr.answers)
+	fr.answerAt[pc] = int32(len(fr.answers))
 	return &fr.answers[len(fr.answers)-1]
 }
 
@@ -5314,7 +5331,252 @@ func (b *builder) inlinedAt(blk *Block, pc int) *frame {
 
 // enter makes fr the frame being translated.
 func (b *builder) enter(fr *frame) {
+	if b.cur != fr {
+		b.fbc.done = 0
+	}
 	b.cur, b.p, b.fb = fr, fr.p, fr.fb
+}
+
+// fbCache caches optional Feedback interface assertions for the current frame
+// (b.fb), reset via done = 0 when b.enter switches frames.
+type fbCache struct {
+	_            [0]func() // never compared: no equality function
+	done         uint64
+	goCallsVal   bool
+	str          StringFeedback
+	accessor     AccessorFeedback
+	operand      OperandFeedback
+	elem         ElementFeedback
+	strElem      StringElementFeedback
+	keyed        KeyedFeedback
+	keyedWrite   KeyedWriteFeedback
+	keyedStore   KeyedStoreFeedback
+	typedKind    TypedKindFeedback
+	upvalueTyped UpvalueTypedFeedback
+	constant     ConstantFeedback
+	literal      LiteralFeedback
+	leaf         LeafFeedback
+	freq         FrequencyFeedback
+	cells        CellsFeedback
+	closure      ClosureFeedback
+	strContent   StringContentFeedback
+	bigConst     BigIntConstFeedback
+	bigInt       BigIntFeedback
+	typeof       TypeofFeedback
+	polyInline   PolyInlineFeedback
+	args         ArgumentsFeedback
+	bigElem      BigElementFeedback
+}
+
+const (
+	fbcGoCalls uint64 = 1 << iota
+	fbcString
+	fbcAccessor
+	fbcOperand
+	fbcElem
+	fbcStrElem
+	fbcKeyed
+	fbcKeyedWrite
+	fbcKeyedStore
+	fbcTypedKind
+	fbcUpvalueTyped
+	fbcConstant
+	fbcLiteral
+	fbcLeaf
+	fbcFreq
+	fbcCells
+	fbcClosure
+	fbcStrContent
+	fbcBigConst
+	fbcBigInt
+	fbcTypeof
+	fbcPolyInline
+	fbcArgs
+	fbcBigElem
+)
+
+func (b *builder) stringFB() StringFeedback {
+	if b.fbc.done&fbcString == 0 {
+		b.fbc.str, _ = b.fb.(StringFeedback)
+		b.fbc.done |= fbcString
+	}
+	return b.fbc.str
+}
+
+func (b *builder) accessorFB() AccessorFeedback {
+	if b.fbc.done&fbcAccessor == 0 {
+		b.fbc.accessor, _ = b.fb.(AccessorFeedback)
+		b.fbc.done |= fbcAccessor
+	}
+	return b.fbc.accessor
+}
+
+func (b *builder) operandFB() OperandFeedback {
+	if b.fbc.done&fbcOperand == 0 {
+		b.fbc.operand, _ = b.fb.(OperandFeedback)
+		b.fbc.done |= fbcOperand
+	}
+	return b.fbc.operand
+}
+
+func (b *builder) elemFB() ElementFeedback {
+	if b.fbc.done&fbcElem == 0 {
+		b.fbc.elem, _ = b.fb.(ElementFeedback)
+		b.fbc.done |= fbcElem
+	}
+	return b.fbc.elem
+}
+
+func (b *builder) stringElemFB() StringElementFeedback {
+	if b.fbc.done&fbcStrElem == 0 {
+		b.fbc.strElem, _ = b.fb.(StringElementFeedback)
+		b.fbc.done |= fbcStrElem
+	}
+	return b.fbc.strElem
+}
+
+func (b *builder) keyedFB() KeyedFeedback {
+	if b.fbc.done&fbcKeyed == 0 {
+		b.fbc.keyed, _ = b.fb.(KeyedFeedback)
+		b.fbc.done |= fbcKeyed
+	}
+	return b.fbc.keyed
+}
+
+func (b *builder) keyedWriteFB() KeyedWriteFeedback {
+	if b.fbc.done&fbcKeyedWrite == 0 {
+		b.fbc.keyedWrite, _ = b.fb.(KeyedWriteFeedback)
+		b.fbc.done |= fbcKeyedWrite
+	}
+	return b.fbc.keyedWrite
+}
+
+func (b *builder) keyedStoreFB() KeyedStoreFeedback {
+	if b.fbc.done&fbcKeyedStore == 0 {
+		b.fbc.keyedStore, _ = b.fb.(KeyedStoreFeedback)
+		b.fbc.done |= fbcKeyedStore
+	}
+	return b.fbc.keyedStore
+}
+
+func (b *builder) typedKindFB() TypedKindFeedback {
+	if b.fbc.done&fbcTypedKind == 0 {
+		b.fbc.typedKind, _ = b.fb.(TypedKindFeedback)
+		b.fbc.done |= fbcTypedKind
+	}
+	return b.fbc.typedKind
+}
+
+func (b *builder) upvalueTypedFB() UpvalueTypedFeedback {
+	if b.fbc.done&fbcUpvalueTyped == 0 {
+		b.fbc.upvalueTyped, _ = b.fb.(UpvalueTypedFeedback)
+		b.fbc.done |= fbcUpvalueTyped
+	}
+	return b.fbc.upvalueTyped
+}
+
+func (b *builder) constFB() ConstantFeedback {
+	if b.fbc.done&fbcConstant == 0 {
+		b.fbc.constant, _ = b.fb.(ConstantFeedback)
+		b.fbc.done |= fbcConstant
+	}
+	return b.fbc.constant
+}
+
+func (b *builder) literalFB() LiteralFeedback {
+	if b.fbc.done&fbcLiteral == 0 {
+		b.fbc.literal, _ = b.fb.(LiteralFeedback)
+		b.fbc.done |= fbcLiteral
+	}
+	return b.fbc.literal
+}
+
+func (b *builder) leafFB() LeafFeedback {
+	if b.fbc.done&fbcLeaf == 0 {
+		b.fbc.leaf, _ = b.fb.(LeafFeedback)
+		b.fbc.done |= fbcLeaf
+	}
+	return b.fbc.leaf
+}
+
+func (b *builder) freqFB() FrequencyFeedback {
+	if b.fbc.done&fbcFreq == 0 {
+		b.fbc.freq, _ = b.fb.(FrequencyFeedback)
+		b.fbc.done |= fbcFreq
+	}
+	return b.fbc.freq
+}
+
+func (b *builder) cellsFB() CellsFeedback {
+	if b.fbc.done&fbcCells == 0 {
+		b.fbc.cells, _ = b.fb.(CellsFeedback)
+		b.fbc.done |= fbcCells
+	}
+	return b.fbc.cells
+}
+
+func (b *builder) closureFB() ClosureFeedback {
+	if b.fbc.done&fbcClosure == 0 {
+		b.fbc.closure, _ = b.fb.(ClosureFeedback)
+		b.fbc.done |= fbcClosure
+	}
+	return b.fbc.closure
+}
+
+func (b *builder) strContentFB() StringContentFeedback {
+	if b.fbc.done&fbcStrContent == 0 {
+		b.fbc.strContent, _ = b.fb.(StringContentFeedback)
+		b.fbc.done |= fbcStrContent
+	}
+	return b.fbc.strContent
+}
+
+func (b *builder) bigConstFB() BigIntConstFeedback {
+	if b.fbc.done&fbcBigConst == 0 {
+		b.fbc.bigConst, _ = b.fb.(BigIntConstFeedback)
+		b.fbc.done |= fbcBigConst
+	}
+	return b.fbc.bigConst
+}
+
+func (b *builder) bigIntFB() BigIntFeedback {
+	if b.fbc.done&fbcBigInt == 0 {
+		b.fbc.bigInt, _ = b.fb.(BigIntFeedback)
+		b.fbc.done |= fbcBigInt
+	}
+	return b.fbc.bigInt
+}
+
+func (b *builder) typeofFB() TypeofFeedback {
+	if b.fbc.done&fbcTypeof == 0 {
+		b.fbc.typeof, _ = b.fb.(TypeofFeedback)
+		b.fbc.done |= fbcTypeof
+	}
+	return b.fbc.typeof
+}
+
+func (b *builder) polyInlineFB() PolyInlineFeedback {
+	if b.fbc.done&fbcPolyInline == 0 {
+		b.fbc.polyInline, _ = b.fb.(PolyInlineFeedback)
+		b.fbc.done |= fbcPolyInline
+	}
+	return b.fbc.polyInline
+}
+
+func (b *builder) argumentsFB() ArgumentsFeedback {
+	if b.fbc.done&fbcArgs == 0 {
+		b.fbc.args, _ = b.fb.(ArgumentsFeedback)
+		b.fbc.done |= fbcArgs
+	}
+	return b.fbc.args
+}
+
+func (b *builder) bigElemFB() BigElementFeedback {
+	if b.fbc.done&fbcBigElem == 0 {
+		b.fbc.bigElem, _ = b.fb.(BigElementFeedback)
+		b.fbc.done |= fbcBigElem
+	}
+	return b.fbc.bigElem
 }
 
 // frameAt is the frame blk is in.
@@ -5515,8 +5777,11 @@ type PolyInlineFeedback interface {
 // none, or the build is one that inlines what callees are given
 // (calledClosures), whose frames are named by their paths.
 func (b *builder) polySites(pc int) []InlineSite {
-	pf, ok := b.fb.(PolyInlineFeedback)
-	if !ok || b.provisional || b.given != nil {
+	if b.provisional || b.given != nil {
+		return nil
+	}
+	pf := b.polyInlineFB()
+	if pf == nil {
 		return nil
 	}
 	sites := pf.InlineTargets(pc)
@@ -6542,7 +6807,7 @@ func (b *builder) smallCandidate(k *inlineAsked, pc int, total *inlineBudget) bo
 // (inlineAsked's frequency).
 func (b *builder) callFrequency(pc int) (float64, bool) {
 	local, counted := 0.0, false
-	if ff, ok := b.fb.(FrequencyFeedback); ok {
+	if ff := b.freqFB(); ff != nil {
 		local, counted = ff.Frequency(pc)
 	}
 	if !counted {
@@ -7500,8 +7765,12 @@ type WalkedCloseFeedback interface {
 
 // goCalls reports whether the code may call Go (GoFeedback).
 func (b *builder) goCalls() bool {
-	f, ok := b.fb.(GoFeedback)
-	return ok && f.GoCalls()
+	if b.fbc.done&fbcGoCalls == 0 {
+		f, ok := b.fb.(GoFeedback)
+		b.fbc.goCallsVal = ok && f.GoCalls()
+		b.fbc.done |= fbcGoCalls
+	}
+	return b.fbc.goCallsVal
 }
 
 // goAdd makes in, an addition, by a call of Go from native code (GoAdd),
@@ -7657,8 +7926,8 @@ func (b *builder) goArithAt(pc int, in ir.Instruction, operand func(ir.Operand) 
 	default:
 		return false
 	}
-	fb, ok := b.fb.(BigIntFeedback)
-	if !ok || !b.goCalls() {
+	fb := b.bigIntFB()
+	if fb == nil || !b.goCalls() {
 		return false
 	}
 	return fb.BigInt(pc) || b.pureBody() && in.Left.Slot >= 0 && in.Right.Slot >= 0 &&
@@ -7984,22 +8253,26 @@ func (b *builder) goFrame(blk *Block, pc int, in ir.Instruction, gd *guarder) {
 	if in.Op == ir.CloseUpvalues {
 		site.Go, site.Closes = GoClose, in.Extra
 	}
-	if fb, ok := b.fb.(ClosureFeedback); ok && in.Op == ir.Closure {
-		// Natively, from its pool: what it captures of the code's locals
-		// is in cells of their own, none open on the frame -- or it
-		// captures none, only its maker's own captured bindings and an
-		// arrow's this, as AWFY Havlak's findSet's arrow does, which Go had
-		// made at every call, 414,000 a run.
-		if cs, ok := fb.Closure(pc); ok && cs.Pool != 0 && (b.p.Cells || !capturesLocals(cs.Captures)) {
-			site.Pool, site.Captures, site.LexThis, site.LexThisReg = cs.Pool, cs.Captures, cs.LexThis, cs.LexThisReg
+	if in.Op == ir.Closure {
+		if fb := b.closureFB(); fb != nil {
+			// Natively, from its pool: what it captures of the code's locals
+			// is in cells of their own, none open on the frame -- or it
+			// captures none, only its maker's own captured bindings and an
+			// arrow's this, as AWFY Havlak's findSet's arrow does, which Go had
+			// made at every call, 414,000 a run.
+			if cs, ok := fb.Closure(pc); ok && cs.Pool != 0 && (b.p.Cells || !capturesLocals(cs.Captures)) {
+				site.Pool, site.Captures, site.LexThis, site.LexThisReg = cs.Pool, cs.Captures, cs.LexThis, cs.LexThisReg
+			}
 		}
 	}
-	if fb, ok := b.fb.(CellsFeedback); ok && in.Op == ir.CloseUpvalues && b.p.Cells {
-		// Natively, from the function's pool of cells, as Go made each
-		// one: AWFY Havlak's findLoops, whose loop's body makes an arrow
-		// capturing a const of its iteration, 565,000 a run.
-		if pool, cells, ok := fb.CellsPool(); ok {
-			site.Pool, site.Captures = pool, cells
+	if in.Op == ir.CloseUpvalues && b.p.Cells {
+		if fb := b.cellsFB(); fb != nil {
+			// Natively, from the function's pool of cells, as Go made each
+			// one: AWFY Havlak's findLoops, whose loop's body makes an arrow
+			// capturing a const of its iteration, 565,000 a run.
+			if pool, cells, ok := fb.CellsPool(); ok {
+				site.Pool, site.Captures = pool, cells
+			}
 		}
 	}
 	b.f.cache(call).Calls, call.Index = b.f.siteOf(site), b.f.Keeps
@@ -11886,7 +12159,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		c := f.newValue(blk, OpConstCell, Source)
 		c.Const = ir.Value{Bits: uint64(cell)}
-		if sf, ok := b.fb.(StringContentFeedback); ok {
+		if sf := b.strContentFB(); sf != nil {
 			if s, ok := sf.StringContent(pc); ok {
 				f.cache(c).Str = &s
 			}
@@ -11898,7 +12171,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		var cell uintptr
 		var bits uint64
 		kind, ok := BigConstHeap, false
-		if fb, is := b.fb.(BigIntConstFeedback); is {
+		if fb := b.bigConstFB(); fb != nil {
 			cell, bits, kind, ok = fb.BigIntCell(pc)
 		}
 		if !ok || cell == 0 {
@@ -12385,7 +12658,7 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	}
 	if c := calls[0]; len(calls) == 1 && c.Go == GoCall && !c.New && !c.InstanceOf && !c.TypeOf && c.Argc <= abi.MaxGoArgs-2 && b.goCalls() && !b.fb.Generic(pc) {
 		// A leaf's call (LeafFeedback).
-		if lf, ok := b.fb.(LeafFeedback); ok {
+		if lf := b.leafFB(); lf != nil {
 			if fn, ok := lf.Leaf(pc); ok {
 				b.windowLeaf(blk, pc, in, c, fn, gd)
 				return
@@ -12425,13 +12698,15 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	case calls[0].InstanceOf:
 		args = append(args, b.read(a, blk), b.read(in.Right.Slot, blk))
 	case calls[0].TypeOf:
-		if tf, ok := b.fb.(TypeofFeedback); ok && b.goCalls() {
-			if cells, ok := tf.TypeofCells(); ok && cells != 0 {
-				// Its name loaded from the runtime's table, Go's for what
-				// native code cannot tell: a call of Go at each had been
-				// register code's.
-				b.windowTypeof(blk, pc, in, cells)
-				return
+		if b.goCalls() {
+			if tf := b.typeofFB(); tf != nil {
+				if cells, ok := tf.TypeofCells(); ok && cells != 0 {
+					// Its name loaded from the runtime's table, Go's for what
+					// native code cannot tell: a call of Go at each had been
+					// register code's.
+					b.windowTypeof(blk, pc, in, cells)
+					return
+				}
 			}
 		}
 		args = append(args, b.read(a, blk))
