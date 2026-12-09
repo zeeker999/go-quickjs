@@ -1672,8 +1672,9 @@ func (c *core) allocate() error {
 			}
 		}
 		if r.def != int32(cur.ID)+1 {
-			if h := r.xhead; h == 0 || xuses[h-1].b != cur {
-				xuses = append(xuses, xuse{cur, h, int32(p)})
+			bid := int32(cur.ID)
+			if h := r.xhead; h == 0 || xuses[h-1].bid != bid {
+				xuses = append(xuses, xuse{bid: bid, next: h, at: int32(p)})
 				r.xhead = int32(len(xuses))
 			} else {
 				xuses[h-1].at = max(xuses[h-1].at, int32(p))
@@ -1794,8 +1795,9 @@ func (c *core) allocate() error {
 			}
 			return
 		}
-		if h := r.xhead; h == 0 || xuses[h-1].b != cur {
-			xuses = append(xuses, xuse{cur, h, a.end})
+		bid := int32(cur.ID)
+		if h := r.xhead; h == 0 || xuses[h-1].bid != bid {
+			xuses = append(xuses, xuse{bid: bid, next: h, at: a.end})
 			r.xhead = int32(len(xuses))
 		} else {
 			xuses[h-1].at = max(xuses[h-1].at, a.end)
@@ -4889,7 +4891,7 @@ func (sc *spillClasses) liveAt(a, b int32) bool {
 	}
 	for u := rec[id].xhead; u != 0; u = sc.xuses[u-1].next {
 		sc.c.steps++
-		if int32(sc.xuses[u-1].b.ID) == bb {
+		if sc.xuses[u-1].bid == bb {
 			return sc.xuses[u-1].at > p
 		}
 	}
@@ -5029,9 +5031,9 @@ func (sc *spillClasses) make(r int32) {
 // (allocate), and next 1 plus the index of the value's use before it in
 // another block, or 0.
 type xuse struct {
-	b    *ssa.Block
+	bid  int32
 	next int32
-	// at is the last position in b that uses the value (spillClasses).
+	// at is the last position in bid that uses the value (spillClasses).
 	at int32
 }
 
