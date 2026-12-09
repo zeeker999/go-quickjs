@@ -375,3 +375,177 @@ func jitTypedTwinOf(cl, tw *closure) bool {
 	t := cl.regTyped
 	return t != nil && t.typedExt().twin == tw
 }
+
+// blUsed reports whether u's typed baseline code was used since the last
+// look, and clears the word that says so (tw.closureCode.jitBLUsed).
+func (u *blTypedUse) blUsed() bool {
+	if cc := u.users[0].Value(); cc != nil && cc.jitBLUsed != 0 {
+		cc.jitBLUsed = 0
+		return true
+	}
+	return false
+}
+
+// blTypedDead reports whether u's typed register code or all templates
+// given its baseline code have been collected.
+func (u *blTypedUse) blTypedDead() bool {
+	return u.rc.Value() == nil || (u.users[0].Value() == nil && u.users[1].Value() == nil)
+}
+
+// blTypedOnStack reports whether a frame on the stack is running u's typed
+// code or returns into u's baseline code: a return address in r.stack, a
+// live frame or lazy frame record of the linked closure or its twin, or an
+// active native context running either.
+func (s *jitState) blTypedOnStack(u *blTypedUse) bool {
+	if s.blOnStack(u.b) {
+		return true
+	}
+	r := s.rt
+	if r == nil {
+		return false
+	}
+	t := u.rc.Value()
+	if t == nil || !t.typed {
+		return false
+	}
+	x := t.typedExt()
+	var asmCl, twin *closure
+	if x != nil {
+		asmCl, twin = x.asmCl, x.twin
+	}
+	u0, u1 := u.users[0].Value(), u.users[1].Value()
+	matchCl := func(cl *closure) bool {
+		if cl == nil {
+			return false
+		}
+		if asmCl != nil {
+			return cl == asmCl || cl == twin
+		}
+		return cl == twin || (cl.closureCode != nil && (cl.closureCode == u0 || cl.closureCode == u1))
+	}
+	for i := range r.frameDepth {
+		if matchCl(r.frameAt(i).cl) {
+			return true
+		}
+	}
+	p0, p1 := unsafe.Pointer(asmCl), unsafe.Pointer(twin)
+	if p0 != nil || p1 != nil {
+		n := min(r.stackTop, len(r.stack))
+		for i := range n {
+			if ref := r.stack[i].ref; ref != nil && (ref == p0 || ref == p1) {
+				return true
+			}
+		}
+	}
+	for i := range s.ctxTop {
+		if c := s.ssaCtxs[i].Closure; c != nil && matchCl((*closure)(c)) {
+			return true
+		}
+	}
+	return false
+}
+
+// blDropTyped drops u's typed baseline code: clears the templates given it
+// so their frames go on in the typed interpreter (nativeTyped), gives back
+// its bytes and executable pages, and removes u from s.blTypedCodes.
+func (s *jitState) blDropTyped(u *blTypedUse) {
+	b := u.b
+	if b == nil {
+		return
+	}
+	for _, w := range u.users {
+		if cc := w.Value(); cc != nil && cc.jitBLTyped == b {
+			cc.jitBLTyped, cc.jitBLTypedMap = nil, 0
+		}
+	}
+	s.blBytes -= b.bytes + 4*len(b.pcmap)
+	if i := u.idx; i >= 0 && i < len(s.blTypedCodes) && s.blTypedCodes[i] == u {
+		last := len(s.blTypedCodes) - 1
+		if i != last {
+			moved := s.blTypedCodes[last]
+			s.blTypedCodes[i] = moved
+			moved.idx = i
+		}
+		s.blTypedCodes[last] = nil
+		s.blTypedCodes = s.blTypedCodes[:last]
+	}
+	u.idx = -1
+	u.b = nil
+	u.rc = weak.Pointer[regCode]{}
+	u.users = [2]weak.Pointer[closureCode]{}
+	b.code.Close()
+}
+
+// blReleaseTyped gives back, as the state is released (releaseJIT), the
+// typed codes' baseline code no active frame is running or returns into:
+// the templates given it run their typed code on the typed table again.
+func (s *jitState) blReleaseTyped() {
+	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
+		u := s.blTypedCodes[i]
+		if u.b == nil || s.blTypedOnStack(u) {
+			continue
+		}
+		s.blDropTyped(u)
+	}
+}
+
+// blFlushTyped drops, at the flush's look (blFlush), typed baseline code
+// whose typed register code was collected, or that went unused for
+// flushAge ticks and has no active frame on the stack.
+func (s *jitState) blFlushTyped(tick uint64) {
+	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
+		u := s.blTypedCodes[i]
+		if u.b == nil {
+			continue
+		}
+		if u.blTypedDead() {
+			s.blDropTyped(u)
+			continue
+		}
+		if u.blUsed() {
+			u.tick, u.epoch = tick, s.epoch()
+			continue
+		}
+		if tick >= u.tick+s.flushAge() && !s.blTypedOnStack(u) {
+			s.blDropTyped(u)
+		}
+	}
+}
+
+// blTypedVictims drops collected typed baseline code and adds aged typed
+// baseline code to v for blMakeRoom's LRU reclamation.
+func (s *jitState) blTypedVictims(v []jitVictim, last, now uint64) []jitVictim {
+	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
+		u := s.blTypedCodes[i]
+		if u.b == nil {
+			continue
+		}
+		if u.blTypedDead() {
+			s.blDropTyped(u)
+			continue
+		}
+		if u.blUsed() {
+			u.epoch = max(u.epoch, last)
+		}
+		if u.epoch+jitCodeAge > now && !s.settling {
+			continue
+		}
+		b := u.b
+		v = append(v, jitVictim{bl: u.rc, reg: true, class: jitVictimBaseline, used: u.epoch, serial: u.serial, bytes: b.bytes + 4*len(b.pcmap)})
+	}
+	return v
+}
+
+// blReclaimTyped drops the typed baseline code keyed by k if still live
+// and not on the stack (reclaim).
+func (s *jitState) blReclaimTyped(k weak.Pointer[regCode]) {
+	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
+		u := s.blTypedCodes[i]
+		if u.rc == k {
+			if u.b != nil && !s.blTypedOnStack(u) {
+				s.blDropTyped(u)
+			}
+			return
+		}
+	}
+}

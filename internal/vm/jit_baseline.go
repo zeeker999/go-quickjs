@@ -673,32 +673,18 @@ func jitBLClock() func() time.Duration {
 type blFixup struct{ at, to int }
 
 // blTypedUse is a typed code's baseline code and the templates given it,
-// the linked closure's and its twin's (jitBLTypedCompile).
+// the linked closure's and its twin's (jitBLTypedCompile): when it was
+// last seen used -- the flush's tick and the cache's epoch -- the order
+// it was made in, its typed register code (held weakly, so a collected
+// module's code is given back as the tier next looks), the code, its
+// templates, and its index in jitState.blTypedCodes for O(1) removal.
 type blTypedUse struct {
-	b     *jitBaseline
-	users [2]weak.Pointer[closureCode]
-}
-
-// blReleaseTyped gives back, as the state is released (releaseJIT), the
-// typed codes' baseline code no frame's record returns into: the
-// templates given it run their typed code on the typed table again.
-func (s *jitState) blReleaseTyped() {
-	kept := s.blTypedCodes[:0]
-	for _, t := range s.blTypedCodes {
-		if s.blOnStack(t.b) {
-			kept = append(kept, t)
-			continue
-		}
-		for _, w := range t.users {
-			if cc := w.Value(); cc != nil && cc.jitBLTyped == t.b {
-				cc.jitBLTyped, cc.jitBLTypedMap = nil, 0
-			}
-		}
-		s.blBytes -= t.b.bytes + 4*len(t.b.pcmap)
-		t.b.code.Close()
-	}
-	clear(s.blTypedCodes[len(kept):])
-	s.blTypedCodes = kept
+	tick, epoch, serial uint64
+	rc                  weak.Pointer[regCode]
+	b                   *jitBaseline
+	users               [2]weak.Pointer[closureCode]
+	idx                 int
+	_                   [0]func()
 }
 
 // blOnStack reports whether a frame's record holds a return address in
@@ -745,11 +731,9 @@ func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 		// Not its typed code's: the link's, which a template of a module's
 		// function made more than once has beside the ordinary code's that
 		// the other instance's closures run (regTypedOf), and which
-		// frames of the linked instance may be under way in. Let go of
-		// with the ordinary code -- unused, the flush's own guards looking
-		// at that code alone -- it was closed under them, their records
-		// returning into it. It is given back when the state is
-		// (blReleaseTyped).
+		// frames of the linked instance may be under way in. Typed code's
+		// baseline code is tracked, flushed, and reclaimed on its own
+		// (blTypedCodes, blFlushTyped, blTypedVictims, blReleaseTyped).
 		cc.jitBL, cc.jitBLMap, cc.jitBLEntry = nil, 0, 0
 	}
 	s.blBytes -= b.bytes + 4*len(b.pcmap)
@@ -850,6 +834,9 @@ func (s *jitState) blFlush(tick uint64) {
 			s.jitBLDrop(k, u)
 		}
 	}
+	if len(s.blTypedCodes) > 0 {
+		s.blFlushTyped(tick)
+	}
 }
 
 // jitBLShare is the baseline tier's bound as a share of the JIT's budget
@@ -941,6 +928,9 @@ func (s *jitState) blVictims(v []jitVictim, now uint64) []jitVictim {
 		}
 		b := u.b
 		v = append(v, jitVictim{bl: k, class: jitVictimBaseline, used: u.epoch, serial: u.serial, bytes: b.bytes + 4*len(b.pcmap)})
+	}
+	if len(s.blTypedCodes) > 0 {
+		v = s.blTypedVictims(v, last, now)
 	}
 	return v
 }

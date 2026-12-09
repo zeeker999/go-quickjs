@@ -534,6 +534,7 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 	}
 	clock := jitBLClock()
 	t0 := clock()
+	tw.closureCode.jitBLUsed = 0
 	tm := baseline.Template{
 		Code:      t.rc.Code,
 		CodeAddr:  uintptr(t.code),
@@ -572,9 +573,18 @@ func (r *Runtime) jitBLTypedCompile(cl, tw *closure, t *regCode) bool {
 	for _, cc := range []*closureCode{tw.closureCode, cl.closureCode} {
 		cc.jitBLTyped, cc.jitBLTypedMap = bl, m
 	}
-	s.blTypedCodes = append(s.blTypedCodes, blTypedUse{b: bl, users: [2]weak.Pointer[closureCode]{weak.Make(tw.closureCode), weak.Make(cl.closureCode)}})
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++
+	u := &blTypedUse{
+		tick:   s.flushNow(),
+		epoch:  s.epoch(),
+		serial: uint64(s.blCompiles),
+		rc:     weak.Make(t),
+		b:      bl,
+		users:  [2]weak.Pointer[closureCode]{weak.Make(tw.closureCode), weak.Make(cl.closureCode)},
+		idx:    len(s.blTypedCodes),
+	}
+	s.blTypedCodes = append(s.blTypedCodes, u)
 	s.blZoneGrows += b.st.ZoneGrows
 	if b.st.Outgrown {
 		s.blOutgrown++

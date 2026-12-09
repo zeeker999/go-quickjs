@@ -1942,10 +1942,11 @@ type jitState struct {
 	// handlers read, which it would move.
 	blMegaMisses [3]uint64
 	// blTypedCodes are the typed codes given baseline code at their links
-	// (jitBLTypedCompile), which nothing lets go of before the state is
-	// released (blReleaseTyped): after the fields the handlers read, which
-	// it would move.
-	blTypedCodes []blTypedUse
+	// (jitBLTypedCompile), keyed weakly by their typed register code so
+	// collected modules' code is given back as the tier looks, and idle or
+	// aged code is flushed (blFlush) or reclaimed for room (blMakeRoom):
+	// after the fields the handlers read, which it would move.
+	blTypedCodes []*blTypedUse
 	// blAt holds the address of each register code blCodes has code for
 	// (blUse's at): a template's first run asks it before blCodes
 	// (blAdopt), whose key would make the register code's weak handle --
@@ -2275,7 +2276,8 @@ func (s *jitState) seesCollections() bool {
 // lowering or an entry, by its class.
 type jitVictim struct {
 	key jitKey
-	// bl is a baseline code victim's register code.
+	// bl is a baseline code victim's register code (ordinary when !reg,
+	// typed when reg).
 	bl weak.Pointer[regCode]
 	// e is the register state of a state's victim (regReclaim).
 	e            *jitEntry
@@ -2416,7 +2418,9 @@ func (s *jitState) reclaim(x *jitVictim, now uint64) {
 			s.dropLowering(x.key.Pointer, x.l)
 		}
 	case jitVictimBaseline:
-		if u := s.blCodes[x.bl]; u != nil && u.b != nil && !s.blOnStack(u.b) {
+		if x.reg {
+			s.blReclaimTyped(x.bl)
+		} else if u := s.blCodes[x.bl]; u != nil && u.b != nil && !s.blOnStack(u.b) {
 			s.jitBLDrop(x.bl, u)
 		}
 		x.bl = weak.Pointer[regCode]{}

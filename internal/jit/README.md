@@ -6507,25 +6507,34 @@ compile there.
 
 **Memory.** The code marks itself used at its entry from the table (the
 pc map's entry 0 is a mark before pc 0's code) and where a back edge
-spends its budget (`blUse.used`). The flush lets go of code unmarked
-between two of its looks (`blFlush`); the code of a register code
-collected -- a program dropped -- is given back as the tier next looks
-(`blDropDead`), and a program kept keeps its code for its next run until
+spends its budget (`blUse.used`, and `closureCode.jitBLUsed` for typed
+code). The flush lets go of code unmarked
+between two of its looks (`blFlush`, `blFlushTyped`); the code of a
+register code
+collected -- a program or linked asm.js module dropped -- is given back
+as the tier next looks
+(`blDropDead`, `blDropTyped`), and a program kept keeps its code for its
+next run until
 it ages. What the code holds, with
 its maps (`blBytes`), is bounded apart from the optimizing tier's budget,
 by a quarter of it (`jitBLShare`, `blBudget`), and never takes that
 tier's room, as V8 charges Sparkplug's code to none of its optimizing
-compilers: a compile its bound has no room for reclaims baseline code,
+compilers: a compile its bound has no room for reclaims baseline code --
+ordinary and typed together --
 the least recently used first, none young (`blMakeRoom`, `blVictims`,
+`blTypedVictims`,
 whose epochs count the collector's cycles as V8's bytecode ages), and
 where that makes no room the template runs in the interpreter until its
-next check finds some. Counted in the one budget, the baseline code of
+next check finds some (or, for typed code, on the typed table). Counted
+in the one budget, the baseline code of
 Octane's run in one process -- 11.7 MiB of 32 by its end -- had the cache
 drop 1,725 functions' optimized code in Typescript. Its frames go on in
 the interpreter, and the template is given code again once hot again.
 Code a frame record's return address points into -- a call its code
 made whose callee has not returned -- is kept by both (`blOnStack`, a
-look at the number words of the stack in use), as a collector keeps the
+look at the number words of the stack in use; and `blTypedOnStack` for
+typed code, also checking active frames and native contexts of its
+linked closure or twin), as a collector keeps the
 code a frame on the stack runs.
 
 **Tests.** `TestBaseline*`: each owned operation against the
