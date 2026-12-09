@@ -1091,6 +1091,7 @@ const (
 	LeafRegExpSplit
 	LeafRegExpSearch
 	LeafRegExpReplaceAll
+	LeafArrayJoin
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method

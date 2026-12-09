@@ -2251,6 +2251,7 @@ const (
 	GoStubRegExpSplit
 	GoStubRegExpSearch
 	GoStubRegExpReplaceAll
+	GoStubArrayJoin
 	// NumGoStubs is how many there are.
 	NumGoStubs
 )

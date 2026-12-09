@@ -751,6 +751,8 @@ type Realm struct {
 	// prototypes; see primProp. Last, being kilobytes long, and after the
 	// JIT's fields, so that an empty one adds no padding.
 	primProps [64]primEntry
+	// arrJoinFn is Array.prototype.join as the realm made it.
+	arrJoinFn *Object
 }
 
 // intrinsics holds the built-in prototypes and constructors.
