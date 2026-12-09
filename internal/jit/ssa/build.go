@@ -539,14 +539,14 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 	out := undefined(blk)
 	if makesArray(kind) {
 		mk := at(blk, call, OpCall, Tagged, recv, boxF(blk, n))
-		site := &CallSite{Go: GoNewArray, ThisSlot: -1}
+		site := CallSite{Go: GoNewArray, ThisSlot: -1}
 		if kind == abi.LoopMap {
 			site.Argc = NewArrayRoom
 		}
 		if typed {
 			site.Argc |= NewArrayTyped
 		}
-		f.cache(mk).Calls, mk.Index = []*CallSite{site}, fp.keep+1
+		f.cache(mk).Calls, mk.Index = f.oneSite(site), fp.keep+1
 		cell := f.newValue(blk, OpCallCell, Source, mk)
 		out = f.newValue(blk, OpKept, Tagged, cell, mk)
 		out.Shadow = cell
@@ -628,7 +628,7 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 		} else {
 			site := fp.site.Callback
 			c := at(body, state(body, len(ops)), OpCall, Tagged, ops...)
-			f.cache(c).Calls, c.Index = []*CallSite{&site}, fp.keep
+			f.cache(c).Calls, c.Index = f.oneSite(site), fp.keep
 			// The callback may have assigned a captured binding, as a callee
 			// may.
 			if b.hasCells() {
@@ -728,7 +728,7 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 		// method would.
 		st := state(cont, 0)
 		mk := at(cont, st, OpCall, Tagged, recv, out)
-		f.cache(mk).Calls, mk.Index = []*CallSite{{Go: GoNewArray, Argc: NewArrayTyped | NewArrayFill, ThisSlot: -1}}, fp.keep
+		f.cache(mk).Calls, mk.Index = f.oneSite(CallSite{Go: GoNewArray, Argc: NewArrayTyped | NewArrayFill, ThisSlot: -1}), fp.keep
 		cell := f.newValue(cont, OpCallCell, Source, mk)
 		made := f.newValue(cont, OpKept, Tagged, cell, mk)
 		made.Shadow = cell
@@ -852,7 +852,7 @@ func (b *builder) sortCall(blk *Block, pc int, fp forEachPlan) {
 	if typed {
 		form |= NewArrayTyped
 	}
-	f.cache(mk).Calls, mk.Index = []*CallSite{{Go: GoNewArray, Argc: form, ThisSlot: -1}}, fp.keep+1
+	f.cache(mk).Calls, mk.Index = f.oneSite(CallSite{Go: GoNewArray, Argc: form, ThisSlot: -1}), fp.keep+1
 	cell := f.newValue(blk, OpCallCell, Source, mk)
 	scratch := f.newValue(blk, OpKept, Tagged, cell, mk)
 	scratch.Shadow = cell
@@ -973,7 +973,7 @@ func (b *builder) sortCall(blk *Block, pc int, fp forEachPlan) {
 	})
 	st := state(copied, 0)
 	back := at(copied, st, OpCall, Tagged, recv, scratch)
-	f.cache(back).Calls, back.Index = []*CallSite{{Go: GoNewArray, Argc: form | NewArrayFill, ThisSlot: -1}}, fp.keep
+	f.cache(back).Calls, back.Index = f.oneSite(CallSite{Go: GoNewArray, Argc: form | NewArrayFill, ThisSlot: -1}), fp.keep
 	done := f.newValue(copied, OpLoopMark, None)
 	done.Const = ir.Value{}
 	b.next = copied
@@ -1025,12 +1025,12 @@ func (b *builder) indexOfCall(blk *Block, pc int, fn uintptr, kind int, gd *guar
 	for k := range argc {
 		args = append(args, b.read(cs.arg+k, blk))
 	}
-	site := &CallSite{Go: GoIndexOf, Argc: kind << 1, ThisSlot: -1}
+	site := CallSite{Go: GoIndexOf, Argc: kind << 1, ThisSlot: -1}
 	if argc == 2 {
 		site.Argc |= IndexOfFrom
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = []*CallSite{site}, b.callKeepAt(pc)
+	f.cache(call).Calls, call.Index = f.oneSite(site), b.callKeepAt(pc)
 	kept := f.newValue(blk, OpCallCell, Source, call)
 	r := f.newValue(blk, OpKept, Tagged, kept, call)
 	r.Shadow = kept
@@ -1511,7 +1511,7 @@ func (b *builder) bigStringCall(blk *Block, pc int, fn uintptr, gd *guarder) {
 		args = append(args, b.read(cs.arg+k, blk))
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = []*CallSite{{Go: GoBigString, Argc: argc, ThisSlot: -1}}, b.callKeepAt(pc)
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoBigString, Argc: argc, ThisSlot: -1}), b.callKeepAt(pc)
 	kept := f.newValue(blk, OpCallCell, Source, call)
 	r := f.newValue(blk, OpKept, Tagged, kept, call)
 	r.Shadow = kept
@@ -4684,6 +4684,12 @@ type literalKeep struct {
 	keep int
 }
 
+type literalEntry struct {
+	_    [0]func()
+	pc   int
+	keep literalKeep
+}
+
 // literal is the site of the object literal at pc of the frame being
 // translated (LiteralFeedback), if its code may make it natively, and the
 // keep cell its object is kept in.
@@ -4694,8 +4700,11 @@ type literalKeep struct {
 // exit for it, and the literal not made at all.
 func (b *builder) literal(pc int) (LiteralSite, int, bool) {
 	fr := b.cur
-	if k, ok := fr.literals[pc]; ok {
-		return k.site, k.keep, k.keep >= 0
+	for i := range fr.literals {
+		if fr.literals[i].pc == pc {
+			k := fr.literals[i].keep
+			return k.site, k.keep, k.keep >= 0
+		}
 	}
 	k := literalKeep{keep: -1}
 	if f, ok := b.fb.(LiteralFeedback); ok && b.f.Keeps < b.f.keepLimit() {
@@ -4704,10 +4713,7 @@ func (b *builder) literal(pc int) (LiteralSite, int, bool) {
 			b.f.Keeps++
 		}
 	}
-	if fr.literals == nil {
-		fr.literals = map[int]literalKeep{}
-	}
-	fr.literals[pc] = k
+	fr.literals = b.f.appendLiteralEntry(fr.literals, literalEntry{pc: pc, keep: k})
 	return k.site, k.keep, k.keep >= 0
 }
 
@@ -5187,7 +5193,7 @@ type frame struct {
 	// literals are the literals the frame's code makes natively, by PC,
 	// each with the keep cell planning gave it (literal): an inlined
 	// callee's too, from its own code's pools.
-	literals map[int]literalKeep
+	literals []literalEntry
 	// paramArgs are a parameter list's arguments, the values its slots had
 	// at the frame's start, which its prologue binds them from (ir's
 	// ParamsDead), and which the states inside it keep past their operands
@@ -5533,13 +5539,16 @@ func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*
 		return nil, false
 	}
 	nslots, before, keeps, inlined, pend := b.nslots, *total, b.f.Keeps, len(b.f.Inlined), len(b.queue.pend)
-	frames := make([]*frame, 0, len(sites))
+	var framesBuf [4]*frame
+	frames := framesBuf[:0]
+	var asked inlineAsked
 	for i := range sites {
 		s := &sites[i]
 		if s.Program == nil || !s.Window || s.Callee == 0 && s.ByCode == 0 || s.Construct || s.Forward || s.Restart || s.Arguments || s.LexThis || s.Captured != nil {
 			continue
 		}
-		if fr, ok := b.inlineSiteAt(pc, total, &inlineAsked{site: *s, ok: true}); ok {
+		asked = inlineAsked{site: *s, ok: true}
+		if fr, ok := b.inlineSiteAt(pc, total, &asked); ok {
 			frames = append(frames, fr)
 		}
 	}
@@ -5550,10 +5559,12 @@ func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*
 		b.queue.drop(pend)
 		return nil, false
 	}
-	for _, fr := range frames {
-		fr.poly, fr.through = frames, through
+	kept := b.f.makeFrameRefs(len(frames))
+	copy(kept, frames)
+	for _, fr := range kept {
+		fr.poly, fr.through = kept, through
 	}
-	return frames[0], true
+	return kept[0], true
 }
 
 // polyFits reports whether the frame being translated's call at pc, a call
@@ -5732,7 +5743,7 @@ func (b *builder) fillDispatch(blk *Block, x *frame) {
 		same.Const = ir.Value{Bits: uint64(x.site.Callee)}
 		if x.site.ByCode != 0 {
 			same.Op = OpSameCode
-			b.f.cache(same).Calls = []*CallSite{x.site.codeCheck()}
+			b.f.cache(same).Calls = b.f.oneSite(x.site.codeCheck())
 		}
 		same.Aux, same.State = int(kind), x.call
 		same.State.addUse()
@@ -5747,7 +5758,7 @@ func (b *builder) fillDispatch(blk *Block, x *frame) {
 func (b *builder) calleeIs(blk *Block, object *Value, site *InlineSite) *Value {
 	if site.ByCode != 0 {
 		is := b.f.newValue(blk, OpCodeIs, Bool, object)
-		b.f.cache(is).Calls = []*CallSite{site.codeCheck()}
+		b.f.cache(is).Calls = b.f.oneSite(site.codeCheck())
 		return is
 	}
 	is := b.f.newValue(blk, OpObjectIs, Bool, object)
@@ -5757,8 +5768,8 @@ func (b *builder) calleeIs(blk *Block, object *Value, site *InlineSite) *Value {
 
 // codeCheck is the site whose function, environment and realm a check of
 // s's callee by its code compares (OpSameCode, OpCodeIs).
-func (s *InlineSite) codeCheck() *CallSite {
-	return &CallSite{ByCode: s.ByCode, Env: s.Env, Realm: s.Realm, ThisSlot: -1}
+func (s *InlineSite) codeCheck() CallSite {
+	return CallSite{ByCode: s.ByCode, Env: s.Env, Realm: s.Realm, ThisSlot: -1}
 }
 
 // heapNumberCall reports whether the frame being translated's call at pc
@@ -7246,7 +7257,7 @@ func (b *builder) inlineWindowCall(blk *Block, pc int, fr *frame, gd *guarder, s
 		// ByCode): any closure of it, its captured bindings read from it.
 		object := gd.guard(OpObjectOf, Ptr, ir.HostExit, fn)
 		same := gd.guard(OpSameCode, None, ir.HostExit, object)
-		b.f.cache(same).Calls = b.f.siteOf(site.codeCheck())
+		b.f.cache(same).Calls = b.f.oneSite(site.codeCheck())
 	} else if fr.given {
 		// What the call calls, which the build checks is the closure it
 		// was found to (unmadeAlone); a closure the root makes and calls
@@ -7916,7 +7927,7 @@ func (b *builder) userStep(blk *Block, pc int, in ir.Instruction, on *Block, ope
 	}
 	// Go's step, as iterStep makes it.
 	gens, next := b.genSteps(pc)
-	_, r0 := made(gen, []*Value{cursor}, []*CallSite{{Go: GoCall, Step: true, ThisSlot: -1, MapNexts: b.mapNexts(), Gens: gens, GenNext: next}})
+	_, r0 := made(gen, []*Value{cursor}, f.oneSite(CallSite{Go: GoCall, Step: true, ThisSlot: -1, MapNexts: b.mapNexts(), Gens: gens, GenNext: next}))
 	// The next called natively, on the iterator, of no argument: its
 	// window made of the two, its result its answer, whose protocol the
 	// call of Go after it makes but where native code does.
@@ -7929,7 +7940,7 @@ func (b *builder) userStep(blk *Block, pc int, in ir.Instruction, on *Block, ope
 	call, res := made(nat, []*Value{iter, fn}, calls)
 	// It consumes none of the frame's registers: its window is no one's.
 	call.IC.Consumed = 0
-	_, r1 := made(nat, []*Value{cursor, res}, []*CallSite{result})
+	_, r1 := made(nat, []*Value{cursor, res}, f.siteOf(result))
 	if b.hasCells() {
 		// The next, or a getter of its result's, may assign a captured
 		// binding, as any callee may.
@@ -7962,7 +7973,7 @@ func (b *builder) userStep(blk *Block, pc int, in ir.Instruction, on *Block, ope
 // as a native callee's -- leaves for Go to make after an exit.
 func (b *builder) goFrame(blk *Block, pc int, in ir.Instruction, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit)
-	site := &CallSite{Go: GoClosure, Argc: int(in.Key), ThisSlot: -1}
+	site := b.f.callSite(CallSite{Go: GoClosure, Argc: int(in.Key), ThisSlot: -1})
 	if in.Op == ir.CloseUpvalues {
 		site.Go, site.Closes = GoClose, in.Extra
 	}
@@ -7984,7 +7995,7 @@ func (b *builder) goFrame(blk *Block, pc int, in ir.Instruction, gd *guarder) {
 			site.Pool, site.Captures = pool, cells
 		}
 	}
-	b.f.cache(call).Calls, call.Index = []*CallSite{site}, b.f.Keeps
+	b.f.cache(call).Calls, call.Index = b.f.siteOf(site), b.f.Keeps
 	switch {
 	case in.Op == ir.Closure:
 		// The cell planning took for it (closureKeep).
@@ -8102,7 +8113,7 @@ func (b *builder) await(blk *Block, pc int, in ir.Instruction) {
 	b.assign(in.Dest, no, x)
 	call := f.newValue(yes, OpCall, Tagged, x)
 	if f.Keeps < f.keepLimit() {
-		f.cache(call).Calls, call.Index = []*CallSite{{Go: GoAwait, ThisSlot: -1}}, f.Keeps
+		f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoAwait, ThisSlot: -1}), f.Keeps
 		f.Keeps++
 	}
 	call.Aux, call.State = int(ir.HostExit), st
@@ -8167,7 +8178,7 @@ func (b *builder) fromCharCodeCall(blk *Block, pc int, fn uintptr, gd *guarder) 
 	v.Shadow = cell
 	b.assign(s.dest, hit, v)
 	call := f.newValue(miss, OpCall, Tagged, callee, recv, x)
-	f.cache(call).Calls = []*CallSite{{Go: GoLeaf, Argc: 1, Method: true, ThisSlot: -1, Leaf: fn}}
+	f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: 1, Method: true, ThisSlot: -1, Leaf: fn})
 	call.Aux, call.State, call.Index = int(ir.HostExit), st, keep
 	st.addUse()
 	kc := f.newValue(miss, OpCallCell, Source, call)
@@ -8336,7 +8347,7 @@ func (b *builder) substringCall(blk *Block, pc int, fn uintptr, kind int, gd *gu
 		// rather than the call Go would make with one.
 		args := append([]*Value{callee, recv}, operands[2:]...)
 		call = f.newValue(miss, OpCall, Tagged, args...)
-		f.cache(call).Calls = []*CallSite{{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn}}
+		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn})
 	} else {
 		call = f.newValue(miss, OpCall, Tagged, operands...)
 		f.cache(call).Calls = b.callsAt(pc)
@@ -9436,7 +9447,7 @@ func (b *builder) planBlock(pc, end int, fr *frame, role uint8) *Block {
 	}
 	if role != 0 {
 		for len(b.role) <= blk.ID {
-			b.role = append(b.role, 0)
+			b.role = b.f.appendByte(b.role, 0)
 		}
 		b.role[blk.ID] = role
 	}
@@ -10248,13 +10259,13 @@ func (b *builder) fill(blk *Block) {
 			// exits, refused, to the entry's state.
 			call := f.newValue(blk, OpCall, Tagged)
 			call.Aux, call.State = int(ir.HostExit), blk.Header
-			site := &CallSite{Go: GoCells, ThisSlot: -1}
+			site := f.callSite(CallSite{Go: GoCells, ThisSlot: -1})
 			if fb, ok := b.fb.(CellsFeedback); ok {
 				if pool, cells, ok := fb.CellsPool(); ok {
 					site.Pool, site.Captures = pool, cells
 				}
 			}
-			f.cache(call).Calls, call.Index = []*CallSite{site}, 0
+			f.cache(call).Calls, call.Index = f.siteOf(site), 0
 		}
 		// A captured binding is what its cell holds, which native code
 		// assigns (ir.UpvalueWrite), with its pointer word there.
