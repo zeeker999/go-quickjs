@@ -4020,7 +4020,10 @@ loops make is a string with a tail of its own (`strTail`, as
 routine knows it at once whichever of a loop's builders it is, and the
 routine copies a string's bytes or an int32's digits onto the tail's
 buffer, ASCII or UTF-16, flat or a rope's tail, where the buffer has
-room; Go grows the buffer and starts a builder (`jitAppend`).
+room; Go grows the buffer and starts a builder (`jitAppend`, embedding
+the initial 40-byte buffer in `jitBuilderTail`, 112 bytes, so short
+builders take one allocation rather than two; `strAppend` likewise embeds
+72 bytes in `strTailBuf`, 144 bytes).
 `RoutineArrayJoin` is Array.prototype.join's call, a leaf
 (`ssa.LeafArrayJoin`, `GoStubArrayJoin`), of any arguments, of which it
 reads the first: an Array's dense elements -- flat strings, int32s, null
@@ -6342,9 +6345,14 @@ step for the entry and the code's own: a global match, replace or split
 runs natively no longer than one match may before native code goes back
 to Go, and past them the routine goes to Go, which makes the whole call
 again with its own poll. Where the runtime can be interrupted -- an abort
-channel, or a context that can be cancelled -- a global call goes to Go,
-which asks the check between its matches, and another only for a pattern
-that asks no check (`NeverFails`), as the leaf in Go makes it.
+channel, or a context that can be cancelled (`jitRxFlagHasInt`) -- the
+routines still run natively: each entry of the pattern's code is capped
+at `regexp.NativeCheckInterval - 1` (4095) steps (`stepBudget`), and the
+global loops decrement `Runtime.interruptCounter` between matches,
+calling `jitRxRefillTick` (which invokes `checkInterruptNow`) when the
+counter expires. If `Runtime.stopped` is set on a tick, poll or refill,
+the routine bails out immediately to Go so the caller surfaces the
+interruption error without running more matches.
 
 ## The baseline tier
 

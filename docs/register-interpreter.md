@@ -818,6 +818,17 @@ code is laid after the call handler's numbered exits (nativegen's
 `end`): push's check of its `elemOp`, which goes there, is the only jump
 of an earlier handler it changed, and that by its displacement.
 
+Additional out-of-line intrinsics (nativegen's `moreIntrinsics`, placed
+past the pinned handlers via `outOfLine`, skipped in baseline stencils)
+handle `String.prototype.{startsWith,endsWith,indexOf,includes,search}`,
+`RegExp.prototype.test`, and 0/1-element dense `Array.prototype.join`,
+and `RLit` handles `/pattern/.test(s)` directly when the following
+`call_method_w` site has cached `RegExp.prototype.test`. Scalar scans
+are capped at 128 bytes (64 bytes for ASCII case-folding) so longer
+subjects go to Go's SIMD scanners; `NativeKindCode` patterns with a
+required literal (`HasReqLit == 1` or `2`) fast-miss natively on short
+ASCII subjects that cannot match.
+
 **Call sites of several callees.** A call site's cache holds one callee.
 Where `call_w` or `call_method_w` meets another, the handler exits with the
 context's `miss` set and the stub calls `nativeCallMiss`, which makes the

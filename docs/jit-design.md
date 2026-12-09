@@ -4312,17 +4312,41 @@ routines.
   `stale_site_bigints`, their code the same, placement. Without the JIT
   the suites are level and the micro-benchmarks' geometric mean 1.000,
   `string_template` 8.1% slower, which a change after them addresses (a
-  join's end flags found in the loop that joins it). What is left: the
-  interpreter's side, nativegen handlers for these built-ins, which the
-  routines are not; a global match, replace or split in a runtime that can
-  be interrupted -- an abort channel or a cancellable context, which qjs
-  always has -- is Go's, so that qjs gets the routines for calls of one
-  match only, and making them stop natively for the check is a design of
-  its own; Web Tooling's code compiles otherwise where autoprefixer's
-  calls are native now (a sort's comparator and a callback native, `up`
-  and `checker` judged slow); the builder's tail, one allocation larger,
-  which `json_stringify_built`, a builder a turn, still pays; and whether
-  the stage is done is the owner's call.
+  join's end flags found in the loop that joins it). Follow-up work
+  addressed three of the stage's remaining items: the RegExp routines now
+  run natively when a runtime has an abort channel or cancellable context
+  (including `qjs --jit`), capping each pattern-code run at
+  `NativeCheckInterval - 1` (4095) and polling `interruptCounter` and
+  `checkInterruptNow` natively between matches (`jitRxRefillTick`,
+  checking `stopped` immediately on refill/poll); string builder tails
+  embed their initial buffer in the tail allocation (`jitBuilderTail`,
+  112 bytes with 40 bytes inline; `strTailBuf`, 144 bytes with 72 bytes
+  inline), avoiding a second allocation on short builders; and the
+  register interpreter gained out-of-line nativegen intrinsics (amd64 and
+  arm64, plain and JIT) for `String.prototype.{startsWith,endsWith,
+  indexOf,includes,search}`, `RegExp.prototype.test`, `RLit`
+  (`/pattern/.test(s)`), and 0/1-element dense `Array.prototype.join`,
+  handing scans past 128 bytes (64 for ASCII case-folding) to Go's SIMD
+  scanners. Measured on an AMD Ryzen Threadripper PRO 9985WX (`placements
+  -parallel -k 4`): with the JIT, V8 steady -1.8% (`RegExp` -5.9%),
+  Octane steady -0.4% and first+steady -0.5%, ssr steady -1.6%
+  (`FirstRender` -2.0%, `Render` -1.9%), AWFY (+1.0%) and Web Tooling
+  (+1.1%; `buble` -4.1%, `uglify-js` -5.3%, `esprima` -7.1%) level, and
+  82 string/RegExp/JSON/join micro-benchmarks 0.988 by geometric mean
+  (`string_build1x` -16.1%, `string_build2` -6.8%, `string_build1` -6.1%,
+  `string_build_large2` -5.9%, `json_stringify_built` -2.3%,
+  `regexp_exec_url` -9.4%, `regexp_test` -8.8%, `regexp_split_utf16`
+  -8.6%, `regexp_match_g` -8.2%); under `qjs --jit` (whose context is
+  cancellable), global `replace` dropped from 122 to 66 ms (-45.9%),
+  global `match` 163 to 106 ms (-35.0%), and RegExp `split` 398 to
+  156 ms (-60.8%). Without the JIT, V8 (+0.7%) and AWFY (+0.0%) are
+  level, Octane -0.9% (`Typescript` -2.2%), ssr -3.0% (`Render` -3.2%),
+  and the 82 micro-benchmarks 0.990 (`string_indexOf` -22.8%,
+  `string_build2` -8.5%, `string_trim` -8.1%, `regexp_match_g` -6.3%,
+  `regexp_replace` -5.7%, `regexp_search` -1.9%). What is left: Web
+  Tooling's code compiles otherwise where autoprefixer's calls are native
+  now (a sort's comparator and a callback native, `up` and `checker` judged
+  slow); and whether the stage is done is the owner's call.
 
 ### Stage 10: the engine heap, a spike and a decision
 
