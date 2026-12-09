@@ -1584,6 +1584,11 @@ func numBlocks(f *ssa.Func) int {
 	return n
 }
 
+//go:noinline
+func panicOutsideUse(x *ssa.Value) {
+	panic(fmt.Sprintf("use of %v defined outside the function", x))
+}
+
 // allocate computes liveness and assigns locations by linear scan. Its
 // tables are indexed by value and block ID: a compile at run time pays for
 // every pass (BenchmarkJITCompile).
@@ -1676,7 +1681,7 @@ func (c *core) allocate() error {
 		if r.def <= 0 {
 			if r.def == 0 && need(x) {
 				// Only a value defined outside the function has none.
-				panic(fmt.Sprintf("use of %v defined outside the function", x))
+				panicOutsideUse(x)
 			}
 			return
 		}
@@ -1731,11 +1736,17 @@ func (c *core) allocate() error {
 		}
 		for _, v := range s.All() {
 			c.steps++
-			if moved == nil && rec[v.ID].slot == 0 {
-				// Neither a BigInt's box, nor made where needed, nor with
-				// a shadow: the value itself.
-				use(v, at)
-				continue
+			if moved == nil {
+				if sl := rec[v.ID].slot & (slotMade | slotShadow); sl == 0 {
+					// Neither a BigInt's box, nor made where needed, nor with
+					// a shadow: the value itself.
+					use(v, at)
+					continue
+				} else if sl == slotShadow {
+					use(v, at)
+					use(v.Shadow, at)
+					continue
+				}
 			}
 			if x := bigKept(v); x != nil {
 				// Its exits make it of the BigInt it boxes (exitBig).
@@ -1784,6 +1795,11 @@ func (c *core) allocate() error {
 	}
 	var asks []stateAsk
 	var roots []*ssa.FrameState
+	var uniqNodes []*ssa.SlotNode
+	if c.ws != nil {
+		roots = c.ws.states[:0]
+		uniqNodes = c.ws.slotNodes[:0]
+	}
 	mark := int32(0)
 	ask := func(id int, end, hot, own int32) {
 		a := &asks[id]
@@ -1793,11 +1809,12 @@ func (c *core) allocate() error {
 		a.end, a.hot, a.own = max(a.end, end), max(a.hot, hot), min(a.own, own)
 	}
 	// useAsk is use, in a state, of x as a asks.
+	var curDef int32
 	useAsk := func(x *ssa.Value, a *stateAsk) {
 		r := &rec[x.ID]
 		if r.def <= 0 {
 			if r.def == 0 && need(x) {
-				panic(fmt.Sprintf("use of %v defined outside the function", x))
+				panicOutsideUse(x)
 			}
 			return
 		}
@@ -1805,16 +1822,50 @@ func (c *core) allocate() error {
 		if a.hot >= 0 {
 			r.hot = max(r.hot, a.hot)
 		}
-		if r.def == int32(cur.ID)+1 && a.own != math.MaxInt32 && r.start >= a.own {
-			// Its own instruction's state, read as it is made.
-			r.slot |= slotFar
+		if r.def == curDef {
+			if a.own != math.MaxInt32 && r.start >= a.own {
+				// Its own instruction's state, read as it is made.
+				r.slot |= slotFar
+			}
+			return
 		}
-		if r.def != int32(cur.ID)+1 {
-			if h := r.xhead; h == 0 || xuses[h-1].b != cur {
-				xuses = append(xuses, xuse{cur, h, a.end})
-				r.xhead = int32(len(xuses))
-			} else {
-				xuses[h-1].at = max(xuses[h-1].at, a.end)
+		if h := r.xhead; h == 0 || xuses[h-1].b != cur {
+			xuses = append(xuses, xuse{cur, h, a.end})
+			r.xhead = int32(len(xuses))
+		} else {
+			xuses[h-1].at = max(xuses[h-1].at, a.end)
+		}
+	}
+	useLeaf := func(nd *ssa.SlotNode, a *stateAsk) {
+		c.steps++
+		for _, v := range nd.Vals() {
+			if sl := rec[v.ID].slot & (slotMade | slotShadow); sl == 0 {
+				useAsk(v, a)
+				continue
+			} else if sl == slotShadow {
+				useAsk(v, a)
+				useAsk(v.Shadow, a)
+				continue
+			}
+			if x := bigKept(v); x != nil {
+				useAsk(x, a)
+				if c.isLazy(v) {
+					continue
+				}
+			}
+			if c.isLazy(v) || remat(v) {
+				if x := i32Boxed(v); x != nil {
+					useAsk(x, a)
+					continue
+				}
+				for _, x := range v.Args {
+					useAsk(x, a)
+				}
+				continue
+			}
+			useAsk(v, a)
+			if v.Shadow != nil {
+				useAsk(v.Shadow, a)
 			}
 		}
 	}
@@ -1826,9 +1877,14 @@ func (c *core) allocate() error {
 			asks = c.stateAsks(c.f.NumSlotNodes())
 		}
 		mark++
-		roots = roots[:0]
+		curDef = int32(cur.ID) + 1
+		uniqNodes = uniqNodes[:0]
+		tall := false
 		for _, u := range later {
-			root, _ := u.s.Tree()
+			root, h := u.s.Tree()
+			if h != 0 {
+				tall = true
+			}
 			hot, own := u.at, u.own
 			if u.refused {
 				hot = -1
@@ -1836,46 +1892,36 @@ func (c *core) allocate() error {
 			if own < 0 {
 				own = math.MaxInt32
 			}
-			ask(root.ID(), u.at, hot, own)
+			a := &asks[root.ID()]
+			if a.mark != mark {
+				*a = stateAsk{mark: mark, end: u.at, hot: hot, own: own}
+				uniqNodes = append(uniqNodes, root)
+			} else {
+				a.end, a.hot, a.own = max(a.end, u.at), max(a.hot, hot), min(a.own, own)
+			}
+		}
+		if !tall {
+			later = later[:0]
+			for _, nd := range uniqNodes {
+				useLeaf(nd, &asks[nd.ID()])
+			}
+			return
+		}
+		roots = roots[:0]
+		for _, u := range later {
 			roots = append(roots, u.s)
 		}
 		later = later[:0]
 		c.slotWalker().Walk(c.f, roots, func(nd *ssa.SlotNode, h, base int) {
 			a := &asks[nd.ID()]
-			c.steps++
 			if h > 0 {
+				c.steps++
 				for _, kid := range nd.Kids() {
 					ask(kid.ID(), a.end, a.hot, a.own)
 				}
 				return
 			}
-			for _, v := range nd.Vals() {
-				// As useState's.
-				if rec[v.ID].slot == 0 {
-					useAsk(v, a)
-					continue
-				}
-				if x := bigKept(v); x != nil {
-					useAsk(x, a)
-					if c.isLazy(v) {
-						continue
-					}
-				}
-				if c.isLazy(v) || remat(v) {
-					if x := i32Boxed(v); x != nil {
-						useAsk(x, a)
-						continue
-					}
-					for _, x := range v.Args {
-						useAsk(x, a)
-					}
-					continue
-				}
-				useAsk(v, a)
-				if v.Shadow != nil {
-					useAsk(v.Shadow, a)
-				}
-			}
+			useLeaf(nd, a)
 		})
 	}
 	// A phi's arguments are used at its block's predecessors' ends, as its
@@ -1913,7 +1959,8 @@ func (c *core) allocate() error {
 	}
 	// Of a block with phis, each predecessor's end -- -1 for one not laid
 	// out -- and its edge's weight, found once for all its phis.
-	var predEnd, predW []int32
+	var predEndBuf, predWBuf [16]int32
+	predEnd, predW := predEndBuf[:0], predWBuf[:0]
 	// kv are the values the calls' saves and the keep cells' coloring
 	// look at -- the calls, the keeps, the BigInts' boxes, the cells'
 	// addresses, the phis of sources -- in order, met with the uses.
@@ -2130,8 +2177,12 @@ func (c *core) allocate() error {
 		useStates()
 	}
 	clear(later[:cap(later)])
+	clear(roots[:cap(roots)])
+	clear(uniqNodes[:cap(uniqNodes)])
 	if c.ws != nil {
 		c.ws.laterUses = later[:0]
+		c.ws.states = roots[:0]
+		c.ws.slotNodes = uniqNodes[:0]
 	}
 	c.keepXuses(xuses)
 	c.lap(PhaseUses)
@@ -3160,7 +3211,8 @@ func (c *core) allocate() error {
 	// home is, by value ID, 1 plus the slot a value saved across a call
 	// is saved in, or 0.
 	var home []int
-	var free []int
+	var freeBuf [16]int
+	free := freeBuf[:0]
 	open, next := c.intervalRefs(len(all))[:0], 0
 	{
 		for _, v := range kv {
@@ -3274,7 +3326,8 @@ func (c *core) loopMasks() []uint64 {
 	nb := numBlocks(f)
 	masks := c.words(nb)
 	in, fwd := c.bools(nb), c.bools(nb)
-	var stack []*ssa.Block
+	var stackBuf [16]*ssa.Block
+	stack := stackBuf[:0]
 	k := 0
 	for _, h := range f.Blocks {
 		if !h.LoopHeader || k == 64 {
