@@ -67,14 +67,12 @@ func (e *emitter) emitRoutineArrayJoin() {
 	// r7 will hold initial flags (joinFlagASCII | optional joinFlagUseComma).
 	m.Load(r6, r1, e.offStOp)
 	m.ShiftImm(shiftRight, r6, e.goOpArgcShift, true)
-	m.OpImm(aluAnd, r6, 0xff, true) // argc (0 or 1)
+	m.OpImm(aluAnd, r6, 0xff, true) // argc (extra args past separator are ignored)
 	m.MovImm(r7, joinFlagASCII|joinFlagUseComma)
 	sepChecked := m.NewLabel()
 	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condE, sepChecked)
-	m.OpImm(aluCmp, r6, 1, true)
-	m.Jcc(condNE, e.bailJoinEarly)
-	// argc == 1: check GoArgs[2].
+	// argc >= 1: check GoArgs[2].
 	m.Load(r6, rS, e.offCtxGoArgs+32+e.offValNum)
 	m.MovImm(r3, e.undefBits)
 	m.Op(aluCmp, r6, r3, true)

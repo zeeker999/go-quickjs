@@ -6643,7 +6643,7 @@ func (c *a64Compiler) createMake(v *ssa.Value, slow, done arm64.Label) {
 func (c *a64Compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 	st, _ := c.goState(goOpWord(site), v.Index, v, nil)
 	target := c.enc.LeafFast
-	if site.Method && (site.Argc == 0 || site.Argc == 1) && site.LeafKind == ssa.LeafArrayJoin {
+	if site.Method && site.LeafKind == ssa.LeafArrayJoin {
 		if t := c.enc.GoStubs[abi.GoStubArrayJoin]; t != 0 {
 			target = t
 		}

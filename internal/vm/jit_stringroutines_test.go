@@ -622,13 +622,20 @@ function joinSpecials() {
 	out.push('reent=' + reent.join(','));
 	// Array-like non-Array receiver.
 	out.push('like=' + Array.prototype.join.call({ 0: 'u', 1: 'v', length: 2 }, '/'));
+	// Extra arguments beyond separator are ignored without ToString.
+	var bomb = { toString() { throw new Error('extra arg evaluated'); } };
+	out.push('extra=' + ['a', 'b'].join(',', ';', bomb));
+	out.push('extraUndef=' + ['a', 'b'].join(undefined, bomb));
 	return out.join(';');
+}
+function joinHotExtraArgs(arr, sep, extra) {
+	return arr.join(sep, extra);
 }
 function runJoinAll() {
 	var arr = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta'];
 	var hot = '';
 	for (var i = 0; i < 60; i++) {
-		hot = joinHotStrings(arr, ',') + '|' + joinHotDefault(arr) + '|' + joinHotStrings(arr, '');
+		hot = joinHotStrings(arr, ',') + '|' + joinHotDefault(arr) + '|' + joinHotStrings(arr, '') + '|' + joinHotExtraArgs(arr, ':', ';');
 	}
 	return [
 		hot,
@@ -669,21 +676,20 @@ func TestJITArrayJoinRoutines(t *testing.T) {
 				var b = ['x', 1, 2, null, undefined, 'y'];
 				var s = '';
 				for (var i = 0; i < 200; i++) {
-					s = joinHotStrings(a, ',') + joinHotDefault(b);
+					s = joinHotStrings(a, ',') + joinHotDefault(b) + joinHotExtraArgs(a, ':', ';');
 				}
 				return s;
 			})()`))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "one,two,three,four,fivex,1,2,,,y" {
+			if got := v.String().Go(); got != "one,two,three,four,fivex,1,2,,,yone:two:three:four:five" {
 				t.Fatalf("got %q", got)
 			}
-			if nat := r.jit.strNative - beforeNat; nat < 380 {
-				t.Fatalf("marking=%v: hot join loop ran %d native joins (leafFast=%d), want >= 380",
+			if nat := r.jit.strNative - beforeNat; nat < 580 {
+				t.Fatalf("marking=%v: hot join loop ran %d native joins (leafFast=%d), want >= 580",
 					marking, nat, r.jit.leafFast-beforeLeaf)
 			}
 		})
 	}
 }
-

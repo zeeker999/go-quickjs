@@ -207,9 +207,6 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 // RoutineArrayJoin falls back to jitLeafFast. Generic so it sorts past
 // package vm's layout-locked anchors.
 func jitArrayJoinLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, first, argc int) *jitLeafForm {
-	if argc > 1 {
-		return nil
-	}
 	form := &jitLeafForm{
 		check:  jitArrayJoinLeafObj.check,
 		native: fd.native,
