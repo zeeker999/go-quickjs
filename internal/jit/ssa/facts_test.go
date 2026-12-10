@@ -696,6 +696,7 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 	const shape1, shape2, shape3 = 0x1000, 0x2000, 0x3000
 
 	t.Run("push preserves property facts", func(t *testing.T) {
+		t.Parallel()
 		c := newLoadsCase(t, 1)
 		o := c.obj(0)
 		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
@@ -712,6 +713,7 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 	})
 
 	t.Run("polymorphic read narrowed when concrete shape known", func(t *testing.T) {
+		t.Parallel()
 		c := newLoadsCase(t, 1)
 		o := c.obj(0)
 		r1 := c.prop(0, OpPropRead, Float64, o, shape2, 1)
@@ -722,6 +724,7 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 	})
 
 	t.Run("property-adding write forwards stored value and preserves prefix slots", func(t *testing.T) {
+		t.Parallel()
 		c := newLoadsCase(t, 1)
 		o := c.obj(0)
 		x := c.num(0)
@@ -738,6 +741,7 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 	})
 
 	t.Run("cross-rep OpPropRead forwards to OpUnboxF64 of OpLoadCell", func(t *testing.T) {
+		t.Parallel()
 		c := newLoadsCase(t, 1)
 		o := c.obj(0)
 		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
@@ -748,6 +752,7 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 	})
 
 	t.Run("megamorphic read reused until property write", func(t *testing.T) {
+		t.Parallel()
 		c := newLoadsCase(t, 1)
 		o := c.obj(0)
 		m1 := c.f.newValue(c.blocks[0], OpPropRead, Float64, o)
