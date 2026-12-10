@@ -3408,6 +3408,15 @@ const (
 	// may be where its own calls decide it (InlineCalls), which the VM
 	// decides of its register code (InlineSite's Inlineability).
 	MaxInlineLoop = maxInlineLoop
+	// MaxInlineSmall, MaxInlineSmallNumbers, MaxInlineSmallTotal,
+	// MaxInlineAbsolute and InlineReserve are the inliner's remaining
+	// budget bounds, exported so background snapshot preparation bounds
+	// its callee walk by the inliner's own budget.
+	MaxInlineSmall        = maxInlineSmall
+	MaxInlineSmallNumbers = maxInlineSmallNumbers
+	MaxInlineSmallTotal   = maxInlineSmallTotal
+	MaxInlineAbsolute     = maxInlineAbsolute
+	InlineReserve         = inlineReserve
 )
 
 // maxInlineLoop is the largest size (inlineSize) a callee with a loop may

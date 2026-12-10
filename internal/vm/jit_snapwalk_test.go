@@ -77,3 +77,92 @@ func TestJITSnapshotOfNoProgram(t *testing.T) {
 	}
 	t.Logf("%d functions built of no program, %d asked of it, %d differed", built, none, differ)
 }
+
+// TestJITSnapshotBoundedGather verifies that background snapshot gathering
+// bounds its callee walk by the inliner's own budget in priority order rather
+// than gathering the entire transitive callee graph, while keeping zero
+// callee misses and matching live-feedback semantics.
+func TestJITSnapshotBoundedGather(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// Build a chain of medium-sized functions (~140 V8-bytes each, well below
+	// MaxInline=460, well above MaxInlineSmall=45) 16 levels deep. The full
+	// transitive call graph has 16 callees (~2,200 bytes), far past
+	// MaxInlineTotal=920, so bounded gathering stops after ~6 callees.
+	var src string
+	src += "function leaf(x) { let a = x + 1, b = x + 2, c = x + 3, d = x + 4; return a + b + c + d }\n"
+	for i := 1; i <= 16; i++ {
+		next := "leaf"
+		if i > 1 {
+			next = "f" + string(rune('a'+i-2))
+		}
+		name := "f" + string(rune('a'+i-1))
+		src += "function " + name + "(x) {\n" +
+			"  let a = x + 1, b = a * 2, c = b - 3, d = c + 4, e = d ^ 5;\n" +
+			"  let g = e + a, h = g - b, k = h + c, m = k ^ d, n = m + e;\n" +
+			"  let p = n + g, q = p - h, r = q + k, s = r ^ m, t = s + n;\n" +
+			"  return " + next + "(x + 1) + (t & 7);\n" +
+			"}\n"
+	}
+	src += "function entry(n) { let s = 0; for (let i = 0; i < n; i++) s += fp(i); return s }\n"
+
+	ref := newTestRuntime(t, Config{})
+	defer ref.Close()
+	if _, err := ref.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	want, err := ref.Run(compileForTest(t, `entry(400)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	r.SetJITBackground(true)
+	r.jitState().unavailable = true
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	// Warm the callees in the interpreter so every call site has learned its
+	// target without pre-inlining the chain into each callee's own code.
+	for range 4 {
+		got, err := r.Run(compileForTest(t, `entry(400)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Number() != want.Number() {
+			t.Fatalf("got %v, want %v", got.Number(), want.Number())
+		}
+	}
+	r.jitState().unavailable = false
+	// Now build a program-free snapshot of entry and verify bounded gathering.
+	cl := jitGlobalClosureForTest(r, "entry")
+	j := jitRegJobForTest(t, r, cl)
+	defer jit.PutWorkspace(j.w)
+	free := jitRegSnapshotOf(r.jitRegFeedbackFor(cl, j.p), nil)
+	if free == nil {
+		t.Fatal("expected program-free snapshot for entry")
+	}
+	gathered := 0
+	for _, n := range free.s.walk.order {
+		if n.s != nil {
+			gathered++
+		}
+	}
+	if gathered == 0 || gathered >= 12 {
+		t.Errorf("gathered %d callees out of 17 reachable; want bounded (< 12) and > 0", gathered)
+	}
+	// Verify building from free produces identical SSA and zero callee misses.
+	wantSSA := jitSnapBuildForTest(t, j, j.snap)
+	free.s.program(j.p)
+	gotSSA := jitSnapBuildForTest(t, j, free)
+	if free.s.walk.missed {
+		t.Errorf("bounded gather had a callee miss")
+	}
+	if gotSSA != wantSSA {
+		t.Errorf("bounded snapshot SSA differs from live snapshot:\ngot:\n%s\nwant:\n%s", gotSSA, wantSSA)
+	}
+	t.Logf("entry gathered %d of 17 reachable callees with 0 misses", gathered)
+}
