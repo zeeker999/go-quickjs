@@ -182,8 +182,11 @@ object (`levelEnd`), as V8's `JSConstructStubGeneric` makes its result
 after whatever code a constructor has returns. A derived class's constructor, or one
 that reads `new.target`, is Go's, as before: the bridge's link is given
 to neither (`jitBridgeLink`), nor to a callee that keeps its arguments.
-The plain handlers, which the interpreter's calls are made by, are as
-they were.
+The plain handlers' `new_w` also bridges into optimized constructors:
+when `closureCode.jitEnters` is set, an out-of-line check calls
+`bridgeCheck` before `nativeNew` so non-bridgeable constructions exit
+before allocating, and `enter` hands bridgeable ones to `bridgeCallAs`
+out of line; the rest of the plain handlers are as they were.
 
 ## The entry word
 
@@ -414,14 +417,20 @@ or that depth differs from the last entry's (`jitState`'s `boundsKey`,
 which each of Go's writes of the bounds resets).
 
 Where the level needs a frame of the handlers', it gets one then. A
-call it makes by the handlers (`jitIn`) makes its frame first, on top of
-the caller's, as the call handler makes one (`levelFrame`, the context's
-`LevelFramed`), which its end pops, back at the continuation's
-`callerState`; a level that keeps its arguments or is a construction
-leaves such a call to Go. Go's take-over of the level -- at a call of
-Go, an exit, a throw -- makes it (`jitBridgeFrame`): the Go frame at the
-depth, a call's, a construction's or an entered one's with the
-arguments the argument stack keeps, the depths one more, the native
+call it makes by the handlers (`jitIn` or `jitCompare`) makes its frame
+first, on top of the caller's, as the call handler makes one
+(`levelFrame`, the context's `LevelFramed`), which `levelEnd` pops
+after releasing `LevelKept` and applying `LevelCtor`'s constructor
+return rule, back at the continuation's `callerState`. For a plain
+call level, `levelFrame` marks a lazy `regFrameCall` frame; for a
+construction (`LevelCtor`) or kept-arguments (`LevelKept`) level, when
+all frames below it are already made (`framed == depth`), `levelFrame`
+writes the full `regFrameConstruct` or `regFrameEnter` Go frame
+(storing pointers through the write barrier) and increments `framed`.
+Go's take-over of the level -- at a call of Go, an exit, a throw --
+makes it (`jitBridgeFrame`) when `LevelFramed` is not yet set: the Go
+frame at the depth, a call's, a construction's or an entered one's with
+the arguments the argument stack keeps, the depths one more, the native
 context's top frame the level's, which then ends as the handlers' frames
 end.
 
@@ -513,7 +522,8 @@ native handlers -- it goes to Go as before.
 `jitIn` takes the call where a call handler would make it the same way:
 
 - a call of a function, plain or a method's, of the level's own code
-  (not one it inlined), whose operands the context holds;
+  or of a callee it inlined (`jitInline`), whose operands the context
+  holds;
 - a closure's function, not bound and with nothing of what only some
   functions have, of this realm, which the JIT does not take
   (`jitEnters`), with no typed code;
@@ -522,10 +532,12 @@ native handlers -- it goes to Go as before.
   suspension, no direct eval, not a leaf (a body a call may answer
   without a frame, whose runs count nothing toward its compile: a native
   caller's call of Go compiles it at once, and calls it natively from
-  then on). A plain call of a function that coerces
-  its `this` gives it the global object, and a method's call of one
-  must have an object receiver, as the call handlers' caches give them
-  (`regCallThis`, `regCallObjThis`);
+  then on). Calls with more arguments than `rc.keep` stay native unless
+  `Runtime.nodeQuirks` is set (which keeps `Function.prototype.arguments`
+  working and reports `"left: kept arguments"` in `jitIn` refusals). A
+  plain call of a function that coerces its `this` gives it the global
+  object, and a method's call of one must have an object receiver, as
+  the call handlers' caches give them (`regCallThis`, `regCallObjThis`);
 - room for the callee's
   registers, a Go frame within the limit and its block, no interrupt
   due.
