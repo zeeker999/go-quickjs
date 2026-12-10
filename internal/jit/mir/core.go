@@ -1935,6 +1935,7 @@ func (c *core) allocate() error {
 	// kv are the values the calls' saves and the keep cells' coloring
 	// look at -- the calls, the keeps, the BigInts' boxes, the cells'
 	// addresses, the phis of sources -- in order, met with the uses.
+	var callCellLive []bool
 	kv := c.keepList()
 	c.heldCells = c.heldCells[:0]
 	for _, b := range c.order {
@@ -2019,6 +2020,13 @@ func (c *core) allocate() error {
 				kv = append(kv, v)
 				if v.Op == ssa.OpKeep {
 					c.keepRunAt(b, i, v)
+				} else if v.Op == ssa.OpCallCell && c.isLazy(v) {
+					if w := v.Args[0]; w.ID < nv {
+						if callCellLive == nil {
+							callCellLive = c.bools(nv)
+						}
+						callCellLive[w.ID] = true
+					}
 				}
 			case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell:
 				if c.f.Keeps != 0 && keepHeld(v) {
@@ -3216,7 +3224,7 @@ func (c *core) allocate() error {
 				// line (goesLive).
 				continue
 			}
-			if v.Op == ssa.OpCall && iv[v.ID].v != nil && iv[v.ID].end == pos[v.ID] {
+			if v.Op == ssa.OpCall && iv[v.ID].v != nil && iv[v.ID].end == pos[v.ID] && (callCellLive == nil || !callCellLive[v.ID]) {
 				// A native call's result nothing uses -- no value, state or
 				// control, nor its keep cell's address (OpCallCell) -- is
 				// stored nowhere (dropped).
