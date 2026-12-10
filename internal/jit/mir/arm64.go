@@ -516,7 +516,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, core: c.core}, nil
 }
 
@@ -880,7 +880,14 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 			w = c.gpr(v, a64A)
 		}
 		next := c.a.NewLabel()
-		if v.Shadow != nil {
+		if k, ok := keepCellIndex(v.Shadow); ok {
+			at := abi.OffKeep + int32(k)*int32(c.enc.ValueSize)
+			c.appendRecord(uint64(i)|abi.RecordMaybe, func() arm64.Reg {
+				c.a.AddImm(a64B, a64Ctx, int64(at), true)
+				return a64B
+			}, 0, false, &w)
+			c.a.B(next)
+		} else if v.Shadow != nil {
 			// As amd64's: a record unless the value is a primitive or this
 			// slot's reference.
 			scalar := c.a.NewLabel()
@@ -958,6 +965,10 @@ func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
 	var clears []func()
 	for _, sv := range scalars {
 		i, v := sv.slot, sv.v
+		if isKeepCell(v.Shadow) {
+			// A keep cell is never nil: exitFrame already emitted its RecordMaybe.
+			continue
+		}
 		var w arm64.Reg
 		if remat(v) {
 			c.materialize(v, a64A)
@@ -1813,7 +1824,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.B(it.l1)
 	case a64ColdMarkingTake:
 		c.a.Bind(it.l0)
-		if it.site.Literal && it.site.Argc != 0 {
+		if it.site.Literal && it.site.Argc != 0 || it.site.Alloc && it.site.Argc >= 2 {
 			c.arrayElements(it.v, it.site, true)
 		}
 		c.poolTakeMarking(it.v, it.site)
@@ -2281,7 +2292,10 @@ func (c *a64Compiler) block(b *ssa.Block, next *ssa.Block) {
 		r := c.gpr(b.Control, a64A)
 		c.a.Store(a64Ctx, abi.OffRet, r)
 		c.a.Store(a64Ctx, abi.OffRetFrom, arm64.ZR)
-		if s := b.Control.Shadow; s != nil {
+		if k, ok := keepCellIndex(b.Control.Shadow); ok {
+			c.a.AddImm(a64C, a64Ctx, int64(abi.OffKeep+int32(k)*int32(c.enc.ValueSize)), true)
+			c.a.Store(a64Ctx, abi.OffRetFrom, a64C)
+		} else if s := b.Control.Shadow; s != nil {
 			// RetFrom is the source, 0 for a primitive's.
 			c.a.Store(a64Ctx, abi.OffRetFrom, c.gpr(s, a64C))
 		} else if o, ok := c.origin.Of(b.Control); ok && o >= 0 {
@@ -4617,7 +4631,11 @@ func (c *a64Compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite) {
 // again from the pool at each, and the length set.
 func (c *a64Compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
 	vs := int32(c.enc.ValueSize)
-	for i, x := range v.Args {
+	args := v.Args
+	if !site.Literal {
+		args = v.Args[len(v.Args)-site.Argc:]
+	}
+	for i, x := range args {
 		var w arm64.Reg
 		if remat(x) {
 			c.materialize(x, a64A)
@@ -4658,7 +4676,7 @@ func (c *a64Compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool
 	} else {
 		c.a.FMovFromF(a64C, a64F2)
 	}
-	c.movImm(a64B, uint64(len(v.Args)))
+	c.movImm(a64B, uint64(len(args)))
 	c.a.Store(a64C, c.enc.ObjectElems+8, a64B)
 }
 
@@ -5367,7 +5385,11 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	if site.Alloc || site.Receiver {
 		join := c.markingTake(v, site)
-		c.poolTake(v, site)
+		if site.Alloc && site.Argc >= 2 {
+			c.arrayLiteral(v, site)
+		} else {
+			c.poolTake(v, site)
+		}
 		c.a.Bind(join)
 		if site.Alloc && site.Argc == 1 {
 			c.allocLength(v, v.Args[len(v.Args)-1])
@@ -10761,6 +10783,9 @@ func (c *a64Compiler) poolRefill(v *ssa.Value, pool uintptr, top, slow arm64.Lab
 // It uses A.
 func (c *a64Compiler) keepSource(x *ssa.Value) {
 	switch o, static := c.origin.Of(x); {
+	case isKeepCell(x.Shadow):
+		k, _ := keepCellIndex(x.Shadow)
+		c.a.AddImm(a64C, a64Ctx, int64(abi.OffKeep+int32(k)*int32(c.enc.ValueSize)), true)
 	case x.Shadow != nil:
 		if r := c.gpr(x.Shadow, a64C); r != a64C {
 			c.a.MovRR(a64C, r)
