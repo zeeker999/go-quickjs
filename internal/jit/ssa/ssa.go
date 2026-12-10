@@ -994,6 +994,25 @@ type InlineCache struct {
 	// StringContentFeedback says it: what native code compares a string
 	// with by its length and its bytes.
 	Str *string
+	// SharedElems are the constant elements of a shared array literal
+	// (RNewArrayK, CallSite.Shared) for escape analysis.
+	SharedElems []SharedElem
+}
+
+// SharedElem is one constant element of a shared array literal (RNewArrayK):
+// either an immediate value Val or a constant cell address Cell (for strings
+// and BigInts).
+type SharedElem struct {
+	Val  ir.Value
+	Cell uint64
+}
+
+// SharedElems are the constant elements of a shared array literal, if any.
+func (v *Value) SharedElems() []SharedElem {
+	if v.IC == nil {
+		return nil
+	}
+	return v.IC.SharedElems
 }
 
 // ConstString is the string v, a string constant's cell (OpConstCell), holds
@@ -1480,6 +1499,10 @@ type Func struct {
 	// writable, with room, the prototypes with those shapes and no
 	// elements. Zero where Go appends (AppendFeedback).
 	ArrayProtos [2]Holder
+	// NoElements records that an optimization (such as array escape
+	// analysis reading or writing a hole) depends on the realm's
+	// no-elements protector.
+	NoElements bool
 	// CellsBack says the cells of the code's captured locals, which a
 	// native call's frame takes from CellsPool at its entries (GoCells),
 	// CellsCount of them, go back to the pool once it returns natively:

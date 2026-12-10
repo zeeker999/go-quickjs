@@ -2057,7 +2057,7 @@ func (c *core) allocate() error {
 				if v.Op == ssa.OpKept && ai == 0 && isKeepCell(a) {
 					continue
 				}
-				if v.Op == ssa.OpJoinCheck && ai >= 2 && ai%2 == 0 && isKeepCell(a) {
+				if v.Op == ssa.OpJoinCheck && ai >= 1 && ai%2 == 1 && isKeepCell(a) {
 					continue
 				}
 				use(a, pa)
@@ -3533,7 +3533,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 			if w := v.Args[0]; w.WritesKeepCell() {
 				extend(w.Index, int32(pos[w.ID]), int32(pos[v.ID]))
 			}
-			for i := 2; i < len(v.Args); i += 2 {
+			for i := 1; i+1 < len(v.Args); i += 2 {
 				if k := v.Args[i]; k.WritesKeepCell() {
 					extend(k.Index, int32(pos[k.ID]), int32(pos[v.ID]))
 				}

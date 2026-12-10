@@ -708,7 +708,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, CallRefs: c.callRefs(), Spills: c.spills, RecordRoom: c.recordSlots, GoCalls: c.goCalls, Marks: marks, Listing: listing, core: c.core}, nil
 }
 
@@ -1529,7 +1529,7 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(it.l1)
 	case amd64ColdMarkingTake:
 		c.a.Bind(it.l0)
-		if it.site.Literal && it.site.Argc != 0 {
+		if it.site.Literal && it.site.Argc != 0 || it.site.Alloc && it.site.Argc >= 2 {
 			c.arrayElements(it.v, it.site, true)
 		}
 		c.poolTakeMarking(it.v, it.site)
@@ -3060,7 +3060,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// Its checks made, nothing written: while the collector marks, its
 		// pool's cell cleared with Go's write barrier.
 		join := c.markingTake(v, site)
-		c.poolTake(v, site)
+		if site.Alloc && site.Argc >= 2 {
+			c.arrayLiteral(v, site)
+		} else {
+			c.poolTake(v, site)
+		}
 		c.a.Bind(join)
 		if site.Alloc && site.Argc == 1 {
 			c.allocLength(v, v.Args[len(v.Args)-1])
@@ -9192,7 +9196,11 @@ func (c *compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite) {
 // register may be an operand's.
 func (c *compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
 	vs := int32(c.enc.ValueSize)
-	for i, x := range v.Args {
+	args := v.Args
+	if !site.Literal {
+		args = v.Args[len(v.Args)-site.Argc:]
+	}
+	for i, x := range args {
 		// The element's words: its number word in w, its pointer word in
 		// scratchB.
 		var w amd64.Reg
@@ -9234,7 +9242,7 @@ func (c *compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
 	} else {
 		c.a.MovQFromX(scratchC, xScratch0)
 	}
-	c.storeImm(scratchC, c.enc.ObjectElems+8, uint64(len(v.Args)), scratchB)
+	c.storeImm(scratchC, c.enc.ObjectElems+8, uint64(len(args)), scratchB)
 }
 
 // poolNext loads into scratchC the next object of the pool at pool, which
@@ -9891,7 +9899,15 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 			w = c.gpr(v, scratchA)
 		}
 		next := c.a.NewLabel()
-		if v.Shadow != nil {
+		if k, ok := keepCellIndex(v.Shadow); ok {
+			at := abi.OffKeep + int32(k)*int32(c.enc.ValueSize)
+			c.appendRecord(uint64(i)|abi.RecordMaybe, func() amd64.Reg {
+				c.a.MovRR(scratchB, regCtx)
+				c.a.OpImm(amd64.Add, scratchB, at, true)
+				return scratchB
+			}, 0, false, &w)
+			c.a.Jmp(next)
+		} else if v.Shadow != nil {
 			// Where it came from is known only at run time: Go looks,
 			// unless it is nowhere or this slot.
 			scalar := c.a.NewLabel()
@@ -9990,6 +10006,10 @@ func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
 	var clears []func()
 	for _, sv := range scalars {
 		i, v := sv.slot, sv.v
+		if isKeepCell(v.Shadow) {
+			// A keep cell is never nil: exitFrame already emitted its RecordMaybe.
+			continue
+		}
 		var w amd64.Reg
 		if remat(v) {
 			c.materialize(v, scratchA)
@@ -10423,7 +10443,11 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 		c.a.Store(regCtx, abi.OffRet, r)
 		c.movImm(scratchC, 0)
 		c.a.Store(regCtx, abi.OffRetFrom, scratchC)
-		if s := b.Control.Shadow; s != nil {
+		if k, ok := keepCellIndex(b.Control.Shadow); ok {
+			c.a.MovRR(scratchC, regCtx)
+			c.a.OpImm(amd64.Add, scratchC, abi.OffKeep+int32(k)*int32(c.enc.ValueSize), true)
+			c.a.Store(regCtx, abi.OffRetFrom, scratchC)
+		} else if s := b.Control.Shadow; s != nil {
 			// RetFrom is the source, 0 for a primitive's; Go checks that
 			// the slot or cell holds a reference.
 			c.a.Store(regCtx, abi.OffRetFrom, c.gpr(s, scratchC))
@@ -12431,6 +12455,10 @@ func (c *compiler) stringBytes(exit, yes, no amd64.Label) {
 // uses scratchA.
 func (c *compiler) keepSource(x *ssa.Value) {
 	switch o, static := c.origin.Of(x); {
+	case isKeepCell(x.Shadow):
+		k, _ := keepCellIndex(x.Shadow)
+		c.a.MovRR(scratchC, regCtx)
+		c.a.OpImm(amd64.Add, scratchC, abi.OffKeep+int32(k)*int32(c.enc.ValueSize), true)
 	case x.Shadow != nil:
 		if r := c.gpr(x.Shadow, scratchC); r != scratchC {
 			c.a.MovRR(scratchC, r)
