@@ -71,13 +71,14 @@ function dynSelectMixed(n) {
 	}
 	return s;
 }
+var partialBox = { kept: null };
 function partialEscape(n) {
-	var s = 0, box = { kept: null };
+	var s = 0, box = partialBox;
 	for (var i = 0; i < n; i++) {
 		var a = [i, i + 10];
 		a[0] = i * 2;
-		if (i === n - 5) box.kept = a;
 		s += a[0] + a[1];
+		if (i === n - 5) box.kept = a;
 	}
 	var kept = box.kept;
 	return s + ":" + Array.isArray(kept) + ":" + kept.length + ":" + kept[0] + ":" + kept[1];

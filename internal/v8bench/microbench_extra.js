@@ -6497,14 +6497,16 @@ function escape_array_new(n)
     return n;
 }
 
+var extra_escape_box = { kept: null };
+
 function escape_array_rare(n)
 {
-    var j, a, s = 0, box = { kept: null };
+    var j, a, s = 0, box = extra_escape_box;
     for (j = 0; j < n; j++) {
         a = [j, j & 7];
+        s += a[0] + a[1];
         if ((j & 1023) == 0)
             box.kept = a;
-        s += a[0] + a[1];
     }
     global_res = s + box.kept[0];
     return n;

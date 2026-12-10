@@ -2216,8 +2216,12 @@ func (e *escaper) merge(o *virtual, b *Block) *vstate {
 			in = ps
 		case ps == in:
 		case !sameMade(ps, in) || ps.shape != in.shape || len(ps.fields) != len(in.fields):
-			// Made on one path and not on another, or two made: made
-			// where it is taken, as before.
+			// Made on one path and not on another, or two made: if o is
+			// dead at and past b, no merged state is needed; otherwise
+			// make it where it is taken.
+			if !e.liveAt(o, nil, b) {
+				return nil
+			}
 			e.escape(o)
 			return nil
 		case in.real != nil:
@@ -2364,7 +2368,7 @@ func (e *escaper) liveAt(o, m *virtual, b *Block) bool {
 		// loop's header is its body's first block (the compile package's
 		// loopTest), where the turn's object is taken anew.
 		for _, u := range e.phiUses[o.id] {
-			if u != m.phi && u.Block == b {
+			if (m == nil || u != m.phi) && u.Block == b {
 				return true
 			}
 		}
@@ -2386,7 +2390,7 @@ func (e *escaper) liveAt(o, m *virtual, b *Block) bool {
 		used[id] = true
 	}
 	for _, u := range e.phiUses[o.id] {
-		if u == m.phi {
+		if m != nil && u == m.phi {
 			continue
 		}
 		// A phi uses o at the end of each predecessor o comes in from,
