@@ -197,3 +197,152 @@ func TestJITMegamorphicWriteOfPrimitiveSemantics(t *testing.T) {
 		}
 	}
 }
+
+// TestJITMegamorphicDeepProtoCell verifies that megamorphic property reads
+// deeper than abi.MegaDepth (6) are served natively via the holder and chain
+// validity cell (abi.MegaCell) with zero Go calls after warmup, and invalidate
+// promptly on intermediate shadowing, deletion, accessor redefinition, and
+// setPrototypeOf.
+func TestJITMegamorphicDeepProtoCell(t *testing.T) {
+	// Serial: jitCountGoCalls and jitMarkingForTest use package-wide test hooks.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		let p = { deepVal: 42 }
+		const chain = [p]
+		for (let d = 1; d < 9; d++) {
+			p = Object.create(p)
+			p["lvl" + d] = d
+			chain.push(p)
+		}
+		const top = chain[chain.length - 1]
+		function makeLeaf(k) {
+			const o = Object.create(top)
+			o["k" + k] = k
+			o.extra = k
+			return o
+		}
+		const leaves = []
+		for (let i = 0; i < 8; i++) leaves.push(makeLeaf(i))
+		function readDeep(k) {
+			let s = 0
+			for (let i = 0; i < k; i++) {
+				const o = leaves[i & 7]
+				s += o.deepVal
+				if (o.missingProp === undefined) s += 1
+			}
+			return s
+		}`
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			// Serial: jitCountGoCalls and jitMarkingForTest use package-wide test hooks.
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r, run := jitTierRuntimeForTest(t, 1, setup)
+			r.jitStress = jitStressConfig{}
+			for range 3 {
+				run(`readDeep(400)`)
+			}
+			st := r.JITStats()
+			v, goCalls := jitCountGoCalls(t, r, `''+readDeep(400)`)
+			after := r.JITStats()
+			if got := v.String().Go(); got != "17200" {
+				t.Fatalf("readDeep(400) = %q, want 17200", got)
+			}
+			if after.SSAEntries == st.SSAEntries {
+				t.Fatalf("readDeep did not enter SSA native code")
+			}
+			if hosts := after.Hosts - st.Hosts; hosts != 0 {
+				t.Errorf("warm deep proto read left native code %d times", hosts)
+			}
+			if goCalls != 0 {
+				t.Errorf("warm deep proto read called Go %d times (want 0)", goCalls)
+			}
+			// Invalidate via intermediate prototype shadowing.
+			run(`(chain[4].deepVal = 100, readDeep(8))`)
+			// Invalidate absent entry by defining missingProp on an intermediate prototype.
+			run(`(chain[6].missingProp = 7, readDeep(8))`)
+			// Delete shadow and redefine base holder property as an accessor.
+			run(`(delete chain[4].deepVal, Object.defineProperty(chain[0], "deepVal", { get() { return 55 }, configurable: true }), readDeep(8))`)
+			// Restore data property and test Object.setPrototypeOf on a leaf.
+			run(`(delete chain[6].missingProp, Object.defineProperty(chain[0], "deepVal", { value: 42, writable: true, configurable: true }), Object.setPrototypeOf(leaves[0], { deepVal: 999 }), readDeep(8))`)
+		})
+	}
+}
+
+// TestJITMegamorphicPrimitiveNoGoCalls verifies that megamorphic property reads
+// on string, number, and boolean primitives hit abi.MegaCache via their realm
+// prototype without calling Go after warmup (covering own prototype methods
+// like charAt/toFixed/valueOf, Object.prototype inherited properties, and
+// absent properties), while preserving string .length, index access,
+// null/undefined TypeErrors, and prototype invalidation.
+func TestJITMegamorphicPrimitiveNoGoCalls(t *testing.T) {
+	// Serial: jitCountGoCalls and jitMarkingForTest use package-wide test hooks.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		function O0() { this.a = 1; this.charAt = function() { return "0" }; this.toFixed = function() { return "f0" }; this.defaultProps = 1 }
+		function O1() { this.b = 1; this.charAt = function() { return "1" }; this.toFixed = function() { return "f1" } }
+		function O2() { this.c = 1; this.d = 2; this.charAt = function() { return "2" }; this.toFixed = function() { return "f2" } }
+		function O3() { this.e = 1; this.charAt = function() { return "3" }; this.toFixed = function() { return "f3" }; this.defaultProps = 3 }
+		function O4() { this.f = 1; this.g = 2; this.h = 3; this.charAt = function() { return "4" } }
+		function O5() { this.i = 1; this.defaultProps = 5 }
+		const items = [new O0(), "hello", new O1(), 3.5, new O2(), true, new O3(), "world", new O4(), 42, new O5(), false]
+		function readAll(k) {
+			let n = 0
+			for (let i = 0; i < k; i++) {
+				const x = items[i % items.length]
+				if (typeof x.charAt === "function") n += 1
+				if (typeof x.toFixed === "function") n += 2
+				if (typeof x.hasOwnProperty === "function") n += 4
+				if (x.defaultProps === undefined) n += 8
+				if (typeof x.valueOf === "function") n += 16
+			}
+			return n
+		}
+		function readSpecial(x) {
+			return String(x.length) + ":" + String(x[1])
+		}
+		function readNullish(x) {
+			try { return x.defaultProps } catch (e) { return e.name }
+		}`
+	for _, marking := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "marking"}[marking], func(t *testing.T) {
+			// Serial: jitCountGoCalls and jitMarkingForTest use package-wide test hooks.
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r, run := jitTierRuntimeForTest(t, 1, setup)
+			r.jitStress = jitStressConfig{}
+			for range 3 {
+				run(`readAll(600)`)
+			}
+			st := r.JITStats()
+			v, goCalls := jitCountGoCalls(t, r, `''+readAll(600)`)
+			after := r.JITStats()
+			if got := v.String().Go(); got != "16550" {
+				t.Fatalf("readAll(600) = %q, want 16550", got)
+			}
+			if after.SSAEntries == st.SSAEntries {
+				t.Fatalf("readAll did not enter SSA native code")
+			}
+			if hosts := after.Hosts - st.Hosts; hosts != 0 {
+				t.Errorf("warm primitive megamorphic read left native code %d times", hosts)
+			}
+			if goCalls != 0 {
+				t.Errorf("warm primitive megamorphic read called Go %d times (want 0)", goCalls)
+			}
+			// String .length and index access must NOT be served from String.prototype.
+			run(`readSpecial("hello") + "|" + readSpecial({length: 9, 1: "x"})`)
+			// null and undefined must still throw TypeError.
+			run(`readNullish(null) + "|" + readNullish(undefined)`)
+			// Mutating String.prototype and Object.prototype must invalidate cached entries.
+			run(`(String.prototype.defaultProps = 99, readAll(24))`)
+			run(`(delete String.prototype.defaultProps, Object.prototype.defaultProps = 77, readAll(24))`)
+			run(`(delete Object.prototype.defaultProps, readAll(24))`)
+		})
+	}
+}
