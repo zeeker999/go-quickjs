@@ -23,13 +23,31 @@ type jitAccessorCase struct {
 }
 
 // jitAccessorCaseOf is the accessor a read of key from o, of shape sh, or
-// a write, finds on o's prototypes, up to jitAddDepth of them, each of a
-// class with shapes that does not answer the key before it -- a getter
-// for a read, a setter for a write -- or false. o's own accessor, which
-// each object may have its own of, is not one.
+// a write, finds on o itself or on o's prototypes, up to jitAddDepth of
+// them, each of a class with shapes that does not answer the key before
+// it -- a getter for a read, a setter for a write -- or false. An own
+// accessor has up and shapes nil; native code guards on the receiver's
+// shape and checks the slot's accessor function identity (OpAccessorIs).
 func (r *Runtime) jitAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
-	if key.IsIndex() || sh == nil || sh == noShape || sh.loose || !shapeClass(o.class) || synthesized(o.class, key) || o.findOwn(key) >= 0 {
+	if key.IsIndex() || sh == nil || sh == noShape || sh.loose || !shapeClass(o.class) || synthesized(o.class, key) {
 		return jitAccessorCase{}, false
+	}
+	if i := o.findOwn(key); i >= 0 {
+		if int(i) >= int(sh.n) || sh.keys[i].key != key || sh.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != propAccessor || int(i) >= int(o.valn) {
+			return jitAccessorCase{}, false
+		}
+		pair := o.vals()[i].accessorPair()
+		if pair == nil {
+			return jitAccessorCase{}, false
+		}
+		fn := pair.getter
+		if write {
+			fn = pair.setter
+		}
+		if fn == nil {
+			return jitAccessorCase{}, false
+		}
+		return jitAccessorCase{shape: remember(sh), idx: i, fn: fn}, true
 	}
 	// The holder found first, the prototypes only kept for one that has
 	// the accessor: a read of a property nothing has -- React's
@@ -79,9 +97,19 @@ func (r *Runtime) jitAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) 
 }
 
 // jitAddAccessorCase adds a to a site's accessors, up to jitPropertyCases,
-// and reports whether it did.
+// and reports whether it changed the site. Meeting a different accessor
+// function (such as per-object own getters) or more shapes than the cases
+// hold marks the site megamorphic so native code calls Go rather than
+// thrashing.
 func jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
-	if len(p.accessors) >= jitPropertyCases || slices.ContainsFunc(p.accessors, func(k jitAccessorCase) bool { return k.shape == a.shape }) {
+	if p.mega {
+		return false
+	}
+	if len(p.accessors) != 0 && a.fn != p.accessors[0].fn || len(p.accessors) >= jitPropertyCases {
+		p.mega = true
+		return true
+	}
+	if slices.ContainsFunc(p.accessors, func(k jitAccessorCase) bool { return k.shape == a.shape }) {
 		return false
 	}
 	p.accessors = append(p.accessors, a)
@@ -115,8 +143,16 @@ func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
 }
 
 // jitAccessorLive reports whether a case still holds as it was found: each
-// prototype of its shape, and its accessor's function the one it found.
+// prototype of its shape, and its accessor's function the one it found
+// (or, for an own accessor with no prototypes, that the shape's slot is
+// still an accessor; OpAccessorIs checks the function identity at run time).
 func jitAccessorLive(a *jitAccessorCase, write bool) bool {
+	if len(a.up) == 0 {
+		return a.shape != nil && a.shape != noShape && !a.shape.loose &&
+			a.idx >= 0 && int(a.idx) < int(a.shape.n) &&
+			a.shape.keys[a.idx].flags&(propAccessor|propPrivate|propDeleted|propUninit) == propAccessor &&
+			a.fn != nil
+	}
 	for i, p := range a.up {
 		if p.shape != a.shapes[i] {
 			return false
@@ -141,6 +177,11 @@ func jitAccessorLive(a *jitAccessorCase, write bool) bool {
 // its cases, its function, and the closure the code may call it as, of the
 // realm's and called with the receiver as its this; nil where Go calls it.
 func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (ssa.AccessorSite, *Object, *closure, bool) {
+	if fb.e != nil && (fb.root == nil || fb.e.reg) {
+		if p := jitPolyAt(fb.e.poly, pc); p != nil && p.mega {
+			return ssa.AccessorSite{}, nil, nil, false
+		}
+	}
 	if _, ok := jitCacheAccessor(c, write); !ok && fb.dataSeen(pc, c) {
 		// Data its cache holds now, or the code met at its exits: a read
 		// or a write of data first, whose accessors' receivers leave for
@@ -164,7 +205,7 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 			}
 		}
 	}
-	if fb.e != nil && fb.root == nil {
+	if fb.e != nil && (fb.root == nil || fb.e.reg) {
 		if p := jitPolyAt(fb.e.poly, pc); p != nil {
 			for _, a := range p.accessors {
 				add(a)
@@ -259,15 +300,16 @@ func megamorphicOf(x *jitPropCtx, p *jitPolySite, c *propCache, write bool, site
 			return true
 		}
 		if c.getter && c.p1 == nil && c.cell == nil && c.shape != nil && c.shape != noShape && c.shape != dictShape {
-			// An accessor the receiver has itself -- an object literal's
-			// get x() or set x(v), which each object may have its own of,
-			// no AccessorSite's -- the interpreter's cache remembers:
-			// read or written by Go from native code, its getter or
-			// setter called there on the frame, the run going on natively
-			// after it, as V8's megamorphic loads and stores call the
-			// runtime for an accessor they meet. It had deoptimized at its
-			// first compile, and left native code at each since.
-			return true
+			// An accessor the receiver has itself -- an ES module's
+			// namespace getter or an object literal's get x() / set x(v):
+			// until the site has learned a single own accessor function
+			// (p.accessors, !p.mega), treat it as megamorphic so Go makes
+			// the first read/write and learns the function without an
+			// unguarded deopt; once learned, AccessorSite compiles it with
+			// OpAccessorIs (and marks p.mega if another function appears).
+			if !(x.learned && (!x.callee || x.reg) && p != nil && len(p.accessors) != 0 && !p.mega) {
+				return true
+			}
 		}
 		if c.shape == dictShape || c.cell != nil {
 			// A cache of dictionary objects (dictShape), or of a chain's
@@ -295,7 +337,7 @@ func (fb *jitFeedback) dataSeen(pc int, c *propCache) bool {
 	if c.shape != nil && c.shape != noShape && !c.getter && c.idx >= 0 {
 		return true
 	}
-	if fb.e != nil && fb.root == nil {
+	if fb.e != nil && (fb.root == nil || fb.e.reg) {
 		if p := jitPolyAt(fb.e.poly, pc); p != nil && (len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0) {
 			return true
 		}

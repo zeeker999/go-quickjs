@@ -1,0 +1,179 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"fmt"
+	"testing"
+)
+
+// TestJITOwnAccessors checks that own accessors (such as CommonJS / ES module
+// namespace getters defined with Object.defineProperty on an exports object)
+// and method-read accessors (get_method_w) are compiled natively and inlined
+// without calling Go once warm, while per-object distinct own getters settle
+// to megamorphic Go calls without thrashing, and reconfigured or shadowed own
+// accessors preserve exact interpreter semantics.
+func TestJITOwnAccessors(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		const inner = { val: 7, bias: 3 }
+		const targetFn = function(x) { return x * 2 + this.bias }
+		const ns = { bias: 5 }
+		Object.defineProperty(ns, "VAL", {
+			enumerable: true,
+			configurable: true,
+			get() { return inner.val },
+		})
+		Object.defineProperty(ns, "fn", {
+			enumerable: true,
+			configurable: true,
+			get() { return targetFn },
+		})
+		const box = { _v: 0 }
+		Object.defineProperty(box, "v", {
+			enumerable: true,
+			configurable: true,
+			get() { return this._v },
+			set(x) { this._v = x * 3 },
+		})
+		const shapeBox = { _v: 0 }
+		Object.defineProperty(shapeBox, "s", {
+			enumerable: true,
+			configurable: true,
+			set(x) { this._v = x; if (x === 50) this.extra = 1 },
+		})
+		class ProtoMeth {
+			constructor(b) { this.bias = b }
+			get run() { return targetFn }
+		}
+		const pm = new ProtoMeth(11)
+
+		function readOwnProp(o, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += o.VAL
+			return s
+		}
+		function callOwnMethod(o, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += o.fn(i & 7)
+			return s
+		}
+		function callProtoMethod(o, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += o.run(i & 7)
+			return s
+		}
+		function writeOwnSetter(o, n) {
+			for (let i = 0; i < n; i++) o.v = i
+			return o.v
+		}
+		function writeShapeSetter(o, n) {
+			for (let i = 0; i < n; i++) o.s = i
+			return o._v + (o.extra || 0)
+		}
+		function helperOwn(o) { return o.VAL + 1 }
+		function callerInlined(o, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += helperOwn(o)
+			return s
+		}
+		function mkDistinct(k) {
+			return { get x() { return k } }
+		}
+		const distinct = []
+		for (let i = 0; i < 16; i++) distinct.push(mkDistinct(i + 1))
+		function readDistinct(n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += distinct[i & 15].x
+			return s
+		}
+	`
+	for _, marking := range []bool{false, true} {
+		for _, bg := range []bool{false, true} {
+			t.Run(fmt.Sprintf("marking=%v/bg=%v", marking, bg), func(t *testing.T) {
+				t.Parallel()
+				if marking {
+					jitMarkingForTest(t)
+				}
+				ref := newTestRuntime(t, Config{})
+				defer ref.Close()
+				if _, err := ref.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				r := newTestRuntime(t, Config{JIT: true})
+				defer r.Close()
+				r.SetJITBackground(bg)
+				r.SetJITWarmUp(1, 1)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				check := func(expr string) {
+					t.Helper()
+					src := "String((" + expr + "))"
+					want, err := ref.Run(compileForTest(t, src))
+					if err != nil {
+						t.Fatalf("ref %s: %v", expr, err)
+					}
+					got, err := r.Run(compileForTest(t, src))
+					if err != nil {
+						t.Fatalf("jit %s: %v", expr, err)
+					}
+					if got.String().Go() != want.String().Go() {
+						t.Fatalf("%s: got %s, want %s", expr, got.String().Go(), want.String().Go())
+					}
+				}
+				// Warm up and let background compiles settle.
+				for range 6 {
+					check(`readOwnProp(ns, 400)`)
+					check(`callOwnMethod(ns, 400)`)
+					check(`callProtoMethod(pm, 400)`)
+					check(`writeOwnSetter(box, 200)`)
+					check(`writeShapeSetter(shapeBox, 100)`)
+					check(`callerInlined(ns, 400)`)
+					check(`readDistinct(400)`)
+				}
+				// Measure warm steady-state Go calls and host exits for own & method accessors.
+				st0 := r.RegNativeStats()
+				check(`readOwnProp(ns, 1000)`)
+				check(`callOwnMethod(ns, 1000)`)
+				check(`callProtoMethod(pm, 1000)`)
+				check(`writeOwnSetter(box, 500)`)
+				check(`callerInlined(ns, 1000)`)
+				st1 := r.RegNativeStats()
+				if !bg {
+					if n := st1.GoCallOps["get_prop"] - st0.GoCallOps["get_prop"]; n != 0 {
+						t.Errorf("warm own getter made %d get_prop Go calls, want 0", n)
+					}
+					if n := st1.GoCallOps["get_method_w"] - st0.GoCallOps["get_method_w"]; n != 0 {
+						t.Errorf("warm method getter made %d get_method_w Go calls, want 0", n)
+					}
+					if n := st1.GoCallOps["set_prop"] - st0.GoCallOps["set_prop"]; n != 0 {
+						t.Errorf("warm own setter made %d set_prop Go calls, want 0", n)
+					}
+					if n := st1.HostOps["get_prop"] - st0.HostOps["get_prop"] + st1.HostOps["get_method_w"] - st0.HostOps["get_method_w"] + st1.HostOps["set_prop"] - st0.HostOps["set_prop"]; n != 0 {
+						t.Errorf("warm own/method accessors made %d host exits, want 0", n)
+					}
+				}
+				// Distinct per-object own getters must not thrash (no host exits once megamorphic).
+				st2 := r.RegNativeStats()
+				check(`readDistinct(1000)`)
+				st3 := r.RegNativeStats()
+				if !bg {
+					if n := st3.HostOps["get_prop"] - st2.HostOps["get_prop"]; n != 0 {
+						t.Errorf("distinct own getters made %d host exits after settling, want 0", n)
+					}
+				}
+				// Reconfigure own getter to a new getter function, then to a data property.
+				reconf := `Object.defineProperty(ns, "VAL", { get() { return 99 } }), readOwnProp(ns, 50)`
+				check(reconf)
+				toData := `Object.defineProperty(ns, "VAL", { value: 42, writable: true }), readOwnProp(ns, 50)`
+				check(toData)
+				reconfM := `Object.defineProperty(ns, "fn", { get() { return function(x) { return x + 100 } } }), callOwnMethod(ns, 50)`
+				check(reconfM)
+			})
+		}
+	}
+}

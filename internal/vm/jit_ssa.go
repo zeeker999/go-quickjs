@@ -456,9 +456,9 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 			return
 		}
 	}
-	if op.plain() {
-		// A getter on the receiver's prototypes, which the code calls once
-		// compiled again for the receiver's shape too (jitFeedback's
+	if op.plain() || op.method {
+		// A getter on the receiver or its prototypes, which the code calls
+		// once compiled again for the receiver's shape too (jitFeedback's
 		// Accessor).
 		if a, ok := r.jitAccessorCaseOf(recv.Object(), recv.Object().shape, op.key, false); ok {
 			if jitAddAccessorCase(jitPolySiteAt(e, pc), a) {
