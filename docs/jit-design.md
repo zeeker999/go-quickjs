@@ -3559,11 +3559,15 @@ the bridge's own cost, below).
    What an optimized call pays for it, on amd64: an xor of RBX at the
    site, a compare and a branch at the entry, and two moves at the
    return.
-2. **Megamorphic reads.** Reads more than `abi.MegaDepth` prototypes up
-   served by the holder and the chain's validity cell; reads on
-   strings, numbers and booleans through the megamorphic cache by their
-   prototype (V8-like: the prototype stands in for V8's map). PdfJS's
-   69,000 property reads through Go are almost all `charAt` on strings.
+2. **Megamorphic reads.** *Done.* Reads more than `abi.MegaDepth` prototypes
+   up are served by the holder and the chain's validity cell (`abi.MegaCell`
+   in `abi.MegaEntry.Index`, `Chain` pointing to the cell's `*bool`, `Next`
+   holding the holder object); reads on strings, numbers and booleans probe
+   `abi.MegaCache` by their realm prototype's shape (V8-like: the prototype
+   stands in for V8's map). Measured on AMD Ryzen Threadripper PRO 9985WX:
+   PdfJS's `get_prop` calls of Go dropped from 21,832 to 0 (PdfJS `-8.5%`,
+   42.0 to 38.4 ms across 4 placements), and ssr `Render`'s `get_prop` calls
+   dropped from 46,479 to 11,985.
 3. **When to compile.** The interim called-often rule dropped; a first
    compile calling a site's target by its code once the interpreter's
    call cache saw two closures of one function; the optimizing tier's
@@ -3575,17 +3579,22 @@ the bridge's own cost, below).
    on a short first run, and Typescript's 11% more compiles.
 4. **Background compiles' preparation,** bounded by the inliner's own
    budget in its order.
-5. **Calls native code still leaves to Go:** constructions made by the
-   handlers (a construction's level leaves its calls by the handlers to
-   Go, which takes it over first: of Go's entries of optimized code,
-   3,910 of Havlak's 4,897 and 2,366 of Typescript's 9,414 are
-   constructions; Typescript's `ValueLocation` is still judged slow,
-   where `Token` and Havlak's `UnionFindNode` no longer are); a call
-   from an inlined callee's frame, which jitIn leaves to Go ("missed:
-   inlined frame": 9,011 in a run of Typescript, 107 of Havlak);
-   jitIn's "left: other" named (10,851 in a run of Typescript;
-   React's components in ProgramBundle, about 890 a run, from about
-   28,000). Counted at 821b5e111 with `-jitreport`.
+5. **Calls native code still leaves to Go:** *Done.* Plain and feedback
+   `new_w` handlers bridge into optimized base constructors, `levelFrame`
+   and `levelEnd` handle `LevelCtor`/`LevelKept` levels directly when below
+   frames are already made, `jitIn` takes extra-argument calls
+   (`argc > rc.keep`, gated on `!r.nodeQuirks`, reporting
+   `"left: kept arguments"` otherwise) and cross-block calls, and calls from
+   inlined frames are no longer double-counted as `"missed: inlined frame"`.
+   Measured on AMD Ryzen Threadripper PRO 9985WX (`-jitreport`, against
+   `94d399805`): Havlak's Go entries of optimized code dropped from 4,897 to
+   1,268 (constructions 3,910 to 207), `"missed: inlined frame"` 107 to 0,
+   `"left: frame block"` 3 to 0, `"left: other"` 1 to 0; Typescript's Go
+   entries dropped from 9,375 to 6,973 (constructions 2,443 to 294),
+   `"missed: inlined frame"` 9,017 to 0, `"left: frame block"` 712 to 0,
+   `"left: other"` 11,019 to 0, `call_method_w->function` calls of Go 46,290
+   to 33,132, and `code judged slow` 15 to 12; ssr `Render`'s `"left: other"`
+   37 to 0 and `"left: frame block"` 20 to 0.
 6. **Hygiene:** retired code closed where its last level ends, a
    test-build check of the pins' order, the background test's count
    bounded by its compile's arrival, the realm kept per level for one
@@ -3605,24 +3614,39 @@ the bridge's own cost, below).
    the one loop's base, from the `In` words' extra load.
 
 10. **The optimizing tier's code against Maglev's** (DeltaBlue's list,
-    "Follow-ups after the baseline tier's first landing"): values stored
-    for exits and loaded again, where V8's frame states are the
-    deoptimization data's metadata and nothing is stored at an exit;
-    property reads made again though nothing between could change them,
-    which TurboFan's load elimination and Maglev's known node aspects
-    reuse; an inlined `push`; a prototype given a layout of its own as
-    it becomes one (V8's `JSObject::OptimizeAsPrototype`), so that its
-    chain takes a validity cell; and arrays as escape analysis's
-    candidates, as V8's escape analysis takes them: an array of a size
-    known when compiling (`new Array()`, `new Array(n)` for a constant n
-    up to 16, `new Array(a, b, ...)`, a literal), left unmade while each
-    of its uses is an element's load or store at a constant index, a
-    load of an array of one or two elements at any index, a map's check
-    or a frame state, made at the exits that need it; a pushed or
-    popped array, as DeltaBlue's `elms`, is made, as in V8. Built
-    because general code makes such arrays -- pairs, small tuples,
-    destructured results -- whatever a suite shows; the suites measure
-    its cost, not whether it is built.
+    "Follow-ups after the baseline tier's first landing"): *Done.* Call and
+    exit state already held in stable frame slots or keep cells is kept in
+    metadata (`ExitSlotWord`, `ExitKeepAddr`, `ExitKeepWord`,
+    `CallRecord.Shadow`, `GoRefKeep`) with lazy non-phi `OpCallCell` and
+    register-free `OpKeep`; `ssa/facts.go` narrows polymorphic reads of a
+    known shape, reuses megamorphic/scan reads across non-writing code,
+    forwards prefix slots and stored values across single-transition
+    additions, forwards known `Float64` values through `OpLoadCell`, and
+    treats inlined `Array.prototype.push`/`pop` as shape- and property-safe
+    with `Value.Known` receiver guards; `optimizeAsPrototype` gives
+    prototypes and their ancestor chains unique non-loose shapes on
+    attachment so chains take validity cells; and `ssa/escape.go` takes
+    fixed-size arrays (`[]`, `[a, b, ...]`, shared constant literals,
+    `new Array()`, `new Array(n)` up to 16 with hole tracking under
+    `Func.NoElements`, `new Array(a, b, ...)`) with constant-index loads and
+    stores, `.length`, 1- and 2-element dynamic-index loads, and partial/exit
+    materialization (skipping escape at merges where a conditionally
+    materialized object is dead), while pushed/popped arrays materialize as
+    in V8. Measured together with items 2 and 5 on AMD Ryzen Threadripper
+    PRO 9985WX (`placements -k 4 -parallel` against `94d399805`): V8 with
+    JIT `-3.2%` (DeltaBlue `-8.7%`, EarleyBoyer `-7.1%`, Splay `-4.1%`,
+    Richards `-3.2%`), plain `-0.6%`; Octane with JIT `-1.2%` (DeltaBlue
+    `-8.8%`, PdfJS `-8.5%`, Richards `-5.9%`, EarleyBoyer `-5.7%`, Gameboy
+    `-3.5%`, Box2D `-2.7%`, Typescript `-2.0%`); AWFY with JIT `-1.7%` (Json
+    `-5.2%`, Bounce `-4.8%`, Towers `-3.3%`, CD `-2.5%`, Havlak `-2.4%`,
+    List `-2.3%`); ssr with JIT `-14.6%` (Render `-19.2%`, FirstRender
+    `-2.6%`); Web Tooling with JIT `-8.5%` (babylon `-62.3%`, prettier
+    `-22.8%`, source-map `-12.5%`, uglify-js `-10.1%`), plain `-1.1%`; 481
+    micro-benchmarks geomean `0.971` (`array_fresh_pair` 77.4 to 1.7 ns,
+    `array_fresh_param` 38.8 to 0.9 ns, and new `escape_array_{pair,select,new,rare}`
+    around 1.0 to 1.6 ns with JIT vs 62 to 266 ns plain). Compile speed
+    (`-jitcompile 30`): PdfJS `+0.4%`, Mandreel `+1.3%`, Gameboy `+1.1%`,
+    zlib `-5.8%`.
 
 Parked, with why:
 

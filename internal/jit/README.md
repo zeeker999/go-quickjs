@@ -2349,9 +2349,17 @@ kill every length; a string's length nothing kills. The classes are
 interned, an element's by its group and index, and each fact holds while
 no class of its place has a version later than the one it was found at,
 a store bumping at most four. Calls kill everything, as for shapes, but
-an allocation, which kills nothing, and a sort's call of Go that writes
+an allocation, which kills nothing, a sort's call of Go that writes
 its sorted copy back to the array, which changes no shape, every
-element. An
+element, and an inlined `Array.prototype.push` or `pop` (`pushOrPop`),
+which mutates only its receiver's elements and length (and checks no
+receiver kind where already known to be an Array, `Value.Known`). A
+single-transition property-adding write (`OpPropWrite` with `Add` and no
+`Adds`) snapshots known values of prefix slots from `From` and forwards
+them along with the newly written property onto `Next` (`propWriteAdded`).
+An `OpLoadCell` whose place holds a known unboxed number records it in a
+sparse list (`numLoads`) so a following `OpUnboxF64` or `OpNumberF64`
+reuses the unboxed value directly. An
 Array's element store is forwarded as stored, a typed array's not, which
 converts it. The walk runs once the rounds and escape analysis are done
 and before the keeps: a value found again is used further on, and kept
@@ -2363,7 +2371,10 @@ value.
 most often -- checks its object's shape and each holder's, the prototypes
 from the object's own up to the one that has the property, each at its
 address (`readsHolders`): a holder's shape says the next's prototype and,
-the last's, where the property is. The walk knows each holder's shape by
+the last's, where the property is. When an object becomes a prototype,
+it and its ancestor chain are given unique non-loose shapes
+(`optimizeAsPrototype`, V8's `JSObject::OptimizeAsPrototype`), so that
+chains take a validity cell. The walk knows each holder's shape by
 its address as it knows an object's by its value, and its cell, a place
 of the holder's address and the cell's class: a read whose object and
 holders are all known checks nothing (`Known`, the last holder's table
@@ -2396,14 +2407,20 @@ table moves only in Go -- and its load the value read there before.
 **Reads of several shapes.** A read that met objects of several shapes
 (its `Cases`, up to four, each with its index and holders) leaves its
 object known to be of one of them: a fact of the list of cases, as V8's
-load elimination keeps a set of maps for an object. A read of the same
-cases, in the same order, of an object so known finds the cell found
-before, since each shape's case names one, and its load the value read
-there. Each list of cases has two classes of its own -- its objects', its
-cells' -- which the kills of its shapes' and its holders' classes kill,
-and of its cells' classes (`cellClass` of each case's last holder's
-shape, or its own, at its index), interned before the walk with the
-blocks' own kills so that a loop's effects have them.
+load elimination keeps a set of maps for an object. Where the object's
+concrete shape is already known at the read, `casesRead` narrows it to
+the matching case (monomorphic own or holder read) so it checks no shape
+and participates in monomorphic load/store forwarding. Otherwise a read
+of the same cases, in the same order, of an object so known finds the
+cell found before, since each shape's case names one, and its load the
+value read there. Each list of cases has two classes of its own -- its
+objects', its cells' -- which the kills of its shapes' and its holders'
+classes kill, and of its cells' classes (`cellClass` of each case's last
+holder's shape, or its own, at its index), interned before the walk with
+the blocks' own kills so that a loop's effects have them. A megamorphic
+or scanning read without `Try` (`readsMega`) likewise reuses a dominating
+read of the same `(object, key)` while no property write, shape change,
+or call has intervened (`anyPropWriteClass`).
 
 **Identities known.** Which object a value is no store or call changes:
 a guard that it is the function an inlined call was compiled for
@@ -2521,8 +2538,16 @@ runtime's megamorphic cache (`abi.MegaCache`) before it leaves for Go, as
 V8's megamorphic loads probe its stub cache: an entry, by the receiver's
 shape and the key, names the receiver's own data property, or a prototype's
 along a chain the code checks object by object and shape by shape
-(`abi.MegaChain`), or that none of the prototypes has it, the read's value
-undefined (`abi.MegaAbsent`). Go fills an entry at a read's exit, and
+(`abi.MegaChain`), or for chains deeper than `abi.MegaDepth` (whose
+prototypes have validity cells) by the chain's validity cell (`abi.MegaCell`
+on `Index`, `Chain` pointing to the cell's `*bool`, `Next` holding the
+holder object), or that none of the prototypes has it, the read's value
+undefined (`abi.MegaAbsent`). Strings, numbers and booleans at a
+megamorphic read with `Primitives` probe the same cache keyed by their
+realm prototype's shape (the prototype standing in for V8's map, checked
+against the cache's own shape without allocating a wrapper), falling
+through to the Go branch only on a miss, an accessor, or a non-object
+like BigInt/symbol/null/undefined. Go fills an entry at a read's exit, and
 empties the cache once a collection has ended (`flush`, at the next
 back-edge check), as V8 clears its stub caches after every full
 collection: an entry holds its shape, and the shape its prototype, whose
@@ -3028,15 +3053,24 @@ elements, the longest the Array constructor makes with its holes in dense
 storage, every `new Array(n)` is taken from a pool; a longer n, whose array
 is its length alone, is Go's construction, called from native code.
 
-**Escape analysis.** As V8's TurboFan does, an object a pool would give the
-code -- an object literal's, the receiver of a construction the code inlines
+**Escape analysis.** As V8's TurboFan does, an object or fixed-size array
+a pool would give the code -- an object literal's, the receiver of a
+construction the code inlines, or a fixed-size array literal (`[]`,
+`[a, b, ...]`, shared constant `RNewArrayK`), `new Array()`, `new Array(n)`
+for a constant `n` up to `maxVirtualArrayLen` (16), or `new Array(a, b, ...)`
 -- that nothing but the code sees is not made (`ssa/escape.go`), where the
 feedback says how Go makes it at an exit (`ssa.VirtualFeedback`): its
-properties are the values stored to them, held in SSA values, registers and
-spill slots, and a read of one is that value, unboxed where a number is
-read. What it does not make keeps the checks its making and its operations
-made of the heap: the constructor's prototype (`ssa.OpProtoIs`, which
-deoptimizes once it is replaced), an addition's prototypes intercepting
+properties or elements are the values stored to them, held in SSA values,
+registers and spill slots, and a read of one is that value, unboxed where
+a number is read. For virtual arrays, constant-index element reads and
+writes, `.length`, and dynamic-index reads on 1- or 2-element arrays
+(split into constant-index branches by `splitDynElem` for both `Float64`
+and `Int32` keys) stay virtual; holes (from `new Array(n)` or out-of-bounds
+reads) fold to `undefined` under the realm's no-elements protector
+(`Func.NoElements`), and arrays mutated by `push` or `pop` escape and are
+made, as in V8. What it does not make keeps the checks its making and its
+operations made of the heap: the constructor's prototype (`ssa.OpProtoIs`,
+which deoptimizes once it is replaced), an addition's prototypes intercepting
 nothing (`OpChainCheck`), a method's holders on the object's prototypes
 (`OpHolderCell`). An object escapes, and is made, where anything else may
 see it and the code cannot make it there: a phi merging it with anything but
@@ -4247,7 +4281,13 @@ it returns to, the callee's closure and its link in registers, and the
 callee's return hands the result back in registers, to where the call's
 frame record says ("The frame record"). The call's state is a static description (`abi.CallState`),
 every register the window does not hold as it is, which Go expands only
-where it needs the caller's frame (`jit.ExpandCall`).
+where it needs the caller's frame (`jit.ExpandCall`): values already held
+in a stable frame slot or a keep cell other than the call's own are
+described by metadata (`ExitSlotWord`, `ExitKeepWord`, `ExitKeepAddr`,
+`CallRecord.Shadow`, and `GoRefKeep` for Go calls) rather than stored to
+`Context.Record` / `Context.RecordRef` on the hot path, and non-phi
+`OpCallCell` / `OpKeep` addresses are lazy or register-free so consumers
+address `ctx.Keep[k]` directly.
 
 **Register functions' calls** (`jit_call.go`). A register function's
 link (the runtime's `regLinks`) holds its code's call entry while it has
