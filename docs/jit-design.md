@@ -3677,6 +3677,17 @@ the bridge's own cost, below).
       kills its receiver's elements and length alone, and a later one
       checks no receiver known to be an Array, stores a number with no
       pointer word, and makes no result nothing reads.
+    - *A call's state as metadata:* a native call's description names
+      where each value of its state is after the call -- a spill or
+      save, a constant, the slot an unwritten value was loaded from, a
+      keep cell of the context -- and the call stores a record only of
+      what is nowhere else, as V8's frame states are deoptimization
+      data and nothing is stored for them; a keep cell's address is
+      read from the context, in no register. V8-like: V8's safepoint
+      tables and deoptimization data describe registers and stack
+      slots of one frame; here the frame's values are in the VM's
+      stack, the context's spills and its keep cells, which the
+      description names instead.
 
 Parked, with why:
 
