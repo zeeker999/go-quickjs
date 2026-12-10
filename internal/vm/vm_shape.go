@@ -696,7 +696,30 @@ func (o *Object) ownLayout() *shape {
 		o.layoutChanged()
 		s = o.shape
 	}
+	if p := s.proto; p != nil && (p.flags&objPolyProto != 0 || p.shape == nil || !p.shape.unique) {
+		optimizeAsPrototype(p)
+	}
 	return s
+}
+
+// optimizeAsPrototype gives o and every ancestor on its prototype chain a
+// layout of its own (V8's JSObject::OptimizeAsPrototype), so that chains
+// through o can take a validity cell (jitStableCell) without changing any
+// layout at compile time.
+//
+//go:noinline
+func optimizeAsPrototype(o *Object) {
+	for q := o; q != nil; q = q.proto() {
+		if q.flags&objPolyProto != 0 {
+			depoly[struct{}](q)
+			continue
+		}
+		if s := q.shape; s == nil {
+			q.shape = newLooseShape(nil, nil)
+		} else if !s.unique {
+			q.layoutChanged()
+		}
+	}
 }
 
 // setProto makes p o's prototype, which is its layout's: an object with no
@@ -720,6 +743,9 @@ func (o *Object) setProto(p *Object) {
 		pristine := s.pristine
 		o.layoutChanged()
 		o.shape.proto, o.shape.pristine = p, pristine
+		if p != nil && (p.flags&objPolyProto != 0 || p.shape == nil || !p.shape.unique) {
+			optimizeAsPrototype(p)
+		}
 	}
 }
 
