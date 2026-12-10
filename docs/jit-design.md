@@ -3580,20 +3580,24 @@ the bridge's own cost, below).
 4. **Background compiles' preparation,** bounded by the inliner's own
    budget in its order: *Done.* `jit_snapwalk.go`'s `gatherNodes` now
    drives full callee snapshot gathering from a priority queue
-   (`jitWalkQueue`) ordered and budgeted like `ssa`'s inliner (using
-   `compile.LoopNesting` and scaled call frequencies), while keeping a
-   lightweight `prepareNode` pass for direct callee facts. Measured on
-   AMD Ryzen Threadripper PRO 9985WX (`-jit -jitbackground -bench
-   webtooling -n 1`, against `13d33bd86`): `typescript` background
-   callees gathered dropped from 185,301 to 10,265 (-94.5%), prepare
-   time from 2,615.6 ms to 217.5 ms (-91.7%), allocations from 2,519.8
-   MB to 459.8 MB (-81.8%), and wall time from 3,645.1 ms to 1,068.1 ms
-   (-70.7%); across all 18 Web Tooling tools together with the
-   own/method accessor and tail-call/bridge/Via improvements below,
-   background JIT total dropped from 26,303.7 ms to 17,649.9 ms
-   (-32.9%, every tool 15% to 71% faster) and foreground JIT total from
-   23,778.6 ms to 21,177.4 ms (-10.9%, `babel` 3,417.1 ms to 1,905.9 ms
-   FG and 3,661.2 ms to 1,688.4 ms BG).
+   (`jitWalkQueue`) ordered like `ssa`'s inliner and bounded at 2x
+   `ssa`'s inlining budgets (using `compile.LoopNesting` and scaled call
+   frequencies), while keeping a lightweight `prepareNode` pass for
+   direct callee facts. Measured on AMD Ryzen Threadripper PRO 9985WX
+   (`-bench webtooling -n 3`, against `4dbad1d14`): on `typescript`
+   standalone (`-jit -jitbackground`), gathered callees dropped from
+   289,029 to 29,651 (-89.7%), main-goroutine prepare+install time from
+   3,518.5 ms to 692.5 ms (-80.3%), and allocations from 3,951.9 MB to
+   821.4 MB (-79.2%); across all 18 Web Tooling tools together with
+   native own/method accessors and polymorphic `Function.prototype.call`
+   (`Via`) fallback to `GoCall`, background JIT total dropped from
+   70,066.3 ms to 47,775.3 ms (-31.8% wall / -28.9% CPU, 25,615.1 MB to
+   21,025.7 MB; `typescript` -70.4%, `babel` -46.4%) and foreground JIT
+   total from 57,932.0 ms to 43,671.4 ms (-24.6% wall / -19.9% CPU,
+   95.6M to 84.0M allocs, all 18 tools faster), while `placements -k 4
+   -parallel` stayed flat on V8 (-0.0% JIT, +0.4% plain), Octane (+1.0%
+   JIT, -2.3% plain), AWFY (-0.4% JIT), ssr (+1.5% JIT), and micro
+   (0.995 JIT, 0.998 plain).
 5. **Calls native code still leaves to Go:** *Done.* Plain and feedback
    `new_w` handlers bridge into optimized base constructors, `levelFrame`
    and `levelEnd` handle `LevelCtor`/`LevelKept` levels directly when below
