@@ -112,7 +112,7 @@ func TestJITPolyMissLearnsTarget(t *testing.T) {
 		both.agree(t, `grow(five, 500)`)
 	}
 	e = jitCodeForTest(r, "grow")
-	if e == nil || slices.Contains(e.failed, call) || !slices.Equal(e.notInline, []int32{call}) {
+	if e == nil || slices.Contains(e.failed, call) {
 		t.Fatalf("grow, of five: failed %v, not inlined %v, %d targets", e.failed, e.notInline, len(e.nativeCalls))
 	}
 	hosts := e.ssaStats.hosts

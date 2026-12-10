@@ -5176,10 +5176,13 @@ type frame struct {
 	poly     []*frame
 	dispatch *Block
 	object   *Value
-	// through says the call of several has functions not inlined, which
-	// the call makes natively past its checks of those inlined
+	// through says the call of several has functions not inlined, or makes
+	// its miss as a generic call, past its checks of those inlined
 	// (inlinePoly): the root's call, or the caller's frame's (frameCall).
-	through bool
+	// missGeneric says every known target was inlined and through is only
+	// the cold generic-call miss path (Deferred).
+	through     bool
+	missGeneric bool
 	// tailDeep says the call is in tail position in an inlined frame, the
 	// callee inlined where the stack is shallow, and, deeper, the call made
 	// natively from the caller's frame (frameCall) with that frame left
@@ -5849,8 +5852,12 @@ func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*
 			frames = append(frames, fr)
 		}
 	}
-	through := len(frames) < len(sites)
-	if len(frames) == 0 || through && !b.polyThrough(pc) {
+	allInlined := len(frames) == len(sites)
+	through, ok := false, len(frames) != 0
+	if ok {
+		through, ok = b.polyThrough(pc, allInlined, frames)
+	}
+	if !ok {
 		b.nslots, *total, b.f.Keeps = nslots, before, keeps
 		b.f.Inlined = b.f.Inlined[:inlined]
 		b.queue.drop(pend)
@@ -5858,8 +5865,9 @@ func (b *builder) inlinePoly(pc int, total *inlineBudget, sites []InlineSite) (*
 	}
 	kept := b.f.makeFrameRefs(len(frames))
 	copy(kept, frames)
+	missGeneric := allInlined && through
 	for _, fr := range kept {
-		fr.poly, fr.through = kept, through
+		fr.poly, fr.through, fr.missGeneric = kept, through, missGeneric
 	}
 	return kept[0], true
 }
@@ -5891,28 +5899,128 @@ func (b *builder) polyFits(pc int, total *inlineBudget, sites []InlineSite) bool
 	return total.inlined < maxInlineAbsolute && total.inlined+inlineReserved(size) <= maxInlineTotal
 }
 
-// polyThrough reports whether the frame being translated's call at pc, a
-// call of several functions some of which inlinePoly inlines, may be made
-// natively past their checks, and if so plans it so: the root's call as
-// any call native code makes (plan's calls), its result's keep cell taken
-// now; an inlined callee's as a call from its frame (frameCall), which the
-// queue may have planned already (planCall).
-func (b *builder) polyThrough(pc int) bool {
+// polyThrough plans the miss path past inlinePoly's inlined callee checks at
+// pc, returning (through, ok): ok is false if a through call is required and
+// cannot be emitted (inlinePoly must then refuse). When allInlined is true
+// and the site has never observed a generic/megamorphic target (!c0.Generic),
+// it returns (false, true) so the closed polymorphic site keeps its
+// speculative guard exit without injecting an OpCall into loops; once the
+// site has observed a miss or generic/megamorphic target (c0.Generic), it
+// plans a generic-only Call on the cold miss path. When !allInlined, it
+// filters out already-inlined targets and adds the generic fallback where
+// available.
+func (b *builder) polyThrough(pc int, allInlined bool, inlined []*frame) (through, ok bool) {
+	inlinedSite := func(c *CallSite) bool {
+		for _, fr := range inlined {
+			s := &fr.site
+			if s.ByCode != 0 {
+				if c.ByCode == s.ByCode && c.Env == s.Env && c.Realm == s.Realm {
+					return true
+				}
+			} else if c.ByCode == 0 && c.Callee == s.Callee {
+				return true
+			}
+		}
+		return false
+	}
+	buildSites := func(orig []*CallSite) ([]*CallSite, bool) {
+		if len(orig) == 0 {
+			return nil, false
+		}
+		c0 := orig[0]
+		canGeneric := b.goCalls() && b.root.p.Kinds == nil && b.cur.p.Kinds == nil && c0.Window != 0 && c0.Go == 0 && !c0.New && c0.Pool == 0 &&
+			!c0.Forward && !c0.Super && c0.Via == 0 && c0.Table == 0 && !c0.Push && !c0.Pop && !c0.Alloc && !c0.Receiver &&
+			c0.GenericRealm != 0
+		if allInlined {
+			if !canGeneric {
+				return nil, false
+			}
+			return b.f.oneSite(CallSite{
+				Window:       c0.Window,
+				Argc:         c0.Argc,
+				Method:       c0.Method,
+				ThisSlot:     -1,
+				Generic:      true,
+				GenericEnv:   c0.GenericEnv,
+				GenericRealm: c0.GenericRealm,
+			}), true
+		}
+		var rest []*CallSite
+		for _, c := range orig {
+			if !inlinedSite(c) {
+				cp := *c
+				rest = append(rest, b.f.callSite(cp))
+			}
+		}
+		if len(rest) == 0 {
+			if !canGeneric {
+				return orig, true
+			}
+			return b.f.oneSite(CallSite{
+				Window:       c0.Window,
+				Argc:         c0.Argc,
+				Method:       c0.Method,
+				ThisSlot:     -1,
+				Generic:      true,
+				GenericEnv:   c0.GenericEnv,
+				GenericRealm: c0.GenericRealm,
+			}), true
+		}
+		if canGeneric {
+			rest[0].Generic = true
+			rest[0].GenericEnv, rest[0].GenericRealm = c0.GenericEnv, c0.GenericRealm
+		}
+		return rest, true
+	}
 	if fr := b.cur; fr != b.root {
-		_, planned := fr.calls[pc]
-		return planned || b.frameCall(fr, pc)
+		fc, planned := fr.calls[pc]
+		if allInlined {
+			var orig []*CallSite
+			if planned {
+				orig = fc.sites
+			} else {
+				orig = b.nativeCalls(pc)
+			}
+			if len(orig) == 0 || !orig[0].Generic || b.root.p.Kinds != nil || b.cur.p.Kinds != nil {
+				return false, true
+			}
+		}
+		if !planned {
+			if allInlined && (fr.noCalls || !b.goCalls() || b.p.Code[pc].Tail) {
+				return false, false
+			}
+			if !b.frameCall(fr, pc) {
+				return false, false
+			}
+			fc = fr.calls[pc]
+		}
+		sites, built := buildSites(fc.sites)
+		if !built {
+			if !planned {
+				delete(fr.calls, pc)
+				b.f.Keeps--
+			}
+			return false, false
+		}
+		fc.sites = sites
+		fr.calls[pc] = fc
+		return true, true
+	}
+	orig := b.nativeCalls(pc)
+	if allInlined && (len(orig) == 0 || !orig[0].Generic || b.root.p.Kinds != nil || b.cur.p.Kinds != nil) {
+		return false, true
 	}
 	if !b.host(pc) || b.f.Keeps >= b.f.keepLimit() {
-		return false
+		return false, false
 	}
-	calls := b.nativeCalls(pc)
-	if len(calls) == 0 {
-		return false
+	sites, built := buildSites(orig)
+	if !built {
+		return false, false
 	}
 	b.callTables()
-	b.calls[pc], b.callKeeps[pc] = calls, b.f.Keeps+1
+	b.calls[pc], b.callKeeps[pc] = sites, b.f.Keeps+1
 	b.f.Keeps++
-	return true
+	return true, true
 }
 
 // frames are fr and the other callees inlined at its call, if it is a
@@ -6004,7 +6112,10 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		}
 		b.planInline(x, d, cont)
 		if last && fr.through {
-			through(d, cont)
+			t := through(d, cont)
+			if fr.missGeneric {
+				t.Deferred = true
+			}
 		}
 		if last {
 			break

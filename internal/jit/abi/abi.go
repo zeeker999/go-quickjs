@@ -1041,21 +1041,28 @@ type GoCallState struct {
 	// Go may bring up to date there, is what it writes; nil for any other
 	// call.
 	Rehome *Rehome
-	// JITInSeen, for a call of a function, are the addresses of the
-	// functions (the VM's bytecode.Function) Go has made the call of, in
-	// the order it made them, as many as a site learns targets (the VM's
-	// jitCallTargets), the last JITInAny once a site has met more, which
-	// the VM's jitIn compares the callee's with: a call of one it may make
-	// by the handlers, where Go learns nothing; of any other, the call of
-	// Go it is, which learns its target (the VM's jitRegCallSeen) and
-	// writes it here. Integers, not references: a function's address
-	// reused by another once the first is gone only has jitIn make the
-	// other's first call there, which Go would have learned, and nothing
-	// else.
-	JITInSeen [4]uintptr
+	// JITInSeen, for a call of a function, points to the call site's shared
+	// learned functions (JITInSeen): the addresses of the functions (the VM's
+	// bytecode.Function) Go has made the call of, in the order it made them,
+	// as many as a site learns targets (the VM's jitCallTargets), the last
+	// JITInAny once a site has met more, owned by the call site's function
+	// template and shared across every copy of the site (inlined copies,
+	// peeled loops, OSR, and recompiles). The VM's jitIn compares the
+	// callee's with them: a call of one it may make by the handlers, where Go
+	// learns nothing; of any other, the call of Go it is, which learns its
+	// target (the VM's jitRegCallSeen) and writes it here. Nil for a call
+	// state without shared seen targets.
+	JITInSeen *JITInSeen
 }
 
-// JITInAny is GoCallState's JITInSeen's last word for a site that has
+// JITInSeen is a call site's shared learned-target table for the VM's jitIn:
+// up to four bytecode.Function addresses (integers, not references: a
+// function's address reused by another once the first is gone only has jitIn
+// make the other's first call there, which Go would have learned, and nothing
+// else), the last JITInAny once the site has met more.
+type JITInSeen [4]uintptr
+
+// JITInAny is JITInSeen's last word for a site that has
 // met more functions than it holds, past what a site learns: the VM's
 // jitIn makes the calls of every function there.
 const JITInAny = ^uintptr(0)

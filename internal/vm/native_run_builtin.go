@@ -119,6 +119,9 @@ func nativeCallMiss(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regStat
 			if !f.cl.regCallsHeld {
 				r.regCallsHold(f.cl.closureCode)
 			}
+			if jitBuilt && r.jitOn() {
+				r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, cl, false, false)
+			}
 			regCacheCallee(e, o, cl, rc, this, kind, c)
 			if jitBuilt && r.jitOn() {
 				f.cl.closureCode.jitRegUncount(int(w.C()))

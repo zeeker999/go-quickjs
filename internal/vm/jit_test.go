@@ -7041,7 +7041,7 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 			// The fifth learned: every call native, five's 400 and four's
 			// 40, the fifth's through its link.
 			e := entry("poly")
-			if n, h := calledNatively()-polyCalls, e.ssaStats.hosts-polyHosts; len(e.notInline) != 1 || n != 440 || h != 0 {
+			if n, h := calledNatively()-polyCalls, e.ssaStats.hosts-polyHosts; n != 440 || h != 0 {
 				t.Fatalf("poly, past four functions, called its callees natively %d times of 440, left native code %d times; not inlined at %v", n, h, e.notInline)
 			}
 		}

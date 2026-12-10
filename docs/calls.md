@@ -750,13 +750,19 @@ did bookkeeping beside it, which a call `jitIn` makes does not:
 
 - Learning the site's target (`jitRegCallSeen`, the site's "made" mark,
   a generic site's link): kept by leaving to Go the first call of each
-  function at each place the code makes the call (`abi.GoCallState`'s
-  `JITInSeen`, `jitInLearn`; "left: learning"), as many as a site learns
-  targets, then any. A call of Go of a function whose code native callers
-  no longer call, or of one with no code yet, still learns at each call,
-  since a site of a script function never settles; a target it has
-  learned is answered without the site's cache or the callable checks
-  (`jitRegCallKnownTarget`): only its known callee's answer and its link.
+  function at the call site (`abi.GoCallState`'s `JITInSeen`, a pointer
+  to the site's shared `abi.JITInSeen` slot on its owning template's
+  `closureCode.jitCallFB`, wired by `jitWireInSeen`; `jitInLearn`;
+  "left: learning"), as many as a site learns targets, then any. Because
+  every `GoCallState` for the site -- peeled loop copies, inlined copies
+  across callers, OSR compiles, and recompiles -- points to the same
+  `closureCode.jitCallFB[site].seen`, each target is learned at most once
+  per call site rather than once per copy or compile. A call of Go of a
+  function whose code native callers no longer call, or of one with no
+  code yet, still learns at each call, since a site of a script function
+  never settles; a target it has learned is answered without the site's
+  cache or the callable checks (`jitRegCallKnownTarget`): only its known
+  callee's answer and its link.
 - Deciding whether to compile the callee for its native callers
   (`jitRegNativeCalleeN`): asked again while the caller's frequency is not
   known (above).

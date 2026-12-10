@@ -3286,20 +3286,38 @@ still a loop of their own each.
 
 Follow-ups, each separable:
 
-- **Call feedback from the callee's interpreter caches.** As in V8, a
-  call site's feedback slot would be filled by the handlers' calls, those
-  `jitIn` makes among them. Today a call that `jitIn` makes learns its
-  target in the call state's four words (`abi.GoCallState`'s
-  `JITInSeen`), a miss being Go's call, which the next compile does not
-  read.
-- **An inlined polymorphic call's miss as a generic call.** Today it
-  leaves native code at its exit. V8's code makes a generic call there
-  (`Call` with no target).
-- **Learned targets shared across a call site's copies.** Each inlined
-  copy of a call site learns its targets in a call state of its own, so
-  that a polymorphic callee inlined in several places learns each target
-  once per copy (`TestJITInLearnsTargets`, whose count under
-  `QJS_JIT_STRESS` scales with the compiles).
+- **Call feedback from the callee's interpreter caches** (*landed*):
+  `closureCode.jitCallFB` (`internal/vm/jit_callfeed.go`) holds per-site
+  call feedback populated lazily by the interpreter handlers
+  (`nativeCallMiss`, `regCallSlow`, `regCallThrough`) and `jitIn`'s Go
+  fallbacks (`jitNoteCallFeed`): up to four weakly held script targets
+  (with `byCode` template promotion and `via` marks), `jitFeedGeneric`
+  for non-native callees, and `jitFeedMega` past four targets. The next
+  compile reads it in `callTargets`, `nativeCalls`, `jitInlineCall`,
+  `methodCall`, and background snapshots (`jitClosureCopy.callFB`).
+- **An inlined polymorphic call's miss as a generic call** (*landed*):
+  `ssa`'s `polyThrough` and `mir`'s generic-only `call` lowering
+  (amd64/arm64) emit a deferred generic `Call` (no specialized target) on
+  the miss path of an inlined polymorphic call once the site has seen a
+  generic/non-callable target (from `jitCallFB`, `genericCalls`, or a
+  runtime miss in `jitRegPolyMissed`/`jitRegInlinePolyMissed`), and
+  filter already-inlined targets with a generic fallback on partial
+  polymorphic inlines; closed polymorphic sites (`!c0.Generic`) keep
+  their speculative guard exit so pure loops stay free of `OpCall`, and
+  megamorphic sites (`jitFeedMega` / >4 callable targets) stay out of
+  line with generic dispatch.
+- **Learned targets shared across a call site's copies** (*landed*):
+  `abi.GoCallState.JITInSeen` is a `*abi.JITInSeen` pointer wired by
+  `jitWireInSeen` to `&closureCode.jitCallFB[site].seen` on the owning
+  template (the innermost inlined callee for calls inside inlined frames),
+  so peeled loops, inlined copies across callers, OSR compiles, and
+  recompiles share one table (`TestJITInLearnsTargets` stays at <= 3
+  `left: learning` across compiles and stress). Measured on an AMD Ryzen
+  Threadripper PRO 9985WX (4 placements, parallel): Octane JIT -0.7%
+  (Typescript -1.5%, DeltaBlue -2.8%), V8 JIT -1.2%, AWFY JIT +0.2%, ssr
+  JIT -1.9%, micro JIT 0.999 geomean across 485 tests; V8 plain -0.9%,
+  Octane plain -1.0%; Web Tooling FG -2.4% wall / -2.2% CPU and BG peak
+  RSS 3.8 GB -> 2.2 GB (`buble` 5.9 GB -> 365 MB).
 - **A call from an inlined frame to a known target with no code.**
   Typescript's AstWalker's `walk`, inlined in `walkListChildren`, calls
   its `this.pre` callback through a call that is not a frame call: the
@@ -3690,10 +3708,14 @@ the bridge's own cost, below).
    routine where on-the-spot batches use the baseline tier's (to be
    checked, and fixed on its own if wrong). Typed baseline code
    flushed when unused: closed in 4591ffc63.
-7. **Call feedback:** what the handlers learn at a call read by the next
-   compile, as V8's feedback vector; an inlined polymorphic call's miss
-   made as a generic call; learned targets shared across a site's
-   inlined copies.
+7. **Call feedback** (*closed*): what the handlers learn at a call read
+   by the next compile (`closureCode.jitCallFB`), an inlined polymorphic
+   call's miss made as a generic call (`polyThrough`), and learned
+   targets shared across a site's inlined copies (`*abi.JITInSeen` on
+   `jitCallFB[site].seen`). Measured on an AMD Ryzen Threadripper PRO
+   9985WX: Octane JIT -0.7% (Typescript -1.5%, DeltaBlue -2.8%), V8 JIT
+   -1.2%, AWFY JIT +0.2%, ssr JIT -1.9%, micro JIT 0.999 geomean; Web
+   Tooling FG -2.4% wall / BG peak RSS -43%.
 8. **The micro-benchmarks the JIT runs slower than the interpreter,**
    each profiled and grouped by cause.
 9. **The comparison's residue:** `relational_objects` about 5% over
@@ -4380,12 +4402,6 @@ Neither waits for the other.
 
 #### Older items
 
-- Call feedback from the interpreter's caches, and an inlined polymorphic
-  call's miss made as a call rather than an exit. V8 reads call targets
-  from the feedback vector, and an inlined polymorphic call falls back
-  to a generic call.
-- Learned targets shared across the copies of a site that inlining
-  makes.
 - An inlined walker's call of `this.pre` that cannot be made as a frame
   call (Typescript's `walkListChildren`, `AstWalker`'s walk inlined in
   it).

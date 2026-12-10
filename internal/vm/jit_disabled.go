@@ -121,6 +121,8 @@ func (*Runtime) jitRegCountsMake(*closureCode, int)            {}
 func (*Runtime) jitLatticeMake(*closureCode, *regCode)         {}
 func (*closureCode) jitRegUncount(int)                         {}
 func (*Runtime) jitRegApplyMet(*frame, *regCode, int, *Object) {}
+func (*Runtime) jitNoteCallFeed(*closure, *regCode, int, *regCallCache, *Object, *closure, bool, bool) {
+}
 
 func regGenNative(*bytecode.Function, *regCode) bool { return false }
 

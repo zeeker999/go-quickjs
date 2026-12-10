@@ -369,6 +369,9 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 			// callee's, and the site then sends it there.
 			if m := c.rc.Marks[pc]; m != 0 && r.regMarked(c, o, pc, m) {
 				if e != nil {
+					if jitBuilt && r.jitOn() {
+						r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, nil, false, true)
+					}
 					*e = regCallCache{callee: o, kind: regCallMarked}
 				}
 				return r.regMarkedCall(f, c, base, argc, pc, m, regAuxAt(c, pc))
@@ -384,10 +387,16 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 				// A generator or an async function of this realm: the site
 				// makes its object as callClosure makes one (regCallGen),
 				// without the generic call's search.
+				if jitBuilt && r.jitOn() {
+					r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, nil, false, true)
+				}
 				e.callee, e.cl, e.rc, e.this, e.kind = o, cl, nil, Undefined, regCallGen
 				return r.regGenCall(o, cl, method, base, argc)
 			}
 			if kind != 0 && e != nil {
+				if jitBuilt && r.jitOn() {
+					r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, cl, false, false)
+				}
 				regCacheCallee(e, o, cl, rc, this, kind, c)
 			}
 		}
@@ -453,7 +462,18 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 		// which it would read its heap as it was before the call.
 		o := callee.Object()
 		if fd := o.fn(); fd != nil && fd.native != nil && !fd.bound && (fd.realm == nil || fd.realm == r.Realm) && o != r.callFn {
+			if jitBuilt && r.jitOn() {
+				r.jitNoteCallFeed(f.cl, c, int(w.C()), &calls[w.C()], o, nil, false, true)
+			}
 			calls[w.C()] = regCallCache{callee: o, kind: regCallNative}
+		} else if jitBuilt && r.jitOn() && o != r.callFn && fd != nil && (fd.native != nil || fd.bound || fd.closure == nil) {
+			r.jitNoteCallFeed(f.cl, c, int(w.C()), &calls[w.C()], o, nil, false, true)
+		}
+	} else if jitBuilt && r.jitOn() && callee.IsObject() && !c.typed {
+		if o := callee.Object(); o != r.callFn {
+			if fd := o.fn(); fd != nil && (fd.native != nil || fd.bound || fd.closure == nil) {
+				r.jitNoteCallFeed(f.cl, c, int(w.C()), nil, o, nil, false, true)
+			}
 		}
 	}
 	if regReportOn {
@@ -510,6 +530,9 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 			if fd.realm != nil && fd.realm != r.Realm || o == r.callFn {
 				return Undefined, nil, false
 			}
+			if jitBuilt && r.jitOn() {
+				r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, nil, true, true)
+			}
 			*e = regCallCache{callee: o, kind: regCallNative | regCallThrough}
 		case fd.closure == nil || r.nodeQuirks:
 			// With Node's quirks, f.arguments reads the arguments as call
@@ -519,6 +542,9 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 			cl, rc, kind, this, enter := r.regCallKind(fd, true, c)
 			if !enter || kind == 0 || regTypedCross(rc, c) {
 				return Undefined, nil, false
+			}
+			if jitBuilt && r.jitOn() {
+				r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, cl, true, false)
 			}
 			e.callee, e.cl, e.rc, e.this, e.kind = o, cl, rc, this, kind|regCallThrough
 		}

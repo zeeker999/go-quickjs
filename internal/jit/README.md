@@ -4842,28 +4842,37 @@ One not taken -- too large for what is left, of no program, refused for a
 call it cannot make -- the call makes natively past the checks of those
 taken, as V8 leaves it a call in its branch: a block of the caller's at
 the call's PC past the last check (`frame`'s `through`, the builder's
-`through` blocks), which makes the call as it is made where nothing is
-inlined -- the root's native call with all its targets and the generic
-case through the link (`polyThrough`, its keep cell taken as the inlining
-is decided), an inlined callee's call from its frame -- and goes on to the
-continuation. Where that call cannot be made natively -- a loop's
-callback's frame, a frame that makes no calls -- all are taken or none
-is. Where every one is taken, the last is checked as a single callee's is
-(`OpSameObject`). A function none of them is
-deoptimizes the code at the root (a guard's exit), and Go learns it as
-the call's target where the call knows fewer than four, the code
-compiled again inlining it with the others; past four, or at a function
-it learned that the code still did not inline, the call is made natively
-from then on (`notInline`), its targets checked and any other called
-through its link, as a call whose feedback met too many functions is
-(`jitRegPolyMissed`). Learned as any other guard's failure, the call had
-been built generic, Go making it at every turn. In an inlined callee,
-whose guards Go finishes the frames of, the last check is a host exit at
-the call, Go making it; one that met a function none of those the callee's
-code learned for the call is (`jitRegInlineLeft`'s `callMiss`) is a check's
-failure, the owner's code invalid as at a guard of its own, the callee's own
-code learning the function where it meets it. Counted against inlining
-the callee instead, a recursion's levels whose code inlined it had left at
+`through` blocks), which makes the call with only the un-inlined targets
+and a generic fallback through the link where available (`polyThrough`,
+its keep cell taken as the inlining is decided), either from the root or
+from an inlined callee's frame, and goes on to the continuation. Where
+that call cannot be made natively -- a loop's callback's frame, a frame
+that makes no calls -- all are taken or none is. Where every target is
+taken and the site has never met a generic or megamorphic target
+(`!c0.Generic`, as in closed polymorphic loops), the last is checked as a
+single callee's is (`OpSameObject`) so no `OpCall` enters the loop body;
+a miss at the root (`jitRegPolyMissed`) or inside an inlined frame
+(`jitRegInlinePolyMissed`) learns the new target while fewer than four
+callable targets are known, marks `notInline` once a fifth callable
+script target makes the site megamorphic, or on a non-callable / built-in
+/ refused target marks the site in `genericCalls` so the next compile
+keeps its hot targets inlined and emits `polyThrough`'s deferred
+generic-only `Call` (`Generic: true`, no specialized target) on the miss
+path. Sites whose handler call feedback vector (`closureCode.jitCallFB`,
+populated by `jitNoteCallFeed` from interpreter misses and `jitIn`'s Go
+fallbacks and snapshotted onto `jitClosureCopy.callFB` for background
+compiles) saw more than four script targets (`jitFeedMega`) are
+megamorphic and not inlined; polymorphic sites (up to four targets) that
+already saw a generic or non-callable target (`jitFeedGeneric` or a
+rejected target) start directly with `polyThrough`'s generic miss call
+while keeping their hot targets inlined. Only if a generic-marked site
+still deoptimizes is it added to `notInline`. In an inlined callee, whose guards Go finishes the frames
+of, a closed site's last check is a host exit at the call, Go making it;
+one that met a function none of those the callee's code learned for the
+call is (`jitRegInlineLeft`'s `callMiss`) is a check's failure, the
+owner's code invalid as at a guard of its own, the callee's own code
+learning the function where it meets it. Counted against inlining the
+callee instead, a recursion's levels whose code inlined it had left at
 each call of it until the last returned.
 
 **Calls from inlined frames.** A callee's every call is inlined in it,
