@@ -147,8 +147,8 @@ func constArrayLen(v *Value) (int, bool) {
 		case OpConstF64:
 			bits = a.Const.Bits
 		case OpConstI32:
-			n := int(int32(uint32(v.Const.Bits)))
-			return n, n >= 0
+			n := int(int32(uint32(a.Const.Bits)))
+			return n, n >= 0 && n <= maxVirtualArrayLen
 		case OpI32ToF64:
 			if a.Args[0].Op == OpConstI32 {
 				n := int(int32(uint32(a.Args[0].Const.Bits)))
@@ -203,13 +203,13 @@ func constElemIndex(v *Value) (int, bool) {
 // arrayCandidateLen returns the compile-time fixed length of an array pool
 // take v, or false if its size is not a compile-time constant up to
 // maxVirtualArrayLen.
-func arrayCandidateLen(v *Value, site *CallSite) (int, bool) {
+func arrayCandidateLen(f *Func, v *Value, site *CallSite) (int, bool) {
 	if !site.Array || !site.Alloc {
 		return 0, false
 	}
 	if site.Literal {
 		if site.Shared {
-			sh := v.SharedElems()
+			sh := f.SharedElems(v)
 			if len(v.Args) == 0 && sh != nil && len(sh) <= maxVirtualArrayLen {
 				return len(sh), true
 			}
@@ -668,7 +668,7 @@ func (e *escaper) candidates() bool {
 			}
 			literal := site.Literal && site.Alloc && !site.Array && site.Argc == 0 && !site.Shared && len(v.Args) == 0
 			receiver := site.Receiver && !site.Derived && site.Parent == 0 && site.Via == 0 && len(v.Args) >= 1
-			arrLen, isArray := arrayCandidateLen(v, site)
+			arrLen, isArray := arrayCandidateLen(f, v, site)
 			if !literal && !receiver && !isArray {
 				continue
 			}
@@ -3255,7 +3255,7 @@ func (e *escaper) initialArrayFields(o *virtual) []*Value {
 	if site.Literal {
 		if site.Shared {
 			if o.sharedVals == nil {
-				sh := o.call.SharedElems()
+				sh := f.SharedElems(o.call)
 				vals := f.refsOf(len(sh))
 				def := o.defBlock()
 				for i, el := range sh {
