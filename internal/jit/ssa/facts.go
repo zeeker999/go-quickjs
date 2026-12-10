@@ -2080,7 +2080,7 @@ func (k *factScratch) casesRead(v *Value) {
 			} else {
 				v.IC.Cases = nil
 				if i != 0 {
-					v.IC.Holders = &HolderChain{Holders: c.Holders, More: c.More}
+					v.IC.Holders = k.f.holderChain(HolderChain{Holders: c.Holders, More: c.More})
 				}
 				k.holderRead(v)
 			}
