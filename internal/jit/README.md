@@ -1129,7 +1129,15 @@ the spot's (`jitCallSrc`: `jitCallLive`, `jitCallCopy`), at every PC; only
 typed code's are asked on the goroutine, at their PCs in the methods'
 order (`jitSnapAskedAt`). The goroutine's part is to copy, look up and
 make, by register pc, never reading the program the function is lowered
-to (a callee's may not be lowered yet). It copies the call caches and the
+to (a callee's may not be lowered yet). For background compiles, the
+callee walk (`jit_snapwalk.go`'s `gatherNodes`) is bounded by the
+inliner's own budget in its priority-queue order (`jitWalkQueue`, using
+`compile.LoopNesting` and scaled call frequencies) rather than an
+unbounded traversal to max depth: lightweight per-callee facts
+(`prepareNode`) are gathered first while full per-callee snapshots
+(`gatherNode`) are taken only for candidates within the inliner budget
+(plus root `ForEach` callbacks, `CalledClosure` templates, and accessor
+getters discovered during gathering). It copies the call caches and the
 learning's headers; the latter are taken once the PCs are asked, so that
 they hold what the questions still asked on the goroutine appended, cut to
 their lengths so that an append makes a list of its own, and the learned
@@ -2595,16 +2603,27 @@ again for it (the VM's `jitPolySite`'s prim): before, each such write left
 native code with no entry after it, and the interpreter ran the rest of the
 invocation.
 
-**Accessors.** A read whose site found a getter on its receivers'
-prototypes, or a write a setter -- a class's accessor, or one
-`Object.defineProperty` put on a prototype -- is a call of it, as V8's code
-calls an accessor its feedback knows (`ssa.AccessorSite`): the receiver is
-checked as a read found on a prototype is, the accessor in the holder's cell
+**Accessors.** A plain or method read (`get_prop`, `get_method`,
+`get_method_w`) whose site found a getter on the receiver itself or on
+its receivers' prototypes, or a write a setter -- a class's accessor, a
+CommonJS or ES module namespace getter (`Object.defineProperty` on an
+exports object), or one `Object.defineProperty` put on a prototype -- is
+a call of it, as V8's code calls an accessor its feedback knows
+(`ssa.AccessorSite`): the receiver is checked by its shape (and, for a
+prototype accessor, its holder chain), the accessor in the slot's cell
 checked to be the function compiled for (`ssa.OpAccessorIs`, since a
-redefinition changes the pair in place), and the accessor inlined (see
-[Inlining](#inlining)), or, where it is not, Go makes the read or the write
-from native code (`abi.GoCallGet`, `GoCallSet`), through the site's cache as
-the interpreter does, native code going on after it. The receiver is the
+redefinition changes the pair in place and different objects of the same
+shape may hold distinct own getters), and the accessor inlined (see
+[Inlining](#inlining)), or, where it is not, Go makes the read or the
+write from native code (`abi.GoCallGet`, `GoCallSet`), through the
+site's cache as the interpreter does, native code going on after it. An
+own accessor is learned on its first read or write (`jitRegReadSeen`,
+`jitPolySeenOp`, `jitDeoptSeenOp`, `GoCallSet`); if a site meets a
+second distinct accessor function (such as per-object own getters from
+an object literal) or more shapes than fit, it is marked megamorphic so
+it stays on Go calls without thrashing, while intentional `ExitHost`
+exits from an inlined caller that could not inline the getter do not
+poison the callee's learned accessor site. The receiver is the
 getter's this; a setter's result is dropped. Frames Go makes for such a call
 show the accessor as the interpreter's do. A register read or write calls
 an accessor it does not inline -- one past inlining's bounds, a getter's
@@ -4450,7 +4469,10 @@ TypeScript's `_super.call(this, ...)` -- calls G natively: learned at its
 calls of Go (`jitRegViaSeen`), the call checks the method is `call` and its
 receiver G (`ssa.CallSite`'s `Via`) and writes G's window from G, x and the
 rest, a G that keeps its arguments given them past x in its context
-(`FrameArgs`, `windowArgs`); never inlined. A receiver to coerce at a
+(`FrameArgs`, `windowArgs`); never inlined. When a `Via` site has met
+more than one target or is generic, `jitCallCtx.nativeCalls` falls
+through to `GoCall` rather than emitting an exit, keeping polymorphic
+`fn.call(...)` sites in native code. A receiver to coerce at a
 register call -- a sloppy G given null -- has Go make the call from native
 code rather than leave. A call that meets any other function leaves native
 code for Go, which learns there what to call next -- a call in tail position
@@ -4987,7 +5009,12 @@ some (its native call sites, which the call's plan does not take, being
 inlined: `OpTailSelf`'s `Calls`), and an inlined frame of a call's, not
 a construction's, inlined at a call of the same form, a plain call's or a
 method's, makes the call natively with itself left out (`frameCallTail`,
-`InlineCache`'s `CallState`, `Value.LeftOut`): the call is described by
+`InlineCache`'s `CallState`, `Value.LeftOut`): both for an inlined tail
+callee (`child.tailDeep`) and for a non-inlined tail call inside an
+inlined frame (`frameCall.tailSplit`, when no enclosing inlined frame
+was entered via a tail call, branching on `OpTailShallow` between a
+shallow `frameCall` and a deep `LeavesFrame` `frameCall`). The call is
+described by
 the state at the frame's own call -- its caller waiting for the frame's
 answer, which is the callee's -- and its callee's level takes the
 context the frame's would have (`mir`'s `callSkip`), so that the frames

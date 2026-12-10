@@ -362,9 +362,12 @@ the context's word `bridge`; a context made with the JIT off has
   the code's link for the bridge (`jitRegEntry.in`, given by
   `jitBridgeLink` as the code is installed for the template, or at a call
   Go makes, for a function whose code has a call entry and needs nothing
-  of Go at its entry: no call in tail position that gives its frame away,
-  no suspension, no derived constructor's this, no arguments handed on,
-  no captured registers, not typed code), and the code valid, cached,
+  of Go at its entry: no arrow function with a tail call that reads
+  `this`, no suspension, no derived constructor's this, no arguments
+  handed on, no captured registers, not typed code; functions with tail
+  calls otherwise enter through the bridge, with `bridgeIn` setting
+  `TailFrame` for ordinary calls and clearing `FrameThis`), and the code
+  valid, cached,
   not parked, not a loop's alone, not judged slow, not due to be compiled
   again, not left to Go as a native callee (`jitBridgeEnters`);
 - the JIT on;
@@ -585,8 +588,13 @@ below the level (`jitState`'s `bridged`); the level the run's own -- the
 loop's top frame, its frame's state the native context's -- or a native
 callee's level of it, whose context is a native call's, with no
 generator's resumption among the levels from the run's callee's to it,
-of a closure whose register code is not typed and whose function has no
-calls in tail position; and the loop's top frame's Go frame made (the
+of a closure whose register code is not typed and whose function either
+has no calls in tail position or is still below `TailLevel` (shallow
+enough that tail calls do not give the frame away; for a bridged level,
+`levelFrame` also falls back to Go if `windowTailJump` replaced the
+level's closure after `LevelFramed` was set, or jumped to an
+arguments-keeping callee whose arguments live in `c.Args`); and the
+loop's top frame's Go frame made (the
 callee's is then the first past what Go has made, `nativeMake`). A level
 the bridge entered calls on the native context of the handlers that
 entered it (its context's `Native`), whose top frame its frame is, as
@@ -599,8 +607,10 @@ stack trace, `Function.caller`. `jitUnlevel`, `jitBack` and Go's end of
 the call put the count back. Before, each such call of Go took the level
 over (`jitBridgeTake`), a run of Go's from there on; a frame of the
 callee's that Go ends (`jitInEnd`) still does. A run whose frame
-was given to another function's code, or of a function with calls in
-tail position, names no native context (`jitInNCFor`). The level's
+was given to another function's code names no native context
+(`jitInNCFor`); a function with calls in tail position still names its
+native context and `jitLevel` checks `level < TailLevel` natively. The
+level's
 frame's depth is the runtime's frame depth for the run's own level, and
 past one for each level from the run's root context on for a native
 callee's, and one more for a level a built-in's loop calls -- forEach's
