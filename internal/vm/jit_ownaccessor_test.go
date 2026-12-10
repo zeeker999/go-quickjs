@@ -80,6 +80,21 @@ func TestJITOwnAccessors(t *testing.T) {
 			for (let i = 0; i < n; i++) s += helperOwn(o)
 			return s
 		}
+		function deepCheck(o, x) { return o.fn(x) }
+		function d4(o, x) { return deepCheck(o, x) }
+		function d3(o, x) { return d4(o, x) }
+		function d2(o, x) { return d3(o, x) }
+		function d1(o, x) { return d2(o, x) }
+		function callerDeepInlined(o, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += d1(o, i & 7)
+			return s
+		}
+		function callDeepCheckDirect(o, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += deepCheck(o, i & 7)
+			return s
+		}
 		function mkDistinct(k) {
 			return { get x() { return k } }
 		}
@@ -133,6 +148,8 @@ func TestJITOwnAccessors(t *testing.T) {
 					check(`writeOwnSetter(box, 200)`)
 					check(`writeShapeSetter(shapeBox, 100)`)
 					check(`callerInlined(ns, 400)`)
+					check(`callerDeepInlined(ns, 200)`)
+					check(`callDeepCheckDirect(ns, 400)`)
 					check(`readDistinct(400)`)
 				}
 				// Measure warm steady-state Go calls and host exits for own & method accessors.
@@ -142,6 +159,7 @@ func TestJITOwnAccessors(t *testing.T) {
 				check(`callProtoMethod(pm, 1000)`)
 				check(`writeOwnSetter(box, 500)`)
 				check(`callerInlined(ns, 1000)`)
+				check(`callDeepCheckDirect(ns, 1000)`)
 				st1 := r.RegNativeStats()
 				if !bg {
 					if n := st1.GoCallOps["get_prop"] - st0.GoCallOps["get_prop"]; n != 0 {
