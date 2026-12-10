@@ -59,6 +59,7 @@ function outer(n, boomAt) {
 `
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			// Serial: the write-barrier flag (jitMarkingForTest).
 			if marking {
 				jitMarkingForTest(t)
 			}
