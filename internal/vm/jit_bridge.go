@@ -504,7 +504,7 @@ func (r *Runtime) nativeJITExitEnd(n *nativeCtx, idx int, jst jitStretch, err er
 		n.top, n.topOK = top, 1
 		return Undefined, false
 	}
-	if len(f.openUpvalues) != 0 {
+	if (code != dc || code != top.c) && len(f.openUpvalues) != 0 {
 		// Its captures closed as the frame ends, as jitRegRun closes them:
 		// top.c may still be the code given away from (ncap == 0) when
 		// jitRegTailTo gave the frame to a capturing callee (code == dc).
