@@ -111,7 +111,7 @@ function lB(n) { "use strict"; return n === 0 ? -1 : lA(n - 1) }
 function deepL(d, n) { with ({}) { if (d === 0) return lA(n) } var v = deepL(d - 1, n); return v }
 function rA(n) { "use strict"; return n === 0 ? 0 : rB(n - 1) }
 function rB(n) { return n === 0 ? 1 : rA(n - 1) }
-function deepR(d, n) { with ({}) { if (d === 0) return rA(n) } var v = deepR(d - 1, n); return v }
+function deepR(d, n) { with ({}) { if (d === 0) return Reflect.apply(rA, undefined, [n]) } var v = deepR(d - 1, n); return v }
 function aaA(n) { "use strict"; return n === 0 ? 0 : aaB(n - 1) }
 function aaB(n) { "use strict"; return arguments.length !== 1 ? -1 : n === 0 ? 1 : aaA(n - 1) }
 function deepAA(d, n) { with ({}) { if (d === 0) return aaA(n) } var v = deepAA(d - 1, n); return v }
@@ -247,7 +247,7 @@ func TestJITTailGiveRefused(t *testing.T) {
 			r.jitRegInvalidate(cl, e, "test", jitTierSite{})
 			return e
 		}},
-		{"room", "deepA", func(r *Runtime) *jitRegEntry { r.jit.regRoom = uint64(len(r.stack)); return nil }},
+		{"room", "deepA", func(r *Runtime) *jitRegEntry { r.jit.regRoom = uint64(len(r.stack)); r.jitStackRoom(); return nil }},
 	}
 	test := func(t *testing.T) {
 		regNoInline(t)
