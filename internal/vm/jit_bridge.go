@@ -5,7 +5,6 @@ package vm
 import (
 	"unsafe"
 
-	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -71,7 +70,7 @@ func (r *Runtime) jitBridgeLink(cl *closure, rc *regCode) {
 		// call of Go.
 		return
 	}
-	if fn.HasTailCall && fn.Kind == bytecode.KindArrow && fn.UsesThis || fn.Async || fn.Generator || rc.suspends || rc.typed || rc.ncap != 0 || rc.newTarget ||
+	if fn.HasTailCall || fn.Async || fn.Generator || rc.suspends || rc.typed || rc.ncap != 0 || rc.newTarget ||
 		e.p.This || e.p.Forwards || e.code.CallEntry() == 0 || cl.reg != rc {
 		return
 	}
@@ -191,34 +190,6 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context) {
 		// A call it made by the handlers made it a frame of theirs
 		// (nativegen's levelFrame): the native context's top frame.
 		in.LevelFramed, in.LevelKept, in.LevelCtor = 0, 0, 0
-		wb := int(c.Base)
-		cl := (*closure)(c.Closure)
-		f := (*frame)(nativePtr(&n.nf))
-		if n.cl != uintptr(c.Closure) {
-			// A bridged HasTailCall level called jitIn (making its frame
-			// here) and then gave its frame in place to another closure
-			// via windowTailJump: refresh the frame and native context to
-			// match the current closure.
-			rc := cl.reg
-			f.cl = cl
-			f.callee = (*Object)(r.stack[wb].ref)
-			f.base = wb
-			f.pc = 0
-			if rc.args {
-				args := jitContextArgs(c)
-				f.regKind = regFrameEnter
-				top := len(r.argStack)
-				r.argStack = append(r.argStack, args...)
-				f.args = r.argStack[top : top+len(args) : top+len(args)]
-				p := int(rc.params)
-				f.locals = r.stack[wb+2 : wb+2+p : wb+2+p]
-			}
-			n.topOK = 0
-			nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[wb])), f, cl, rc)
-		}
-		if cl.fn.HasTailCall {
-			f.this = r.stack[wb+1]
-		}
 		return
 	}
 	wb := int(c.Base)
@@ -255,20 +226,6 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context) {
 		f.args = r.argStack[top-k : top : top]
 		p := int(rc.params)
 		f.locals = r.stack[wb+2 : wb+2+p : wb+2+p]
-	} else if rc.args {
-		// A bridged HasTailCall level gave its frame in place to a callee
-		// that keeps its arguments (windowTailJump, FrameArgs), writing
-		// them to c.Args rather than r.argStack.
-		args := jitContextArgs(c)
-		f.regKind = regFrameEnter
-		top := len(r.argStack)
-		r.argStack = append(r.argStack, args...)
-		f.args = r.argStack[top : top+len(args) : top+len(args)]
-		p := int(rc.params)
-		f.locals = r.stack[wb+2 : wb+2+p : wb+2+p]
-	}
-	if cl.fn.HasTailCall {
-		f.this = r.stack[wb+1]
 	}
 	if in.LevelCtor != 0 {
 		f.regKind = regFrameConstruct
@@ -364,9 +321,6 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// its code made leaves pending (jitRegGoCallNested) the exit that
 	// follows takes -- cleared, Go made the call again at that exit.
 	c.ReturnTo, c.Live = 0, 0
-	if f.cl.fn.HasTailCall {
-		c.FrameThis = unsafe.Pointer(&f.this)
-	}
 }
 
 // nativeJITExit goes on where the code of a level the native loop runs
@@ -504,12 +458,9 @@ func (r *Runtime) nativeJITExitEnd(n *nativeCtx, idx int, jst jitStretch, err er
 		n.top, n.topOK = top, 1
 		return Undefined, false
 	}
-	if (code != dc || code != top.c) && len(f.openUpvalues) != 0 {
-		// Its captures closed as the frame ends, as jitRegRun closes them:
-		// top.c may still be the code given away from (ncap == 0) when
-		// jitRegTailTo gave the frame to a capturing callee (code == dc).
+	if code != dc && len(f.openUpvalues) != 0 {
+		// Its captures closed as the frame ends, as jitRegRun closes them.
 		regCloseUpvalues(f)
-		f.openUpvalues = f.openUpvalues[:0]
 	}
 	if err != nil {
 		v = Undefined

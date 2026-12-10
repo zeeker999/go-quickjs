@@ -234,23 +234,7 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 	switch {
 	case ctx.Native != 0:
 		// A level the bridge entered: its frame its native context's top.
-		// Deep in the stack, a HasTailCall level may give its frame away
-		// via windowTailJump, so refuse jitIn there to let jitBridgeTakeAll
-		// take the level over first.
-		if cl := (*closure)(ctx.Closure); cl == nil || cl.fn.HasTailCall && ctx.Level >= s.bounds.TailLevel {
-			return jitInTail
-		}
-		nc := (*nativeCtx)(nativePtr(&ctx.Native))
-		if ctx.In.LevelFramed != 0 {
-			if nc.cl != uintptr(ctx.Closure) {
-				return jitInTail
-			}
-		} else if ctx.In.LevelKept == 0 && ctx.In.LevelCtor == 0 {
-			if cl := (*closure)(ctx.Closure); cl.closureCode != nil && cl.closureCode.reg != nil && cl.closureCode.reg.args {
-				return jitInTail
-			}
-		}
-		if nc.framed < nc.depth-1 {
+		if nc := (*nativeCtx)(nativePtr(&ctx.Native)); nc.framed < nc.depth-1 {
 			return jitInFramed
 		}
 		return -1
@@ -260,7 +244,7 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 		return jitInBridged
 	}
 	root := s.regRunAt - 1
-	if nc := (*nativeCtx)(nativePtr(&s.inNC)); idx == root && (*closure)(nativePtr(&nc.cl)).fn.HasTailCall && ctx.Level >= s.bounds.TailLevel {
+	if nc := (*nativeCtx)(nativePtr(&s.inNC)); idx == root && (*closure)(nativePtr(&nc.cl)).fn.HasTailCall {
 		return jitInTail
 	}
 	if idx != root {
@@ -272,7 +256,7 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 			return jitInGens
 		case cl == nil || cl.closureCode.reg == nil || cl.closureCode.reg.typed:
 			return jitInTyped
-		case cl.fn.HasTailCall && ctx.Level >= s.bounds.TailLevel:
+		case cl.fn.HasTailCall:
 			return jitInTail
 		}
 	}

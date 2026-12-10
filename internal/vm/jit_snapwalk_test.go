@@ -88,12 +88,13 @@ func TestJITSnapshotBoundedGather(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	// Build a chain of medium-sized functions (~140 V8-bytes each, well below
-	// MaxInline=460, well above MaxInlineSmall=45) 16 levels deep. The full
-	// transitive call graph has 16 callees (~2,200 bytes), far past
-	// MaxInlineTotal=920, so bounded gathering stops after ~6 callees.
+	// MaxInline=460, well above MaxInlineSmall=30) 26 levels deep. The full
+	// transitive call graph has 27 callees (~3,600 bytes), far past the walk's
+	// 2*MaxInlineTotal=1840 budget, so bounded gathering stops well short of
+	// the full chain.
 	var src string
 	src += "function leaf(x) { let a = x + 1, b = x + 2, c = x + 3, d = x + 4; return a + b + c + d }\n"
-	for i := 1; i <= 16; i++ {
+	for i := 1; i <= 26; i++ {
 		next := "leaf"
 		if i > 1 {
 			next = "f" + string(rune('a'+i-2))
@@ -106,7 +107,7 @@ func TestJITSnapshotBoundedGather(t *testing.T) {
 			"  return " + next + "(x + 1) + (t & 7);\n" +
 			"}\n"
 	}
-	src += "function entry(n) { let s = 0; for (let i = 0; i < n; i++) s += fp(i); return s }\n"
+	src += "function entry(n) { let s = 0; for (let i = 0; i < n; i++) s += fz(i); return s }\n"
 
 	ref := newTestRuntime(t, Config{})
 	defer ref.Close()
@@ -151,8 +152,8 @@ func TestJITSnapshotBoundedGather(t *testing.T) {
 			gathered++
 		}
 	}
-	if gathered == 0 || gathered >= 12 {
-		t.Errorf("gathered %d callees out of 17 reachable; want bounded (< 12) and > 0", gathered)
+	if gathered == 0 || gathered >= 22 {
+		t.Errorf("gathered %d callees out of 27 reachable; want bounded (< 22) and > 0", gathered)
 	}
 	// Verify building from free produces identical SSA and zero callee misses.
 	wantSSA := jitSnapBuildForTest(t, j, j.snap)
@@ -164,5 +165,5 @@ func TestJITSnapshotBoundedGather(t *testing.T) {
 	if gotSSA != wantSSA {
 		t.Errorf("bounded snapshot SSA differs from live snapshot:\ngot:\n%s\nwant:\n%s", gotSSA, wantSSA)
 	}
-	t.Logf("entry gathered %d of 17 reachable callees with 0 misses", gathered)
+	t.Logf("entry gathered %d of 27 reachable callees with 0 misses", gathered)
 }

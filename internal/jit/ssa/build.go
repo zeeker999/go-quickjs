@@ -4334,10 +4334,6 @@ type builder struct {
 	// checks of the functions it inlines (frame's through), at the call's
 	// own PC: the call translated as it is made, its callees not inlined.
 	through map[*Block]bool
-	// tailSplit marks the blocks of a non-inlined tail call in an inlined
-	// frame (frameCall's tailSplit): the BlockIf block that branches on
-	// OpTailShallow and its BlockPlain shallow successor.
-	tailSplit map[*Block]bool
 	// stepOn is the register a register loop's step writes, by the block
 	// where its loop goes on, which assigns it there (iterStep).
 	stepOn map[*Block]stepDef
@@ -5282,9 +5278,8 @@ type frame struct {
 // (frame's calls): its sites, and the keep cell its result is kept in,
 // taken as the inlining is decided, as a root's call's is (plan).
 type frameCall struct {
-	sites     []*CallSite
-	keep      int
-	tailSplit bool
+	sites []*CallSite
+	keep  int
 }
 
 // givenPath is the path of a frame inlined at pc in the code of the frame
@@ -6661,28 +6656,13 @@ func (b *builder) frameCall(fr *frame, pc int) bool {
 			return false
 		}
 	}
-	tailSplit := false
-	if fn != 0 && in.Tail && !b.tailFrameCall {
-		if frameless != 0 || fr.noCalls || !b.leavesOut(fr, in) || b.inLoop(fr, pc) {
-			return false
-		}
-		// Only split a non-inlined tail call when no enclosing inlined
-		// frame was itself entered by a tail call: otherwise R -> fr ->
-		// callee is a proper tail-call chain whose calls must reuse R's
-		// frame in place rather than push a new frame via OpCall.
-		for p := fr; p != b.root; p = p.parent {
-			if p.parent == nil || p.at < 0 || p.at >= len(p.parent.p.Code) || p.parent.p.Code[p.at].Tail {
-				return false
-			}
-		}
-		tailSplit = true
-	} else if fn != 0 && (frameless != 0 || fr.noCalls) || b.tailFrameCall && fn == 0 {
+	if fn != 0 && (frameless != 0 || in.Tail && !b.tailFrameCall || fr.noCalls) || b.tailFrameCall && fn == 0 {
 		return false
 	}
 	if fr.calls == nil {
 		fr.calls = b.allocFrameCallMap()
 	}
-	fr.calls[pc] = frameCall{sites: sites, keep: b.f.Keeps, tailSplit: tailSplit}
+	fr.calls[pc] = frameCall{sites: sites, keep: b.f.Keeps}
 	b.f.Keeps++
 	return true
 }
@@ -6696,7 +6676,7 @@ func (b *builder) tailLeftOut(blk *Block, pc int) bool {
 	if b.cur == b.root {
 		return false
 	}
-	if b.through[blk] || b.tailSplit[blk] {
+	if b.through[blk] {
 		return true
 	}
 	fr := b.inlinedAt(blk, pc)
@@ -7119,12 +7099,7 @@ func (b *builder) inlineCandidate(at int32, total *inlineBudget) {
 		fr.inlined = b.allocFrameMap()
 	}
 	fr.inlined[pc] = child
-	if in := &fr.p.Code[pc]; in.Tail && in.Window && child.poly == nil && b.leavesOut(fr, in) && !b.inLoop(fr, pc) {
-		if _, ok := fr.calls[pc]; ok {
-			child.tailDeep = true
-		}
-	}
-	if !child.through && !child.tailDeep {
+	if !child.through {
 		delete(fr.calls, pc)
 	}
 }
@@ -7256,33 +7231,9 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 			fr.inlined[end].callBlock = blk
 		case b.host(end) && fr.calls[end].sites != nil:
 			// A call native code makes from the frame (frame's calls),
-			// which goes on after it. A non-inlined tail call (tailSplit)
-			// branches on OpTailShallow between a shallow frameCall and a
-			// deep one with fr left out (through, LeavesFrame).
-			if fr.calls[end].tailSplit {
-				blk.Kind = BlockIf
-				shallow := newBlock(end, end)
-				shallow.Kind = BlockPlain
-				deep := newBlock(end, end)
-				deep.Kind = BlockPlain
-				deep.Deferred = true
-				if b.through == nil {
-					b.through = map[*Block]bool{}
-				}
-				b.through[deep] = true
-				if b.tailSplit == nil {
-					b.tailSplit = map[*Block]bool{}
-				}
-				b.tailSplit[blk] = true
-				b.tailSplit[shallow] = true
-				b.edge(blk, shallow)
-				b.edge(blk, deep)
-				b.edge(shallow, fr.blockAt[end+1])
-				b.edge(deep, fr.blockAt[end+1])
-			} else {
-				blk.Kind = BlockPlain
-				b.edge(blk, fr.blockAt[end+1])
-			}
+			// which goes on after it.
+			blk.Kind = BlockPlain
+			b.edge(blk, fr.blockAt[end+1])
 		case b.host(end) || b.unfed(end):
 			blk.Kind = BlockExit
 		default:
@@ -9725,7 +9676,7 @@ func (b *builder) loopEntries(entries []bool) {
 // after it -- but a callee's start, which goes to its first block -- as a
 // loop's back edges, and blk its header.
 func (b *builder) markBackedges(blk *Block) {
-	if b.dispatched[blk] != nil || b.through[blk] || b.tailSplit[blk] && blk.Kind == BlockPlain {
+	if b.dispatched[blk] != nil || b.through[blk] {
 		// A check of which callee a call of several calls (planInlined),
 		// reached from the call's block, or the check before it, at the
 		// call's own PC -- or the call made natively past them: no loop's.
@@ -10795,10 +10746,6 @@ func (b *builder) placeAfter(blk *Block, made []*Block, cont *Block) {
 		}
 	}
 	b.endOf[cont.ID] = b.endOf[blk.ID]
-	if b.tailSplit[blk] {
-		delete(b.tailSplit, blk)
-		b.tailSplit[cont] = true
-	}
 }
 
 // loop ends blk, the root frame's block being filled, at a loop of blocks
@@ -12386,12 +12333,6 @@ func (b *builder) instruction(blk *Block, pc int) {
 			}
 		}
 		if in.Op == ir.Host && in.Whole && b.whole(blk, pc, in, gd) {
-			break
-		}
-		if b.cur != b.root && blk.Kind == BlockIf && b.tailSplit[blk] {
-			shallow := f.newValue(blk, OpTailShallow, Bool)
-			shallow.Index = b.cur.depth
-			blk.Control = shallow
 			break
 		}
 		if in.Tail && in.Window {

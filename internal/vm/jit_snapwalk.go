@@ -556,25 +556,33 @@ func (q *jitWalkQueue) pop() int32 {
 	return top
 }
 
-// jitWalkBudget mirrors ssa.inlineBudget so background snapshot gathering
-// stops once the inliner's own budget is spent.
+// jitWalkBudget mirrors ssa.inlineBudget with headroom so background
+// snapshot gathering stops once well past the inliner's own budget, while
+// candidates that ssa later skips (recursion, NeverInlined, frame checks)
+// do not starve subsequent candidates that ssa inlines.
 type jitWalkBudget struct {
 	inlined, smalls int
 }
 
+const (
+	jitWalkSmallTotal = 2 * ssa.MaxInlineSmallTotal
+	jitWalkTotal      = 2 * ssa.MaxInlineTotal
+	jitWalkAbsolute   = 2 * ssa.MaxInlineAbsolute
+)
+
 func (b *jitWalkBudget) fits(c *jitWalkCandidate) bool {
-	if c.allSmallOrNum && b.smalls < ssa.MaxInlineSmallTotal {
+	if c.allSmallOrNum && b.smalls < jitWalkSmallTotal {
 		return true
 	}
-	return b.inlined < ssa.MaxInlineAbsolute && b.inlined+int(c.size)*ssa.InlineReserve/10 <= ssa.MaxInlineTotal
+	return b.inlined < jitWalkAbsolute && b.inlined+int(c.size)*ssa.InlineReserve/10 <= jitWalkTotal
 }
 
 func (b *jitWalkBudget) charge(c *jitWalkCandidate) {
-	if c.small && b.smalls < ssa.MaxInlineSmallTotal {
+	if c.small && b.smalls < jitWalkSmallTotal {
 		b.smalls += int(c.own)
 		return
 	}
-	if c.allSmallOrNum && b.smalls < ssa.MaxInlineSmallTotal && b.inlined+int(c.size)*ssa.InlineReserve/10 > ssa.MaxInlineTotal {
+	if c.allSmallOrNum && b.smalls < jitWalkSmallTotal && b.inlined+int(c.size)*ssa.InlineReserve/10 > jitWalkTotal {
 		b.smalls += int(c.own)
 		return
 	}
@@ -582,7 +590,7 @@ func (b *jitWalkBudget) charge(c *jitWalkCandidate) {
 }
 
 func (b *jitWalkBudget) exhausted() bool {
-	return b.smalls >= ssa.MaxInlineSmallTotal && b.inlined >= ssa.MaxInlineTotal
+	return b.smalls >= jitWalkSmallTotal && b.inlined >= jitWalkTotal
 }
 
 // gatherNodes takes, for s, the root of fb's compile, once its asking is
@@ -602,13 +610,14 @@ func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 	var q jitWalkQueue
 	var budget jitWalkBudget
 	var nestBuf []int32
+	var direct []*jitSnapshot
 	discoverSnap := func(c *jitSnapshot, freq float64, known bool, loops int32) {
 		d := &c.d.inline
 		if !d.derives || d.discovered || c.d.dropped {
 			return
 		}
 		d.discovered = true
-		nestBuf = c.discover(r, &q, freq, known, loops, nestBuf)
+		nestBuf, direct = c.discover(r, &q, freq, known, loops, nestBuf, direct)
 		if d.derives {
 			d.keptTargets = slices.Clone(w.found)
 		}
@@ -616,16 +625,28 @@ func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 		w.found = w.found[:0]
 	}
 	// Discover the root and any snapshots already made during askReg (such
-	// as accessors via nestReg), and any snapshots added by nestReg while
-	// gathering callees below.
+	// as accessors via nestReg), plus any snapshots added by nestReg or
+	// direct gathers (ForEach callbacks, made closure templates) below.
 	nodeIdx := 0
 	drainNodes := func() {
-		for nodeIdx < len(s.nodes) && w.eager == jitWalkDerived {
-			c := s.nodes[nodeIdx]
-			nodeIdx++
-			if !c.d.inline.discovered {
-				discoverSnap(c, 1, true, 0)
+		for w.eager == jitWalkDerived {
+			if nodeIdx < len(s.nodes) {
+				c := s.nodes[nodeIdx]
+				nodeIdx++
+				if !c.d.inline.discovered {
+					discoverSnap(c, 1, true, 0)
+				}
+				continue
 			}
+			if len(direct) != 0 {
+				c := direct[0]
+				direct = direct[1:]
+				if !c.d.inline.discovered {
+					discoverSnap(c, 1, true, 0)
+				}
+				continue
+			}
+			break
 		}
 	}
 	drainNodes()
@@ -633,21 +654,28 @@ func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 		if budget.exhausted() {
 			break
 		}
-		cand := &q.cands[q.pop()]
-		if !budget.fits(cand) {
+		cand := q.cands[q.pop()]
+		if !budget.fits(&cand) {
 			continue
 		}
-		budget.charge(cand)
+		gathered := false
 		for k := range int(cand.ntargets) {
 			n := cand.targets[k]
+			wasNil := n.s == nil
 			cs := cand.parent.gatherNode(r, n, int(cand.depth))
 			if w.eager != jitWalkDerived {
 				break
 			}
+			if wasNil && n.s != nil {
+				gathered = true
+			}
 			if cs != nil {
 				discoverSnap(cs, cand.freq, cand.known, cand.loops)
-				drainNodes()
 			}
+			drainNodes()
+		}
+		if gathered {
+			budget.charge(&cand)
 		}
 	}
 	js.keptFound, w.found = w.found, nil
@@ -659,7 +687,7 @@ func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 // offer it (prepareNode) and enqueuing inlineable candidates on q in the
 // inliner's order; loops' callbacks and templates of closures made by the
 // root are gathered directly.
-func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, parentKnown bool, parentLoops int32, nestBuf []int32) []int32 {
+func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, parentKnown bool, parentLoops int32, nestBuf []int32, direct []*jitSnapshot) ([]int32, []*jitSnapshot) {
 	ctx := *s.callCtx()
 	ctx.p = nil
 	src := jitInlineSnap{s: s, gather: true}
@@ -739,13 +767,13 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 		}
 		pre, t, ok := jitInlineCall(&ctx, rpc, src)
 		if w.eager != jitWalkDerived {
-			return nestBuf
+			return nestBuf, direct
 		}
 		if ok && t.n == 1 {
 			if pre, ok := jitInlineTarget(&ctx, src, pre, &t, 0); ok {
 				n := s.prepareNode(r, pre.cl)
 				if w.eager != jitWalkDerived {
-					return nestBuf
+					return nestBuf, direct
 				}
 				if n != nil {
 					polyBuf[0] = n
@@ -761,7 +789,7 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 				}
 				nd := s.prepareNode(r, pre.cl)
 				if w.eager != jitWalkDerived {
-					return nestBuf
+					return nestBuf, direct
 				}
 				if nd != nil {
 					polyBuf[m] = nd
@@ -777,15 +805,15 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 			if cb := l.nativeCalls[f.i].callback(); cb != nil && cb.reg != nil {
 				n := s.prepareNode(r, cb)
 				if w.eager != jitWalkDerived {
-					return nestBuf
+					return nestBuf, direct
 				}
-				if n != nil && s == s.root && canRecurse {
-					// A root ForEach callback is planned before inlineQueued
-					// (planCallback): gather it directly.
+				if n != nil && canRecurse {
 					if n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures {
-						s.gatherNode(r, n, s.depth+1)
+						if cs := s.gatherNode(r, n, s.depth+1); cs != nil {
+							direct = append(direct, cs)
+						}
 						if w.eager != jitWalkDerived {
-							return nestBuf
+							return nestBuf, direct
 						}
 					}
 				}
@@ -798,18 +826,20 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 				t.fn.RegCode()
 				n := s.prepareNode(r, t)
 				if w.eager != jitWalkDerived {
-					return nestBuf
+					return nestBuf, direct
 				}
 				if n != nil && canRecurse && (n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && w.closures) {
-					s.gatherNode(r, n, s.depth+1)
+					if cs := s.gatherNode(r, n, s.depth+1); cs != nil {
+						direct = append(direct, cs)
+					}
 					if w.eager != jitWalkDerived {
-						return nestBuf
+						return nestBuf, direct
 					}
 				}
 			}
 		}
 	}
-	return nestBuf
+	return nestBuf, direct
 }
 
 // prepareNode prepares cl's lightweight walk node for deriveInline: its
@@ -1278,6 +1308,12 @@ func (q jitInlineSnap) take(cl *closure, p *ir.Program) ssa.Feedback {
 	n := q.w().node(cl, q.s.depth)
 	c := n.s
 	if c == nil {
+		if n.taken && !(n.inl == ir.Inlineable || n.inl == ir.LoopTooLarge && q.w().closures) {
+			// Refused by its register code (e.g. TooLarge): the build checks
+			// Inlineability before asking its feedback, as takeNode's level-0
+			// shell snapshot did without gathering.
+			return &jitRegSnapshot{s: &jitSnapshot{root: q.s.root, fb: &jitFeedback{fn: cl.fn, cl: cl}}}
+		}
 		// Looked at, not taken: the gather's decision was otherwise.
 		q.w().missed = true
 		panic(jitSnapMiss{snapInline, 0, q.s.depth})

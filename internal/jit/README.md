@@ -1136,7 +1136,8 @@ inliner's own budget in its priority-queue order (`jitWalkQueue`, using
 unbounded traversal to max depth: lightweight per-callee facts
 (`prepareNode`) are gathered first while full per-callee snapshots
 (`gatherNode`) are taken only for candidates within the inliner budget
-(plus root `ForEach` callbacks, `CalledClosure` templates, and accessor
+(with 2x headroom so candidates `ssa` skips do not starve later ones,
+plus `ForEach` callbacks, `CalledClosure` templates, and accessor
 getters discovered during gathering). It copies the call caches and the
 learning's headers; the latter are taken once the PCs are asked, so that
 they hold what the questions still asked on the goroutine appended, cut to
@@ -5009,12 +5010,7 @@ some (its native call sites, which the call's plan does not take, being
 inlined: `OpTailSelf`'s `Calls`), and an inlined frame of a call's, not
 a construction's, inlined at a call of the same form, a plain call's or a
 method's, makes the call natively with itself left out (`frameCallTail`,
-`InlineCache`'s `CallState`, `Value.LeftOut`): both for an inlined tail
-callee (`child.tailDeep`) and for a non-inlined tail call inside an
-inlined frame (`frameCall.tailSplit`, when no enclosing inlined frame
-was entered via a tail call, branching on `OpTailShallow` between a
-shallow `frameCall` and a deep `LeavesFrame` `frameCall`). The call is
-described by
+`InlineCache`'s `CallState`, `Value.LeftOut`): the call is described by
 the state at the frame's own call -- its caller waiting for the frame's
 answer, which is the callee's -- and its callee's level takes the
 context the frame's would have (`mir`'s `callSkip`), so that the frames
