@@ -994,9 +994,6 @@ type InlineCache struct {
 	// StringContentFeedback says it: what native code compares a string
 	// with by its length and its bytes.
 	Str *string
-	// SharedElems are the constant elements of a shared array literal
-	// (RNewArrayK, CallSite.Shared) for escape analysis.
-	SharedElems []SharedElem
 }
 
 // SharedElem is one constant element of a shared array literal (RNewArrayK):
@@ -1007,12 +1004,31 @@ type SharedElem struct {
 	Cell uint64
 }
 
-// SharedElems are the constant elements of a shared array literal, if any.
-func (v *Value) SharedElems() []SharedElem {
-	if v.IC == nil {
-		return nil
+type sharedElemEntry struct {
+	v     *Value
+	elems []SharedElem
+}
+
+// SetSharedElems records the constant elements of a shared array literal v
+// on f (kept off InlineCache so ordinary ICs stay small).
+func (f *Func) SetSharedElems(v *Value, elems []SharedElem) {
+	for i := range f.sharedElems {
+		if f.sharedElems[i].v == v {
+			f.sharedElems[i].elems = elems
+			return
+		}
 	}
-	return v.IC.SharedElems
+	f.sharedElems = append(f.sharedElems, sharedElemEntry{v: v, elems: elems})
+}
+
+// SharedElems returns the constant elements of a shared array literal v, if any.
+func (f *Func) SharedElems(v *Value) []SharedElem {
+	for i := range f.sharedElems {
+		if f.sharedElems[i].v == v {
+			return f.sharedElems[i].elems
+		}
+	}
+	return nil
 }
 
 // ConstString is the string v, a string constant's cell (OpConstCell), holds
@@ -1502,7 +1518,8 @@ type Func struct {
 	// NoElements records that an optimization (such as array escape
 	// analysis reading or writing a hole) depends on the realm's
 	// no-elements protector.
-	NoElements bool
+	NoElements  bool
+	sharedElems []sharedElemEntry
 	// CellsBack says the cells of the code's captured locals, which a
 	// native call's frame takes from CellsPool at its entries (GoCells),
 	// CellsCount of them, go back to the pool once it returns natively:

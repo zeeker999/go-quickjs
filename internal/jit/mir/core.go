@@ -2061,11 +2061,13 @@ func (c *core) allocate() error {
 			if !fused && ssa.RefillsPools(v) {
 				pa = p + 1
 			}
-			for ai, a := range v.Args {
-				if v.Op == ssa.OpKept && ai == 0 && isKeepCell(a) {
-					continue
-				}
-				if v.Op == ssa.OpJoinCheck && ai >= 1 && ai%2 == 1 && isKeepCell(a) {
+			args := v.Args
+			if v.Op == ssa.OpKept && len(args) > 0 && isKeepCell(args[0]) {
+				args = args[1:]
+			}
+			isJoinCheck := v.Op == ssa.OpJoinCheck
+			for ai, a := range args {
+				if isJoinCheck && ai&1 == 1 && isKeepCell(a) {
 					continue
 				}
 				use(a, pa)
@@ -6210,11 +6212,12 @@ func keepCellIndex(s *ssa.Value) (int, bool) {
 	if s == nil {
 		return 0, false
 	}
-	switch s.Op {
-	case ssa.OpKeep:
+	if s.Op == ssa.OpKeep {
 		return s.Index, s.Index >= 0
-	case ssa.OpCallCell:
-		if w := s.Args[0]; w.WritesKeepCell() && w.Op != ssa.OpBigBox && w.Index >= 0 {
+	}
+	if s.Op == ssa.OpCallCell {
+		w := s.Args[0]
+		if w.Op == ssa.OpCall && w.Index >= 0 && w.IC != nil && len(w.IC.Calls) != 0 {
 			return w.Index, true
 		}
 	}

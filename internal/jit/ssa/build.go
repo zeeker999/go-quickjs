@@ -11995,7 +11995,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		ic.Calls = f.oneSite(CallSite{Pool: site.Pool, Alloc: true, Literal: true, Array: in.Op == ir.ArrayLiteral, Argc: len(elems), ThisSlot: -1,
 			Shared: in.Op == ir.ArrayLiteral && site.Shared})
 		if shared != nil {
-			ic.SharedElems = shared
+			f.SetSharedElems(call, shared)
 		}
 		call.Index = keep
 		cell := f.newValue(blk, OpCallCell, Source, call)

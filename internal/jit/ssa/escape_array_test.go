@@ -91,7 +91,7 @@ func TestScalarReplaceArraySharedLiteral(t *testing.T) {
 	call, _, ptr := makeVirtualArray(f, b, st, CallSite{
 		Pool: 0x1000, Alloc: true, Literal: true, Shared: true, Array: true, Argc: 2, ThisSlot: -1,
 	})
-	call.IC.SharedElems = []SharedElem{{Val: ir.Float(3)}, {Val: ir.Float(7)}}
+	f.SetSharedElems(call, []SharedElem{{Val: ir.Float(3)}, {Val: ir.Float(7)}})
 	k1 := f.newValue(b, OpConstF64, Float64)
 	k1.Const = ir.Float(1)
 	r1 := f.newValue(b, OpElemRead, Float64, ptr, k1)

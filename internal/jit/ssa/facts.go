@@ -403,8 +403,8 @@ type factScratch struct {
 	// loaded slots are the values it was entered with, or nil.
 	start *Block
 	// placeOf is, by the ID of a cell (OpPropCell, OpElemCell), one past
-	// its place; numOf is, by the ID of an OpLoadCell whose place held a
-	// known Float64 at the load, that Float64 value (for OpUnboxF64/OpNumberF64);
+	// its place; numLoads records the sparse OpLoadCell values whose place
+	// held a known Float64 at the load (for OpUnboxF64/OpNumberF64);
 	// subst, by value ID, the value found again that replaces
 	// it. hasSubst says the walk has replaced a value so far: until it
 	// has, nothing can name a replacement, and block and value look for
@@ -412,7 +412,7 @@ type factScratch struct {
 	// that kills what the code knows (killing), whose kills knownFacts
 	// gathers of those blocks alone; set for every block at its start.
 	placeOf  []int32
-	numOf    []*Value
+	numLoads []numLoad
 	subst    []*Value
 	hasSubst bool
 	hasKill  []bool
@@ -988,12 +988,36 @@ func writesElements(v *Value) bool {
 	return false
 }
 
+// numLoad pairs an OpLoadCell value ID with the Float64 known at its place.
+type numLoad struct {
+	id int
+	v  *Value
+}
+
+func (k *factScratch) findNumLoad(id int) *Value {
+	for i := len(k.numLoads) - 1; i >= 0; i-- {
+		if k.numLoads[i].id == id {
+			return k.numLoads[i].v
+		}
+	}
+	return nil
+}
+
 // addedPrefix is a slot's known values captured before a single-transition
 // property-adding write (From -> Next) so they can be forwarded to Next.
 type addedPrefix struct {
 	idx    int
 	tagged *Value
 	number *Value
+}
+
+// propWriteAdded runs kills and added for a single-transition property-adding
+// write while preserving known values of prefix slots from add.From on add.Next.
+func (k *factScratch) propWriteAdded(v *Value) {
+	var prefixBuf [8]addedPrefix
+	prefixN := k.snapshotPrefix(v, &prefixBuf)
+	k.kills(v, true)
+	k.added(v, prefixBuf[:prefixN])
 }
 
 // snapshotPrefix captures any known values at indices < add.Index on obj when
@@ -1093,7 +1117,7 @@ func (k *factScratch) bytes() int {
 		capBytes(k.numbers) + capBytes(k.info) + capBytes(k.own) + capBytes(k.region) + capBytes(k.ownAt) + capBytes(k.regionAt) +
 		capBytes(k.visit) + capBytes(k.meets) + capBytes(k.entered) + capBytes(k.groupHead) + capBytes(k.groups) + capBytes(k.entries) +
 		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + capBytes(k.hasKill) + capBytes(k.polyOps) +
-		capBytes(k.numOf) + k.loops.bytes() + k.classes.bytes() + k.places.bytes() + capBytes(k.numbered)
+		capBytes(k.numLoads) + k.loops.bytes() + k.classes.bytes() + k.places.bytes() + capBytes(k.numbered)
 }
 
 // knownFacts marks the property operations whose object's shape is known
@@ -1210,7 +1234,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// its rounds are done with.
 	k.placeOf = idTable(sc.last, f.nextID)
 	sc.last = k.placeOf
-	k.numOf = idTable(k.numOf, f.nextID)
+	k.numLoads = k.numLoads[:0]
 	k.subst = idTable(sc.subst, f.nextID)
 	sc.subst = k.subst
 	k.hasSubst = false
@@ -1273,7 +1297,8 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// What points into the compile goes, as the workspace outlives it.
 	k.slotSeen, k.f = nil, nil
 	clear(k.subst)
-	clear(k.numOf)
+	clear(k.numLoads)
+	k.numLoads = k.numLoads[:0]
 	clear(k.vals)
 	clear(k.cells)
 	clear(k.tagged)
@@ -1654,8 +1679,8 @@ func (k *factScratch) value(v *Value) {
 			k.counts.Kinds++
 			return
 		}
-		if v.Args[0].ID < len(k.numOf) {
-			if num := k.numOf[v.Args[0].ID]; num != nil {
+		if len(k.numLoads) != 0 {
+			if num := k.findNumLoad(v.Args[0].ID); num != nil {
 				k.subst[v.ID] = k.find(num)
 				k.counts.Loads++
 				return
@@ -1680,7 +1705,7 @@ func (k *factScratch) value(v *Value) {
 				return
 			}
 			if x := k.numbers[p]; k.holds(p, x) {
-				k.numOf[v.ID] = x.v
+				k.numLoads = append(k.numLoads, numLoad{id: v.ID, v: x.v})
 			}
 			k.setIn(factTagged, p, k.at(v))
 		}
@@ -1734,10 +1759,9 @@ func (k *factScratch) value(v *Value) {
 	if !killing(v.Op) {
 		return
 	}
-	var prefixBuf [8]addedPrefix
-	prefixN := 0
-	if v.Op == OpPropWrite {
-		prefixN = k.snapshotPrefix(v, &prefixBuf)
+	if v.Op == OpPropWrite && !v.Upvalue && !v.Global && v.Add() != nil && len(v.Adds()) == 0 {
+		k.propWriteAdded(v)
+		return
 	}
 	if v.Op == OpCall && pushOrPop(v) && len(v.Args) > 0 {
 		id := root(v.Args[0]).ID
@@ -1757,7 +1781,7 @@ func (k *factScratch) value(v *Value) {
 			k.bindingStored(v)
 			break
 		}
-		k.added(v, prefixBuf[:prefixN])
+		k.added(v, nil)
 	case OpCellNumStore:
 		k.bindingStored(v)
 	case OpElemWrite, OpElemStore:

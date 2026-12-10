@@ -3,8 +3,11 @@ package mir
 import (
 	"testing"
 
+	jscompile "github.com/go-quickjs/go-quickjs/internal/compiler"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
 // TestCallStateMetadata verifies that callState, exitSource, and goArgOf
@@ -113,5 +116,52 @@ func TestCallStateMetadata(t *testing.T) {
 	arg, ok := c.goArgOf(k2)
 	if !ok || arg.Ref != abi.GoRefKeep || arg.From != 1 {
 		t.Fatalf("goArgOf(OpKept/OpKeep) = %+v, %v; want GoRefKeep(1)", arg, ok)
+	}
+}
+
+// TestLazyCallCellNotDropped verifies that a call whose OpCallCell is lazy
+// (not used by a phi) is not marked resultDropped.
+func TestLazyCallCellNotDropped(t *testing.T) {
+	t.Parallel()
+	ast, err := parser.Parse(`function f(g, n) { let s = 0; for (let i = 0; i < n; i++) { let r = g(i); s += r.x; } return s }`, parser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, err := jscompile.Compile(ast, jscompile.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn = fn.Constants[0].Fn
+	p, err := jitcompile.LowerReg(fn.RegCode(), fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ssa.BuildWith(p, nativeCallBenchFeedback{p: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssa.Optimize(f)
+	enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+	c, err := prepare(nil, f, enc, Settings(), amd64GPRs, amd64XMMs)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	found := false
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != ssa.OpCallCell {
+				continue
+			}
+			found = true
+			if !c.isLazy(v) {
+				t.Fatalf("expected OpCallCell %v to be lazy", v)
+			}
+			if c.resultDropped(v.Args[0]) {
+				t.Fatalf("call %v with live lazy OpCallCell %v was marked resultDropped", v.Args[0], v)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected at least one OpCallCell in compiled function")
 	}
 }
