@@ -890,6 +890,10 @@ func (c *compiler) gpr(v *ssa.Value, scratch amd64.Reg) amd64.Reg {
 		c.materialize(v, scratch)
 		return scratch
 	}
+	if k, ok := keepCellIndex(v); ok && !c.hasLoc[v.ID] {
+		c.a.Lea(scratch, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize))
+		return scratch
+	}
 	l, ok := c.loc(v)
 	if !ok {
 		panic(fmt.Sprintf("no location for %v (%v)", v, v.Op))
@@ -928,6 +932,10 @@ func (c *compiler) gdst(v *ssa.Value) amd64.Reg {
 func (c *compiler) gprInto(v *ssa.Value, dst amd64.Reg) {
 	if c.isLazy(v) {
 		c.materialize(v, dst)
+		return
+	}
+	if k, ok := keepCellIndex(v); ok && !c.hasLoc[v.ID] {
+		c.a.Lea(dst, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize))
 		return
 	}
 	if l := c.locAt(v); l.reg >= 0 {
@@ -1043,6 +1051,8 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 		} else {
 			c.slotSource(v.Aux, dst)
 		}
+	case ssa.OpCallCell:
+		c.a.Lea(dst, regCtx, abi.OffKeep+int32(v.Args[0].Index)*int32(c.enc.ValueSize))
 	case ssa.OpBoxF64:
 		if x := i32Boxed(v); x != nil {
 			// An int32's number, made of the int32 (core's i32Boxed).
@@ -9769,6 +9779,10 @@ func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 // word is in w, read where it came from -- its shadow, or the slot its
 // origin is -- or 0 for a primitive's. It uses scratchC.
 func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) {
+	if k, ok := keepCellIndex(x.Shadow); ok {
+		c.a.Load(scratchB, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize)+c.enc.RefOffset)
+		return
+	}
 	switch o, static := c.origin.Of(x); {
 	case x.Shadow != nil && cellSource(x.Shadow):
 		c.a.Load(scratchB, c.gpr(x.Shadow, scratchC), c.enc.RefOffset)
@@ -11056,6 +11070,10 @@ func (c *compiler) knownReference(v, a *ssa.Value, guard guardTo) bool {
 // that is a slot, or a shadow -- from there into scratchC. A shadow of 0,
 // a primitive's, exits. It uses scratchA and scratchB.
 func (c *compiler) sourceRef(a *ssa.Value, guard guardTo) {
+	if k, ok := keepCellIndex(a.Shadow); ok {
+		c.a.Load(scratchC, regCtx, abi.OffKeep+int32(k)*int32(c.enc.ValueSize)+c.enc.RefOffset)
+		return
+	}
 	o := c.origin.At(a)
 	if s := a.Shadow; s != nil && cellSource(s) {
 		c.a.Load(scratchC, c.gpr(s, scratchC), c.enc.RefOffset)

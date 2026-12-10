@@ -1111,6 +1111,7 @@ const (
 	GoRefSource
 	GoRefSlotSource
 	GoRefOrigin
+	GoRefKeep
 )
 
 // CallState is a native call's state as data, as V8's deoptimization data
@@ -1168,12 +1169,13 @@ func (st *CallState) Inlines() []ExitInline {
 // CallRecord is a CallState's record of one slot, its i'th: its value's
 // number word where Num says -- or, for ExitNone, the Word of the
 // context's Record[i], which the call wrote -- and its pointer word the
-// context's RecordRef[i], which the call wrote, if Ref; else that of slot
+// context's RecordRef[i], which the call wrote, if Ref; else from the
+// source Shadow names (if Shadow is not ExitNone); else that of slot
 // Origin, if Origin is not -1 and that slot holds a reference, and the
 // value is that slot's load (Load) or has its number word; else none.
 type CallRecord struct {
 	Slot, Origin int32
-	Num          ExitLoc
+	Num, Shadow  ExitLoc
 	Load, Ref    bool
 }
 
@@ -1387,6 +1389,13 @@ const (
 	// its conversion is made, or where it is not made at all.
 	ExitI32Reg
 	ExitI32Spill
+	// ExitSlotWord is the number word already held in frame slot N (a
+	// stable slot nothing writes while a native call runs).
+	ExitSlotWord
+	// ExitKeepAddr and ExitKeepWord are the address and number word of
+	// context keep cell N (Context.Keep[N]).
+	ExitKeepAddr
+	ExitKeepWord
 )
 
 // ExitInline is an inlined callee's frame an exit describes in a context
