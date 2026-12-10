@@ -10795,6 +10795,10 @@ func (b *builder) placeAfter(blk *Block, made []*Block, cont *Block) {
 		}
 	}
 	b.endOf[cont.ID] = b.endOf[blk.ID]
+	if b.tailSplit[blk] {
+		delete(b.tailSplit, blk)
+		b.tailSplit[cont] = true
+	}
 }
 
 // loop ends blk, the root frame's block being filled, at a loop of blocks

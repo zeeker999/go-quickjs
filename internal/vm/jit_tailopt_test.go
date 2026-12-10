@@ -98,13 +98,17 @@ func TestJITInlinedNonInlinedTailCall(t *testing.T) {
 			for (let t = 0; t < 3; t++) z = (z + t * 3 + x) | 0;
 			return (z & 255) + a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r + s + u + v + w + y;
 		}
-		function wrapper(x, fail) {
-			return bigTarget(x + 1, fail);
+		function wrapper(obj, fail) {
+			return bigTarget(obj.x + 1, fail);
 		}
+		const oA = { x: 1, a: 1 };
+		const oB = { b: 2, x: 2 };
+		const oC = { c: 3, d: 4, x: 3 };
+		const objs = [oA, oB, oC];
 		function driver(n, fail) {
 			let s = 0;
 			for (let i = 0; i < n; i++) {
-				const r = wrapper(i & 15, fail);
+				const r = wrapper(objs[i % 3], fail);
 				if (fail) return r;
 				s += r;
 			}
