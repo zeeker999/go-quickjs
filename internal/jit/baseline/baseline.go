@@ -481,8 +481,8 @@ type Compiler struct {
 	markTags []string
 	cache    cache
 	stats    Stats
-	// loaders are the shared loads of entries, by the slots they load.
-	loaders ltab[loadKey]
+	// loaders are the shared loads of entries, keyed by (next<<24 | x<<16 | slot).
+	loaders ltab[uint64]
 	// pool holds the compile's snapshots of the cache's entries.
 	pool []centry
 	// loadDone is the loaders' last jump, loadFail their way into the
@@ -528,8 +528,14 @@ type Compiler struct {
 	// backs are the branches back, each its pc and its target (blocks).
 	backs []int32
 	// memoLoad and memoDesc are the cache's last loader and descriptor
-	// (cacheLoader, cacheDesc).
+	// (cacheLoader, cacheDesc). loadPrefix caches the active loader prefix
+	// labels for cache.e[:cache.loadN].
 	memoLoad, memoDesc cacheMemo
+	loadPrefix         [len(cacheRegs)]Label
+	lastLoad           struct {
+		key uint64
+		l   Label
+	}
 	// blob says the compile lays the process's routines (BuildRoutines);
 	// rlab are a compile's jumps to them, by routine, -1 until asked for,
 	// and rused the routines it asked for, in order.
@@ -539,13 +545,8 @@ type Compiler struct {
 	rused []uint8
 	// rof is, by label, the routine whose jump it is, plus one, or 0.
 	rof []uint8
-	// lastLoad and lastDesc are the last loader and write-back
-	// descriptor asked for (loaderOf, descOf), which the next ask most
-	// often is; descList the descriptors, laid with the data.
-	lastLoad struct {
-		key loadKey
-		l   Label
-	}
+	// lastDesc is the last write-back descriptor asked for (descOf), which
+	// the next ask most often is; descList the descriptors, laid with the data.
 	lastDesc struct {
 		d [len(cacheRegs)]uint16
 		l Label
@@ -1006,7 +1007,7 @@ func (c *Compiler) Release() {
 	c.cold, c.stubs, c.labels, c.entry, c.leader, c.rof, c.pool = nil, nil, nil, nil, nil, nil, nil
 	c.coldCap, c.stubCap = 0, 0
 	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
-	c.loaders, c.descs, c.spills, c.plains, c.words8 = ltab[loadKey]{}, ltab[[len(cacheRegs)]uint16]{}, ltab[Label]{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
+	c.loaders, c.descs, c.spills, c.plains, c.words8 = ltab[uint64]{}, ltab[[len(cacheRegs)]uint16]{}, ltab[Label]{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
 	c.archRelease()
 	c.tz.Release()
 	c.z.Release()
@@ -1326,8 +1327,6 @@ func (c *Compiler) later(f func()) {
 type coldItem struct {
 	w bytecode.RInstr
 	n uint64
-	// m is a second word, and b a few flags, of the kinds that keep them.
-	m uint64
 	l [6]int32
 	// s is a snapshot of the cache's entries (snapRef): where in the
 	// compile's pool, and how many.
@@ -1825,21 +1824,43 @@ func (c *Compiler) wbRoutine() Label {
 	return c.wb
 }
 
-// loadKey is a key of the slots a snapshot's entries load and their
-// registers, in order.
-type loadKey struct {
-	n    uint8
-	x    [len(cacheRegs)]uint8
-	slot [len(cacheRegs)]uint16
+// loadDoneRoutine returns the loaders' terminal jump routine.
+func (c *Compiler) loadDoneRoutine() Label {
+	if c.loadDone < 0 && !c.sharedRoutine(&c.loadDone, rLoadDone) {
+		c.loadDone = c.a.NewLabel()
+		c.laterK(coldItem{f: ckLoadDone, l: [6]int32{int32(c.loadDone)}})
+	}
+	return c.loadDone
 }
 
-// hash is a hash of k, for the loaders' table.
-func (k *loadKey) hash() uint32 {
-	h := uint64(k.n)
-	for i := range k.n {
-		h = h*0x100000001B3 ^ uint64(k.x[i])<<16 ^ uint64(k.slot[i])
+// loaderStep returns the shared loader routine that loads slot into register x
+// and jumps to next (the routine for the prefix before it). Each step is keyed
+// by (next<<24 | x<<16 | slot) in the uint64 trie table c.loaders.
+func (c *Compiler) loaderStep(next Label, x XReg, slot uint16) Label {
+	key := uint64(uint32(next))<<24 | uint64(x)<<16 | uint64(slot)
+	if c.lastLoad.l >= 0 && key == c.lastLoad.key {
+		return c.lastLoad.l
 	}
-	return hash64(h)
+	hk := hash64(key)
+	if l, ok := c.loaders.get(key, hk); ok {
+		c.lastLoad.key, c.lastLoad.l = key, l
+		return l
+	}
+	l := c.a.NewLabel()
+	c.loaders.put(key, hk, l)
+	c.lastLoad.key, c.lastLoad.l = key, l
+	fail := c.loadFailRoutine()
+	c.laterK(coldItem{f: ckLoader, l: [6]int32{int32(l), int32(fail), int32(next)}, r: [2]uint16{slot}, x: x})
+	return l
+}
+
+// loaderOf returns the shared loader routine for snap's cached entries.
+func (c *Compiler) loaderOf(snap []centry) Label {
+	parent := c.loadDoneRoutine()
+	for _, e := range snap {
+		parent = c.loaderStep(parent, e.x, e.slot)
+	}
+	return parent
 }
 
 // descHash is a hash of a descriptor's words, for the descriptors' table.
@@ -1849,14 +1870,6 @@ func descHash(d *[len(cacheRegs)]uint16) uint32 {
 		h = h*0x100000001B3 ^ uint64(w)
 	}
 	return hash64(h)
-}
-
-func loadKeyOf(snap []centry) loadKey {
-	k := loadKey{n: uint8(len(snap))}
-	for i, e := range snap {
-		k.x[i], k.slot[i] = uint8(e.x), e.slot
-	}
-	return k
 }
 
 // slotOff is the window's offset of register r's number word.

@@ -306,7 +306,7 @@ func (c *Compiler) entryStub(pc int) {
 	}
 	if c.cache.n == 0 {
 		// The epochs' base alone held.
-		c.laterK(coldItem{f: ckEntry, l: labs(-1), pc: int32(pc), r: [2]uint16{ep}})
+		c.laterK(coldItem{f: ckEntry, l: [6]int32{-1}, pc: int32(pc), r: [2]uint16{ep}})
 		return
 	}
 	load := c.cacheLoader()
@@ -314,7 +314,7 @@ func (c *Compiler) entryStub(pc int) {
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
 	}
-	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word, r: [2]uint16{ep}})
+	c.laterK(coldItem{f: ckEntry, l: [6]int32{int32(load)}, pc: int32(pc), n: word, r: [2]uint16{ep}})
 }
 
 // epochsRoutine is the compile's shared helper that reloads the running
@@ -373,42 +373,6 @@ func (c *Compiler) layLoader(k *coldItem) {
 	a.BCond(HS, k.lab(1))
 	a.LoadF(k.x, rgs, slotOff(k.r[0]))
 	c.jmpTo(k.lab(2))
-}
-
-// loaderOf is the routine that loads snap's slots, each loaded and
-// checked to be a number, then on at x1; where one is not, the
-// instruction x19's miss word names (missWord) is run by its handler
-// (loadFailRoutine). A block's entries hold its slots in the order it
-// loaded them, so that the routine is its last slot's load and a jump to
-// the routine of the slots before it, which the entries before share.
-func (c *Compiler) loaderOf(snap []centry) Label {
-	if len(snap) == 0 {
-		if c.loadDone < 0 && !c.sharedRoutine(&c.loadDone, rLoadDone) {
-			a := &c.a
-			c.loadDone = a.NewLabel()
-			c.laterK(coldItem{f: ckLoadDone, l: labs(c.loadDone)})
-		}
-		return c.loadDone
-	}
-	key := loadKeyOf(snap)
-	if c.lastLoad.l >= 0 && key == c.lastLoad.key {
-		// A block's entries one after another, holding the same.
-		return c.lastLoad.l
-	}
-	hk := key.hash()
-	if l, ok := c.loaders.get(key, hk); ok {
-		c.lastLoad.key, c.lastLoad.l = key, l
-		return l
-	}
-	a := &c.a
-	l := a.NewLabel()
-	c.loaders.put(key, hk, l)
-	c.lastLoad.key, c.lastLoad.l = key, l
-	e := snap[len(snap)-1]
-	next := c.loaderOf(snap[:len(snap)-1])
-	fail := c.loadFailRoutine()
-	c.laterK(coldItem{f: ckLoader, l: labs(l, fail, next), r: [2]uint16{e.slot}, x: e.x})
-	return l
 }
 
 // loadFailRoutine is the loaders' shared way out where a slot is not a

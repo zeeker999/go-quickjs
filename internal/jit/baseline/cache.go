@@ -38,6 +38,9 @@ type cache struct {
 	// used has bit (x - cacheRegs[0]) set for each register currently held
 	// in e[:n], so free() finds the lowest unused cache register in O(1).
 	used uint16
+	// loadN is how many prefix entries in e[:n] have their loader label
+	// cached in Compiler.loadPrefix.
+	loadN uint8
 	// ver counts the changes of which slots the registers hold, and dver
 	// those of their dirty and canonical marks too: an entry's loader
 	// (cacheLoader) and a miss's descriptor (cacheDesc) are the last
@@ -59,6 +62,7 @@ type cache struct {
 func (k *cache) reset() {
 	k.n = 0
 	k.used = 0
+	k.loadN = 0
 	k.ver++
 	k.dver++
 	k.ep = false
@@ -137,6 +141,12 @@ func (k *cache) drop(slot uint16) {
 		k.used &^= 1 << (k.e[i].x - cacheRegs[0])
 		k.e[i] = k.e[k.n-1]
 		k.n--
+		if uint8(i) < k.loadN {
+			k.loadN = uint8(i)
+		}
+		if int(k.loadN) > k.n {
+			k.loadN = uint8(k.n)
+		}
 		k.ver++
 		k.dver++
 	}
@@ -250,9 +260,27 @@ func (c *Compiler) cacheLoader() Label {
 	if m := &c.memoLoad; m.ok && m.ver == c.cache.ver {
 		return m.l
 	}
-	l := c.loaderOf(c.cache.e[:c.cache.n])
-	c.memoLoad.ver, c.memoLoad.l, c.memoLoad.ok = c.cache.ver, l, true
-	return l
+	k := &c.cache
+	n := k.n
+	if n == 0 {
+		l := c.loadDoneRoutine()
+		c.memoLoad.ver, c.memoLoad.l, c.memoLoad.ok = k.ver, l, true
+		return l
+	}
+	var parent Label
+	if k.loadN == 0 {
+		parent = c.loadDoneRoutine()
+	} else {
+		parent = c.loadPrefix[k.loadN-1]
+	}
+	for i := int(k.loadN); i < n; i++ {
+		e := k.e[i]
+		parent = c.loaderStep(parent, e.x, e.slot)
+		c.loadPrefix[i] = parent
+	}
+	k.loadN = uint8(n)
+	c.memoLoad.ver, c.memoLoad.l, c.memoLoad.ok = k.ver, parent, true
+	return parent
 }
 
 // cacheDesc is the write-back descriptor of the cache's entries (descOf):
