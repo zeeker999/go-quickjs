@@ -15,8 +15,11 @@ import (
 var stampLayout = &Layout{
 	CacheSize: 48, CacheOwnShape: 8, CacheShape: 0, CacheGetter: 16, CacheCell: 24,
 	CacheP1: 32, CacheP2: 40, CacheS1: 48, CacheIdx: 16, CellValid: 8,
-	ObjValp: 24, ObjShape: 8, CtxObjBits: 40, CtxCC: 48, CCCounts: 16,
+	ObjValp: 24, ObjShape: 8, ObjValn: 32, ObjFlags: 6, ObjSize: 40,
+	FlagMapped: 2, FlagShared: 8, FlagExt: 4, HoleWord: 0xfff8000000000001,
+	CtxObjBits: 40, CtxCC: 48, CCCounts: 16, CCEpochs: 24,
 	CtxBLRet: 64, CtxBLNext: 72, CtxV0: 80, CtxV1: 88,
+	CtxEpoch: 104, CtxCl: 112, CtxFV: 120, CtxEpochNext: 136, ClUpvals: 16,
 }
 
 // stampCase is a stamped sequence and its operands' bounds, of its forms.
@@ -43,6 +46,11 @@ func stampCases(l *Layout) []stampCase {
 		{"ownedCallCount", &ownedCallCntStamp, (*Compiler).segOwnedCallCount, []int64{8}, []int64{4088}, 2},
 		{"ownedCallPlain", &ownedCallPlainSt, (*Compiler).segOwnedCallPlain, nil, nil, 2},
 		{"ownedContBody", &ownedContBodyStamp, (*Compiler).segOwnedContBody, nil, []int64{2046}, 3},
+		{"setIndexArr", &setIndexArrStamp, (*Compiler).segSetIndexArr, nil, nil, 3},
+		{"getUpval", &getUpvalStamp, (*Compiler).segGetUpval, nil, []int64{2046, 4095}, 3},
+		{"getGlobalHeld", &getGlobalHeldStamp, (*Compiler).segGetGlobalSharedHeld, nil, []int64{2046, maxC}, 3},
+		{"getGlobalHold", &getGlobalHoldStamp, (*Compiler).segGetGlobalSharedHold, nil, []int64{2046, maxC}, 3},
+		{"getGlobalDirect", &getGlobalDirectStamp, (*Compiler).segGetGlobalSharedDirect, nil, []int64{2046, maxC}, 3},
 	}
 }
 

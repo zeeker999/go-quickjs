@@ -1246,7 +1246,12 @@ func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 	}
 	A := w.A()
 	miss := c.miss(pc, w)
-	if c.getGlobalStamped(A, C, miss) {
+	if c.t.Shared {
+		if c.getGlobalSharedStamped(pc, A, C, miss) {
+			c.stats.Owned++
+			return true
+		}
+	} else if c.getGlobalStamped(A, C, miss) {
 		c.stats.Owned++
 		return true
 	}
@@ -2082,19 +2087,20 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
 		a.Jcc(CondE, other)
 	}
-	a.LoadU16(RDX, RSI, l.ObjFlags)
-	a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagShared|l.FlagExt), false)
-	a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
-	a.Jcc(CondNE, other)
-	past, store := a.NewLabel(), a.NewLabel()
-	a.CmpMem(RCX, RSI, l.ObjSize+8, true)
-	a.Jcc(CondAE, past)
-	a.ShiftImm(Shl, RCX, 4, true)
-	a.AddMem(RCX, RSI, l.ObjSize)
-	a.MovImm(RDX, l.HoleWord)
-	a.CmpMem(RDX, RCX, 0, true)
-	hole := a.NewLabel()
-	a.Jcc(CondE, hole)
+	past, store, hole := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	if !c.setIndexArrStamped(other, past, hole) {
+		a.LoadU16(RDX, RSI, l.ObjFlags)
+		a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagShared|l.FlagExt), false)
+		a.OpImm(Cmp, RDX, int32(l.FlagExt), false)
+		a.Jcc(CondNE, other)
+		a.CmpMem(RCX, RSI, l.ObjSize+8, true)
+		a.Jcc(CondAE, past)
+		a.ShiftImm(Shl, RCX, 4, true)
+		a.AddMem(RCX, RSI, l.ObjSize)
+		a.MovImm(RDX, l.HoleWord)
+		a.CmpMem(RDX, RCX, 0, true)
+		a.Jcc(CondE, hole)
+	}
 	// A hole: filled where nothing on the array or its chain can see the
 	// store, the compile's.
 	c.laterK(coldItem{f: ckRoutine2, l: labs(hole, store, miss, c.fillRoutine())})

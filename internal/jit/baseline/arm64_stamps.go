@@ -114,25 +114,30 @@ func slotForm(r uint16) bool { return slotOff(r)+8 < 8*4096 }
 // start, layRecvStore's, getIndex's Array read, and the link's and the
 // storeAt's stubs (stubImm's link shares stubLinkStamp).
 var (
-	getPropStamp       stampSlot
-	getPropCellStamp   stampSlot
-	getPropProto1Stamp stampSlot
-	getPropProto2Stamp stampSlot
-	getMethodOwnStamp  stampSlot
-	getMethodCellStamp stampSlot
-	getMethodP1Stamp   stampSlot
-	getMethodP2Stamp   stampSlot
-	setPropOwnStamp    stampSlot
-	moveSlotStamp      stampSlot
-	ownedCallCntStamp  stampSlot
-	ownedCallPlainSt   stampSlot
-	ownedContBodyStamp stampSlot
-	routine2Stamp      stampSlot
-	primMethodPreStamp stampSlot
-	recvStoreStamp     stampSlot
-	getIndexArrStamp   stampSlot
-	stubLinkStamp      stampSlot
-	stubStoreAtStamp   stampSlot
+	getPropStamp         stampSlot
+	getPropCellStamp     stampSlot
+	getPropProto1Stamp   stampSlot
+	getPropProto2Stamp   stampSlot
+	getMethodOwnStamp    stampSlot
+	getMethodCellStamp   stampSlot
+	getMethodP1Stamp     stampSlot
+	getMethodP2Stamp     stampSlot
+	setPropOwnStamp      stampSlot
+	moveSlotStamp        stampSlot
+	ownedCallCntStamp    stampSlot
+	ownedCallPlainSt     stampSlot
+	ownedContBodyStamp   stampSlot
+	routine2Stamp        stampSlot
+	primMethodPreStamp   stampSlot
+	recvStoreStamp       stampSlot
+	getIndexArrStamp     stampSlot
+	setIndexArrStamp     stampSlot
+	getUpvalStamp        stampSlot
+	getGlobalHeldStamp   stampSlot
+	getGlobalHoldStamp   stampSlot
+	getGlobalDirectStamp stampSlot
+	stubLinkStamp        stampSlot
+	stubStoreAtStamp     stampSlot
 )
 
 // segReadSlotKind is readSlot's code for an entry of kind ICOwn, ICCell,
@@ -553,6 +558,141 @@ func (c *Compiler) segGetIndexArr(ops []int64, labels []Label) {
 	c.const64(x2, l.HoleWord)
 	a.Cmp(x5, x2, true)
 	a.BCond(a64.EQ, miss)
+}
+
+// segSetIndexArr is setIndex's check and address calculation for an Array's
+// dense element: flags check to other, bounds check to past, slot address in
+// x1, hole check to hole. No operands; labels other, past and hole.
+func (c *Compiler) segSetIndexArr(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	other, past, hole := labels[0], labels[1], labels[2]
+	c.elemsDense(l.FlagMapped|l.FlagShared|l.FlagExt, other)
+	c.elemAt(x1, x1, past)
+	c.const64(x2, l.HoleWord)
+	c.cmpMem(x2, x1, 0)
+	a.BCond(a64.EQ, hole)
+}
+
+// segGetUpval is getUpval's code for an upvalue index below 4096 and register
+// A within slotForm: upvalAddr, the Value's words and their store to R[A].
+// Operands A and idx; labels miss, marking and done.
+func (c *Compiler) segGetUpval(ops []int64, labels []Label) {
+	a := &c.a
+	A, idx := uint16(ops[0]), uint32(ops[1])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	c.upvalAddr(idx, miss)
+	a.Load(x5, x3, 0)
+	a.Load(x4, x3, 8)
+	c.storeNumPtrHot(A, marking, done)
+}
+
+// getUpvalStamped emits getUpval's code by its stamp, with storeNumPtr's stub.
+func (c *Compiler) getUpvalStamped(A uint16, idx uint32, miss Label) bool {
+	if !slotForm(A) || idx >= 4096 {
+		return false
+	}
+	a := &c.a
+	marking, done := a.NewLabel(), a.NewLabel()
+	ops := [2]int64{int64(A), int64(idx)}
+	labels := [3]Label{miss, marking, done}
+	if s := c.stampOf(&getUpvalStamp, (*Compiler).segGetUpval, len(ops), len(labels)); s != nil {
+		a.Stamp(s, ops[:], labels[:])
+	} else {
+		c.segGetUpval(ops[:], labels[:])
+	}
+	c.cache.drop(A)
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
+}
+
+// segGetGlobalSharedMode is getGlobal's code in Shared mode for one of the
+// three epoch-check modes: 0 (held), 1 (hold via epochsFind), 2 (direct).
+// Operands A and C; labels miss, marking and done.
+func (c *Compiler) segGetGlobalSharedMode(mode int, ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, C := uint16(ops[0]), int(ops[1])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	switch mode {
+	case 0:
+		a.Load(x1, ctx, l.CtxFV)
+		a.Load(x3, ctx, l.CtxEpochNext)
+	case 1:
+		c.epochsFind()
+	default:
+		a.Load(x3, ctx, l.CtxEpoch)
+		a.Load(x3, x3, 0)
+		a.AddImm(x3, x3, 1, true)
+		a.Load(x1, ctx, l.CtxCC)
+		a.Load(x1, x1, l.CCEpochs)
+	}
+	c.cmpMem(x3, x1, int32(8*C))
+	a.BCond(a64.NE, miss)
+	c.icEntry(C)
+	a.Load(x3, x1, l.CacheP1)
+	a.LoadS32(x1, x1, l.CacheIdx)
+	a.LoadU32(x4, x3, l.ObjValn)
+	a.Cmp(x1, x4, true)
+	a.BCond(a64.HS, miss)
+	c.valp(x1, x3, x1)
+	a.Load(x5, x1, 0)
+	a.Load(x4, x1, 8)
+	c.storeNumPtrHot(A, marking, done)
+}
+
+func (c *Compiler) segGetGlobalSharedHeld(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(0, ops, labels)
+}
+
+func (c *Compiler) segGetGlobalSharedHold(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(1, ops, labels)
+}
+
+func (c *Compiler) segGetGlobalSharedDirect(ops []int64, labels []Label) {
+	c.segGetGlobalSharedMode(2, ops, labels)
+}
+
+// getGlobalSharedStamped emits getGlobal's code in Shared mode by its stamp,
+// with storeNumPtr's stub and the same epoch-hold cache update as globalSlot.
+func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
+	l := c.l
+	if !slotForm(A) || C < 0 || C >= 4096 || int64(C)*int64(l.CacheSize) >= 4096 {
+		return false
+	}
+	mode := 2
+	last := pc
+	slot := &getGlobalDirectStamp
+	seg := (*Compiler).segGetGlobalSharedDirect
+	if c.cache.ep {
+		mode = 0
+		slot = &getGlobalHeldStamp
+		seg = (*Compiler).segGetGlobalSharedHeld
+	} else if last = c.lastGlobalInBlock(pc); last > pc {
+		mode = 1
+		slot = &getGlobalHoldStamp
+		seg = (*Compiler).segGetGlobalSharedHold
+	}
+	a := &c.a
+	marking, done := a.NewLabel(), a.NewLabel()
+	ops := [2]int64{int64(A), int64(C)}
+	labels := [3]Label{miss, marking, done}
+	if s := c.stampOf(slot, seg, len(ops), len(labels)); s != nil {
+		a.Stamp(s, ops[:], labels[:])
+	} else {
+		c.segGetGlobalSharedMode(mode, ops[:], labels[:])
+	}
+	if mode == 0 {
+		if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+			c.cache.ep = false
+		}
+	} else if mode == 1 {
+		c.cache.ep = true
+		c.cache.epLast = int32(last)
+	}
+	c.cache.drop(A)
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
 }
 
 // segStubLink is a stub's way to its routine: lnk set to labels[0] (back)

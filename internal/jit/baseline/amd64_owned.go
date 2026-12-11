@@ -16,16 +16,10 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	c.leader[pc+1] = true
 	cont := a.NewLabel()
 	off := c.countOff(w)
-	if !c.t.Shared {
-		var countAddr uint64
-		if off != 0 {
-			countAddr = uint64(c.t.CountsAddr) + off
-		}
-		if c.ownedCallStamped(uint64(c.t.CodeAddr)+uint64(pc)*8, uint64(w), l.Owned[i], countAddr, cont, c.labels[pc+1]) {
-			c.laterK(coldItem{f: ckOwnedCont, l: labs(cont), pc: int32(pc), w: w})
-			c.stats.Owned++
-			return
-		}
+	if c.ownedCallStamped(uint64(c.t.CodeAddr)+uint64(pc)*8, uint64(w), l.Owned[i], off, cont, c.labels[pc+1]) {
+		c.laterK(coldItem{f: ckOwnedCont, l: labs(cont), pc: int32(pc), w: w})
+		c.stats.Owned++
+		return
 	}
 	if off != 0 {
 		c.countAt(RCX, off)

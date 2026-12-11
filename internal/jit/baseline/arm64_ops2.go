@@ -84,6 +84,10 @@ func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 	}
 	A := w.A()
 	miss := c.miss(pc, w)
+	if c.t.Shared && c.getGlobalSharedStamped(pc, A, C, miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.globalSlot(pc, C, miss)
 	c.a.Load(x5, x1, 0)
 	c.cache.drop(A)
@@ -176,9 +180,13 @@ func (c *Compiler) upvalAddr(idx uint32, miss Label) {
 // getUpval is R[A] = upvalue BC, copied to the frame.
 func (c *Compiler) getUpval(pc int, w bytecode.RInstr) bool {
 	miss := c.miss(pc, w)
+	A := w.A()
+	if c.getUpvalStamped(A, w.BC(), miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.upvalAddr(w.BC(), miss)
 	c.a.Load(x5, x3, 0)
-	A := w.A()
 	c.cache.drop(A)
 	c.storeValue(A, 8, x3)
 	c.stats.Owned++
@@ -625,12 +633,13 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.CmpImm(x2, int64(l.ClassTyped), false)
 		a.BCond(EQ, other)
 	}
-	c.elemsDense(l.FlagMapped|l.FlagShared|l.FlagExt, other)
 	past, store, hole := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	c.elemAt(x1, x1, past)
-	c.const64(x2, l.HoleWord)
-	c.cmpMem(x2, x1, 0)
-	a.BCond(EQ, hole)
+	labels := [3]Label{other, past, hole}
+	if s := c.stampOf(&setIndexArrStamp, (*Compiler).segSetIndexArr, 0, len(labels)); s != nil {
+		a.Stamp(s, nil, labels[:])
+	} else {
+		c.segSetIndexArr(nil, labels[:])
+	}
 	// A hole: filled where nothing on the array or its chain can see the
 	// store, the compile's.
 	c.laterK(coldItem{f: ckRoutine2, l: labs(hole, store, miss, c.fillRoutine())})
