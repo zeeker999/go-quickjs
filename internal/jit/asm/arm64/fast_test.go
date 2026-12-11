@@ -96,6 +96,24 @@ func TestFastStubs(t *testing.T) {
 			y.EmitCCElem(x4, ctx, 48, 16, at)
 		}
 
+		// EmitLoader across scaled/unscaled offsets, bound/unbound labels.
+		const (
+			rgs = Reg(20)
+			tag = Reg(24)
+		)
+		for _, off := range []int32{0, 112, 4096, 40000} {
+			for _, pair := range [][2]Label{{xl1, xl1}, {xl1, xl2}, {xl2, xl3}} {
+				x.Load(x6, rgs, off)
+				x.Cmp(x6, tag, true)
+				x.BCond(HS, pair[0])
+				x.LoadF(FReg(5), rgs, off)
+				x.B(pair[1])
+			}
+			for _, pair := range [][2]Label{{yl1, yl1}, {yl1, yl2}, {yl2, yl3}} {
+				y.EmitLoader(rgs, x6, tag, FReg(5), off, pair[0], pair[1])
+			}
+		}
+
 		x.Bind(xl2)
 		x.Word(nop)
 		x.Bind(xl3)

@@ -331,13 +331,8 @@ func (c *Compiler) layEntry(k *coldItem) {
 
 // layLoader is a loader's last load (amd64_routines.go's).
 func (c *Compiler) layLoader(k *coldItem) {
-	a := &c.a
-	a.Bind(k.lab(0))
-	c.ldSlot(x6, k.r[0])
-	a.Cmp(x6, tag, true)
-	a.BCond(HS, k.lab(1))
-	a.LoadF(k.x, rgs, slotOff(k.r[0]))
-	c.jmpTo(k.lab(2))
+	c.a.Bind(k.lab(0))
+	c.a.EmitLoader(rgs, x6, tag, k.x, slotOff(k.r[0]), k.lab(1), k.lab(2))
 }
 
 // loadFailRoutine is the loaders' shared way out where a slot is not a

@@ -666,10 +666,19 @@ func (c *Compiler) emitLatticeGuard(pc int, bits uint8, rx0, rx1 XReg, n uint64,
 func (c *Compiler) layLearn(k *coldItem) {
 	a := &c.a
 	a.Bind(k.lab(0))
-	for i := range int(k.n) {
+	n := int(k.n)
+	if k.r[0] == 0 && n > 0 {
+		for i := range n - 1 {
+			next := a.NewLabel()
+			a.EmitStubLink(lnk, next, k.lab(2+i))
+			a.Bind(next)
+		}
+		a.EmitStubLink(lnk, k.lab(1), k.lab(2+n-1))
+		return
+	}
+	for i := range n {
 		next := a.NewLabel()
-		c.link(next)
-		c.jmpTo(k.lab(2 + i))
+		a.EmitStubLink(lnk, next, k.lab(2+i))
 		a.Bind(next)
 	}
 	if k.r[0] != 0 {

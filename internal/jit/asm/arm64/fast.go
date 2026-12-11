@@ -251,3 +251,34 @@ func (a *Asm) EmitCCElem(dst, ctx Reg, ctxCC, off int32, at uint64) {
 		a.AddImm(dst, dst, int64(at), true)
 	}
 }
+
+// EmitLoader emits Load(tmp6, rgs, off), Cmp(tmp6, tag, true), BCond(HS, fail),
+// LoadF(x, rgs, off), and B(next) in a single capacity check for Unpooled code
+// with a scaled 12-bit offset.
+func (a *Asm) EmitLoader(rgs, tmp6, tag Reg, x FReg, off int32, fail, next Label) {
+	bi := len(a.buf)
+	if a.Unpooled && a.narrow == 0 && rgs != ZR && uint32(off)&^uint32(0x7FF8) == 0 &&
+		cap(a.buf)-bi >= 5 && cap(a.fixups)-len(a.fixups) >= 2 {
+		w0 := 0xF9400000 | uint32(off)<<7 | uint32(rgs)<<5 | uint32(tmp6)
+		w1 := 0xEB00001F | uint32(tag)<<16 | uint32(tmp6)<<5
+		w2 := uint32(0x54000000) | uint32(HS)
+		if fto := int(a.labels[fail]); fto >= 0 && fto-(bi+2) >= -nearReach {
+			w2 |= (uint32(fto-(bi+2)) & (1<<19 - 1)) << 5
+		} else {
+			fi := len(a.fixups)
+			a.fixups = a.fixups[:fi+1]
+			a.fixups[fi] = fixup{int32(bi + 2), int32(fail), fixCond}
+		}
+		w3 := 0xFD400000 | uint32(off)<<7 | uint32(rgs)<<5 | uint32(x)
+		w4 := a.emitBFast(next, bi+4)
+		b := a.buf[:bi+5]
+		b[bi], b[bi+1], b[bi+2], b[bi+3], b[bi+4] = w0, w1, w2, w3, w4
+		a.buf = b
+		return
+	}
+	a.Load(tmp6, rgs, off)
+	a.Cmp(tmp6, tag, true)
+	a.BCond(HS, fail)
+	a.LoadF(x, rgs, off)
+	a.B(next)
+}

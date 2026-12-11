@@ -59,12 +59,18 @@ type cache struct {
 	ep     bool
 	epLoop bool
 	epLast int32
+	// dw holds the packed 3-word write-back descriptor (slot+1 in each 16-bit
+	// lane) incrementally while dirty != 0 so spillForDirty needs no loop.
+	dw [3]uint64
 }
 
 func (k *cache) reset() {
+	if k.dirty != 0 {
+		k.dirty = 0
+		k.dw = [3]uint64{}
+	}
 	k.n = 0
 	k.used = 0
-	k.dirty = 0
 	k.loadN = 0
 	k.ver++
 	k.dver++
@@ -144,7 +150,9 @@ func (k *cache) drop(slot uint16) {
 		bit := uint16(1) << (k.e[i].x - cacheRegs[0])
 		k.used &^= bit
 		if k.e[i].dirty {
+			idx := uint(k.e[i].x - cacheRegs[0])
 			k.dirty &^= bit
+			k.dw[idx>>2] &^= uint64(0xFFFF) << ((idx & 3) * 16)
 			k.dver++
 		}
 		k.e[i] = k.e[k.n-1]
@@ -189,6 +197,7 @@ func (c *Compiler) flush() {
 			c.cache.e[i].dirty = false
 		}
 		c.cache.dirty = 0
+		c.cache.dw = [3]uint64{}
 		c.cache.dver++
 	}
 }
@@ -220,8 +229,10 @@ func (c *Compiler) def(r uint16) XReg { return c.defCanon(r, false) }
 func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 	if i := c.cache.find(r); i >= 0 {
 		if !c.cache.e[i].dirty {
+			idx := uint(c.cache.e[i].x - cacheRegs[0])
 			c.cache.e[i].dirty = true
-			c.cache.dirty |= 1 << (c.cache.e[i].x - cacheRegs[0])
+			c.cache.dirty |= 1 << idx
+			c.cache.dw[idx>>2] |= uint64(r+1) << ((idx & 3) * 16)
 			c.cache.dver++
 		}
 		c.cache.e[i].canon = canon
@@ -232,10 +243,12 @@ func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 		panic("baseline: no register free (room)")
 	}
 	c.maxX = max(c.maxX, x)
-	bit := uint16(1) << (x - cacheRegs[0])
+	idx := uint(x - cacheRegs[0])
+	bit := uint16(1) << idx
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, dirty: true, canon: canon}
 	c.cache.used |= bit
 	c.cache.dirty |= bit
+	c.cache.dw[idx>>2] |= uint64(r+1) << ((idx & 3) * 16)
 	c.cache.n++
 	c.cache.ver++
 	c.cache.dver++
@@ -313,7 +326,7 @@ func (c *Compiler) cacheSpill() Label {
 	if m := &c.memoDesc; m.ok && m.ver == c.cache.dver {
 		return m.l
 	}
-	l := c.spillForDirty(c.cache.e[:c.cache.n])
+	l := c.spillForDirty()
 	c.memoDesc.ver, c.memoDesc.l, c.memoDesc.ok = c.cache.dver, l, true
 	return l
 }

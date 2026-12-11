@@ -453,10 +453,19 @@ func (c *Compiler) layEntry(k *coldItem) {
 func (c *Compiler) layLoader(k *coldItem) {
 	a := &c.a
 	a.Bind(k.lab(0))
-	a.CmpMem(R10, R12, slotOff(k.r[0]), true)
-	a.Jcc(CondBE, k.lab(1))
-	a.LoadSD(k.x, R12, slotOff(k.r[0]))
-	c.jmpTo(k.lab(2))
+	next := k.lab(2)
+	if id := c.routineOf(next); id >= 0 {
+		if off, ok := c.ctxRoutine(id); ok {
+			a.EmitLoader(k.x, slotOff(k.r[0]), k.lab(1), -1, off)
+			return
+		}
+		a.CmpMem(R10, R12, slotOff(k.r[0]), true)
+		a.Jcc(CondBE, k.lab(1))
+		a.LoadSD(k.x, R12, slotOff(k.r[0]))
+		a.JmpLabelMem(c.rword[id])
+		return
+	}
+	a.EmitLoader(k.x, slotOff(k.r[0]), k.lab(1), next, -1)
 }
 
 // layWord is k.lab(0): the word k.n, data the code reads.

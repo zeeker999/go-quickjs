@@ -198,6 +198,53 @@ func TestFusedStubs(t *testing.T) {
 			}
 		}
 	}
+	// Test EmitLoader across Sized/unsized, low/high XMM, disp8/disp32, bound/unbound, ctxOff.
+	for _, sized := range []bool{false, true} {
+		for _, xr := range []XReg{4, 12} {
+			for _, off := range []int32{0, 112, 128, 1024} {
+				for _, ctxOff := range []int32{-1, 8, 256} {
+					var x, y Asm
+					x.Sized, y.Sized = sized, sized
+					xfar, xnear, xunb := x.NewLabel(), x.NewLabel(), x.NewLabel()
+					yfar, ynear, yunb := y.NewLabel(), y.NewLabel(), y.NewLabel()
+					x.Bind(xfar)
+					y.Bind(yfar)
+					for range 160 {
+						x.Ret()
+						y.Ret()
+					}
+					x.Bind(xnear)
+					y.Bind(ynear)
+					for _, pair := range [][2]Label{{xnear, xnear}, {xfar, xfar}, {xunb, xunb}, {xnear, xunb}} {
+						x.CmpMem(R10, R12, off, true)
+						x.Jcc(CondBE, pair[0])
+						x.LoadSD(xr, R12, off)
+						if ctxOff >= 0 {
+							x.JmpMem(RDI, ctxOff)
+						} else {
+							x.Jmp(pair[1])
+						}
+					}
+					for _, pair := range [][2]Label{{ynear, ynear}, {yfar, yfar}, {yunb, yunb}, {ynear, yunb}} {
+						y.EmitLoader(xr, off, pair[0], pair[1], ctxOff)
+					}
+					x.Bind(xunb)
+					y.Bind(yunb)
+					xbBytes, err := x.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					ybBytes, err := y.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(xbBytes, ybBytes) {
+						t.Fatalf("EmitLoader sized=%v x=%d off=%d ctxOff=%d:\ngot  %x\nwant %x", sized, xr, off, ctxOff, ybBytes, xbBytes)
+					}
+				}
+			}
+		}
+	}
 	// Test EmitArith across low/high XMM registers and all 4 scalar ops.
 	for _, op := range []SSE{AddSD, SubSD, MulSD, DivSD} {
 		for _, xa := range []XReg{4, 12} {

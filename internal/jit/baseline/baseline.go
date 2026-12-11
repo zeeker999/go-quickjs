@@ -41,6 +41,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math/bits"
 	"os"
 	"runtime"
 	"strings"
@@ -1821,31 +1822,22 @@ const missHandlerBits = 10
 const missMegaSlot = 1<<missHandlerBits - len(MegaOps)
 
 // spillForDirty is the misses' way into their handlers that writes the
-// dirty slots in snap first (spillRoutine), deduplicated directly by the
-// packed 3-word write-back descriptor (descTab), or the clean spillRoutine
-// where no slot is dirty.
-func (c *Compiler) spillForDirty(snap []centry) Label {
-	var d [3]uint64
-	n := 0
-	for _, e := range snap {
-		if e.dirty {
-			idx := int(e.x - cacheRegs[0])
-			d[idx>>2] |= uint64(e.slot+1) << (uint(idx&3) * 16)
-			if idx+1 > n {
-				n = idx + 1
-			}
-		}
-	}
-	if n == 0 {
+// cache's dirty slots first (spillRoutine), deduplicated directly by the
+// incrementally maintained 3-word write-back descriptor (c.cache.dw), or
+// the clean spillRoutine where no slot is dirty.
+func (c *Compiler) spillForDirty() Label {
+	dirty := c.cache.dirty
+	if dirty == 0 {
 		return c.spillRoutine(false)
 	}
+	n := 16 - bits.LeadingZeros16(dirty)
 	if n > c.wbRegs {
 		c.wbRegs = n
 	}
 	if c.wbLaid && !c.blob {
 		panic("baseline: a write-back descriptor asked for after the routine was laid")
 	}
-	w0, w1, w2 := d[0], d[1], d[2]
+	w0, w1, w2 := c.cache.dw[0], c.cache.dw[1], c.cache.dw[2]
 	if c.lastDesc.l >= 0 && w0 == c.lastDesc.w0 && w1 == c.lastDesc.w1 && w2 == c.lastDesc.w2 {
 		return c.lastDesc.l
 	}

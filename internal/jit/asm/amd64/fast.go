@@ -504,3 +504,81 @@ func (a *Asm) EmitEntry(imm uint32, pcLab, load Label) {
 	a.fixAt(pcLab, fixLea, 0, n+8)
 	a.fixAt(load, fixJmp, 0, n+13)
 }
+
+// EmitLoader emits what CmpMem(R10, R12, off, true), Jcc(CondBE, fail),
+// LoadSD(x, R12, off), and either JmpMem(RDI, ctxOff) (when ctxOff >= 0) or
+// Jmp(next) (when ctxOff < 0) do, byte for byte, in a single buffer room check.
+func (a *Asm) EmitLoader(x XReg, off int32, fail, next Label, ctxOff int32) {
+	n := a.ensureBytes(32)
+	b := a.buf[n : n+32]
+	// cmp r10, [r12 + off]
+	i := 0
+	if off == int32(int8(off)) {
+		b[0], b[1], b[2], b[3], b[4] = 0x4D, 0x3B, 0x54, 0x24, byte(off)
+		i = 5
+	} else {
+		b[0], b[1], b[2], b[3] = 0x4D, 0x3B, 0x94, 0x24
+		binary.LittleEndian.PutUint32(b[4:], uint32(off))
+		i = 8
+	}
+	// jbe fail
+	if a.Sized {
+		if p := int(a.labels[fail].pos); p >= 0 {
+			if d := p - (n + i + 2); d >= -128 {
+				b[i], b[i+1] = 0x76, byte(int8(d))
+				i += 2
+			} else {
+				b[i], b[i+1] = 0x0F, 0x86
+				binary.LittleEndian.PutUint32(b[i+2:], uint32(int32(p-(n+i+6))))
+				i += 6
+			}
+		} else {
+			b[i], b[i+1], b[i+2], b[i+3], b[i+4], b[i+5] = 0x0F, 0x86, 0, 0, 0, 0
+			a.fixAt(fail, fixJcc32, 0, n+i+2)
+			i += 6
+		}
+	} else {
+		b[i], b[i+1], b[i+2], b[i+3], b[i+4], b[i+5] = 0x0F, 0x86, 0, 0, 0, 0
+		a.fixAt(fail, fixJcc, 0, n+i+2)
+		i += 6
+	}
+	// movsd x, [r12 + off]
+	b[i] = 0xF2
+	b[i+1] = 0x41 | (byte(x)&8)>>1
+	b[i+2], b[i+3] = 0x0F, 0x10
+	m := (byte(x)&7)<<3 | 4
+	if off == int32(int8(off)) {
+		b[i+4], b[i+5], b[i+6] = 0x40|m, 0x24, byte(off)
+		i += 7
+	} else {
+		b[i+4], b[i+5] = 0x80|m, 0x24
+		binary.LittleEndian.PutUint32(b[i+6:], uint32(off))
+		i += 10
+	}
+	// jmp [rdi + ctxOff] or jmp next
+	if ctxOff >= 0 {
+		end := putJmpMemRDI(b, i, ctxOff)
+		a.buf = a.buf[:n+end]
+		return
+	}
+	if a.Sized {
+		if p := int(a.labels[next].pos); p >= 0 {
+			if d := p - (n + i + 2); d >= -128 {
+				b[i], b[i+1] = 0xEB, byte(int8(d))
+				a.buf = a.buf[:n+i+2]
+				return
+			}
+			b[i] = 0xE9
+			binary.LittleEndian.PutUint32(b[i+1:], uint32(int32(p-(n+i+5))))
+			a.buf = a.buf[:n+i+5]
+			return
+		}
+		b[i], b[i+1], b[i+2], b[i+3], b[i+4] = 0xE9, 0, 0, 0, 0
+		a.buf = a.buf[:n+i+5]
+		a.fixAt(next, fixJmp32, 0, n+i+1)
+		return
+	}
+	b[i], b[i+1], b[i+2], b[i+3], b[i+4] = 0xE9, 0, 0, 0, 0
+	a.buf = a.buf[:n+i+5]
+	a.fixAt(next, fixJmp, 0, n+i+1)
+}
