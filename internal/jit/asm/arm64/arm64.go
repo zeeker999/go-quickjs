@@ -129,8 +129,12 @@ type Asm struct {
 	// blocks pools, past any length otherwise (relimit), so that emit
 	// tests one length.
 	limit int
-	// veneers is a pool's veneer of each label it took a branch to.
-	veneers map[Label]Label
+	// veneerGen and veneerLab record a pool's veneer for each label it took
+	// a branch to, indexed by Label and stamped with veneerEpoch so each
+	// pool clears in O(1) without hashing or Go heap map allocations.
+	veneerGen   []uint32
+	veneerLab   []int32
+	veneerEpoch uint32
 	// tableOf is, by label, its Table's place in tableRefs plus one, or
 	// 0 for a label no Table made, and tableRefs each table's data in
 	// tableBytes, which a pool or Tables places; tableOrder is their labels
@@ -206,6 +210,7 @@ func (a *Asm) Reset() {
 	a.relimit()
 	a.tableOf, a.tableRefs, a.tableBytes = a.tableOf[:0], a.tableRefs[:0], a.tableBytes[:0]
 	a.tableOrder = a.tableOrder[:0]
+	a.veneerGen, a.veneerLab, a.veneerEpoch = a.veneerGen[:0], a.veneerLab[:0], 0
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -244,12 +249,14 @@ func (a *Asm) ReserveIn(z *zone.Zone, n, labels, fixups int) {
 	a.tableOf = zone.Alloc[int32](z, labels)
 	if a.Unpooled {
 		a.near, a.far = nil, nil
+		a.veneerGen, a.veneerLab, a.veneerEpoch = nil, nil, 0
 	} else {
 		a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+		a.veneerGen, a.veneerLab, a.veneerEpoch = zone.Alloc[uint32](z, labels), zone.Alloc[int32](z, labels), 0
 	}
-	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, labels), zone.Alloc[Label](z, labels)
-	// Tables of sixty-four labels past the code's quarter: a piece's.
-	a.tableBytes = zone.Alloc[byte](z, n/4+16*64)
+	tcap := max(labels/16, 64)
+	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, tcap), zone.Alloc[Label](z, tcap)
+	a.tableBytes = zone.Alloc[byte](z, max(labels/2, 1024))
 	a.noteRoom()
 }
 
@@ -272,11 +279,14 @@ func (a *Asm) ReserveInto(z *zone.Zone, buf []byte, labels, fixups int) {
 	a.tableOf = zone.Alloc[int32](z, labels)
 	if a.Unpooled {
 		a.near, a.far = nil, nil
+		a.veneerGen, a.veneerLab, a.veneerEpoch = nil, nil, 0
 	} else {
 		a.near, a.far = zone.Alloc[int32](z, fixups), zone.Alloc[int32](z, fixups)
+		a.veneerGen, a.veneerLab, a.veneerEpoch = zone.Alloc[uint32](z, labels), zone.Alloc[int32](z, labels), 0
 	}
-	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, labels), zone.Alloc[Label](z, labels)
-	a.tableBytes = zone.Alloc[byte](z, 4*labels+16*64)
+	tcap := max(labels/16, 64)
+	a.tableRefs, a.tableOrder = zone.Alloc[tableRef](z, tcap), zone.Alloc[Label](z, tcap)
+	a.tableBytes = zone.Alloc[byte](z, max(labels/2, 1024))
 	a.noteRoom()
 }
 
@@ -382,6 +392,7 @@ func (a *Asm) OutgrewRoom() bool { return a.z != nil && (a.outgrew || a.caps() !
 func (a *Asm) Drop() {
 	a.buf, a.labels, a.fixups, a.tableOf, a.z, a.outgrew = nil, nil, nil, nil, nil, false
 	a.near, a.far, a.tableRefs, a.tableBytes, a.tableOrder = nil, nil, nil, nil, nil
+	a.veneerGen, a.veneerLab, a.veneerEpoch = nil, nil, 0
 }
 
 // Bytes is the memory the assembler keeps for the next function.
@@ -828,52 +839,56 @@ func (a *Asm) farAdr(dst Reg, l Label) {
 // has come far enough to need one, and drops from them the branches whose
 // labels are bound. A table an Adr of the pool's takes is placed in it.
 func (a *Asm) pool() {
-	// Room for what the pool may take: a branch over it, a veneer of each
-	// branch queued, and the tables they reach, each padded.
-	q := len(a.near) + len(a.far) - a.nearAt - a.farAt
-	a.Ensure(4*q+len(a.tableBytes)+16*len(a.tableOrder)+16, q+1, q+1)
+	// Room for what this pool can actually emit: a branch over it, one veneer
+	// per unbound queued branch due for this pool, and any tables they reach.
+	pos := len(a.buf)
+	take := 0
+	for i := a.nearAt; i < len(a.near); i++ {
+		f := a.fixups[a.near[i]]
+		if pos-int(f.at) < a.nearVeneer() {
+			break
+		}
+		if a.labels[f.label] < 0 {
+			take++
+		}
+	}
+	for i := a.farAt; i < len(a.far); i++ {
+		f := a.fixups[a.far[i]]
+		if pos-int(f.at) < a.farVeneer() {
+			break
+		}
+		if a.labels[f.label] < 0 {
+			take++
+		}
+	}
+	if take > 0 {
+		a.Ensure(4*take+len(a.tableBytes)+16*len(a.tableOrder)+16, take+1, take+1)
+	}
 	a.blocked++
 	a.limit = math.MaxInt
-	pos, over := len(a.buf), Label(-1)
-	if a.veneers == nil {
-		a.veneers = map[Label]Label{}
+	over := Label(-1)
+	a.veneerEpoch++
+	if a.veneerEpoch == 0 {
+		clear(a.veneerGen)
+		a.veneerEpoch = 1
 	}
-	clear(a.veneers)
-	take := func(i int) {
-		l := Label(a.fixups[i].label)
-		if a.labels[l] >= 0 {
-			return
+	if n := len(a.labels); n > len(a.veneerGen) {
+		old := len(a.veneerGen)
+		if n > cap(a.veneerGen) || n > cap(a.veneerLab) {
+			want := max(n, cap(a.labels))
+			a.veneerGen = zone.Grow(a.z, a.veneerGen, want-old)
+			a.veneerLab = zone.Grow(a.z, a.veneerLab, want-len(a.veneerLab))
 		}
-		if over < 0 {
-			over = a.NewLabel()
-			a.fixups = append(a.fixups, fix(len(a.buf), over, fixB))
-			a.buf = append(a.buf, 0x14000000)
-		}
-		if b, ok := a.table(l); ok {
-			a.alignTable(len(b))
-			a.labels[l] = int32(len(a.buf))
-			for j := 0; j < len(b); j += 4 {
-				a.buf = append(a.buf, binary.LittleEndian.Uint32(b[j:]))
-			}
-			return
-		}
-		v, ok := a.veneers[l]
-		if !ok {
-			v = a.NewLabel()
-			a.labels[v] = int32(len(a.buf))
-			a.far = append(a.far, int32(len(a.fixups)))
-			a.fixups = append(a.fixups, fix(len(a.buf), l, fixB))
-			a.buf = append(a.buf, 0x14000000)
-			a.veneers[l] = v
-		}
-		a.fixups[i].label = int32(v)
+		a.veneerGen = a.veneerGen[:n]
+		clear(a.veneerGen[old:])
+		a.veneerLab = a.veneerLab[:n]
 	}
 	for a.nearAt < len(a.near) && pos-int(a.fixups[a.near[a.nearAt]].at) >= a.nearVeneer() {
-		take(int(a.near[a.nearAt]))
+		a.poolTake(int(a.near[a.nearAt]), &over)
 		a.nearAt++
 	}
 	for a.farAt < len(a.far) && pos-int(a.fixups[a.far[a.farAt]].at) >= a.farVeneer() {
-		take(int(a.far[a.farAt]))
+		a.poolTake(int(a.far[a.farAt]), &over)
 		a.farAt++
 	}
 	if over >= 0 {
@@ -896,6 +911,53 @@ func (a *Asm) pool() {
 	}
 	a.blocked--
 	a.relimit()
+}
+
+// poolTake handles one queued branch fixup i during pool().
+func (a *Asm) poolTake(i int, over *Label) {
+	l := Label(a.fixups[i].label)
+	if a.labels[l] >= 0 {
+		return
+	}
+	if *over < 0 {
+		*over = a.NewLabel()
+		a.fixups = append(a.fixups, fix(len(a.buf), *over, fixB))
+		a.buf = append(a.buf, 0x14000000)
+	}
+	if b, ok := a.table(l); ok {
+		a.alignTable(len(b))
+		a.labels[l] = int32(len(a.buf))
+		for j := 0; j < len(b); j += 4 {
+			a.buf = append(a.buf, binary.LittleEndian.Uint32(b[j:]))
+		}
+		return
+	}
+	li := int(l)
+	if li >= len(a.veneerGen) {
+		old := len(a.veneerGen)
+		if li >= cap(a.veneerGen) || li >= cap(a.veneerLab) {
+			want := max(li+1, cap(a.labels))
+			a.veneerGen = zone.Grow(a.z, a.veneerGen, want-old)
+			a.veneerLab = zone.Grow(a.z, a.veneerLab, want-len(a.veneerLab))
+		}
+		a.veneerGen = a.veneerGen[:li+1]
+		clear(a.veneerGen[old:])
+		a.veneerLab = a.veneerLab[:li+1]
+	}
+	var v int32
+	if a.veneerGen[li] == a.veneerEpoch {
+		v = a.veneerLab[li]
+	} else {
+		lv := a.NewLabel()
+		a.labels[lv] = int32(len(a.buf))
+		a.far = append(a.far, int32(len(a.fixups)))
+		a.fixups = append(a.fixups, fix(len(a.buf), l, fixB))
+		a.buf = append(a.buf, 0x14000000)
+		v = int32(lv)
+		a.veneerGen[li] = a.veneerEpoch
+		a.veneerLab[li] = v
+	}
+	a.fixups[i].label = v
 }
 
 func sf(wide bool) uint32 {

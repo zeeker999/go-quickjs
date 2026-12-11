@@ -3,6 +3,8 @@
 package baseline
 
 import (
+	"math/bits"
+
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
@@ -33,6 +35,9 @@ type cache struct {
 	_ [0]func()
 	e [len(cacheRegs)]centry
 	n int
+	// used has bit (x - cacheRegs[0]) set for each register currently held
+	// in e[:n], so free() finds the lowest unused cache register in O(1).
+	used uint16
 	// ver counts the changes of which slots the registers hold, and dver
 	// those of their dirty and canonical marks too: an entry's loader
 	// (cacheLoader) and a miss's descriptor (cacheDesc) are the last
@@ -53,6 +58,7 @@ type cache struct {
 
 func (k *cache) reset() {
 	k.n = 0
+	k.used = 0
 	k.ver++
 	k.dver++
 	k.ep = false
@@ -118,24 +124,17 @@ func (k *cache) find(slot uint16) int {
 
 // free is an XMM register no entry holds, or false where all are held.
 func (k *cache) free() (XReg, bool) {
-	for _, x := range cacheRegs {
-		used := false
-		for i := range k.n {
-			if k.e[i].x == x {
-				used = true
-				break
-			}
-		}
-		if !used {
-			return x, true
-		}
+	m := ^k.used & ((1 << len(cacheRegs)) - 1)
+	if m == 0 {
+		return 0, false
 	}
-	return 0, false
+	return cacheRegs[bits.TrailingZeros16(m)], true
 }
 
 // drop forgets slot's entry, whose value the frame is given otherwise.
 func (k *cache) drop(slot uint16) {
 	if i := k.find(slot); i >= 0 {
+		k.used &^= 1 << (k.e[i].x - cacheRegs[0])
 		k.e[i] = k.e[k.n-1]
 		k.n--
 		k.ver++
@@ -185,6 +184,7 @@ func (c *Compiler) num(r uint16, miss Label) XReg {
 	c.loadNum(x, r, miss)
 	c.maxX = max(c.maxX, x)
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, refZero: true, canon: true}
+	c.cache.used |= 1 << (x - cacheRegs[0])
 	c.cache.n++
 	c.cache.ver++
 	c.cache.dver++
@@ -208,6 +208,7 @@ func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 	}
 	c.maxX = max(c.maxX, x)
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, dirty: true, canon: canon}
+	c.cache.used |= 1 << (x - cacheRegs[0])
 	c.cache.n++
 	c.cache.ver++
 	c.cache.dver++

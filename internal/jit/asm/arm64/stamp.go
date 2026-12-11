@@ -168,9 +168,12 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 	} else {
 		a.buf = append(a.buf, s.words...)
 	}
-	w := a.buf[base:]
 	if len(s.holes) != 0 {
+		w := a.buf[base : base+nw]
 		ops0 := s.ops0
+		if len(ops0) > 0 {
+			_ = ops[len(ops0)-1]
+		}
 		for _, h := range s.holes {
 			w[h.at] += h.k * uint32(ops[h.op]-ops0[h.op])
 		}
