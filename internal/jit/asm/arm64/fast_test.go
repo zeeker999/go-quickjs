@@ -62,6 +62,14 @@ func TestFastStubs(t *testing.T) {
 		y.EmitStubStoreAt(X0, x1, x4, x6, x30, yl1, yl2)
 		y.EmitStubStoreAt(X0, x1, x4, x6, x30, yl2, yl1)
 
+		// EmitStoreNumPtr (unbound marking)
+		xd, yd := x.NewLabel(), y.NewLabel()
+		x.Store(X0, 48, x4)
+		x.Cbnz(x6, xl3, false)
+		x.Store(X0, 56, x1)
+		x.Bind(xd)
+		y.EmitStoreNumPtr(X0, x4, x1, x6, 48, yl3, yd)
+
 		x.Bind(xl2)
 		x.Word(nop)
 		x.Bind(xl3)

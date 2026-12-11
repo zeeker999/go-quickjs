@@ -132,3 +132,36 @@ func (a *Asm) EmitStubStoreAt(r0, r1, r4, r6, lnk Reg, back, to Label) {
 	a.AdrJump(lnk, back)
 	a.B(to)
 }
+
+// EmitStoreNumPtr emits Store(base, off, num), Cbnz(wbf, marking, false),
+// Store(base, off+8, ptr), and Bind(done) in a single capacity check for
+// Unpooled code with a scaled 12-bit offset.
+func (a *Asm) EmitStoreNumPtr(base, num, ptr, wbf Reg, off int32, marking, done Label) {
+	bi := len(a.buf)
+	if a.Unpooled && a.narrow == 0 && off >= 0 && off+8 < 8*4096 && off&7 == 0 &&
+		cap(a.buf)-bi >= 3 && cap(a.fixups)-len(a.fixups) >= 1 {
+		uoff := uint32(off) >> 3
+		w0 := uint32(0xF9000000) | uoff<<10 | uint32(base)<<5 | uint32(num)
+		w1 := uint32(0x35000000) | uint32(wbf)
+		if mto := int(a.labels[marking]); mto >= 0 && mto-(bi+1) >= -nearReach {
+			w1 |= (uint32(mto-(bi+1)) & (1<<19 - 1)) << 5
+		} else {
+			fi := len(a.fixups)
+			a.fixups = a.fixups[:fi+1]
+			a.fixups[fi] = fixup{int32(bi + 1), int32(marking), fixCond}
+		}
+		w2 := uint32(0xF9000000) | (uoff+1)<<10 | uint32(base)<<5 | uint32(ptr)
+		b := a.buf[:bi+3]
+		b[bi], b[bi+1], b[bi+2] = w0, w1, w2
+		a.buf = b
+		if a.labels[done] >= 0 {
+			panic("arm64: label bound twice")
+		}
+		a.labels[done] = int32(bi + 3)
+		return
+	}
+	a.Store(base, off, num)
+	a.Cbnz(wbf, marking, false)
+	a.Store(base, off+8, ptr)
+	a.Bind(done)
+}

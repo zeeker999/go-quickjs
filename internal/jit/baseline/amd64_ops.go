@@ -1135,7 +1135,8 @@ func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
 // in R9 and its pointer word in R8, as storeValue stores one.
 func (c *Compiler) storeNumPtr(A uint16) {
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	baseOff := slotOff(A)
 	if a.Sized {
 		// The same bytes as the calls below, encoded at once
@@ -2003,7 +2004,8 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	} else {
 		c.index(RCX, xc, miss)
 	}
-	other, merge := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	other, merge := l0, l0+1
 	// A typed array's element: the compile's typed read, which records
 	// the typed array in the site's element lattice as the dispatcher
 	// does, on at merge with the element's number in R9 and RCX a zero
@@ -2016,7 +2018,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		zero = c.zeroWords()
 	}
 	routine := c.typedRoutine()
-	k := coldItem{f: ckIndexTyped, l: labs(other, merge, miss, zero, routine), b: kind << 1, pc: int32(pc)}
+	k := coldItem{f: ckIndexTyped, l: [5]int32{int32(other), int32(merge), int32(miss), int32(zero), int32(routine)}, b: kind << 1, pc: int32(pc)}
 	if inline {
 		k.b |= 1
 	}
@@ -2042,12 +2044,13 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	}
 	if c.t.Lattice[pc]&l.ElemArray == 0 {
 		// An Array read, recorded as the feedback dispatcher records it.
-		learn, back := a.NewLabel(), a.NewLabel()
+		ll := a.NewLabels(2)
+		learn, back := ll, ll+1
 		c.latticeAt(RDX, pc)
 		a.TestMem8(RDX, 0, l.ElemArray)
 		a.Jcc(CondE, learn)
 		a.Bind(back)
-		c.laterK(coldItem{f: ckIndexLearn, l: labs(learn, back)})
+		c.laterK(coldItem{f: ckIndexLearn, l: [5]int32{int32(learn), int32(back)}})
 	}
 	c.cache.drop(A)
 	a.Bind(merge)
@@ -2105,7 +2108,8 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	} else {
 		c.index(RCX, xb, miss)
 	}
-	other, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(5)
+	other, done, past, store, hole := l0, l0+1, l0+2, l0+3, l0+4
 	if pc < len(c.t.Lattice) && c.t.Lattice[pc]&l.ElemWroteTyped != 0 {
 		// A site that has stored to typed arrays: theirs first, which
 		// the elements' checks and the append's would only send on.
@@ -2113,7 +2117,6 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 		a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
 		a.Jcc(CondE, other)
 	}
-	past, store, hole := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	if !c.setIndexArrStamped(other, past, hole) {
 		a.LoadU16(RDX, RSI, l.ObjFlags)
 		a.OpImm(And, RDX, int32(l.FlagMapped|l.FlagShared|l.FlagExt), false)
@@ -2129,7 +2132,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	}
 	// A hole: filled where nothing on the array or its chain can see the
 	// store, the compile's.
-	c.laterK(coldItem{f: ckRoutine2, l: labs(hole, store, miss, c.fillRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(hole), int32(store), int32(miss), int32(c.fillRoutine())}})
 	a.Bind(store)
 	c.valueOf(w.C())
 	a.MovRR(RAX, RCX)
@@ -2137,12 +2140,12 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	a.Bind(done)
 	// Past the elements: an append at the length, the compile's; else,
 	// as the handlers go on, a typed array's store.
-	c.laterK(coldItem{f: ckRoutine2, l: labs(past, store, other, c.appendRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(past), int32(store), int32(other), int32(c.appendRoutine())}})
 	// A typed array's element: the compile's typed store of a number,
 	// which records the kind in the site's write lattice as the feedback
 	// dispatcher records it.
 	if pc >= len(c.t.Lattice) {
-		c.laterK(coldItem{f: ckJmpTo, l: labs(other, miss)})
+		c.laterK(coldItem{f: ckJmpTo, l: [5]int32{int32(other), int32(miss)}})
 		c.stats.Owned++
 		return true
 	}
@@ -2156,7 +2159,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// written in line; any other the routine's, the site's generic path.
 	kind, inline := c.typedKind(pc, true)
 	routine := c.typedStoreRoutine()
-	k := coldItem{f: ckIndexTypedStore, l: labs(other, miss, done, routine), b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
+	k := coldItem{f: ckIndexTypedStore, l: [5]int32{int32(other), int32(miss), int32(done), int32(routine)}, b: kind << 2, x: xc, r: [2]uint16{C}, pc: int32(pc)}
 	if held {
 		k.b |= 1
 	}
@@ -4013,12 +4016,18 @@ func (c *Compiler) layIndexTyped(k *coldItem) {
 	a.Bind(other)
 	if inline {
 		generic := a.NewLabel()
-		c.typedReadInline(kind, generic)
+		c.typedReadInlineStamped(kind, generic)
 		LeaData(a, RCX, zero)
 		a.Jmp(merge)
 		a.Bind(generic)
 	}
 	c.latticeAt(R9, pc)
+	if id := c.routineOf(routine); id >= 0 {
+		if off, ok := c.ctxRoutine(id); ok {
+			a.EmitRoutine2(merge, miss, off)
+			return
+		}
+	}
 	a.LeaLabel(R14, merge)
 	a.LeaLabel(RAX, miss)
 	c.jmpTo(routine)
@@ -4063,11 +4072,17 @@ func (c *Compiler) layIndexTypedStore(k *coldItem) {
 	}
 	if inline {
 		generic := a.NewLabel()
-		c.typedWriteInline(kind, generic)
+		c.typedWriteInlineStamped(kind, generic)
 		a.Jmp(done)
 		a.Bind(generic)
 	}
 	c.latticeAt(R9, pc)
+	if id := c.routineOf(routine); id >= 0 {
+		if off, ok := c.ctxRoutine(id); ok {
+			a.EmitRoutine2(done, miss, off)
+			return
+		}
+	}
 	a.LeaLabel(R14, done)
 	a.LeaLabel(RAX, miss)
 	c.jmpTo(routine)

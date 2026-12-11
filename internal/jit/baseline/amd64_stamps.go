@@ -158,6 +158,8 @@ type amd64Stamps struct {
 	truth              [2]amd64StampSlot       // [aForm]
 	loadConstShared0   [2]amd64StampSlot       // [aForm] (const 0)
 	loadConstSharedOff [2][2]amd64StampSlot    // [aForm][offForm] (const > 0)
+	typedRead          [16]amd64StampSlot      // [elemKind]
+	typedWrite         [16]amd64StampSlot      // [elemKind]
 }
 
 // amd64StampsCache holds, for the process, each Layout's stamps, made at
@@ -1537,4 +1539,56 @@ func (c *Compiler) layMegaReadStamped(k *coldItem) bool {
 	}
 	c.a.Stamp(s, ops, labels[:])
 	return true
+}
+
+// typedReadInlineStamped emits typedReadInline(kind, miss) by its zero-operand
+// stamp for element type kind, falling back to direct emission if unavailable.
+func (c *Compiler) typedReadInlineStamped(kind uint8, miss Label) {
+	st := c.arch.st
+	if st != nil && int(kind) < len(st.typedRead) {
+		sl := &st.typedRead[kind]
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			k := kind
+			s = sl.record(c.l, nil, nil, 1, func(c *Compiler, _ []int64, labels []Label) {
+				c.typedReadInline(k, labels[0])
+			})
+		}
+		if s != nil {
+			labels := [1]Label{miss}
+			if c.a.CanStamp(s, labels[:]) {
+				c.a.Stamp(s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedReadInline(kind, miss)
+}
+
+// typedWriteInlineStamped emits typedWriteInline(kind, miss) by its
+// zero-operand stamp for element type kind, falling back to direct emission.
+func (c *Compiler) typedWriteInlineStamped(kind uint8, miss Label) {
+	st := c.arch.st
+	if st != nil && int(kind) < len(st.typedWrite) {
+		sl := &st.typedWrite[kind]
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			k := kind
+			s = sl.record(c.l, nil, nil, 1, func(c *Compiler, _ []int64, labels []Label) {
+				c.typedWriteInline(k, labels[0])
+			})
+		}
+		if s != nil {
+			labels := [1]Label{miss}
+			if c.a.CanStamp(s, labels[:]) {
+				c.a.Stamp(s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedWriteInline(kind, miss)
 }

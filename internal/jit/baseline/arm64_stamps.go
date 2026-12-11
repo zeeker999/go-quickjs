@@ -80,6 +80,34 @@ func (c *Compiler) stampOfAt(slot *stampSlot, seg func(*Compiler, []int64, []Lab
 	return r.s
 }
 
+// stampOfIC1 is stampOfAt for IC form 1 where the last operand starts at c0:
+// ops0 is built only on the cold recording path so the hot path allocates
+// nothing on the Go heap.
+func (c *Compiler) stampOfIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, c0 int64, labels []Label) *a64.Stamp {
+	if DebugX != 0 || c.noStamps {
+		return nil
+	}
+	r := slot.rec.Load()
+	if r == nil {
+		r = c.recordStampIC1(slot, seg, nops, c0, len(labels))
+	}
+	if r.l != c.l || r.s == nil {
+		return nil
+	}
+	if !c.a.Unpooled && !c.a.CanStamp(r.s, labels) {
+		return nil
+	}
+	return r.s
+}
+
+//go:noinline
+func (c *Compiler) recordStampIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, c0 int64, nlabs int) *stampRec {
+	var ops0Buf [4]int64
+	ops0 := ops0Buf[:nops]
+	ops0[nops-1] = c0
+	return c.recordStamp(slot, seg, ops0, nlabs)
+}
+
 // arm64StampRecPool pools reusable compilers for first-time stamp recording so
 // sequential recordings reuse one Compiler without heap-allocating per slot
 // and concurrent cold starts record different slots without a global mutex.
@@ -113,37 +141,56 @@ func (c *Compiler) recordStamp(slot *stampSlot, seg func(*Compiler, []int64, []L
 // stamps' forms: its two words' within a scaled 12-bit offset.
 func slotForm(r uint16) bool { return slotOff(r)+8 < 8*4096 }
 
+// arm64ICForm returns the stamp form (0 for off < 4096, 1 for 4096 <= off <
+// 65536 with off&0xfff != 0) and base site index C0 for recording form 1, or
+// -1 if site C is outside the stampable forms.
+func arm64ICForm(l *Layout, C int) (int, int64) {
+	if C < 0 {
+		return -1, 0
+	}
+	cs := int64(l.CacheSize)
+	off := int64(C) * cs
+	if off < 4096 {
+		return 0, 0
+	}
+	if off < 65536 && off&0xfff != 0 {
+		c0 := 4096/cs + 1
+		for (c0*cs)&0xfff == 0 || ((c0+1)*cs)&0xfff == 0 || ((c0+2)*cs)&0xfff == 0 {
+			c0++
+		}
+		if (c0+2)*cs < 65536 {
+			return 1, c0
+		}
+	}
+	return -1, 0
+}
+
 // The stamps' slots, one for each stamped sequence (seg...): getProp's and
 // getMethod's for an entry of each kind (own, cell-validated, one and two
-// prototypes up), setProp's own entry's, move's, ownedCall's with and
-// without a count, layOwnedCont's body, layRoutine2's, layPrimMethod's
-// start, layRecvStore's, getIndex's Array read, and the link's and the
-// storeAt's stubs (stubImm's link shares stubLinkStamp).
+// prototypes up) and IC offset form (0: <4096, 1: 4096..65535), setProp's own
+// entry's, move's, ownedCall's with and without a count, layOwnedCont's body,
+// layPrimMethod's start, layRecvStore's, getIndex's and setIndex's Array
+// paths, typed array inline read/write paths, upval, getGlobal, truth, and
+// loadConst.
 var (
-	getPropStamp         stampSlot
-	getPropCellStamp     stampSlot
-	getPropProto1Stamp   stampSlot
-	getPropProto2Stamp   stampSlot
-	getMethodOwnStamp    stampSlot
-	getMethodCellStamp   stampSlot
-	getMethodP1Stamp     stampSlot
-	getMethodP2Stamp     stampSlot
-	setPropOwnStamp      stampSlot
-	moveSlotStamp        stampSlot
-	ownedCallCntStamp    stampSlot
-	ownedCallPlainSt     stampSlot
-	ownedContBodyStamp   stampSlot
-	primMethodPreStamp   stampSlot
-	recvStoreStamp       stampSlot
-	getIndexArrStamp     stampSlot
-	setIndexArrStamp     stampSlot
-	getUpvalStamp        stampSlot
-	getGlobalHeldStamp   stampSlot
-	getGlobalHoldStamp   stampSlot
-	getGlobalDirectStamp stampSlot
-	truthStamp           stampSlot
-	loadConst0Stamp      stampSlot
-	loadConstOffStamp    stampSlot
+	getPropStamps      [4][2]stampSlot // [kindIdx][icForm]
+	getMethodStamps    [4][2]stampSlot // [kindIdx][icForm]
+	setPropOwnStamps   [2]stampSlot    // [icForm]
+	moveSlotStamp      stampSlot
+	ownedCallCntStamp  stampSlot
+	ownedCallPlainSt   stampSlot
+	ownedContBodyStamp stampSlot
+	primMethodPreStamp stampSlot
+	recvStoreStamp     stampSlot
+	getIndexArrStamp   stampSlot
+	setIndexArrStamp   stampSlot
+	getUpvalStamp      stampSlot
+	getGlobalStamps    [3][2]stampSlot // [mode][icForm]
+	truthStamp         stampSlot
+	loadConst0Stamp    stampSlot
+	loadConstOffStamp  stampSlot
+	typedReadStamps    [16]stampSlot // [elemKind]
+	typedWriteStamps   [16]stampSlot // [elemKind]
 )
 
 // segReadSlotKind is readSlot's code for an entry of kind ICOwn, ICCell,
@@ -238,21 +285,25 @@ func (c *Compiler) segGetPropKind(kind int, ops []int64, labels []Label) {
 // and storeNumPtr's stub. It reports whether it took the site.
 func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	l := c.l
-	if !slotForm(A) || !slotForm(B) || int64(C)*int64(l.CacheSize) >= 4096 {
+	if !slotForm(A) || !slotForm(B) {
+		return false
+	}
+	cf, c0 := arm64ICForm(l, C)
+	if cf < 0 {
 		return false
 	}
 	kind, mega := c.icInfo(C)
-	var slot *stampSlot
+	var ki int
 	var seg func(*Compiler, []int64, []Label)
 	switch kind {
 	case ICOwn:
-		slot, seg = &getPropStamp, (*Compiler).segGetPropOwn
+		ki, seg = 0, (*Compiler).segGetPropOwn
 	case ICCell:
-		slot, seg = &getPropCellStamp, (*Compiler).segGetPropCell
+		ki, seg = 1, (*Compiler).segGetPropCell
 	case ICProto1:
-		slot, seg = &getPropProto1Stamp, (*Compiler).segGetPropProto1
+		ki, seg = 2, (*Compiler).segGetPropProto1
 	case ICProto2:
-		slot, seg = &getPropProto2Stamp, (*Compiler).segGetPropProto2
+		ki, seg = 3, (*Compiler).segGetPropProto2
 	default:
 		return false
 	}
@@ -264,7 +315,13 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	proto, holder, marking, done := l0, l0+1, l0+2, l0+3
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [5]Label{miss, proto, holder, marking, done}
-	if s := c.stampOf(slot, seg, len(ops), labels[:]); s != nil {
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&getPropStamps[ki][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&getPropStamps[ki][1], seg, len(ops), c0, labels[:])
+	}
+	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetPropKind(kind, ops[:], labels[:])
@@ -331,25 +388,29 @@ func (c *Compiler) segGetMethodKind(kind int, ops []int64, labels []Label) {
 // stub in getMethod's order. It reports whether it took the site.
 func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) bool {
 	l := c.l
-	if !slotForm(A) || !slotForm(A+1) || !slotForm(B) || int64(C)*int64(l.CacheSize) >= 4096 {
+	if !slotForm(A) || !slotForm(A+1) || !slotForm(B) {
 		return false
 	}
-	kind := c.icKind(C)
-	var slot *stampSlot
+	cf, c0 := arm64ICForm(l, C)
+	if cf < 0 {
+		return false
+	}
+	kind, mega := c.icInfo(C)
+	var ki int
 	var seg func(*Compiler, []int64, []Label)
 	switch kind {
 	case ICOwn:
-		slot, seg = &getMethodOwnStamp, (*Compiler).segGetMethodOwn
+		ki, seg = 0, (*Compiler).segGetMethodOwn
 	case ICCell:
-		slot, seg = &getMethodCellStamp, (*Compiler).segGetMethodCell
+		ki, seg = 1, (*Compiler).segGetMethodCell
 	case ICProto1:
-		slot, seg = &getMethodP1Stamp, (*Compiler).segGetMethodProto1
+		ki, seg = 2, (*Compiler).segGetMethodProto1
 	case ICProto2:
-		slot, seg = &getMethodP2Stamp, (*Compiler).segGetMethodProto2
+		ki, seg = 3, (*Compiler).segGetMethodProto2
 	default:
 		return false
 	}
-	if l.SharedSize != 0 && c.siteMega(C) {
+	if l.SharedSize != 0 && mega {
 		return false
 	}
 	a := &c.a
@@ -357,7 +418,13 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	recvMark, recv, proto, holder, marking, storeDone := l0, l0+1, l0+2, l0+3, l0+4, l0+5
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [8]Label{prim, recvMark, recv, proto, holder, marking, storeDone, done}
-	if s := c.stampOf(slot, seg, len(ops), labels[:]); s != nil {
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&getMethodStamps[ki][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&getMethodStamps[ki][1], seg, len(ops), c0, labels[:])
+	}
+	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetMethodKind(kind, ops[:], labels[:])
@@ -404,7 +471,11 @@ func (c *Compiler) segSetPropOwn(ops []int64, labels []Label) {
 // the caller lays other's cold piece.
 func (c *Compiler) setPropOwnStamped(A, B uint16, C int, miss, other, store, after Label) bool {
 	l := c.l
-	if !slotForm(A) || !slotForm(B) || int64(C)*int64(l.CacheSize) >= 4096 {
+	if !slotForm(A) || !slotForm(B) {
+		return false
+	}
+	cf, c0 := arm64ICForm(l, C)
+	if cf < 0 {
 		return false
 	}
 	a := &c.a
@@ -412,7 +483,13 @@ func (c *Compiler) setPropOwnStamped(A, B uint16, C int, miss, other, store, aft
 	marking, done := l0, l0+1
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [6]Label{miss, other, store, marking, done, after}
-	if s := c.stampOf(&setPropOwnStamp, (*Compiler).segSetPropOwn, len(ops), labels[:]); s != nil {
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&setPropOwnStamps[0], (*Compiler).segSetPropOwn, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&setPropOwnStamps[1], (*Compiler).segSetPropOwn, len(ops), c0, labels[:])
+	}
+	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segSetPropOwn(ops[:], labels[:])
@@ -653,20 +730,21 @@ func (c *Compiler) segGetGlobalSharedDirect(ops []int64, labels []Label) {
 // with storeNumPtr's stub and the same epoch-hold cache update as globalSlot.
 func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
 	l := c.l
-	if !slotForm(A) || C < 0 || C >= 4096 || int64(C)*int64(l.CacheSize) >= 4096 {
+	if !slotForm(A) || C >= 4096 {
+		return false
+	}
+	cf, c0 := arm64ICForm(l, C)
+	if cf < 0 {
 		return false
 	}
 	mode := 2
 	last := pc
-	slot := &getGlobalDirectStamp
 	seg := (*Compiler).segGetGlobalSharedDirect
 	if c.cache.ep {
 		mode = 0
-		slot = &getGlobalHeldStamp
 		seg = (*Compiler).segGetGlobalSharedHeld
 	} else if last = c.lastGlobalInBlock(pc); last > pc {
 		mode = 1
-		slot = &getGlobalHoldStamp
 		seg = (*Compiler).segGetGlobalSharedHold
 	}
 	a := &c.a
@@ -674,7 +752,13 @@ func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) b
 	marking, done := l0, l0+1
 	ops := [2]int64{int64(A), int64(C)}
 	labels := [3]Label{miss, marking, done}
-	if s := c.stampOf(slot, seg, len(ops), labels[:]); s != nil {
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&getGlobalStamps[mode][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&getGlobalStamps[mode][1], seg, len(ops), c0, labels[:])
+	}
+	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetGlobalSharedMode(mode, ops[:], labels[:])
@@ -791,4 +875,50 @@ func (c *Compiler) loadConstSharedStamped(A uint16, i int) bool {
 	}
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
+}
+
+// typedReadInlineStamped emits typedReadInline(kind, miss) by its zero-operand
+// stamp for element type kind, falling back to direct emission if unavailable.
+func (c *Compiler) typedReadInlineStamped(kind uint8, miss Label) {
+	if DebugX == 0 && !c.noStamps && int(kind) < len(typedReadStamps) {
+		slot := &typedReadStamps[kind]
+		r := slot.rec.Load()
+		if r == nil {
+			k := kind
+			r = c.recordStamp(slot, func(sc *Compiler, _ []int64, lbs []Label) {
+				sc.typedReadInline(k, lbs[0])
+			}, nil, 1)
+		}
+		if r.l == c.l && r.s != nil {
+			labels := [1]Label{miss}
+			if c.a.Unpooled || c.a.CanStamp(r.s, labels[:]) {
+				c.a.Stamp(r.s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedReadInline(kind, miss)
+}
+
+// typedWriteInlineStamped emits typedWriteInline(kind, miss) by its
+// zero-operand stamp for element type kind, falling back to direct emission.
+func (c *Compiler) typedWriteInlineStamped(kind uint8, miss Label) {
+	if DebugX == 0 && !c.noStamps && int(kind) < len(typedWriteStamps) {
+		slot := &typedWriteStamps[kind]
+		r := slot.rec.Load()
+		if r == nil {
+			k := kind
+			r = c.recordStamp(slot, func(sc *Compiler, _ []int64, lbs []Label) {
+				sc.typedWriteInline(k, lbs[0])
+			}, nil, 1)
+		}
+		if r.l == c.l && r.s != nil {
+			labels := [1]Label{miss}
+			if c.a.Unpooled || c.a.CanStamp(r.s, labels[:]) {
+				c.a.Stamp(r.s, nil, labels[:])
+				return
+			}
+		}
+	}
+	c.typedWriteInline(kind, miss)
 }

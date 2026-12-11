@@ -1229,8 +1229,9 @@ func (c *Compiler) storeValue(A uint16, refOff int32, base Reg) {
 // storeNumPtr stores a Value to register A in the frame, its number word
 // in x5 and its pointer word in x4, as storeValue stores one.
 func (c *Compiler) storeNumPtr(A uint16) {
-	marking, done := c.a.NewLabel(), c.a.NewLabel()
-	c.storeNumPtrHot(A, marking, done)
+	l0 := c.a.NewLabels(2)
+	marking, done := l0, l0+1
+	c.a.EmitStoreNumPtr(rgs, x5, x4, wbf, slotOff(A), marking, done)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 }
 
