@@ -563,6 +563,74 @@ or, where the new one is meant, record the lists with
 `go run ./internal/cmd/layoutpad -eq`, beside `-pages`, and say so in
 the commit.
 
+**A series.** A rebase moves the code under every commit of a series,
+and each commit then needs its pads made again. `go run
+./internal/cmd/layoutpad -series BASE..TIP` pads every commit of the
+range at once, several at a time in job slots -- worktrees at fixed
+paths under the system's temporary directory (`-tmp DIR` another),
+each checking out commit after commit -- and writes the range again on
+BASE with `git commit-tree`: each commit's tree with its solved files,
+its message, author and dates kept. It prints the new tip, and changes no
+branch, index or working tree, but the branch `-branch NAME` names, which
+no worktree may have checked out. A commit is solved by its own
+layoutpad, built in its slot, with `-pages`, `-eq`, `-reserve`,
+`-config` and `-v` passed on, and then checked (`-check`, every
+configuration its targets file has); the slots are removed at the end.
+Each commit is solved from its own tree as it is --
+its pads and their constants those it has, for a rebase the ones it had
+on its old parent -- with the targets file and the equality lists taken
+from the base's solve, its own change to either merged in three ways as
+`git merge-file` merges (a conflict stops the run), and never from a
+commit before it, so that the same range and base give the same commits
+whatever `-j` is and whatever order the solves end in. A commit whose
+levers do not settle from there -- the data levers move each other's
+anchors and are tried a value a build, and from values far from the
+commit's layout can need more builds than a solve has -- is solved again
+from its parent's solved files once they are final; the run names each
+such commit with its configurations and the builds they took. Where
+several solutions put every anchor at its target, a commit's need not be
+the one a pass over the commits one after another would find, each from
+the one before; both hold the lock. A commit whose change is only tests, test
+data or documentation takes its parent's files unsolved. Before any
+commit is solved, each runs internal/vm's other `go:generate` lines
+(`-gencheck`, on by default): a file they change is stale, and the run
+lists every one and stops, since a commit padded over stale handlers is
+padded again once they are made. One job limit holds across every commit
+and configuration: the run hands out a token for each configuration's
+solve (`-j`, by default a build to two threads within the free memory, 2 GB
+a build past 15 GB), and a commit's layoutpad older than the series mode
+takes a token for each configuration it solves at once; each build runs
+with `GOMAXPROCS` its share of the threads, the threads over `-j`, so that
+the builds together run about as many compiles as the machine has
+threads. The commits' builds share the environment's `GOCACHE`, which
+they can share only because the slots keep their paths: the go command
+puts a package's directory into its compile's cache key when `-trimpath`
+is off and the package is not in GOROOT (go1.27.3,
+`src/cmd/go/internal/work/exec.go`, `buildActionID`, lines 296-302,
+`fmt.Fprintf(h, "dir %s\n", p.Dir)`), and a link's key takes its packages'
+contents (`linkActionID`, lines 1540-1580), so that with a worktree a
+commit every package of the module compiled again at every commit, and a
+second run of the same series over the same cache was no faster: on 46
+commits, 1,055 s from a cache seeded at the base and 1,070 s again, the
+cache 160 GB and then 290 GB. `-trimpath` would key by module instead,
+but it changes the paths the binary holds in its read-only data, so that
+the builds would no longer be laid out as layoutpad's, the placements
+tool's and `TestLayoutLock`'s are. A slot's path is the same from commit
+to commit and from run to run, so that a package compiles again only
+where a commit changed it -- package vm, whose pads change at every
+build, always, and the packages that import it, whose keys take its
+contents (`buildActionID`, lines 431-440). On 46 commits of main padded
+again from the base's pads, a worse start than a rebase's, on an AMD
+Ryzen Threadripper PRO 9985WX (128 threads), the series took 889 s at
+`-j 64` from an empty cache, 3 commits solved again from their parents'
+files; a configuration's solve took 5.75 builds on average and 9 at
+most, every one compiling package vm, 70 to 75% of the builds' CPU. The
+same commits one after another, each from its parent's files in one
+worktree, took 1,203 s. A run's cache grew by about 3.3 GB a commit
+(147 GB for the 46); Go trims its cache by age alone, so a run's cache is
+worth `go clean -cache`, or a `GOCACHE` of its own removed after, once
+the series has landed; the run prints its size at the end.
+
 When a change lands, run `go generate ./internal/vm`. A change that adds
 hot code where no lever reaches it should add a position or an anchor
 (`layoutlock.txt`), its target recorded at the base it is compared with.

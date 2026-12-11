@@ -407,7 +407,14 @@ Do not manually edit generated files or their binary companions:
   which a regeneration and `TestLayoutLock` fail on a new one of: give
   the type it compares none (no padding hole, or a non-comparable
   `_ [0]func()` field), or record the list with `layoutpad -eq` where the
-  new one is meant (docs/optimizing.md, "Equality functions").
+  new one is meant (docs/optimizing.md, "Equality functions"). A rebased
+  series is padded with `go run ./internal/cmd/layoutpad -series
+  BASE..TIP` (add `-pages` where the series moves pages), which solves
+  the commits several at a time in worktrees at fixed paths, each from
+  its own pads and the base's targets file, checks each, stops on a
+  commit whose other generated files are stale, and writes the range
+  again with `git commit-tree`, printing the new tip (docs/optimizing.md,
+  "A series"); run `go generate ./internal/vm` at a stale commit first.
 - `wasm/internal/engine/reg_num_gen.go`, the numeric operators as
   register code's operations and their handlers
   (wasm/internal/engine/README.md), and

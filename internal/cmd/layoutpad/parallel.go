@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"os"
 	"runtime"
 	"sync"
@@ -93,7 +94,16 @@ func forEachConfig(w io.Writer, cs []*config, jobs int, f func(c *config, out io
 				t := tasks[next]
 				next++
 				mu.Unlock()
-				t.err = f(t.c, &t.out)
+				// Under a series run (series.go), each configuration's solve
+				// holds one of the run's tokens, the limit every commit's
+				// configurations share.
+				release, err := acquireToken(os.Getenv(jobServerEnv), 1)
+				if err == nil {
+					t.err = f(t.c, &t.out)
+					release()
+				} else {
+					t.err = err
+				}
 				if t.err != nil {
 					mu.Lock()
 					stopped = true
@@ -138,4 +148,91 @@ func replaceFile(path string, b []byte) error {
 	}
 	os.Remove(tmp)
 	return err
+}
+
+// jobServerEnv names the address of a series run's token server, which
+// its commits' layoutpad processes are given: one job limit across every
+// commit and configuration of the series (series.go).
+const jobServerEnv = "LAYOUTPAD_JOBSERVER"
+
+// A tokenServer hands out n tokens on a local TCP port: a connection that
+// has read its byte holds a token until it closes, so that a process that
+// dies gives its tokens back with its connections.
+type tokenServer struct {
+	ln   net.Listener
+	sem  chan struct{}
+	addr string
+	// multi makes a taking of several tokens one at a time: two takers each
+	// holding part of what they wait for would wait for ever.
+	multi sync.Mutex
+}
+
+func startTokenServer(n int) (*tokenServer, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	s := &tokenServer{ln: ln, sem: make(chan struct{}, n), addr: ln.Addr().String()}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go s.serve(conn)
+		}
+	}()
+	return s, nil
+}
+
+func (s *tokenServer) serve(conn net.Conn) {
+	defer conn.Close()
+	// A taker that closes while it waits takes no token: the read below
+	// sees its end once the token is given, and gives it back.
+	s.sem <- struct{}{}
+	defer func() { <-s.sem }()
+	if _, err := conn.Write([]byte{1}); err != nil {
+		return
+	}
+	io.Copy(io.Discard, conn)
+}
+
+func (s *tokenServer) close() { s.ln.Close() }
+
+// take takes n tokens of s, all of them or, on an error, none.
+func (s *tokenServer) take(n int) (func(), error) {
+	if n > 1 {
+		s.multi.Lock()
+		defer s.multi.Unlock()
+	}
+	return acquireToken(s.addr, n)
+}
+
+// acquireToken takes n tokens from the server at addr and returns what gives
+// them back; with no server (addr empty), it takes nothing.
+func acquireToken(addr string, n int) (func(), error) {
+	if addr == "" {
+		return func() {}, nil
+	}
+	var conns []net.Conn
+	release := func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}
+	for range n {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			_, err = io.ReadFull(c, make([]byte, 1))
+			if err != nil {
+				c.Close()
+			}
+		}
+		if err != nil {
+			release()
+			return nil, fmt.Errorf("layoutpad: the series' token server: %w", err)
+		}
+		conns = append(conns, c)
+	}
+	return release, nil
 }

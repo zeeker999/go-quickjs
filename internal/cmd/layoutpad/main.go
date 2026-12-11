@@ -111,6 +111,7 @@
 //	go run ./internal/cmd/layoutpad -show       # where each pad and anchor is, and what follows each pad
 //	go run ./internal/cmd/layoutpad -record     # set the targets to the tree's present layout
 //	go run ./internal/cmd/layoutpad -pages      # pad, and record the anchors' pages as they are
+//	go run ./internal/cmd/layoutpad -series BASE..TIP  # pad every commit of a range at once (series.go)
 //
 // The configurations are solved, checked and recorded at once (-j, by
 // default every one the free memory holds): a configuration's builds read
@@ -434,7 +435,11 @@ func main() {
 	hotDist := flag.Int64("hotdist", 8192, "with -hot, the bytes past its range's anchor that a hot function may lie")
 	reserve := flag.String("reserve", "", "with -pages, the levers, comma-separated, whose pads take their reserve now, their anchors and every one after them recorded as many pages on as that needs (XJ,CZ)")
 	recordEq := flag.Bool("eq", false, "pad as by default, and record the builds' equality functions (type:.eq.*) in "+eqRel+", where a new one is meant")
-	jobs := flag.Int("j", 0, "the configurations solved or built at once (default: all of them, as many as the free memory holds at 2 GB a build); the files written are the same whatever it is")
+	jobs := flag.Int("j", 0, "the configurations solved or built at once (default: all of them, as many as the free memory holds at 2 GB a build); the files written are the same whatever it is. With -series, the builds at once across every commit (default: a build to two threads, as many as the free memory holds past 15 GB)")
+	seriesRange := flag.String("series", "", "pad every commit of BASE..TIP at once, each in a worktree of its own from the base's solved files, check each, and write the range again on BASE with the solved files; print the new tip")
+	branch := flag.String("branch", "", "with -series, point this branch at the new tip: a new branch, or one at TIP that no worktree has checked out")
+	genCheck := flag.Bool("gencheck", true, "with -series, run internal/vm's other go:generate lines at each commit first, and stop if a file they write is stale")
+	tmpRoot := flag.String("tmp", "", "with -series, the directory to make the run's directory in, its worktrees at the same paths every run (default: the system's temporary directory)")
 	flag.Parse()
 	root, err := repoRoot()
 	if err == nil {
@@ -442,6 +447,21 @@ func main() {
 	}
 	if err != nil {
 		fatal(err)
+	}
+	if *seriesRange != "" {
+		s := &series{jobs: *jobs, gen: *genCheck, root: *tmpRoot, out: os.Stdout, steps: toolSteps{}}
+		if s.jobs <= 0 {
+			s.jobs = defaultSeriesJobs()
+		}
+		flag.Visit(func(f *flag.Flag) {
+			if slices.Contains(seriesFlags, f.Name) {
+				s.flags = append(s.flags, "-"+f.Name+"="+f.Value.String())
+			}
+		})
+		if err := seriesMain(root, *seriesRange, s, *branch); err != nil {
+			fatal(err)
+		}
+		return
 	}
 	t, err := readTargets(*targetsPath)
 	if err != nil {
@@ -1556,7 +1576,7 @@ func (s *solver) solve() (*symtab, error) {
 		if data {
 			continue
 		}
-		fmt.Fprintf(s.out, "%s: every anchor at its target (%s)\n", c, describe(v))
+		fmt.Fprintf(s.out, "%s: every anchor at its target in %d builds (%s)\n", c, iter+1, describe(v))
 		return syms, nil
 	}
 	return nil, fmt.Errorf("%s: the levers did not settle", c)
