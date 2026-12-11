@@ -60,64 +60,70 @@ func stampCases(l *Layout) []stampCase {
 func TestStampsAsEmitted(t *testing.T) {
 	t.Parallel()
 	r := rand.New(rand.NewSource(1))
-	for _, sc := range stampCases(stampLayout) {
-		emit := func(stamped bool, ops []int64) []byte {
-			c := &Compiler{l: stampLayout}
-			c.a.Unpooled = true
-			labels := make([]Label, sc.nlabs)
-			for i := range labels {
-				labels[i] = c.a.NewLabel()
-			}
-			// A label bound before the sequence, branched back to.
-			if len(labels) > 0 && sc.name != "ownedContBody" {
-				c.a.Bind(labels[0])
-				c.a.Word(0xD503201F)
-			}
-			if stamped {
-				var s *a64.Stamp
-				if sc.ops0 != nil {
-					s = c.stampOfAt(sc.slot, sc.seg, sc.ops0, len(labels))
-				} else {
-					s = c.stampOf(sc.slot, sc.seg, len(ops), len(labels))
+	for _, unpooled := range []bool{true, false} {
+		for _, sc := range stampCases(stampLayout) {
+			emit := func(stamped bool, ops []int64) []byte {
+				c := &Compiler{l: stampLayout}
+				c.a.Unpooled = unpooled
+				labels := make([]Label, sc.nlabs)
+				for i := range labels {
+					labels[i] = c.a.NewLabel()
 				}
-				if s == nil {
-					t.Fatalf("%s: no stamp", sc.name)
-				}
-				c.a.Stamp(s, ops, labels)
-			} else {
-				sc.seg(c, ops, labels)
-			}
-			for _, l := range labels {
-				if c.a.Offset(l) < 0 {
-					c.a.Bind(l)
+				// A label bound before the sequence, branched back to.
+				if len(labels) > 0 && sc.name != "ownedContBody" {
+					c.a.Bind(labels[0])
 					c.a.Word(0xD503201F)
 				}
-			}
-			b, err := c.a.Finish()
-			if err != nil {
-				t.Fatalf("%s: %v", sc.name, err)
-			}
-			return b
-		}
-		for i := range 2000 {
-			ops := make([]int64, len(sc.max))
-			for j, m := range sc.max {
-				lo := int64(0)
-				if j < len(sc.ops0) {
-					lo = sc.ops0[j]
+				if stamped {
+					var s *a64.Stamp
+					if sc.ops0 != nil {
+						s = c.stampOfAt(sc.slot, sc.seg, sc.ops0, labels)
+					} else {
+						s = c.stampOf(sc.slot, sc.seg, len(ops), labels)
+					}
+					if s == nil {
+						t.Fatalf("%s (unpooled=%v): no stamp", sc.name, unpooled)
+					}
+					c.a.Stamp(s, ops, labels)
+				} else {
+					sc.seg(c, ops, labels)
 				}
-				switch i {
-				case 0:
-					ops[j] = lo
-				case 1:
-					ops[j] = m
-				default:
-					ops[j] = lo + r.Int63n(m-lo+1)
+				for _, l := range labels {
+					if c.a.Offset(l) < 0 {
+						c.a.Bind(l)
+						c.a.Word(0xD503201F)
+					}
 				}
+				b, err := c.a.Finish()
+				if err != nil {
+					t.Fatalf("%s (unpooled=%v): %v", sc.name, unpooled, err)
+				}
+				return b
 			}
-			want, got := emit(false, ops), emit(true, ops)
-			if !bytes.Equal(got, want) {
-				t.Fatalf("%s %v: the stamp's code\n%x\nthe sequence's\n%x", sc.name, ops, got, want)
+			iters := 2000
+			if !unpooled {
+				iters = 200
+			}
+			for i := range iters {
+				ops := make([]int64, len(sc.max))
+				for j, m := range sc.max {
+					lo := int64(0)
+					if j < len(sc.ops0) {
+						lo = sc.ops0[j]
+					}
+					switch i {
+					case 0:
+						ops[j] = lo
+					case 1:
+						ops[j] = m
+					default:
+						ops[j] = lo + r.Int63n(m-lo+1)
+					}
+				}
+				want, got := emit(false, ops), emit(true, ops)
+				if !bytes.Equal(got, want) {
+					t.Fatalf("%s (unpooled=%v) %v: the stamp's code\n%x\nthe sequence's\n%x", sc.name, unpooled, ops, got, want)
+				}
 			}
 		}
 	}

@@ -146,20 +146,48 @@ func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels [
 	return s, nil
 }
 
-// Stamp emits s with the operands ops, of ops0's forms, and its labels
-// labels, in code made Unpooled: its words copied into the buffer's room
-// where it has them, appended otherwise (which, in a zone's buffer,
-// OutgrewRoom reports), each hole's word added k for each unit of its
-// operand past ops0's, and its fixups made likewise, moved to where it
-// is. A branch to a label already bound is a fixup here where the call
-// would have written its offset at once: the same word once Finish
-// resolves it, or, past its reach, Finish's ErrOutOfRange, as for a
-// branch forward past its reach in code made Unpooled. A label it binds that is bound already
-// panics, as Bind does.
-func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
-	if !a.Unpooled {
-		panic("arm64: a stamp in code with pools")
+// CanStamp reports whether s emitted here with labels produces the exact
+// same words and pool placement as emitting the sequence directly: always
+// true in Unpooled code, and in pooled code when no pool falls due during s
+// and no fixup targets a bound label past its reach.
+func (a *Asm) CanStamp(s *Stamp, labels []Label) bool {
+	if a.Unpooled {
+		return true
 	}
+	return a.canStampPooled(s, labels)
+}
+
+//go:noinline
+func (a *Asm) canStampPooled(s *Stamp, labels []Label) bool {
+	base := len(a.buf)
+	if a.due != 0 && a.blocked == 0 && base+len(s.words) >= a.limit {
+		return false
+	}
+	alabs := a.labels
+	near, far := a.nearReach(), a.farReach()
+	for _, f := range s.fixes {
+		if to := int(alabs[labels[f.label]]); to >= 0 {
+			d := to - (base + int(f.at))
+			if f.kind == fixB {
+				if d < -far {
+					return false
+				}
+			} else if d < -near {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Stamp emits s with the operands ops, of ops0's forms, and its labels
+// labels: in Unpooled code directly, and in pooled code when CanStamp
+// reported true. Its words are copied into the buffer's room where it has
+// them, each hole's word added k for each unit of its operand past ops0's,
+// and its fixups made likewise, moved to where it is (and queued for pools
+// when !Unpooled). A label it binds that is bound already panics, as Bind
+// does.
+func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 	base := len(a.buf)
 	nw := len(s.words)
 	if cap(a.buf)-base >= nw {
@@ -179,18 +207,23 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 		}
 	}
 	if nf := len(s.fixes); nf != 0 {
-		fi := len(a.fixups)
-		if cap(a.fixups)-fi >= nf {
-			dst := a.fixups[fi : fi+nf]
-			_ = dst[nf-1]
-			for i, f := range s.fixes {
-				dst[i] = fixup{f.at + int32(base), int32(labels[f.label]), f.kind}
+		if a.Unpooled {
+			fi := len(a.fixups)
+			b32 := int32(base)
+			if cap(a.fixups)-fi >= nf {
+				dst := a.fixups[fi : fi+nf]
+				_ = dst[nf-1]
+				for i, f := range s.fixes {
+					dst[i] = fixup{f.at + b32, int32(labels[f.label]), f.kind}
+				}
+				a.fixups = a.fixups[:fi+nf]
+			} else {
+				for _, f := range s.fixes {
+					a.fixups = append(a.fixups, fixup{f.at + b32, int32(labels[f.label]), f.kind})
+				}
 			}
-			a.fixups = a.fixups[:fi+nf]
 		} else {
-			for _, f := range s.fixes {
-				a.fixups = append(a.fixups, fixup{f.at + int32(base), int32(labels[f.label]), f.kind})
-			}
+			a.stampFixupsPooled(s, base, labels)
 		}
 	}
 	if len(s.binds) != 0 {
@@ -202,6 +235,34 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 			}
 			alabs[l] = b.at + int32(base)
 		}
+	}
+}
+
+//go:noinline
+func (a *Asm) stampFixupsPooled(s *Stamp, base int, labels []Label) {
+	alabs := a.labels
+	nearDue, farDue := a.nearDue(), a.farDue()
+	b32 := int32(base)
+	for _, f := range s.fixes {
+		l := labels[f.label]
+		at := base + int(f.at)
+		if alabs[l] < 0 {
+			if f.kind != fixAdr && f.kind != fixLit || a.isTable(l) {
+				var due int
+				if f.kind != fixB {
+					a.near = append(a.near, int32(len(a.fixups)))
+					due = at + nearDue
+				} else {
+					a.far = append(a.far, int32(len(a.fixups)))
+					due = at + farDue
+				}
+				if a.due == 0 || due < a.due {
+					a.due = due
+					a.relimit()
+				}
+			}
+		}
+		a.fixups = append(a.fixups, fixup{f.at + b32, int32(l), f.kind})
 	}
 }
 

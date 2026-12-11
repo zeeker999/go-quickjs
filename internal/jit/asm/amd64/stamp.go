@@ -373,16 +373,32 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 	fi := len(a.fixups)
 	if nf := len(s.fixes); nf != 0 {
 		b32 := int32(base)
+		alabs := a.labels
+		buf := a.buf
 		if cap(a.fixups)-fi >= nf {
 			dst := a.fixups[fi : fi+nf]
 			_ = dst[nf-1]
-			for i, f := range s.fixes {
-				dst[i] = fixup{start: f.start + b32, at: f.at + b32, label: int32(labels[f.label]), kn: f.kn}
+			j := 0
+			for _, f := range s.fixes {
+				l := labels[f.label]
+				if pos := alabs[l].pos; pos >= 0 && uint8(f.kn)&^1 != fixJmp8 {
+					at := int(f.at + b32)
+					binary.LittleEndian.PutUint32(buf[at:], uint32(pos-int32(at+4)))
+					continue
+				}
+				dst[j] = fixup{start: f.start + b32, at: f.at + b32, label: int32(l), kn: f.kn}
+				j++
 			}
-			a.fixups = a.fixups[:fi+nf]
+			a.fixups = a.fixups[:fi+j]
 		} else {
 			for _, f := range s.fixes {
-				a.fixups = append(a.fixups, fixup{start: f.start + b32, at: f.at + b32, label: int32(labels[f.label]), kn: f.kn})
+				l := labels[f.label]
+				if pos := alabs[l].pos; pos >= 0 && uint8(f.kn)&^1 != fixJmp8 {
+					at := int(f.at + b32)
+					binary.LittleEndian.PutUint32(buf[at:], uint32(pos-int32(at+4)))
+					continue
+				}
+				a.fixups = append(a.fixups, fixup{start: f.start + b32, at: f.at + b32, label: int32(l), kn: f.kn})
 			}
 		}
 	}

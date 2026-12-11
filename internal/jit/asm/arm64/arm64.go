@@ -446,8 +446,26 @@ func (a *Asm) resolve() error {
 	buf := a.buf
 	labels := a.labels
 	near, far := a.nearReach(), a.farReach()
+	fixups := a.fixups
+	if len(buf) < near {
+		for i := range fixups {
+			f := &fixups[i]
+			to := int(labels[f.label])
+			if to < 0 {
+				return fmt.Errorf("arm64: label %d not bound", f.label)
+			}
+			d := uint32(to - int(f.at))
+			v := (d & (1<<19 - 1)) << 5
+			if f.kind == fixB {
+				v = d & (1<<26 - 1)
+			}
+			buf[f.at] |= v
+		}
+		return nil
+	}
 	near2, far2 := uint(2*near), uint(2*far)
-	for _, f := range a.fixups {
+	for i := range fixups {
+		f := &fixups[i]
 		to := int(labels[f.label])
 		if to < 0 {
 			return fmt.Errorf("arm64: label %d not bound", f.label)
@@ -724,14 +742,14 @@ func (a *Asm) branch(w uint32, l Label, kind int) {
 	} else {
 		bi := len(a.buf)
 		d := to - bi
-		if a.Unpooled && d >= -(nearReach>>a.narrow) {
+		if a.Unpooled && ((a.narrow == 0 && d >= -nearReach) || d >= -(nearReach>>a.narrow)) {
 			// Behind and within every kind's reach, in code no pool moves:
 			// its offset now, no fixup.
+			v := (uint32(d) & (1<<19 - 1)) << 5
 			if kind == fixB {
-				w |= uint32(d) & (1<<26 - 1)
-			} else {
-				w |= (uint32(d) & (1<<19 - 1)) << 5
+				v = uint32(d) & (1<<26 - 1)
 			}
+			w |= v
 			if bi < cap(a.buf) {
 				a.buf = a.buf[:bi+1]
 				a.buf[bi] = w

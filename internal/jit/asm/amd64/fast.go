@@ -283,9 +283,15 @@ func (a *Asm) EmitStubLink(back Label, ctxOff int32) {
 	n := a.ensureBytes(16)
 	b := a.buf[n : n+16]
 	b[0], b[1], b[2] = 0x4C, 0x8D, 0x35
-	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
 	end := putJmpMemRDI(b, 7, ctxOff)
 	a.buf = a.buf[:n+end]
+	if a.Sized {
+		if p := a.labels[back].pos; p >= 0 {
+			binary.LittleEndian.PutUint32(b[3:], uint32(p-int32(n+7)))
+			return
+		}
+	}
+	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
 	a.fixAt(back, fixLea, 0, n+3)
 }
 
@@ -298,9 +304,15 @@ func (a *Asm) EmitStubImm(imm uint32, back Label, ctxOff int32) {
 	b[0] = 0xB8
 	binary.LittleEndian.PutUint32(b[1:], imm)
 	b[5], b[6], b[7] = 0x4C, 0x8D, 0x35
-	b[8], b[9], b[10], b[11] = 0, 0, 0, 0
 	end := putJmpMemRDI(b, 12, ctxOff)
 	a.buf = a.buf[:n+end]
+	if a.Sized {
+		if p := a.labels[back].pos; p >= 0 {
+			binary.LittleEndian.PutUint32(b[8:], uint32(p-int32(n+12)))
+			return
+		}
+	}
+	b[8], b[9], b[10], b[11] = 0, 0, 0, 0
 	a.fixAt(back, fixLea, 0, n+8)
 }
 
@@ -311,11 +323,26 @@ func (a *Asm) EmitRoutine2(l1, l2 Label, ctxOff int32) {
 	n := a.ensureBytes(24)
 	b := a.buf[n : n+24]
 	b[0], b[1], b[2] = 0x4C, 0x8D, 0x35
-	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
 	b[7], b[8], b[9] = 0x48, 0x8D, 0x05
-	b[10], b[11], b[12], b[13] = 0, 0, 0, 0
 	end := putJmpMemRDI(b, 14, ctxOff)
 	a.buf = a.buf[:n+end]
+	if a.Sized {
+		if p := a.labels[l1].pos; p >= 0 {
+			binary.LittleEndian.PutUint32(b[3:], uint32(p-int32(n+7)))
+		} else {
+			b[3], b[4], b[5], b[6] = 0, 0, 0, 0
+			a.fixAt(l1, fixLea, 0, n+3)
+		}
+		if p := a.labels[l2].pos; p >= 0 {
+			binary.LittleEndian.PutUint32(b[10:], uint32(p-int32(n+14)))
+		} else {
+			b[10], b[11], b[12], b[13] = 0, 0, 0, 0
+			a.fixAt(l2, fixLea, 0, n+10)
+		}
+		return
+	}
+	b[3], b[4], b[5], b[6] = 0, 0, 0, 0
+	b[10], b[11], b[12], b[13] = 0, 0, 0, 0
 	a.fixAt(l1, fixLea, 0, n+3)
 	a.fixAt(l2, fixLea, 0, n+10)
 }

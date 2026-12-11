@@ -54,7 +54,7 @@ func (c *Compiler) layStub(s *stub) {
 		c.jmpTo(s.stubTo())
 	case stubLink:
 		labels := [2]Label{s.stubBack(), s.stubTo()}
-		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, len(labels)); st != nil {
+		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, labels[:]); st != nil {
 			a.Stamp(st, nil, labels[:])
 		} else {
 			c.segStubLink(nil, labels[:])
@@ -66,14 +66,14 @@ func (c *Compiler) layStub(s *stub) {
 			a.MovImm(x0, s.imm)
 		}
 		labels := [2]Label{s.stubBack(), s.stubTo()}
-		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, len(labels)); st != nil {
+		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, labels[:]); st != nil {
 			a.Stamp(st, nil, labels[:])
 		} else {
 			c.segStubLink(nil, labels[:])
 		}
 	case stubStoreAt:
 		labels := [2]Label{s.stubBack(), s.stubTo()}
-		if st := c.stampOf(&stubStoreAtStamp, (*Compiler).segStubStoreAt, 0, len(labels)); st != nil {
+		if st := c.stampOf(&stubStoreAtStamp, (*Compiler).segStubStoreAt, 0, labels[:]); st != nil {
 			a.Stamp(st, nil, labels[:])
 		} else {
 			c.segStubStoreAt(nil, labels[:])

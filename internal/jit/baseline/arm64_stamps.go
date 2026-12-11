@@ -40,17 +40,20 @@ type stampRec struct {
 // under the slot's lock, for the Layout of the first compile that asks,
 // and read by an atomic load; a compile of another Layout gets no stamp
 // (r.l != c.l) and emits the sequence itself.
-func (c *Compiler) stampOf(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops, n int) *a64.Stamp {
-	if !c.a.Unpooled || DebugX != 0 || c.noStamps {
+func (c *Compiler) stampOf(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, labels []Label) *a64.Stamp {
+	if DebugX != 0 || c.noStamps {
 		return nil
 	}
 	r := slot.rec.Load()
 	if r == nil {
 		var ops0Buf [8]int64
 		ops0 := ops0Buf[:nops]
-		r = c.recordStamp(slot, seg, ops0, n)
+		r = c.recordStamp(slot, seg, ops0, len(labels))
 	}
-	if r.l != c.l {
+	if r.l != c.l || r.s == nil {
+		return nil
+	}
+	if !c.a.Unpooled && !c.a.CanStamp(r.s, labels) {
 		return nil
 	}
 	return r.s
@@ -60,15 +63,18 @@ func (c *Compiler) stampOf(slot *stampSlot, seg func(*Compiler, []int64, []Label
 // operands at zero are of another form than its uses' (ownedCallCntOps0).
 // The slot is recorded with the ops0 of its first use, which every use of
 // it must give.
-func (c *Compiler) stampOfAt(slot *stampSlot, seg func(*Compiler, []int64, []Label), ops0 []int64, n int) *a64.Stamp {
-	if !c.a.Unpooled || DebugX != 0 || c.noStamps {
+func (c *Compiler) stampOfAt(slot *stampSlot, seg func(*Compiler, []int64, []Label), ops0 []int64, labels []Label) *a64.Stamp {
+	if DebugX != 0 || c.noStamps {
 		return nil
 	}
 	r := slot.rec.Load()
 	if r == nil {
-		r = c.recordStamp(slot, seg, ops0, n)
+		r = c.recordStamp(slot, seg, ops0, len(labels))
 	}
-	if r.l != c.l {
+	if r.l != c.l || r.s == nil {
+		return nil
+	}
+	if !c.a.Unpooled && !c.a.CanStamp(r.s, labels) {
 		return nil
 	}
 	return r.s
@@ -259,7 +265,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	proto, holder, marking, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [5]Label{miss, proto, holder, marking, done}
-	if s := c.stampOf(slot, seg, len(ops), len(labels)); s != nil {
+	if s := c.stampOf(slot, seg, len(ops), labels[:]); s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetPropKind(kind, ops[:], labels[:])
@@ -353,7 +359,7 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	recvMark, recv, proto, holder, marking, storeDone := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [8]Label{prim, recvMark, recv, proto, holder, marking, storeDone, done}
-	if s := c.stampOf(slot, seg, len(ops), len(labels)); s != nil {
+	if s := c.stampOf(slot, seg, len(ops), labels[:]); s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetMethodKind(kind, ops[:], labels[:])
@@ -407,7 +413,7 @@ func (c *Compiler) setPropOwnStamped(A, B uint16, C int, miss, other, store, aft
 	marking, done := a.NewLabel(), a.NewLabel()
 	ops := [3]int64{int64(A), int64(B), int64(C)}
 	labels := [6]Label{miss, other, store, marking, done, after}
-	if s := c.stampOf(&setPropOwnStamp, (*Compiler).segSetPropOwn, len(ops), len(labels)); s != nil {
+	if s := c.stampOf(&setPropOwnStamp, (*Compiler).segSetPropOwn, len(ops), labels[:]); s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segSetPropOwn(ops[:], labels[:])
@@ -438,7 +444,7 @@ func (c *Compiler) moveSlotStamped(A, B uint16) bool {
 	marking, done := a.NewLabel(), a.NewLabel()
 	ops := [2]int64{int64(A), int64(B)}
 	labels := [2]Label{marking, done}
-	if s := c.stampOf(&moveSlotStamp, (*Compiler).segMoveSlot, len(ops), len(labels)); s != nil {
+	if s := c.stampOf(&moveSlotStamp, (*Compiler).segMoveSlot, len(ops), labels[:]); s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segMoveSlot(ops[:], labels[:])
@@ -596,7 +602,7 @@ func (c *Compiler) getUpvalStamped(A uint16, idx uint32, miss Label) bool {
 	marking, done := a.NewLabel(), a.NewLabel()
 	ops := [2]int64{int64(A), int64(idx)}
 	labels := [3]Label{miss, marking, done}
-	if s := c.stampOf(&getUpvalStamp, (*Compiler).segGetUpval, len(ops), len(labels)); s != nil {
+	if s := c.stampOf(&getUpvalStamp, (*Compiler).segGetUpval, len(ops), labels[:]); s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetUpval(ops[:], labels[:])
@@ -677,7 +683,7 @@ func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) b
 	marking, done := a.NewLabel(), a.NewLabel()
 	ops := [2]int64{int64(A), int64(C)}
 	labels := [3]Label{miss, marking, done}
-	if s := c.stampOf(slot, seg, len(ops), len(labels)); s != nil {
+	if s := c.stampOf(slot, seg, len(ops), labels[:]); s != nil {
 		a.Stamp(s, ops[:], labels[:])
 	} else {
 		c.segGetGlobalSharedMode(mode, ops[:], labels[:])

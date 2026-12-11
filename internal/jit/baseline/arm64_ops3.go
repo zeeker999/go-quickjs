@@ -104,7 +104,7 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 // at k.l[1] (lnk) or k.l[2] (x0).
 func (c *Compiler) layRoutine2(k *coldItem) {
 	labels := [4]Label{k.lab(0), k.lab(1), k.lab(2), k.lab(3)}
-	if s := c.stampOf(&routine2Stamp, (*Compiler).segRoutine2, 0, len(labels)); s != nil {
+	if s := c.stampOf(&routine2Stamp, (*Compiler).segRoutine2, 0, labels[:]); s != nil {
 		c.a.Stamp(s, nil, labels[:])
 		return
 	}
@@ -655,7 +655,7 @@ func (c *Compiler) layPrimMethod(k *coldItem) {
 	a := &c.a
 	// A BigInt's method, which the handler leaves to Go: Go's at once.
 	labels := [3]Label{k.lab(0), k.lab(3), k.lab(2)}
-	if s := c.stampOf(&primMethodPreStamp, (*Compiler).segPrimMethodPre, 0, len(labels)); s != nil {
+	if s := c.stampOf(&primMethodPreStamp, (*Compiler).segPrimMethodPre, 0, labels[:]); s != nil {
 		a.Stamp(s, nil, labels[:])
 	} else {
 		c.segPrimMethodPre(nil, labels[:])
@@ -677,7 +677,7 @@ func (c *Compiler) layRecvStore(k *coldItem) {
 	if slotOff(k.r[0])+8 < 4096 && slotForm(k.r[1]) {
 		ops := [2]int64{int64(k.r[0]), int64(k.r[1])}
 		labels := [4]Label{k.lab(0), back, k.lab(2), k.lab(1)}
-		if s := c.stampOf(&recvStoreStamp, (*Compiler).segRecvStore, len(ops), len(labels)); s != nil {
+		if s := c.stampOf(&recvStoreStamp, (*Compiler).segRecvStore, len(ops), labels[:]); s != nil {
 			a.Stamp(s, ops[:], labels[:])
 			return
 		}

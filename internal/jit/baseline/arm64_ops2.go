@@ -573,7 +573,7 @@ func (c *Compiler) getIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	// An Array's element, read in line (segGetIndexArr); an object of
 	// another class to other, the typed read above.
 	labels := [2]Label{other, miss}
-	if s := c.stampOf(&getIndexArrStamp, (*Compiler).segGetIndexArr, 0, len(labels)); s != nil {
+	if s := c.stampOf(&getIndexArrStamp, (*Compiler).segGetIndexArr, 0, labels[:]); s != nil {
 		a.Stamp(s, nil, labels[:])
 	} else {
 		c.segGetIndexArr(nil, labels[:])
@@ -635,7 +635,7 @@ func (c *Compiler) setIndex(pc int, w bytecode.RInstr, imm bool) bool {
 	}
 	past, store, hole := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	labels := [3]Label{other, past, hole}
-	if s := c.stampOf(&setIndexArrStamp, (*Compiler).segSetIndexArr, 0, len(labels)); s != nil {
+	if s := c.stampOf(&setIndexArrStamp, (*Compiler).segSetIndexArr, 0, labels[:]); s != nil {
 		a.Stamp(s, nil, labels[:])
 	} else {
 		c.segSetIndexArr(nil, labels[:])
