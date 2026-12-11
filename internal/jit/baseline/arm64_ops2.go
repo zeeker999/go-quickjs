@@ -288,8 +288,8 @@ func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 
 // setPropOther is a write's other case where the site writes an array's
 // length or has met many shapes (setProp).
-func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
-	k := coldItem{f: ckSetPropOther, l: labs(other, store, miss, goMiss, after, routine), r: [2]uint16{B}, x: hx, n: uint64(key)}
+func (c *Compiler) setPropOther(other, store, miss, goMiss, after, _ Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
+	k := coldItem{f: ckSetPropOther, l: [5]int32{int32(other), int32(store), int32(miss), int32(goMiss), int32(after)}, r: [2]uint16{B}, x: hx, n: uint64(key)}
 	if held {
 		k.b |= 1
 	}
@@ -344,14 +344,14 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	if bound != 1 {
 		// A bound that is no number: on at the partner, the step made.
 		cont := a.NewLabel()
-		c.laterK(coldItem{f: ckStepBound, l: labs(cont), pc: int32(pc), s: c.snapRef()})
+		c.laterK(coldItem{f: ckStepBound, l: [5]int32{int32(cont)}, pc: int32(pc), n: c.snapRef()})
 		xb = c.num(w.B(), cont)
 	}
 	// The partner's byte, of the counter stepped and the bound.
 	if bound == 1 {
-		c.latticeGuard(pc+1, bits, []XReg{xd}, true)
+		c.latticeGuard1(pc+1, bits, xd, true)
 	} else {
-		c.latticeGuard(pc+1, bits, []XReg{xd, xb}, false)
+		c.latticeGuard2(pc+1, bits, xd, xb)
 	}
 	c.flush()
 	if bound == 1 {
@@ -1248,7 +1248,8 @@ func (c *Compiler) layZeroWords(k *coldItem) { c.words(k.lab(0), 0, 0) }
 func (c *Compiler) laySetPropOther(k *coldItem) {
 	a := &c.a
 	l := c.l
-	other, store, miss, goMiss, after, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4), k.lab(5)
+	other, store, miss, goMiss, after := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	routine := c.setRoutine()
 	B, hx, held, key, mega := k.r[0], k.x, k.b&1 != 0, uint32(k.n), k.b&2 != 0
 	a.Bind(other)
 	if key == l.AtomLength {
@@ -1292,7 +1293,7 @@ func (c *Compiler) laySetPropOther(k *coldItem) {
 // back, on at the partner's, k.pc+1.
 func (c *Compiler) layStepBound(k *coldItem) {
 	a := &c.a
-	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
+	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.n)
 	a.Bind(cont)
 	c.writeBack(snap)
 	a.B(c.pcLabel(pc + 1))

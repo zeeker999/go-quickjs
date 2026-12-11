@@ -300,17 +300,20 @@ func (c *Compiler) cacheLoader() Label {
 	return parent
 }
 
-// cacheDesc is the write-back descriptor of the cache's entries (descOf):
-// the last found while the dirty entries are the same, as at the misses of
-// a block's instructions one after another.
-func (c *Compiler) cacheDesc() Label {
+// cacheSpill is the misses' way into their handlers for the cache's dirty
+// entries (spillForDirty): the clean spill routine when no entry is dirty,
+// else memoized while the dirty entries are unchanged.
+func (c *Compiler) cacheSpill() Label {
 	if c.cache.dirty == 0 {
-		return -1
+		if l := c.spill[0]; l >= 0 {
+			return l
+		}
+		return c.spillRoutine(false)
 	}
 	if m := &c.memoDesc; m.ok && m.ver == c.cache.dver {
 		return m.l
 	}
-	l := c.descOf(c.cache.e[:c.cache.n])
+	l := c.spillForDirty(c.cache.e[:c.cache.n])
 	c.memoDesc.ver, c.memoDesc.l, c.memoDesc.ok = c.cache.dver, l, true
 	return l
 }

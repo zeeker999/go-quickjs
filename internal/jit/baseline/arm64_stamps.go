@@ -241,7 +241,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	if !slotForm(A) || !slotForm(B) || int64(C)*int64(l.CacheSize) >= 4096 {
 		return false
 	}
-	kind := c.icKind(C)
+	kind, mega := c.icInfo(C)
 	var slot *stampSlot
 	var seg func(*Compiler, []int64, []Label)
 	switch kind {
@@ -256,7 +256,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	default:
 		return false
 	}
-	if l.SharedSize != 0 && c.siteMega(C) {
+	if l.SharedSize != 0 && mega {
 		return false
 	}
 	a := &c.a
@@ -270,7 +270,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 		c.segGetPropKind(kind, ops[:], labels[:])
 	}
 	// readSlot's cold piece and storeNumPtr's stub, in their order.
-	c.laterK(coldItem{f: ckRoutine2, l: [6]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
@@ -363,8 +363,8 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 		c.segGetMethodKind(kind, ops[:], labels[:])
 	}
 	// Preserve exact cold/stub order as getMethod's unstamped path.
-	c.laterK(coldItem{f: ckRecvStore, l: [6]int32{int32(recvMark), int32(recv), int32(c.barrierRoutine())}, r: [2]uint16{A + 1, B}})
-	c.laterK(coldItem{f: ckRoutine2, l: [6]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
+	c.laterK(coldItem{f: ckRecvStore, l: [5]int32{int32(recvMark), int32(recv), int32(c.barrierRoutine())}, r: [2]uint16{A + 1, B}})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.cache.drop(A + 1)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(storeDone), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})

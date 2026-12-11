@@ -456,13 +456,13 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	if st == nil {
 		return false
 	}
-	kind := c.icKind(C)
+	kind, mega := c.icInfo(C)
 	ki := icKindIdx(kind)
 	if ki < 0 {
 		return false
 	}
 	l := c.l
-	if l.SharedSize != 0 && c.siteMega(C) {
+	if l.SharedSize != 0 && mega {
 		return false
 	}
 	off := int64(C) * int64(l.CacheSize)
@@ -490,7 +490,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	ops := [3]int64{int64(A), int64(B), off}
 	labels := [5]Label{miss, proto, holder, marking, done}
 	a.Stamp(s, ops[:], labels[:])
-	c.laterK(coldItem{f: ckRoutine2, l: [6]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
@@ -534,13 +534,13 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	if st == nil {
 		return false
 	}
-	kind := c.icKind(C)
+	kind, mega := c.icInfo(C)
 	ki := icKindIdx(kind)
 	if ki < 0 {
 		return false
 	}
 	l := c.l
-	if l.SharedSize != 0 && c.siteMega(C) {
+	if l.SharedSize != 0 && mega {
 		return false
 	}
 	off := int64(C) * int64(l.CacheSize)
@@ -568,8 +568,8 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	ops := [3]int64{int64(A), int64(B), off}
 	labels := [8]Label{prim, recvMark, recv, proto, holder, marking, storeDone, done}
 	a.Stamp(s, ops[:], labels[:])
-	c.laterK(coldItem{f: ckRecvStore, l: [6]int32{int32(recvMark), int32(recv), int32(c.barrierRoutine())}, r: [2]uint16{A + 1, B}})
-	c.laterK(coldItem{f: ckRoutine2, l: [6]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
+	c.laterK(coldItem{f: ckRecvStore, l: [5]int32{int32(recvMark), int32(recv), int32(c.barrierRoutine())}, r: [2]uint16{A + 1, B}})
+	c.laterK(coldItem{f: ckRoutine2, l: [5]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.cache.drop(A + 1)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(storeDone), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})

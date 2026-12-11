@@ -104,7 +104,7 @@ func (c *Compiler) mod(pc int, w bytecode.RInstr) bool {
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
 	xc := c.num(w.C(), miss)
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb, xc}, false)
+	c.latticeGuard2(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, xc)
 	// The dividend: an int32, its sign bit clear (no -0).
 	a.MovQFromX(R9, xb)
 	a.Op(Test, R9, R9, true)
@@ -469,7 +469,7 @@ func (c *Compiler) postStep(pc int, w bytecode.RInstr, inc bool) bool {
 	c.room(3)
 	miss := c.miss(pc, w)
 	xb := c.num(B, miss)
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
+	c.latticeGuard1(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, false)
 	canon := c.canon(B)
 	a.MovImm(RAX, 1)
 	a.Cvtsi2sd(1, RAX, true)
@@ -502,12 +502,12 @@ func (c *Compiler) arithInt32(pc int, w bytecode.RInstr, op fop, imm bool) bool 
 	xb := c.num(w.B(), miss)
 	var xc XReg = 1
 	if imm {
-		c.latticeGuard(pc, c.l.LatticeInt32, []XReg{xb}, true)
+		c.latticeGuard1(pc, c.l.LatticeInt32, xb, true)
 		a.MovImm(RAX, uint64(int64(w.SC())))
 		a.Cvtsi2sd(1, RAX, true)
 	} else {
 		xc = c.num(w.C(), miss)
-		c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, xc)
 	}
 	a.SSEOp(MovAPD, 0, xb)
 	a.SSEOp(op.sse(), 0, xc)
@@ -518,25 +518,43 @@ func (c *Compiler) arithInt32(pc int, w bytecode.RInstr, op fop, imm bool) bool 
 	return true
 }
 
-// latticeGuard records, where the instruction at pc's lattice byte had
-// none of bits when compiled, the kinds of the numbers xs (and of an
-// int32 immediate where imm) as the feedback dispatcher records them:
-// a test of the byte, which once set stays so, and the learning out of
-// line. Where the byte had some, nothing: the dispatcher would record
-// nothing more for numbers either.
-func (c *Compiler) latticeGuard(pc int, bits uint8, xs []XReg, imm bool) {
+// latticeGuard1 records x0's kind (and an int32 immediate where imm) when
+// pc's lattice byte has none of bits yet; the common already-recorded check
+// stays inline without constructing a slice.
+func (c *Compiler) latticeGuard1(pc int, bits uint8, x0 XReg, imm bool) {
 	if c.latticeSet(pc, bits) {
 		return
 	}
+	c.emitLatticeGuard(pc, bits, x0, 0, 1, imm)
+}
+
+// latticeGuard2 records x0 and x1's kinds when pc's lattice byte has none of
+// bits yet.
+func (c *Compiler) latticeGuard2(pc int, bits uint8, x0, x1 XReg) {
+	if c.latticeSet(pc, bits) {
+		return
+	}
+	c.emitLatticeGuard(pc, bits, x0, x1, 2, false)
+}
+
+// emitLatticeGuard emits the lattice test and queues ckLearn out of line.
+//
+//go:noinline
+func (c *Compiler) emitLatticeGuard(pc int, bits uint8, x0, x1 XReg, n uint64, imm bool) {
 	a := &c.a
-	learn, back := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	learn, back := l0, l0+1
 	c.latticeAt(RCX, pc)
 	a.TestMem8(RCX, 0, bits)
 	a.Jcc(CondE, learn)
 	a.Bind(back)
-	k := coldItem{f: ckLearn, l: labs(learn, back, -1, -1), n: uint64(len(xs))}
-	for i, x := range xs {
-		k.l[2+i] = int32(c.learnRoutine(x))
+	k := coldItem{
+		f: ckLearn,
+		l: [5]int32{int32(learn), int32(back), int32(c.learnRoutine(x0)), -1},
+		n: n,
+	}
+	if n == 2 {
+		k.l[3] = int32(c.learnRoutine(x1))
 	}
 	if imm {
 		k.r[0] = 1
@@ -601,9 +619,9 @@ func (c *Compiler) arith(pc int, w bytecode.RInstr, op fop, operand int) bool {
 	var xc XReg = 1
 	if operand == 0 {
 		xc = c.num(w.C(), miss)
-		c.latticeGuard(pc, bits, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, bits, xb, xc)
 	} else {
-		c.latticeGuard(pc, bits, []XReg{xb}, operand == 1)
+		c.latticeGuard1(pc, bits, xb, operand == 1)
 	}
 	switch operand {
 	case 0:
@@ -643,7 +661,7 @@ func (c *Compiler) negate(pc int, w bytecode.RInstr) bool {
 	// at a first run, a negation had recorded none, and code compiled from
 	// the lattice met no number there -- Box2D's TimeOfImpact, its
 	// callers' calls entering its baseline code, compiled four times more.
-	c.latticeGuard(pc, c.l.LatticeInt32|c.l.LatticeNumber, []XReg{xb}, false)
+	c.latticeGuard1(pc, c.l.LatticeInt32|c.l.LatticeNumber, xb, false)
 	a.MovImm(RAX, 1<<63)
 	a.MovQToX(1, RAX)
 	a.SSEOp(MovAPD, 0, xb)
@@ -667,10 +685,10 @@ func (c *Compiler) bitwise(pc int, w bytecode.RInstr, k bitOp) bool {
 	miss := c.miss(pc, w)
 	xb := c.num(w.B(), miss)
 	if k.imm {
-		c.latticeGuard(pc, bits, []XReg{xb}, true)
+		c.latticeGuard1(pc, bits, xb, true)
 	} else {
 		xc := c.num(w.C(), miss)
-		c.latticeGuard(pc, bits, []XReg{xb, xc}, false)
+		c.latticeGuard2(pc, bits, xb, xc)
 		c.toInt32(RCX, xc)
 	}
 	c.toInt32(RAX, xb)
@@ -923,9 +941,9 @@ func (c *Compiler) cmp(pc int, w bytecode.RInstr, imm, swap bool, cond bcond) bo
 	var xb XReg = 1
 	if !imm {
 		xb = c.num(w.B(), miss)
-		c.latticeGuard(pc, bits, []XReg{xa, xb}, false)
+		c.latticeGuard2(pc, bits, xa, xb)
 	} else {
-		c.latticeGuard(pc, bits, []XReg{xa}, true)
+		c.latticeGuard1(pc, bits, xa, true)
 	}
 	// The block ends at the branch: its slots written back, which the
 	// compare's flags must follow, the registers kept for a loop's back
@@ -1067,7 +1085,7 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 		c.jump(pc, w, target, bcAlways)
 	}
 	a.Bind(next)
-	c.laterK(coldItem{f: ckToHandler, l: [6]int32{int32(slow)}, pc: int32(pc), w: w})
+	c.laterK(coldItem{f: ckToHandler, l: [5]int32{int32(slow)}, pc: int32(pc), w: w})
 	c.stats.Owned++
 	return true
 }
@@ -1670,8 +1688,8 @@ func (c *Compiler) layDictHolder(k *coldItem) {
 // setPropOther is a write's other case where the site writes an array's
 // length or has met many shapes (setProp); the shared cache's miss is
 // goMiss where it is not -1 (prop.go).
-func (c *Compiler) setPropOther(other, store, miss, goMiss, after, routine Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
-	k := coldItem{f: ckSetPropOther, l: labs(other, store, miss, goMiss, after, routine), r: [2]uint16{B}, x: hx, n: uint64(key)}
+func (c *Compiler) setPropOther(other, store, miss, goMiss, after, _ Label, B uint16, hx XReg, held bool, key uint32, mega bool) {
+	k := coldItem{f: ckSetPropOther, l: [5]int32{int32(other), int32(store), int32(miss), int32(goMiss), int32(after)}, r: [2]uint16{B}, x: hx, n: uint64(key)}
 	if held {
 		k.b |= 1
 	}
@@ -1727,14 +1745,14 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	if bound != 1 {
 		// A bound that is no number: on at the partner, the step made.
 		cont := a.NewLabel()
-		c.laterK(coldItem{f: ckStepBound, l: labs(cont), pc: int32(pc), s: c.snapRef()})
+		c.laterK(coldItem{f: ckStepBound, l: [5]int32{int32(cont)}, pc: int32(pc), n: c.snapRef()})
 		xb = c.num(w.B(), cont)
 	}
 	// The partner's byte, of the counter stepped and the bound.
 	if bound == 1 {
-		c.latticeGuard(pc+1, bits, []XReg{xd}, true)
+		c.latticeGuard1(pc+1, bits, xd, true)
 	} else {
-		c.latticeGuard(pc+1, bits, []XReg{xd, xb}, false)
+		c.latticeGuard2(pc+1, bits, xd, xb)
 	}
 	c.flush()
 	if bound == 1 {
@@ -1780,7 +1798,7 @@ func (c *Compiler) literal(w bytecode.RInstr, word uint64) {
 	a.CmpMemImm8(R12, slotOff(A)+8, 0)
 	a.Jcc(CondNE, clr)
 	a.Bind(back)
-	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), off: slotOff(A) + 8})
+	c.stub(stub{kind: stubLea, at: int32(clr), back: int32(back), to: int32(c.clearRoutine()), imm: uint64(uint32(slotOff(A) + 8))})
 }
 
 // equality is ==, !=, === or !== that branches, of two numbers -- equal
@@ -3918,7 +3936,7 @@ func (c *Compiler) layTypeofOdd(k *coldItem) {
 // back, on at the partner's, k.pc+1.
 func (c *Compiler) layStepBound(k *coldItem) {
 	a := &c.a
-	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
+	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.n)
 	a.Bind(cont)
 	c.writeBack(snap)
 	a.Jmp(c.pcLabel(pc + 1))
@@ -3929,7 +3947,8 @@ func (c *Compiler) layStepBound(k *coldItem) {
 func (c *Compiler) laySetPropOther(k *coldItem) {
 	a := &c.a
 	l := c.l
-	other, store, miss, goMiss, after, routine := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4), k.lab(5)
+	other, store, miss, goMiss, after := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
+	routine := c.setRoutine()
 	B, hx, held, key, mega := k.r[0], k.x, k.b&1 != 0, uint32(k.n), k.b&2 != 0
 	a.Bind(other)
 	if key == l.AtomLength {

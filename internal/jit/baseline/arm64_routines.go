@@ -49,7 +49,7 @@ func (c *Compiler) layStub(s *stub) {
 		a.LoadF(s.x, ctx, c.l.CtxNaN)
 		a.B(s.stubBack())
 	case stubLea:
-		a.AddImm(x0, rgs, int64(s.off), true)
+		a.AddImm(x0, rgs, int64(s.stubOff()), true)
 		c.link(s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubLink:
@@ -79,31 +79,7 @@ func (c *Compiler) layStub(s *stub) {
 	}
 }
 
-// spillOf is the misses' way into their handlers that writes the
-// descriptor desc's slots first (spillRoutine), shared by every miss
-// whose block has the same, or the way of no write-back where desc is -1.
-func (c *Compiler) spillOf(desc Label) Label {
-	if desc < 0 {
-		return c.spillRoutine(false)
-	}
-	if desc == c.lastSpill.desc {
-		return c.lastSpill.l
-	}
-	hs := hash64(uint64(desc))
-	if l, ok := c.spills.get(desc, hs); ok {
-		c.lastSpill.desc, c.lastSpill.l = desc, l
-		return l
-	}
-	a := &c.a
-	l := a.NewLabel()
-	c.spills.put(desc, hs, l)
-	c.lastSpill.desc, c.lastSpill.l = desc, l
-	spill := c.spillRoutine(true)
-	c.laterK(coldItem{f: ckSpillOf, l: labs(l, desc, spill)})
-	return l
-}
-
-// laySpillOf is spillOf's way at k's label 0: the descriptor at its label
+// laySpillOf is spillForDirty's way at k's label 0: the descriptor at its label
 // 1, and the spill routine at its label 2.
 func (c *Compiler) laySpillOf(k *coldItem) {
 	c.a.Bind(k.lab(0))
@@ -126,7 +102,13 @@ func (c *Compiler) spillRoutine(wb bool) Label {
 		if wb {
 			id++
 		}
-		return c.routine(id)
+		l := c.routine(id)
+		if !wb {
+			c.spill[0] = l
+		} else {
+			c.spill[1] = l
+		}
+		return l
 	}
 	if c.spill[0] < 0 {
 		c.spill[0], c.spill[1] = a.NewLabel(), a.NewLabel()
@@ -291,7 +273,7 @@ func (c *Compiler) entryStub(pc int) {
 	}
 	if c.cache.n == 0 {
 		// The epochs' base alone held.
-		c.laterK(coldItem{f: ckEntry, l: [6]int32{-1}, pc: int32(pc), r: [2]uint16{ep}})
+		c.laterK(coldItem{f: ckEntry, l: [5]int32{-1}, pc: int32(pc), r: [2]uint16{ep}})
 		return
 	}
 	load := c.cacheLoader()
@@ -299,7 +281,7 @@ func (c *Compiler) entryStub(pc int) {
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
 	}
-	c.laterK(coldItem{f: ckEntry, l: [6]int32{int32(load)}, pc: int32(pc), n: word, r: [2]uint16{ep}})
+	c.laterK(coldItem{f: ckEntry, l: [5]int32{int32(load)}, pc: int32(pc), n: word, r: [2]uint16{ep}})
 }
 
 // epochsRoutine is the compile's shared helper that reloads the running
