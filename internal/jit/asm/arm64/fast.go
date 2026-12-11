@@ -165,3 +165,88 @@ func (a *Asm) EmitStoreNumPtr(base, num, ptr, wbf Reg, off int32, marking, done 
 	a.Store(base, off+8, ptr)
 	a.Bind(done)
 }
+
+// EmitEntry emits what MovImm(ip, word), AdrJump(x1, pcLab), and B(load) do,
+// word for word, resolving bound labels eagerly in a single capacity check for
+// Unpooled code when word fits in 32 bits.
+func (a *Asm) EmitEntry(ip, x1 Reg, word uint64, pcLab, load Label) {
+	bi := len(a.buf)
+	if a.Unpooled && a.narrow == 0 && word < 1<<32 && cap(a.buf)-bi >= 4 && cap(a.fixups)-len(a.fixups) >= 2 {
+		if word < 1<<16 {
+			w0 := 0xD2800000 | uint32(word)<<5 | uint32(ip)
+			w1 := a.emitAdrFast(x1, pcLab, bi+1)
+			w2 := a.emitBFast(load, bi+2)
+			b := a.buf[:bi+3]
+			b[bi], b[bi+1], b[bi+2] = w0, w1, w2
+			a.buf = b
+			return
+		}
+		lo, hi := uint32(word)&0xFFFF, uint32(word>>16)
+		if lo == 0 {
+			w0 := 0xD2800000 | 1<<21 | hi<<5 | uint32(ip)
+			w1 := a.emitAdrFast(x1, pcLab, bi+1)
+			w2 := a.emitBFast(load, bi+2)
+			b := a.buf[:bi+3]
+			b[bi], b[bi+1], b[bi+2] = w0, w1, w2
+			a.buf = b
+			return
+		}
+		w0 := 0xD2800000 | lo<<5 | uint32(ip)
+		w1 := 0xF2800000 | 1<<21 | hi<<5 | uint32(ip)
+		w2 := a.emitAdrFast(x1, pcLab, bi+2)
+		w3 := a.emitBFast(load, bi+3)
+		b := a.buf[:bi+4]
+		b[bi], b[bi+1], b[bi+2], b[bi+3] = w0, w1, w2, w3
+		a.buf = b
+		return
+	}
+	a.MovImm(ip, word)
+	a.AdrJump(x1, pcLab)
+	a.B(load)
+}
+
+// EmitCCElem emits Load(dst, ctx, ctxCC), Load(dst, dst, off), and (if at != 0)
+// AddImm(dst, dst, int64(at), true) in a single capacity check for Unpooled
+// code with scaled 12-bit offsets and at < 65536 (or shifted 12-bit at).
+func (a *Asm) EmitCCElem(dst, ctx Reg, ctxCC, off int32, at uint64) {
+	bi := len(a.buf)
+	if a.Unpooled && a.narrow == 0 && ctx != ZR && dst != ZR &&
+		uint32(ctxCC)&^uint32(0x7FF8) == 0 && uint32(off)&^uint32(0x7FF8) == 0 &&
+		cap(a.buf)-bi >= 4 {
+		w0 := 0xF9400000 | uint32(ctxCC)<<7 | uint32(ctx)<<5 | uint32(dst)
+		w1 := 0xF9400000 | uint32(off)<<7 | uint32(dst)<<5 | uint32(dst)
+		if at == 0 {
+			b := a.buf[:bi+2]
+			b[bi], b[bi+1] = w0, w1
+			a.buf = b
+			return
+		}
+		if at < 4096 {
+			w2 := 0x91000000 | uint32(at)<<10 | uint32(dst)<<5 | uint32(dst)
+			b := a.buf[:bi+3]
+			b[bi], b[bi+1], b[bi+2] = w0, w1, w2
+			a.buf = b
+			return
+		}
+		if at&0xFFF == 0 && at < 1<<24 {
+			w2 := 0x91400000 | uint32(at>>12)<<10 | uint32(dst)<<5 | uint32(dst)
+			b := a.buf[:bi+3]
+			b[bi], b[bi+1], b[bi+2] = w0, w1, w2
+			a.buf = b
+			return
+		}
+		if at < 65536 {
+			w2 := 0xD2800000 | uint32(at)<<5 | uint32(tmp)
+			w3 := 0x8B000000 | uint32(tmp)<<16 | uint32(dst)<<5 | uint32(dst)
+			b := a.buf[:bi+4]
+			b[bi], b[bi+1], b[bi+2], b[bi+3] = w0, w1, w2, w3
+			a.buf = b
+			return
+		}
+	}
+	a.Load(dst, ctx, ctxCC)
+	a.Load(dst, dst, off)
+	if at != 0 {
+		a.AddImm(dst, dst, int64(at), true)
+	}
+}

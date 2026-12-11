@@ -70,6 +70,30 @@ func TestFastStubs(t *testing.T) {
 		x.Bind(xd)
 		y.EmitStoreNumPtr(X0, x4, x1, x6, 48, yl3, yd)
 
+		// EmitEntry across word < 65536, hi-only, 32-bit, and >32-bit, bound/unbound.
+		const ip = Reg(19)
+		for _, w := range []uint64{0, 1, 0x1234, 0x12340000, 0x12345678, 0x123456789ABC} {
+			for _, pair := range [][2]Label{{xl1, xl1}, {xl1, xl2}, {xl2, xl3}} {
+				x.MovImm(ip, w)
+				x.AdrJump(x1, pair[0])
+				x.B(pair[1])
+			}
+			for _, pair := range [][2]Label{{yl1, yl1}, {yl1, yl2}, {yl2, yl3}} {
+				y.EmitEntry(ip, x1, w, pair[0], pair[1])
+			}
+		}
+
+		// EmitCCElem across at=0, <4096, shifted 12-bit, <65536, >=65536.
+		const ctx = Reg(25)
+		for _, at := range []uint64{0, 8, 4088, 4096, 8192, 4104, 65528, 65536, 100000} {
+			x.Load(x4, ctx, 48)
+			x.Load(x4, x4, 16)
+			if at != 0 {
+				x.AddImm(x4, x4, int64(at), true)
+			}
+			y.EmitCCElem(x4, ctx, 48, 16, at)
+		}
+
 		x.Bind(xl2)
 		x.Word(nop)
 		x.Bind(xl3)

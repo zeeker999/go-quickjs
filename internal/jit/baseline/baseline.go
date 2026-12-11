@@ -783,7 +783,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		} else {
 			// Entered from a miss or an exit, with the slots the block
 			// holds in the frame alone.
-			c.entryStub(pc)
+			c.entryStub(pc, w)
 		}
 		if t.Stress > 0 && c.templated(w.Op()) {
 			c.stress(pc, w)

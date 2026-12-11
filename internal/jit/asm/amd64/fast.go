@@ -463,3 +463,44 @@ func (a *Asm) EmitArith(op SSE, xa, xb, xc XReg) {
 	b[i], b[i+1], b[i+2] = 0x0F, byte(MovAPD), 0xC0|(byte(xa)&7)<<3
 	a.grown(i + 3)
 }
+
+// EmitEntry emits what MovImm(RBX, uint64(imm)), LeaLabel(RCX, pcLab), and
+// Jmp(load) do, in that order, byte for byte, resolving already-bound labels
+// eagerly in Sized mode in a single buffer room check.
+func (a *Asm) EmitEntry(imm uint32, pcLab, load Label) {
+	n := a.ensureBytes(20)
+	b := a.buf[n : n+20]
+	// mov ebx, imm
+	b[0] = 0xBB
+	binary.LittleEndian.PutUint32(b[1:], imm)
+	// lea rcx, [rip + pcLab]
+	b[5], b[6], b[7] = 0x48, 0x8D, 0x0D
+	if a.Sized {
+		if p := a.labels[pcLab].pos; p >= 0 {
+			binary.LittleEndian.PutUint32(b[8:], uint32(p-int32(n+12)))
+		} else {
+			b[8], b[9], b[10], b[11] = 0, 0, 0, 0
+			a.fixAt(pcLab, fixLea, 0, n+8)
+		}
+		if p := int(a.labels[load].pos); p >= 0 {
+			if d := p - (n + 14); d >= -128 {
+				b[12], b[13] = 0xEB, byte(int8(d))
+				a.buf = a.buf[:n+14]
+				return
+			}
+			b[12] = 0xE9
+			binary.LittleEndian.PutUint32(b[13:], uint32(int32(p-(n+17))))
+			a.buf = a.buf[:n+17]
+			return
+		}
+		b[12], b[13], b[14], b[15], b[16] = 0xE9, 0, 0, 0, 0
+		a.buf = a.buf[:n+17]
+		a.fixAt(load, fixJmp32, 0, n+13)
+		return
+	}
+	b[8], b[9], b[10], b[11] = 0, 0, 0, 0
+	b[12], b[13], b[14], b[15], b[16] = 0xE9, 0, 0, 0, 0
+	a.buf = a.buf[:n+17]
+	a.fixAt(pcLab, fixLea, 0, n+8)
+	a.fixAt(load, fixJmp, 0, n+13)
+}

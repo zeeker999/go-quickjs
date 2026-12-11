@@ -62,12 +62,7 @@ func (c *Compiler) markUsed() {
 // slice whose data's word is at off past the context's closure code
 // (Layout's CC offsets): shared code's.
 func (c *Compiler) ccElem(r Reg, off int32, at uint64) {
-	a := &c.a
-	a.Load(r, ctx, c.l.CtxCC)
-	a.Load(r, r, off)
-	if at != 0 {
-		a.AddImm(r, r, int64(at), true)
-	}
+	c.a.EmitCCElem(r, ctx, c.l.CtxCC, off, at)
 }
 
 // latticeAt puts in r the address of the lattice byte of the instruction

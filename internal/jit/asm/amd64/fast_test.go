@@ -158,6 +158,46 @@ func TestFusedStubs(t *testing.T) {
 			t.Fatalf("fused off=%d:\ngot  %x\nwant %x", off, yb, xb)
 		}
 	}
+	// Test EmitEntry across Sized/unsized, imm=0/nonzero, bound/unbound, short/near.
+	for _, sized := range []bool{false, true} {
+		for _, imm := range []uint32{0, 1, 0x12345678, 0xFFFFFFFF} {
+			var x, y Asm
+			x.Sized, y.Sized = sized, sized
+			xpc, xnear, xfar, xunb := x.NewLabel(), x.NewLabel(), x.NewLabel(), x.NewLabel()
+			ypc, ynear, yfar, yunb := y.NewLabel(), y.NewLabel(), y.NewLabel(), y.NewLabel()
+			x.Bind(xfar)
+			y.Bind(yfar)
+			for range 160 {
+				x.Ret()
+				y.Ret()
+			}
+			x.Bind(xpc)
+			x.Bind(xnear)
+			y.Bind(ypc)
+			y.Bind(ynear)
+			for _, pair := range [][2]Label{{xpc, xnear}, {xpc, xfar}, {xpc, xunb}, {xunb, xunb}} {
+				x.MovImm(RBX, uint64(imm))
+				x.LeaLabel(RCX, pair[0])
+				x.Jmp(pair[1])
+			}
+			for _, pair := range [][2]Label{{ypc, ynear}, {ypc, yfar}, {ypc, yunb}, {yunb, yunb}} {
+				y.EmitEntry(imm, pair[0], pair[1])
+			}
+			x.Bind(xunb)
+			y.Bind(yunb)
+			xbBytes, err := x.Finish()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ybBytes, err := y.Finish()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(xbBytes, ybBytes) {
+				t.Fatalf("EmitEntry sized=%v imm=%#x:\ngot  %x\nwant %x", sized, imm, ybBytes, xbBytes)
+			}
+		}
+	}
 	// Test EmitArith across low/high XMM registers and all 4 scalar ops.
 	for _, op := range []SSE{AddSD, SubSD, MulSD, DivSD} {
 		for _, xa := range []XReg{4, 12} {

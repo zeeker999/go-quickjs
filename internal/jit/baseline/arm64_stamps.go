@@ -80,16 +80,16 @@ func (c *Compiler) stampOfAt(slot *stampSlot, seg func(*Compiler, []int64, []Lab
 	return r.s
 }
 
-// stampOfIC1 is stampOfAt for IC form 1 where the last operand starts at c0:
-// ops0 is built only on the cold recording path so the hot path allocates
-// nothing on the Go heap.
-func (c *Compiler) stampOfIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, c0 int64, labels []Label) *a64.Stamp {
+// stampOfIC1 is stampOfAt for IC form 1 (4096 <= C*CacheSize < 65536,
+// off&0xfff != 0): the base index c0 and ops0 are computed only on the cold
+// recording path so the hot path performs no division and allocates nothing.
+func (c *Compiler) stampOfIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, labels []Label) *a64.Stamp {
 	if DebugX != 0 || c.noStamps {
 		return nil
 	}
 	r := slot.rec.Load()
 	if r == nil {
-		r = c.recordStampIC1(slot, seg, nops, c0, len(labels))
+		r = c.recordStampIC1(slot, seg, nops, len(labels))
 	}
 	if r.l != c.l || r.s == nil {
 		return nil
@@ -100,8 +100,30 @@ func (c *Compiler) stampOfIC1(slot *stampSlot, seg func(*Compiler, []int64, []La
 	return r.s
 }
 
+// arm64IC1Base returns the base site index c0 for recording IC form 1
+// (4096 <= C*CacheSize < 65536, off&0xfff != 0), or false if none fits.
+func arm64IC1Base(l *Layout) (int64, bool) {
+	cs := int64(l.CacheSize)
+	c0 := 4096/cs + 1
+	for (c0*cs)&0xfff == 0 || ((c0+1)*cs)&0xfff == 0 || ((c0+2)*cs)&0xfff == 0 {
+		c0++
+	}
+	return c0, (c0+2)*cs < 65536
+}
+
 //go:noinline
-func (c *Compiler) recordStampIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, c0 int64, nlabs int) *stampRec {
+func (c *Compiler) recordStampIC1(slot *stampSlot, seg func(*Compiler, []int64, []Label), nops int, nlabs int) *stampRec {
+	c0, ok := arm64IC1Base(c.l)
+	if !ok {
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		if cur := slot.rec.Load(); cur != nil {
+			return cur
+		}
+		r := &stampRec{l: c.l}
+		slot.rec.Store(r)
+		return r
+	}
 	var ops0Buf [4]int64
 	ops0 := ops0Buf[:nops]
 	ops0[nops-1] = c0
@@ -146,27 +168,19 @@ func (c *Compiler) recordStamp(slot *stampSlot, seg func(*Compiler, []int64, []L
 func slotForm(r uint16) bool { return slotOff(r)+8 < 8*4096 }
 
 // arm64ICForm returns the stamp form (0 for off < 4096, 1 for 4096 <= off <
-// 65536 with off&0xfff != 0) and base site index C0 for recording form 1, or
-// -1 if site C is outside the stampable forms.
-func arm64ICForm(l *Layout, C int) (int, int64) {
+// 65536 with off&0xfff != 0), or -1 if site C is outside the stampable forms.
+func arm64ICForm(l *Layout, C int) int {
 	if C < 0 {
-		return -1, 0
+		return -1
 	}
-	cs := int64(l.CacheSize)
-	off := int64(C) * cs
+	off := int64(C) * int64(l.CacheSize)
 	if off < 4096 {
-		return 0, 0
+		return 0
 	}
 	if off < 65536 && off&0xfff != 0 {
-		c0 := 4096/cs + 1
-		for (c0*cs)&0xfff == 0 || ((c0+1)*cs)&0xfff == 0 || ((c0+2)*cs)&0xfff == 0 {
-			c0++
-		}
-		if (c0+2)*cs < 65536 {
-			return 1, c0
-		}
+		return 1
 	}
-	return -1, 0
+	return -1
 }
 
 // The stamps' slots, one for each stamped sequence (seg...): getProp's and
@@ -292,7 +306,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	if !slotForm(A) || !slotForm(B) {
 		return false
 	}
-	cf, c0 := arm64ICForm(l, C)
+	cf := arm64ICForm(l, C)
 	if cf < 0 {
 		return false
 	}
@@ -323,7 +337,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	if cf == 0 {
 		s = c.stampOf(&getPropStamps[ki][0], seg, len(ops), labels[:])
 	} else {
-		s = c.stampOfIC1(&getPropStamps[ki][1], seg, len(ops), c0, labels[:])
+		s = c.stampOfIC1(&getPropStamps[ki][1], seg, len(ops), labels[:])
 	}
 	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
@@ -395,7 +409,7 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	if !slotForm(A) || !slotForm(A+1) || !slotForm(B) {
 		return false
 	}
-	cf, c0 := arm64ICForm(l, C)
+	cf := arm64ICForm(l, C)
 	if cf < 0 {
 		return false
 	}
@@ -426,7 +440,7 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	if cf == 0 {
 		s = c.stampOf(&getMethodStamps[ki][0], seg, len(ops), labels[:])
 	} else {
-		s = c.stampOfIC1(&getMethodStamps[ki][1], seg, len(ops), c0, labels[:])
+		s = c.stampOfIC1(&getMethodStamps[ki][1], seg, len(ops), labels[:])
 	}
 	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
@@ -478,7 +492,7 @@ func (c *Compiler) setPropOwnStamped(A, B uint16, C int, miss, other, store, aft
 	if !slotForm(A) || !slotForm(B) {
 		return false
 	}
-	cf, c0 := arm64ICForm(l, C)
+	cf := arm64ICForm(l, C)
 	if cf < 0 {
 		return false
 	}
@@ -491,7 +505,7 @@ func (c *Compiler) setPropOwnStamped(A, B uint16, C int, miss, other, store, aft
 	if cf == 0 {
 		s = c.stampOf(&setPropOwnStamps[0], (*Compiler).segSetPropOwn, len(ops), labels[:])
 	} else {
-		s = c.stampOfIC1(&setPropOwnStamps[1], (*Compiler).segSetPropOwn, len(ops), c0, labels[:])
+		s = c.stampOfIC1(&setPropOwnStamps[1], (*Compiler).segSetPropOwn, len(ops), labels[:])
 	}
 	if s != nil {
 		a.Stamp(s, ops[:], labels[:])
@@ -737,7 +751,7 @@ func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) b
 	if !slotForm(A) || C >= 4096 {
 		return false
 	}
-	cf, c0 := arm64ICForm(l, C)
+	cf := arm64ICForm(l, C)
 	if cf < 0 {
 		return false
 	}
@@ -760,7 +774,7 @@ func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) b
 	if cf == 0 {
 		s = c.stampOf(&getGlobalStamps[mode][0], seg, len(ops), labels[:])
 	} else {
-		s = c.stampOfIC1(&getGlobalStamps[mode][1], seg, len(ops), c0, labels[:])
+		s = c.stampOfIC1(&getGlobalStamps[mode][1], seg, len(ops), labels[:])
 	}
 	if s != nil {
 		a.Stamp(s, ops[:], labels[:])

@@ -36,7 +36,7 @@ type stampCase struct {
 
 func stampCases(l *Layout) []stampCase {
 	maxC := int64(4095 / int(l.CacheSize))
-	_, c1 := arm64ICForm(l, int(maxC)+2)
+	c1, _ := arm64IC1Base(l)
 	return []stampCase{
 		{"getPropOwn", &getPropStamps[0][0], (*Compiler).segGetPropOwn, nil, []int64{2046, 2046, maxC}, 5},
 		{"getPropOwn1", &getPropStamps[0][1], (*Compiler).segGetPropOwn, []int64{0, 0, c1}, []int64{2046, 2046, c1 + 40}, 5},

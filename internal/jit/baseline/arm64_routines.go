@@ -266,7 +266,7 @@ func (c *Compiler) count(counts uintptr, op bytecode.ROp) {
 // are held: those slots loaded from the frame and checked to be numbers,
 // and where one is not, the instruction run by its handler. The fall
 // through from the instruction before goes on past it.
-func (c *Compiler) entryStub(pc int) {
+func (c *Compiler) entryStub(pc int, w bytecode.RInstr) {
 	var ep uint16
 	if c.cache.ep {
 		ep = 1
@@ -277,7 +277,7 @@ func (c *Compiler) entryStub(pc int) {
 		return
 	}
 	load := c.cacheLoader()
-	word, ok := c.missWord(pc, c.t.Code[pc])
+	word, ok := c.missWord(pc, w)
 	if !ok {
 		panic("baseline: an entry past the miss word's pc")
 	}
@@ -317,18 +317,16 @@ func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
 	a.Bind(c.pcEntry(int(k.pc)))
 	if k.l[0] < 0 {
-		c.link(c.pcLabel(int(k.pc)))
-		a.B(c.epochsRoutine())
+		a.EmitStubLink(lnk, c.pcLabel(int(k.pc)), c.epochsRoutine())
+		return
+	}
+	if k.r[0] == 0 {
+		a.EmitEntry(ip, x1, k.n, c.pcLabel(int(k.pc)), k.lab(0))
 		return
 	}
 	a.MovImm(ip, k.n)
 	a.AdrJump(x1, c.pcLabel(int(k.pc)))
-	if k.r[0] != 0 {
-		c.link(k.lab(0))
-		a.B(c.epochsRoutine())
-		return
-	}
-	a.B(k.lab(0))
+	a.EmitStubLink(lnk, k.lab(0), c.epochsRoutine())
 }
 
 // layLoader is a loader's last load (amd64_routines.go's).
