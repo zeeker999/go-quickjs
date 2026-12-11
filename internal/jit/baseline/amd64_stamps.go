@@ -97,9 +97,16 @@ func (sl *amd64StampSlot) get(l *Layout, opsLo, opsHi []int64, nlabs int, seg fu
 	return sl.record(l, opsLo, opsHi, nlabs, seg)
 }
 
+// amd64StampRecPool pools reusable compilers for first-time stamp recording so
+// sequential recordings reuse one Compiler without heap-allocating per slot
+// and concurrent cold starts record different slots without a global mutex.
+var amd64StampRecPool = sync.Pool{
+	New: func() any { return new(Compiler) },
+}
+
 // record records sl's stamp (get) under its lock, once however many
-// compiles ask at a time: the first records, on a compiler of its own
-// that has only the Layout l, which is all a sequence reads of one; the
+// compiles ask at a time: the first records on a pooled recording
+// compiler with Layout l, which is all a sequence reads of one; the
 // others wait for it and take its stamp. It is not inlined, so that
 // get's check of done is.
 //
@@ -110,8 +117,11 @@ func (sl *amd64StampSlot) record(l *Layout, opsLo, opsHi []int64, nlabs int, seg
 	if sl.done.Load() {
 		return sl.s
 	}
-	sc := &Compiler{l: l}
+	sc := amd64StampRecPool.Get().(*Compiler)
+	sc.l = l
 	s, err := amd64.NewStamp(&sc.a, opsLo, opsHi, nlabs, func(ops []int64, labels []Label) { seg(sc, ops, labels) })
+	sc.l = nil
+	amd64StampRecPool.Put(sc)
 	if err == nil {
 		sl.s = s
 	}

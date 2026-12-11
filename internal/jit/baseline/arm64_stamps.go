@@ -46,7 +46,9 @@ func (c *Compiler) stampOf(slot *stampSlot, seg func(*Compiler, []int64, []Label
 	}
 	r := slot.rec.Load()
 	if r == nil {
-		r = c.recordStamp(slot, seg, make([]int64, nops), n)
+		var ops0Buf [8]int64
+		ops0 := ops0Buf[:nops]
+		r = c.recordStamp(slot, seg, ops0, n)
 	}
 	if r.l != c.l {
 		return nil
@@ -72,15 +74,27 @@ func (c *Compiler) stampOfAt(slot *stampSlot, seg func(*Compiler, []int64, []Lab
 	return r.s
 }
 
+// arm64StampRecPool pools reusable compilers for first-time stamp recording so
+// sequential recordings reuse one Compiler without heap-allocating per slot
+// and concurrent cold starts record different slots without a global mutex.
+var arm64StampRecPool = sync.Pool{
+	New: func() any { return new(Compiler) },
+}
+
 // recordStamp records slot's stamp (stampOf).
+//
+//go:noinline
 func (c *Compiler) recordStamp(slot *stampSlot, seg func(*Compiler, []int64, []Label), ops0 []int64, n int) *stampRec {
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	if r := slot.rec.Load(); r != nil {
 		return r
 	}
-	sc := &Compiler{l: c.l}
+	sc := arm64StampRecPool.Get().(*Compiler)
+	sc.l = c.l
 	s, err := a64.NewStamp(&sc.a, ops0, n, func(ops []int64, labels []Label) { seg(sc, ops, labels) })
+	sc.l = nil
+	arm64StampRecPool.Put(sc)
 	r := &stampRec{l: c.l}
 	if err == nil {
 		r.s = s

@@ -42,9 +42,27 @@ type stampBind struct{ label, at int32 }
 // words do not follow. The caller emits the stamp only for operands whose
 // forms are ops0's.
 func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels []Label)) (*Stamp, error) {
-	record := func(ops []int64) (words []uint32, fixes []fixup, binds []stampBind, err error) {
-		*a = Asm{Unpooled: true}
-		labels := make([]Label, nlabels)
+	var (
+		labBuf  [16]Label
+		fixBuf  [32]fixup
+		bindBuf [8]stampBind
+		opsBuf  [8]int64
+		w0Buf   [128]uint32
+		w1Buf   [128]uint32
+	)
+	labels := labBuf[:0]
+	if nlabels <= len(labBuf) {
+		labels = labBuf[:nlabels]
+	} else {
+		labels = make([]Label, nlabels)
+	}
+	probeFixes := fixBuf[:0]
+	probeBinds := bindBuf[:0]
+	w := [2][]uint32{w0Buf[:0], w1Buf[:0]}
+
+	recordInto := func(ops []int64, dst []uint32, fixes []fixup, binds []stampBind) ([]uint32, []fixup, []stampBind, error) {
+		a.Unpooled = true
+		a.Reset()
 		for i := range labels {
 			labels[i] = a.NewLabel()
 		}
@@ -52,7 +70,9 @@ func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels [
 		if len(a.tableRefs) != 0 || len(a.near)+len(a.far) != 0 {
 			return nil, nil, nil, fmt.Errorf("arm64: a stamp with a table or a pool")
 		}
-		words = slices.Clone(a.buf)
+		dst = append(dst[:0], a.buf...)
+		fixes = fixes[:0]
+		binds = binds[:0]
 		for _, f := range a.fixups {
 			if int(f.label) < nlabels {
 				fixes = append(fixes, f)
@@ -65,9 +85,9 @@ func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels [
 			}
 			d := to - int(f.at)
 			if f.kind == fixB {
-				words[f.at] |= uint32(d) & (1<<26 - 1)
+				dst[f.at] |= uint32(d) & (1<<26 - 1)
 			} else {
-				words[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
+				dst[f.at] |= (uint32(d) & (1<<19 - 1)) << 5
 			}
 		}
 		for i := range nlabels {
@@ -75,24 +95,38 @@ func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels [
 				binds = append(binds, stampBind{int32(i), at})
 			}
 		}
-		return words, fixes, binds, nil
+		return dst, fixes, binds, nil
 	}
 	s := &Stamp{ops0: slices.Clone(ops0)}
 	var err error
-	if s.words, s.fixes, s.binds, err = record(ops0); err != nil {
+	if s.words, probeFixes, probeBinds, err = recordInto(ops0, nil, probeFixes, probeBinds); err != nil {
+		a.Reset()
 		return nil, err
 	}
-	ops := slices.Clone(ops0)
+	if len(probeFixes) > 0 {
+		s.fixes = slices.Clone(probeFixes)
+	}
+	if len(probeBinds) > 0 {
+		s.binds = slices.Clone(probeBinds)
+	}
+	var ops []int64
+	if len(ops0) <= len(opsBuf) {
+		ops = opsBuf[:len(ops0)]
+	} else {
+		ops = make([]int64, len(ops0))
+	}
 	for op := range ops0 {
-		var w [2][]uint32
 		for step := range 2 {
 			copy(ops, ops0)
 			ops[op] += int64(step + 1)
-			words, fixes, binds, err := record(ops)
+			var words []uint32
+			words, probeFixes, probeBinds, err = recordInto(ops, w[step], probeFixes, probeBinds)
 			if err != nil {
+				a.Reset()
 				return nil, err
 			}
-			if len(words) != len(s.words) || !slices.Equal(fixes, s.fixes) || !slices.Equal(binds, s.binds) {
+			if len(words) != len(s.words) || !slices.Equal(probeFixes, s.fixes) || !slices.Equal(probeBinds, s.binds) {
+				a.Reset()
 				return nil, fmt.Errorf("arm64: operand %d changes the stamp's form", op)
 			}
 			w[step] = words
@@ -100,6 +134,7 @@ func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels [
 		for i, w0 := range s.words {
 			k := w[0][i] - w0
 			if w[1][i]-w0 != 2*k {
+				a.Reset()
 				return nil, fmt.Errorf("arm64: operand %d changes word %d unevenly", op, i)
 			}
 			if k != 0 {
@@ -107,7 +142,7 @@ func NewStamp(a *Asm, ops0 []int64, nlabels int, emit func(ops []int64, labels [
 			}
 		}
 	}
-	*a = Asm{}
+	a.Reset()
 	return s, nil
 }
 
