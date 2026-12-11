@@ -1070,9 +1070,9 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond Cond, s
 	}
 	if target > pc {
 		if cond == always {
-			a.B(c.labels[target])
+			a.B(c.pcLabel(target))
 		} else {
-			a.BCond(cond, c.labels[target])
+			a.BCond(cond, c.pcLabel(target))
 		}
 		return
 	}
@@ -1352,7 +1352,7 @@ func (c *Compiler) layStepEnd(k *coldItem) {
 	a.Bind(end)
 	a.MovImm(x1, 1)
 	a.Store8(x3, l.ItDone, x1)
-	a.B(c.labels[t])
+	a.B(c.pcLabel(t))
 }
 
 // layTypeofOdd is jumpTypeof's value of no type typeof names, at k's label 0: an

@@ -37,14 +37,16 @@ type cache struct {
 	n int
 	// used has bit (x - cacheRegs[0]) set for each register currently held
 	// in e[:n], so free() finds the lowest unused cache register in O(1).
-	used uint16
+	// dirty has the same bit set for each dirty entry in e[:n].
+	used  uint16
+	dirty uint16
 	// loadN is how many prefix entries in e[:n] have their loader label
 	// cached in Compiler.loadPrefix.
 	loadN uint8
 	// ver counts the changes of which slots the registers hold, and dver
-	// those of their dirty and canonical marks too: an entry's loader
-	// (cacheLoader) and a miss's descriptor (cacheDesc) are the last
-	// asked for while they are unchanged.
+	// those of which slots are dirty: an entry's loader (cacheLoader) and
+	// a miss's descriptor (cacheDesc) are the last asked for while they
+	// are unchanged.
 	ver, dver uint32
 	// ep says the context's CtxFV word holds the running template's
 	// global sites' epochs' base (epochsAt): set where the block found it,
@@ -62,6 +64,7 @@ type cache struct {
 func (k *cache) reset() {
 	k.n = 0
 	k.used = 0
+	k.dirty = 0
 	k.loadN = 0
 	k.ver++
 	k.dver++
@@ -138,7 +141,12 @@ func (k *cache) free() (XReg, bool) {
 // drop forgets slot's entry, whose value the frame is given otherwise.
 func (k *cache) drop(slot uint16) {
 	if i := k.find(slot); i >= 0 {
-		k.used &^= 1 << (k.e[i].x - cacheRegs[0])
+		bit := uint16(1) << (k.e[i].x - cacheRegs[0])
+		k.used &^= bit
+		if k.e[i].dirty {
+			k.dirty &^= bit
+			k.dver++
+		}
 		k.e[i] = k.e[k.n-1]
 		k.n--
 		if uint8(i) < k.loadN {
@@ -148,7 +156,6 @@ func (k *cache) drop(slot uint16) {
 			k.loadN = uint8(k.n)
 		}
 		k.ver++
-		k.dver++
 	}
 }
 
@@ -166,7 +173,9 @@ func (c *Compiler) keep(s []centry) []centry {
 // endBlock writes the dirty slots back and forgets every entry: at a
 // block's end, before a handler or a call of Go.
 func (c *Compiler) endBlock() {
-	c.writeBack(c.cache.e[:c.cache.n])
+	if c.cache.dirty != 0 {
+		c.writeBack(c.cache.e[:c.cache.n])
+	}
 	c.cache.reset()
 }
 
@@ -174,11 +183,14 @@ func (c *Compiler) endBlock() {
 // registers still holding them: before a branch whose taken path keeps
 // them (a loop's back edge).
 func (c *Compiler) flush() {
-	c.writeBack(c.cache.e[:c.cache.n])
-	for i := range c.cache.n {
-		c.cache.e[i].dirty = false
+	if c.cache.dirty != 0 {
+		c.writeBack(c.cache.e[:c.cache.n])
+		for i := range c.cache.n {
+			c.cache.e[i].dirty = false
+		}
+		c.cache.dirty = 0
+		c.cache.dver++
 	}
-	c.cache.dver++
 }
 
 // num is the register holding register r's number: held, or loaded and
@@ -197,7 +209,6 @@ func (c *Compiler) num(r uint16, miss Label) XReg {
 	c.cache.used |= 1 << (x - cacheRegs[0])
 	c.cache.n++
 	c.cache.ver++
-	c.cache.dver++
 	return x
 }
 
@@ -208,8 +219,12 @@ func (c *Compiler) def(r uint16) XReg { return c.defCanon(r, false) }
 // defCanon is def, its value's NaN, if any, the canonical one where canon.
 func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 	if i := c.cache.find(r); i >= 0 {
-		c.cache.e[i].dirty, c.cache.e[i].canon = true, canon
-		c.cache.dver++
+		if !c.cache.e[i].dirty {
+			c.cache.e[i].dirty = true
+			c.cache.dirty |= 1 << (c.cache.e[i].x - cacheRegs[0])
+			c.cache.dver++
+		}
+		c.cache.e[i].canon = canon
 		return c.cache.e[i].x
 	}
 	x, ok := c.cache.free()
@@ -217,8 +232,10 @@ func (c *Compiler) defCanon(r uint16, canon bool) XReg {
 		panic("baseline: no register free (room)")
 	}
 	c.maxX = max(c.maxX, x)
+	bit := uint16(1) << (x - cacheRegs[0])
 	c.cache.e[c.cache.n] = centry{slot: r, x: x, dirty: true, canon: canon}
-	c.cache.used |= 1 << (x - cacheRegs[0])
+	c.cache.used |= bit
+	c.cache.dirty |= bit
 	c.cache.n++
 	c.cache.ver++
 	c.cache.dver++
@@ -284,9 +301,12 @@ func (c *Compiler) cacheLoader() Label {
 }
 
 // cacheDesc is the write-back descriptor of the cache's entries (descOf):
-// the last found while the cache and its marks are the same, as at the
-// misses of a block's instructions one after another.
+// the last found while the dirty entries are the same, as at the misses of
+// a block's instructions one after another.
 func (c *Compiler) cacheDesc() Label {
+	if c.cache.dirty == 0 {
+		return -1
+	}
 	if m := &c.memoDesc; m.ok && m.ver == c.cache.dver {
 		return m.l
 	}

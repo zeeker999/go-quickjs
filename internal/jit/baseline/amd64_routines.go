@@ -446,14 +446,14 @@ func (c *Compiler) layEpochs(k *coldItem) {
 // straight to the instruction's code.
 func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
-	a.Bind(c.entry[k.pc])
+	a.Bind(c.pcEntry(int(k.pc)))
 	if k.l[0] < 0 {
-		a.LeaLabel(R14, c.labels[k.pc])
+		a.LeaLabel(R14, c.pcLabel(int(k.pc)))
 		a.Jmp(c.epochsRoutine())
 		return
 	}
 	a.MovImm(RBX, k.n)
-	a.LeaLabel(RCX, c.labels[k.pc])
+	a.LeaLabel(RCX, c.pcLabel(int(k.pc)))
 	if k.r[0] != 0 {
 		a.LeaLabel(R14, k.lab(0))
 		a.Jmp(c.epochsRoutine())

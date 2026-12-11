@@ -142,7 +142,7 @@ func TestAMD64OwnedContNextBehind(t *testing.T) {
 				c.reset(2)
 				a := &c.a
 				// pc 1's code, d bytes before the continuation.
-				a.Bind(c.labels[1])
+				a.Bind(c.pcLabel(1))
 				for range d {
 					a.Nop(1)
 				}

@@ -366,7 +366,7 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	// own handler compare and leave the check to Go, the step made.
 	c.jumpSpent(pc, w, pc+1+int(w.SC()), cond.f(), pc+1)
 	c.cache.reset()
-	a.B(c.labels[pc+2])
+	a.B(c.pcLabel(pc + 2))
 	c.stats.Owned++
 	return true
 }
@@ -1295,7 +1295,7 @@ func (c *Compiler) layStepBound(k *coldItem) {
 	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
 	a.Bind(cont)
 	c.writeBack(snap)
-	a.B(c.labels[pc+1])
+	a.B(c.pcLabel(pc + 1))
 }
 
 // layLengthStr is getLength's string at k's label 0: its length, on at its label 2,

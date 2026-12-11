@@ -973,9 +973,9 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond bcond, 
 	}
 	if target > pc {
 		if cond == bcAlways {
-			a.Jmp(c.labels[target])
+			a.Jmp(c.pcLabel(target))
 		} else {
-			a.Jcc(cond.cc(), c.labels[target])
+			a.Jcc(cond.cc(), c.pcLabel(target))
 		}
 		return
 	}
@@ -1750,7 +1750,7 @@ func (c *Compiler) step(pc int, w bytecode.RInstr, bound int, swap bool, cond bc
 	// own handler compare and leave the check to Go, the step made.
 	c.jumpSpent(pc, w, pc+1+int(w.SC()), cond, pc+1)
 	c.cache.reset()
-	a.Jmp(c.labels[pc+2])
+	a.Jmp(c.pcLabel(pc + 2))
 	c.stats.Owned++
 	return true
 }
@@ -2820,7 +2820,7 @@ func (c *Compiler) layStepEnd(k *coldItem) {
 	a.Bind(end)
 	a.MovImm(RCX, 1)
 	a.Store8(RSI, l.ItDone, RCX)
-	a.Jmp(c.labels[t])
+	a.Jmp(c.pcLabel(t))
 }
 
 // layLearnRoutine lays learnRoutine's routine of register k.x at k's label 0.
@@ -3921,7 +3921,7 @@ func (c *Compiler) layStepBound(k *coldItem) {
 	cont, pc, snap := k.lab(0), int(k.pc), c.snapOf(k.s)
 	a.Bind(cont)
 	c.writeBack(snap)
-	a.Jmp(c.labels[pc+1])
+	a.Jmp(c.pcLabel(pc + 1))
 }
 
 // laySetPropOther is setPropOther's case, its arguments k's labels 0 to 5, k.r[0], k.x,

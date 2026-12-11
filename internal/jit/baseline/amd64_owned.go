@@ -16,7 +16,7 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	c.leader[pc+1] = true
 	cont := a.NewLabel()
 	off := c.countOff(w)
-	if c.ownedCallStamped(uint64(c.t.CodeAddr)+uint64(pc)*8, uint64(w), l.Owned[i], off, cont, c.labels[pc+1]) {
+	if c.ownedCallStamped(uint64(c.t.CodeAddr)+uint64(pc)*8, uint64(w), l.Owned[i], off, cont, c.pcLabel(pc+1)) {
 		c.laterK(coldItem{f: ckOwnedCont, l: labs(cont), pc: int32(pc), w: w})
 		c.stats.Owned++
 		return
@@ -27,7 +27,7 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	}
 	a.LeaLabel(RCX, cont)
 	a.Store(RDI, l.CtxBLRet, RCX)
-	a.LeaLabel(RCX, c.labels[pc+1])
+	a.LeaLabel(RCX, c.pcLabel(pc+1))
 	a.Store(RDI, l.CtxBLNext, RCX)
 	a.MovAddr(RBX, uint64(c.t.CodeAddr)+uint64(pc)*8)
 	a.MovAddr(RAX, uint64(w))
@@ -55,7 +55,7 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 	c.storeValue(k.w.B(), l.CtxV1, RDI)
 	a.LoadLabel(R13, c.word(l.BLTable))
 	a.Store(RDI, l.CtxTable, R13)
-	a.Jmp(c.labels[k.pc+1])
+	a.Jmp(c.pcLabel(int(k.pc) + 1))
 }
 
 // throwPrefix lays the second address of the continuation cont, bound

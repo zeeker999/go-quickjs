@@ -333,14 +333,14 @@ func (c *Compiler) layEpochs(k *coldItem) {
 // first where the block holds the epochs' base.
 func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
-	a.Bind(c.entry[k.pc])
+	a.Bind(c.pcEntry(int(k.pc)))
 	if k.l[0] < 0 {
-		c.link(c.labels[k.pc])
+		c.link(c.pcLabel(int(k.pc)))
 		a.B(c.epochsRoutine())
 		return
 	}
 	a.MovImm(ip, k.n)
-	a.AdrJump(x1, c.labels[k.pc])
+	a.AdrJump(x1, c.pcLabel(int(k.pc)))
 	if k.r[0] != 0 {
 		c.link(k.lab(0))
 		a.B(c.epochsRoutine())

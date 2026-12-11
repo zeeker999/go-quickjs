@@ -469,8 +469,8 @@ type Compiler struct {
 	arch   archState
 	l      *Layout
 	t      *Template
-	labels []Label
-	entry  []Label
+	pcBase Label
+	nCode  int
 	leader []bool
 	cold   []coldItem
 	// closures are the cold code's closures (later), by their items.
@@ -504,7 +504,7 @@ type Compiler struct {
 	// asked for; descs are the descriptors, by their words.
 	wb    Label
 	spill [2]Label
-	descs ltab[[len(cacheRegs)]uint16]
+	descs descTab
 	// spills are the misses' ways into their handlers, by descriptor.
 	spills ltab[Label]
 	// plains are the words of the plain handlers' addresses, by operation.
@@ -543,13 +543,12 @@ type Compiler struct {
 	rlab  [NumRoutines]Label
 	rword [NumRoutines]Label
 	rused []uint8
-	// rof is, by label, the routine whose jump it is, plus one, or 0.
-	rof []uint8
 	// lastDesc is the last write-back descriptor asked for (descOf), which
 	// the next ask most often is; descList the descriptors, laid with the data.
 	lastDesc struct {
-		d [len(cacheRegs)]uint16
-		l Label
+		_          [0]func()
+		w0, w1, w2 uint64
+		l          Label
 	}
 	descList []descWords
 	// lastSpill is the last miss's way asked for (spillOf).
@@ -605,10 +604,18 @@ type loopHead struct {
 	ep bool
 }
 
+// pcLabel is the label of instruction pc's own code.
+func (c *Compiler) pcLabel(pc int) Label { return c.pcBase + Label(pc) }
+
+// pcEntry is the label of instruction pc's entry from a handler or Go.
+func (c *Compiler) pcEntry(pc int) Label { return c.pcBase + Label(c.nCode+pc) }
+
 // headOf is the head of the loop of one block that pc heads, or nil.
 func (c *Compiler) headOf(pc int) *loopHead {
-	if i := c.heads[pc]; i > 0 {
-		return &c.loopHeads[i-1]
+	if len(c.heads) != 0 {
+		if i := c.heads[pc]; i > 0 {
+			return &c.loopHeads[i-1]
+		}
 	}
 	return nil
 }
@@ -775,9 +782,9 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		if c.leader[pc] {
 			c.endBlock()
 		}
-		a.Bind(c.labels[pc])
+		a.Bind(c.pcLabel(pc))
 		if c.cache.n == 0 && !c.cache.ep {
-			a.Bind(c.entry[pc])
+			a.Bind(c.pcEntry(pc))
 			if h := c.headOf(pc); h != nil && !t.Typed {
 				c.prologue(pc, h)
 			}
@@ -866,7 +873,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	}
 	offs = zone.Alloc[uint32](&c.z, n)[:n]
 	for pc := range n {
-		offs[pc] = uint32(a.Offset(c.entry[pc]))
+		offs[pc] = uint32(a.Offset(c.pcEntry(pc)))
 	}
 	if n > 0 {
 		// The function's entry from the table, through its mark of use.
@@ -875,7 +882,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	if t.WantAt {
 		c.stats.At = make([]uint32, n)
 		for pc := range n {
-			c.stats.At[pc] = uint32(a.Offset(c.labels[pc]))
+			c.stats.At[pc] = uint32(a.Offset(c.pcLabel(pc)))
 		}
 		for i, lb := range c.marks {
 			c.stats.ColdAt = append(c.stats.ColdAt, uint32(a.Offset(lb)))
@@ -895,12 +902,17 @@ func (c *Compiler) reset(n int) {
 	c.closures = c.closures[:0]
 	c.marks, c.markTags = c.marks[:0], c.markTags[:0]
 	a := &c.a
-	// The instructions' labels and their entries', made at once: labels
-	// 0 to n-1 and n to 2n-1 of the compile's.
-	first := a.NewLabels(2 * n)
-	for pc := range n {
-		c.labels[pc], c.entry[pc] = first+Label(pc), first+Label(n+pc)
+	// Shared compiles reserve labels 0..NumRoutines-1 for routine jumps so
+	// routineOf needs no lookup table; the instructions' labels and entries
+	// follow contiguously at pcBase..pcBase+2n-1.
+	if c.shared() {
+		a.NewLabels(NumRoutines)
+		c.pcBase = Label(NumRoutines)
+	} else {
+		c.pcBase = 0
 	}
+	a.NewLabels(2 * n)
+	c.nCode = n
 	c.loaders.reset(&c.tz)
 	c.barrier, c.proto, c.clear, c.loadDone, c.loadFail, c.slotStore, c.set = -1, -1, -1, -1, -1, -1, -1
 	c.dict, c.dictW, c.dictMiss, c.dictWMiss = -1, -1, -1, -1
@@ -988,12 +1000,8 @@ func (c *Compiler) reserve(n int) {
 			c.coldCap = cap(c.cold)
 		}
 	}
-	c.labels = zone.Alloc[Label](&c.z, n)[:n]
-	c.entry = zone.Alloc[Label](&c.z, n)[:n]
 	c.leader = zone.Alloc[bool](&c.z, n)[:n]
 	clear(c.leader)
-	// rof by label, about as many as the assembler's (routine).
-	c.rof = zone.Alloc[uint8](&c.z, 12*n+pieceLabels+64)
 	c.pool = zone.Alloc[centry](&c.z, n+64)
 	c.descList = zone.Alloc[descWords](&c.z, n/4+32)
 	c.rused = zone.Alloc[uint8](&c.z, NumRoutines)
@@ -1004,10 +1012,10 @@ func (c *Compiler) reserve(n int) {
 // compile, holds none.
 func (c *Compiler) Release() {
 	c.a.Drop()
-	c.cold, c.stubs, c.labels, c.entry, c.leader, c.rof, c.pool = nil, nil, nil, nil, nil, nil, nil
+	c.cold, c.stubs, c.leader, c.pool = nil, nil, nil, nil
 	c.coldCap, c.stubCap = 0, 0
 	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
-	c.loaders, c.descs, c.spills, c.plains, c.words8 = ltab[uint64]{}, ltab[[len(cacheRegs)]uint16]{}, ltab[Label]{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
+	c.loaders, c.descs, c.spills, c.plains, c.words8 = ltab[uint64]{}, descTab{}, ltab[Label]{}, ltab[bytecode.ROp]{}, ltab[uint64]{}
 	c.archRelease()
 	c.tz.Release()
 	c.z.Release()
@@ -1044,7 +1052,7 @@ func (c *Compiler) Trim() {
 		return
 	}
 	c.a.Drop()
-	c.cold, c.stubs, c.labels, c.entry, c.leader, c.rof, c.pool = nil, nil, nil, nil, nil, nil, nil
+	c.cold, c.stubs, c.leader, c.pool = nil, nil, nil, nil
 	c.coldCap, c.stubCap = 0, 0
 	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
 	c.z.Trim(zoneKept / 2)
@@ -1110,25 +1118,34 @@ func (c *Compiler) blocks() {
 // loops finds the loops of one block: a backward branch to the start of
 // its own block, with no other block's start between.
 func (c *Compiler) loops() {
+	c.heads = nil
+	c.loopHeads = nil
+	if len(c.backs) == 0 {
+		return
+	}
 	code := c.t.Code
-	c.heads = zone.Alloc[int32](&c.z, len(code))[:len(code)]
-	clear(c.heads)
-	c.loopHeads = zone.Alloc[loopHead](&c.z, len(code)/8+4)
 	// The branches back blocks found, each with its target.
 	for i := 0; i < len(c.backs); i += 2 {
 		pc, t := int(c.backs[i]), int(c.backs[i+1])
 		// One block: no leader past its start, and no instruction in it
 		// its handler runs, which ends a block wherever it is.
 		one := true
-		for i := t + 1; i <= pc; i++ {
-			if c.leader[i] || !c.templated(code[i-1].Op()) {
+		for j := t + 1; j <= pc; j++ {
+			if c.leader[j] || !c.templated(code[j-1].Op()) {
 				one = false
 				break
 			}
 		}
-		if one && c.heads[t] == 0 {
-			c.loopHeads = append(zone.Grow(&c.z, c.loopHeads, 1), loopHead{body: c.a.NewLabel()})
-			c.heads[t] = int32(len(c.loopHeads))
+		if one {
+			if c.heads == nil {
+				c.heads = zone.Alloc[int32](&c.z, len(code))[:len(code)]
+				clear(c.heads)
+				c.loopHeads = zone.Alloc[loopHead](&c.z, len(code)/8+4)
+			}
+			if c.heads[t] == 0 {
+				c.loopHeads = append(zone.Grow(&c.z, c.loopHeads, 1), loopHead{body: c.a.NewLabel()})
+				c.heads[t] = int32(len(c.loopHeads))
+			}
 		}
 	}
 }
@@ -1791,51 +1808,52 @@ const missMegaSlot = 1<<missHandlerBits - len(MegaOps)
 
 // descOf is the label of the write-back descriptor of snap's dirty slots,
 // or -1 where none is: for each cache register, the slot it holds dirty
-// plus one, or 0, a 16-bit word. Descriptors are shared by every block
-// that has the same.
+// plus one, or 0, packed into three 64-bit words. Descriptors are shared by
+// every block that has the same.
 func (c *Compiler) descOf(snap []centry) Label {
-	var d [len(cacheRegs)]uint16
-	any := false
+	var d [3]uint64
+	n := 0
 	for _, e := range snap {
 		if e.dirty {
-			d[e.x-cacheRegs[0]] = e.slot + 1
-			c.wbRegs = max(c.wbRegs, int(e.x-cacheRegs[0])+1)
-			any = true
+			idx := int(e.x - cacheRegs[0])
+			d[idx>>2] |= uint64(e.slot+1) << (uint(idx&3) * 16)
+			if idx+1 > n {
+				n = idx + 1
+			}
 		}
 	}
-	if !any {
+	if n == 0 {
 		return -1
+	}
+	if n > c.wbRegs {
+		c.wbRegs = n
 	}
 	if c.wbLaid && !c.blob {
 		panic("baseline: a write-back descriptor asked for after the routine was laid")
 	}
-	if c.lastDesc.l >= 0 && d == c.lastDesc.d {
+	w0, w1, w2 := d[0], d[1], d[2]
+	if c.lastDesc.l >= 0 && w0 == c.lastDesc.w0 && w1 == c.lastDesc.w1 && w2 == c.lastDesc.w2 {
 		return c.lastDesc.l
 	}
-	hd := descHash(&d)
-	if l, ok := c.descs.get(d, hd); ok {
-		c.lastDesc.d, c.lastDesc.l = d, l
+	hd := descHash(w0, w1, w2)
+	if l, ok := c.descs.get(w0, w1, w2, hd); ok {
+		c.lastDesc.w0, c.lastDesc.w1, c.lastDesc.w2, c.lastDesc.l = w0, w1, w2, l
 		return l
 	}
 	l := c.a.NewLabel()
-	c.descs.put(d, hd, l)
-	c.lastDesc.d, c.lastDesc.l = d, l
-	n := 0
-	for i, s := range d {
-		if s != 0 {
-			n = i + 1
-		}
-	}
-	c.descList = append(zone.Grow(&c.z, c.descList, 1), descWords{l: l, d: d, n: uint16(n)})
+	c.descs.put(w0, w1, w2, hd, l)
+	c.lastDesc.w0, c.lastDesc.w1, c.lastDesc.w2, c.lastDesc.l = w0, w1, w2, l
+	c.descList = append(zone.Grow(&c.z, c.descList, 1), descWords{l: l, w0: w0, w1: w1, w2: w2, n: uint16(n)})
 	return l
 }
 
 // descWords is a write-back descriptor (descOf) and its label, laid with
 // the compile's data (layDescs).
 type descWords struct {
-	l Label
-	d [len(cacheRegs)]uint16
-	n uint16
+	_          [0]func()
+	l          Label
+	w0, w1, w2 uint64
+	n          uint16
 }
 
 // layDescs lays the compile's write-back descriptors.
@@ -1847,12 +1865,7 @@ type descWords struct {
 func (c *Compiler) layDescs() {
 	for _, e := range c.descList {
 		c.ensure()
-		var q [len(e.d)/4 + 1]uint64
-		for i := range len(e.d) / 4 {
-			q[i] = uint64(e.d[4*i]) | uint64(e.d[4*i+1])<<16 | uint64(e.d[4*i+2])<<32 | uint64(e.d[4*i+3])<<48
-		}
-		q[len(q)-1] = 2 * uint64(e.n)
-		c.words(e.l, q[:]...)
+		c.words(e.l, e.w0, e.w1, e.w2, 2*uint64(e.n))
 	}
 }
 
@@ -1911,12 +1924,9 @@ func (c *Compiler) loaderOf(snap []centry) Label {
 	return parent
 }
 
-// descHash is a hash of a descriptor's words, for the descriptors' table.
-func descHash(d *[len(cacheRegs)]uint16) uint32 {
-	h := uint64(0)
-	for _, w := range d {
-		h = h*0x100000001B3 ^ uint64(w)
-	}
+// descHash is a hash of a descriptor's three packed words, for descTab.
+func descHash(w0, w1, w2 uint64) uint32 {
+	h := w0 ^ (w1 * 0x9E3779B97F4A7C15) ^ (w2 * 0xBF58476D1CE4E5B9)
 	return hash64(h)
 }
 

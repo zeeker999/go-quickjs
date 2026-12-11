@@ -11,7 +11,7 @@ func (c *Compiler) ownedCall(pc int, w bytecode.RInstr, i int) {
 	c.endBlock()
 	c.leader[pc+1] = true
 	cont := a.NewLabel()
-	next := c.labels[pc+1]
+	next := c.pcLabel(pc + 1)
 	off := c.countOff(w)
 	// The call's count taken up and the continuation's and next's
 	// addresses in the context: by a stamp without a count, or with one
@@ -80,7 +80,7 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 	}
 	c.lit(tab, l.BLTable)
 	a.Store(ctx, l.CtxTable, tab)
-	a.B(c.labels[k.pc+1])
+	a.B(c.pcLabel(int(k.pc) + 1))
 }
 
 // throwPrefix is amd64's: the second address of the continuation cont,

@@ -1256,7 +1256,7 @@ func (c *Compiler) layOwnedContStamped(k *coldItem) bool {
 		return false
 	}
 	a := &c.a
-	next, cont := c.labels[k.pc+1], k.lab(0)
+	next, cont := c.pcLabel(int(k.pc)+1), k.lab(0)
 	// The sequence's last jump, to next, is a long one in the stamp:
 	// where next is bound within a short jump's reach behind it, the
 	// sequence emitted itself makes it short, and the stamp does not
