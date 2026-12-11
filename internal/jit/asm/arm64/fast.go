@@ -206,11 +206,12 @@ func (a *Asm) EmitEntry(ip, x1 Reg, word uint64, pcLab, load Label) {
 }
 
 // EmitCCElem emits Load(dst, ctx, ctxCC), Load(dst, dst, off), and (if at != 0)
-// AddImm(dst, dst, int64(at), true) in a single capacity check for Unpooled
-// code with scaled 12-bit offsets and at < 65536 (or shifted 12-bit at).
+// AddImm(dst, dst, int64(at), true) in a single capacity check when no pool
+// falls due during the sequence, for scaled 12-bit offsets and at < 65536 (or
+// shifted 12-bit at).
 func (a *Asm) EmitCCElem(dst, ctx Reg, ctxCC, off int32, at uint64) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && ctx != ZR && dst != ZR &&
+	if bi+4 < a.limit && ctx != ZR && dst != ZR &&
 		uint32(ctxCC)&^uint32(0x7FF8) == 0 && uint32(off)&^uint32(0x7FF8) == 0 &&
 		cap(a.buf)-bi >= 4 {
 		w0 := 0xF9400000 | uint32(ctxCC)<<7 | uint32(ctx)<<5 | uint32(dst)

@@ -743,9 +743,9 @@ func (a *Asm) branch(w uint32, l Label, kind int) {
 	} else {
 		bi := len(a.buf)
 		d := to - bi
-		if a.Unpooled && ((a.narrow == 0 && d >= -nearReach) || d >= -(nearReach>>a.narrow)) {
-			// Behind and within every kind's reach, in code no pool moves:
-			// its offset now, no fixup.
+		if bi+1 < a.limit && ((a.narrow == 0 && d >= -nearReach) || d >= -(nearReach>>a.narrow)) {
+			// Behind and within every kind's reach, with no pool due on this
+			// word: its offset is final now, no fixup.
 			v := (uint32(d) & (1<<19 - 1)) << 5
 			if kind == fixB {
 				v = uint32(d) & (1<<26 - 1)
@@ -801,6 +801,14 @@ func (a *Asm) branchBoundSlow(w uint32, l Label, kind, d int) {
 		a.block()
 		a.farAdr(Reg(w&31), l)
 		a.unblock()
+		return
+	}
+	if kind == fixB {
+		a.emit(w | uint32(d)&(1<<26-1))
+		return
+	}
+	if kind != fixLit || d >= -a.nearReach() {
+		a.emit(w | (uint32(d)&(1<<19-1))<<5)
 		return
 	}
 	a.fixups = append(a.fixups, fix(len(a.buf), l, kind))
@@ -1399,44 +1407,65 @@ func (a *Asm) bfx(op uint32, dst, n Reg, lsb, width uint8) {
 // none.
 func LogicalImm(v uint64, wide bool) (uint32, bool) {
 	if !wide {
-		v = uint64(uint32(v)) | v<<32
-	}
-	if v == 0 || v == ^uint64(0) {
-		return 0, false
+		v32 := uint32(v)
+		if v32 == 0 || v32 == ^uint32(0) {
+			return 0, false
+		}
+		if v32&(v32+1) == 0 {
+			return uint32(bits.TrailingZeros32(^v32) - 1), true
+		}
+		v = uint64(v32) | uint64(v32)<<32
+	} else {
+		if v == 0 || v == ^uint64(0) {
+			return 0, false
+		}
+		if v&(v+1) == 0 {
+			return 1<<12 | uint32(bits.TrailingZeros64(^v)-1), true
+		}
 	}
 	size := uint(64)
-	for size > 2 {
-		half := size / 2
-		mask := uint64(1)<<half - 1
-		if v&mask != v>>half&mask {
-			break
+	if uint32(v) == uint32(v>>32) {
+		size = 32
+		if uint16(v) == uint16(v>>16) {
+			size = 16
+			if uint8(v) == uint8(v>>8) {
+				size = 8
+				if v&0xF == (v>>4)&0xF {
+					size = 4
+					if v&3 == (v>>2)&3 {
+						size = 2
+					}
+				}
+			}
 		}
-		size = half
 	}
-	mask := ^uint64(0)
-	if size < 64 {
-		mask = uint64(1)<<size - 1
-	}
+	mask := ^uint64(0) >> (64 - size)
 	e := v & mask
 	ones := uint(bits.OnesCount64(e))
-	run := uint64(1)<<ones - 1
-	for r := uint(0); r < size; r++ {
-		rot := e
-		if r > 0 {
-			rot = (e>>r | e<<(size-r)) & mask
+	var r uint
+	if e&(e+1) == 0 {
+		r = 0
+	} else if e&1 == 0 {
+		r = uint(bits.TrailingZeros64(e))
+		if e>>r != uint64(1)<<ones-1 {
+			return 0, false
 		}
-		if rot != run {
-			continue
+	} else {
+		inv := ^e & mask
+		z0 := uint(bits.TrailingZeros64(inv))
+		zeros := size - ones
+		if inv>>z0 != uint64(1)<<zeros-1 {
+			return 0, false
 		}
-		n := uint32(0)
-		if size == 64 {
-			n = 1
-		}
-		immr := uint32((size - r) % size)
-		imms := uint32((^(size-1)<<1 | (ones - 1)) & 0x3F)
-		return n<<12 | immr<<6 | imms, true
+		r = z0 + zeros
 	}
-	return 0, false
+	n := uint32(0)
+	if size == 64 {
+		n = 1
+	}
+	immr := uint32((size - r) & (size - 1))
+	imms := uint32((^(size-1)<<1 | (ones - 1)) & 0x3F)
+	return n<<12 | immr<<6 | imms, true
 }
 
 // AndImm is dst = n & imm, and TstImm sets the flags for n & imm (ANDS),

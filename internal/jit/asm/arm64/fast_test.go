@@ -2,6 +2,8 @@ package arm64
 
 import (
 	"bytes"
+	"math/bits"
+	"math/rand"
 	"testing"
 )
 
@@ -114,5 +116,94 @@ func TestFastStubs(t *testing.T) {
 		if !bytes.Equal(xb, yb) {
 			t.Fatalf("unpooled=%v mismatch:\ngot  %x\nwant %x", unpooled, yb, xb)
 		}
+	}
+}
+
+func logicalImmRef(v uint64, wide bool) (uint32, bool) {
+	if !wide {
+		v = uint64(uint32(v)) | v<<32
+	}
+	if v == 0 || v == ^uint64(0) {
+		return 0, false
+	}
+	size := uint(64)
+	for size > 2 {
+		half := size / 2
+		mask := uint64(1)<<half - 1
+		if v&mask != v>>half&mask {
+			break
+		}
+		size = half
+	}
+	mask := ^uint64(0)
+	if size < 64 {
+		mask = uint64(1)<<size - 1
+	}
+	e := v & mask
+	ones := uint(bits.OnesCount64(e))
+	run := uint64(1)<<ones - 1
+	for r := uint(0); r < size; r++ {
+		rot := e
+		if r > 0 {
+			rot = (e>>r | e<<(size-r)) & mask
+		}
+		if rot != run {
+			continue
+		}
+		n := uint32(0)
+		if size == 64 {
+			n = 1
+		}
+		immr := uint32((size - r) % size)
+		imms := uint32((^(size-1)<<1 | (ones - 1)) & 0x3F)
+		return n<<12 | immr<<6 | imms, true
+	}
+	return 0, false
+}
+
+func TestLogicalImmExhaustive(t *testing.T) {
+	t.Parallel()
+	check := func(v uint64, wide bool) {
+		got, gok := LogicalImm(v, wide)
+		want, wok := logicalImmRef(v, wide)
+		if gok != wok || got != want {
+			t.Fatalf("LogicalImm(%#x, %v) = (%#x, %v), want (%#x, %v)", v, wide, got, gok, want, wok)
+		}
+	}
+	// All 16-bit patterns and their negations/replications, plus every valid
+	// arm64 bitmask immediate across all element sizes 2..64.
+	for i := uint64(0); i < 65536; i++ {
+		check(i, false)
+		check(i, true)
+		check(^i, false)
+		check(^i, true)
+	}
+	for _, size := range []uint{2, 4, 8, 16, 32, 64} {
+		mask := ^uint64(0) >> (64 - size)
+		for ones := uint(1); ones < size; ones++ {
+			run := uint64(1)<<ones - 1
+			for r := uint(0); r < size; r++ {
+				e := run
+				if r > 0 {
+					e = (run<<r | run>>(size-r)) & mask
+				}
+				var v uint64
+				for shift := uint(0); shift < 64; shift += size {
+					v |= e << shift
+				}
+				check(v, true)
+				if size <= 32 {
+					check(v, false)
+				}
+				check(v^1, true)
+				check(v^1, false)
+			}
+		}
+	}
+	rng := rand.New(rand.NewSource(42))
+	for range 50000 {
+		v := rng.Uint64()
+		check(v, true)
+		check(v, false)
 	}
 }
