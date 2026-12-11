@@ -13,15 +13,33 @@ import (
 // globalSlot puts in x1 the address of the global slot site C remembers
 // while the global epoch is the site's, as get_global's and set_global's
 // handlers find it; anything else goes to miss. It uses x3, x4 and x6.
-func (c *Compiler) globalSlot(C int, miss Label) {
+func (c *Compiler) globalSlot(pc, C int, miss Label) {
 	a := &c.a
 	l := c.l
 	if c.t.Shared {
-		// The running template's epochs, and the global epoch past one,
-		// as the block found them.
-		c.epochsAt(x1)
-		a.Load(x3, ctx, l.CtxEpochNext)
-		c.cmpMem(x3, x1, int32(8*C))
+		if c.cache.ep {
+			a.Load(x1, ctx, l.CtxFV)
+			a.Load(x3, ctx, l.CtxEpochNext)
+			c.cmpMem(x3, x1, int32(8*C))
+			if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+				c.cache.ep = false
+			}
+		} else if last := c.lastGlobalInBlock(pc); last > pc {
+			// Hold epochs across the remaining global ops in this block;
+			// epochsHold leaves x3 = globalEpoch+1 and x1 = CCEpochs.
+			c.epochsHold()
+			c.cache.epLast = int32(last)
+			c.cmpMem(x3, x1, int32(8*C))
+		} else {
+			// Last (or only) global op in this block: check directly without
+			// setting cache.ep so subsequent instructions need no entry stubs.
+			a.Load(x3, ctx, l.CtxEpoch)
+			a.Load(x3, x3, 0)
+			a.AddImm(x3, x3, 1, true)
+			a.Load(x1, ctx, l.CtxCC)
+			a.Load(x1, x1, l.CCEpochs)
+			c.cmpMem(x3, x1, int32(8*C))
+		}
 	} else {
 		a.Load(x3, ctx, l.CtxEpoch)
 		a.Load(x3, x3, 0)
@@ -48,7 +66,7 @@ func (c *Compiler) setGlobal(pc int, w bytecode.RInstr) bool {
 		return false
 	}
 	miss := c.miss(pc, w)
-	c.globalSlot(C, miss)
+	c.globalSlot(pc, C, miss)
 	c.valueOf(w.A())
 	c.a.MovRR(x0, x1)
 	c.storeAt()
@@ -66,7 +84,7 @@ func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 	}
 	A := w.A()
 	miss := c.miss(pc, w)
-	c.globalSlot(C, miss)
+	c.globalSlot(pc, C, miss)
 	c.a.Load(x5, x1, 0)
 	c.cache.drop(A)
 	c.storeValue(A, 8, x1)

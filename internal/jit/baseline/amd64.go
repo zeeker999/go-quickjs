@@ -301,6 +301,7 @@ func init() {
 	coldFns[ckDictMissRoutine] = (*Compiler).layDictMissRoutine
 	coldFns[ckDictWriteMissRoutine] = (*Compiler).layDictWriteMissRoutine
 	coldFns[ckDictHolder] = (*Compiler).layDictHolder
+	coldFns[ckEpochs] = (*Compiler).layEpochs
 }
 
 // archRelease lets go of what the architecture's state holds of the zone.

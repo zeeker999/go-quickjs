@@ -317,21 +317,50 @@ func (c *Compiler) entryStub(pc int) {
 	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word, r: [2]uint16{ep}})
 }
 
+// epochsRoutine is the compile's shared helper that reloads the running
+// template's epochs base into CtxFV and globalEpoch+1 into CtxEpochNext,
+// returning via lnk without clobbering ip or x1.
+func (c *Compiler) epochsRoutine() Label {
+	if c.epochs < 0 {
+		c.epochs = c.a.NewLabel()
+		c.laterK(coldItem{f: ckEpochs, l: labs(c.epochs)})
+	}
+	return c.epochs
+}
+
+// layEpochs lays epochsRoutine at k's label 0.
+func (c *Compiler) layEpochs(k *coldItem) {
+	a := &c.a
+	l := c.l
+	a.Bind(k.lab(0))
+	a.Load(x3, ctx, l.CtxEpoch)
+	a.Load(x3, x3, 0)
+	a.AddImm(x3, x3, 1, true)
+	a.Store(ctx, l.CtxEpochNext, x3)
+	a.Load(x4, ctx, l.CtxCC)
+	a.Load(x4, x4, l.CCEpochs)
+	a.Store(ctx, l.CtxFV, x4)
+	a.Br(lnk)
+}
+
 // layEntry is the entry of the instruction at k.pc in a block whose slots
-// are held (amd64_routines.go's), the epochs' base found again first
-// where the block holds it.
+// are held (amd64_routines.go's), jumping through the shared epochsRoutine
+// first where the block holds the epochs' base.
 func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
 	a.Bind(c.entry[k.pc])
-	if k.r[0] != 0 {
-		c.epochsFind()
-	}
 	if k.l[0] < 0 {
-		a.B(c.labels[k.pc])
+		c.link(c.labels[k.pc])
+		a.B(c.epochsRoutine())
 		return
 	}
 	a.MovImm(ip, k.n)
 	a.AdrJump(x1, c.labels[k.pc])
+	if k.r[0] != 0 {
+		c.link(k.lab(0))
+		a.B(c.epochsRoutine())
+		return
+	}
 	a.B(k.lab(0))
 }
 

@@ -30,6 +30,7 @@ type centry struct {
 }
 
 type cache struct {
+	_ [0]func()
 	e [len(cacheRegs)]centry
 	n int
 	// ver counts the changes of which slots the registers hold, and dver
@@ -42,11 +43,47 @@ type cache struct {
 	// cleared with the entries, at every point past which the code may
 	// have called out -- a handler, a call, Go -- and so another frame
 	// may have set the word. An entry into a pc where it is held finds it
-	// again (layEntry).
-	ep bool
+	// again (layEntry). epLast is the pc of the last global op in the
+	// current block; epLoop says a 1-block loop prologue set ep so it
+	// must stay held until the back edge.
+	ep     bool
+	epLoop bool
+	epLast int32
 }
 
-func (k *cache) reset() { k.n = 0; k.ver++; k.dver++; k.ep = false }
+func (k *cache) reset() {
+	k.n = 0
+	k.ver++
+	k.dver++
+	k.ep = false
+	k.epLoop = false
+	k.epLast = -1
+}
+
+// lastGlobalInBlock returns the pc of the last global op with a valid
+// epoch/IC site in the current basic block starting at pc (stopping at
+// block leaders or calls/terminators that end the block). If no later
+// global op exists in the block, it returns pc.
+func (c *Compiler) lastGlobalInBlock(pc int) int {
+	last := pc
+	code := c.t.Code
+	for i := pc + 1; i < len(code); i++ {
+		if c.leader[i] {
+			break
+		}
+		w := code[i]
+		switch w.Op() {
+		case bytecode.RGetGlobal, bytecode.RSetGlobal:
+			if C := int(w.C()); C < c.t.ICSites && C < c.t.Epochs {
+				last = i
+			}
+		case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW,
+			bytecode.RRet, bytecode.RRetUndef, bytecode.RThrow:
+			return last
+		}
+	}
+	return last
+}
 
 // blockEpochs reports whether the block at pc, shared code's, has a
 // global site whose epoch its code checks (globalSlot): a loop of one

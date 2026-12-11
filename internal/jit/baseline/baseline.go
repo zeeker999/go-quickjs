@@ -488,7 +488,7 @@ type Compiler struct {
 	// loadDone is the loaders' last jump, loadFail their way into the
 	// handler, and clear the clearing of a pointer word, -1 until asked
 	// for.
-	loadDone, loadFail, clear, slotStore, set, typed, zero16, typedStore, appendR, fillR, wide32, mega, megaW, setAdd, prim, strEq Label
+	loadDone, loadFail, clear, slotStore, set, typed, zero16, typedStore, appendR, fillR, wide32, mega, megaW, setAdd, prim, strEq, epochs Label
 	// dict and dictW are the read and the write of a site's entry for
 	// dictionary objects (dictRoutine, dictWriteRoutine), -1 until asked
 	// for.
@@ -903,7 +903,7 @@ func (c *Compiler) reset(n int) {
 	c.loaders.reset(&c.tz)
 	c.barrier, c.proto, c.clear, c.loadDone, c.loadFail, c.slotStore, c.set = -1, -1, -1, -1, -1, -1, -1
 	c.dict, c.dictW, c.dictMiss, c.dictWMiss = -1, -1, -1, -1
-	c.typed, c.zero16, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+	c.typed, c.zero16, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq, c.epochs = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 	c.maxX = cacheRegs[0]
 	c.wb, c.spill, c.wbRegs, c.wbLaid = -1, [2]Label{-1, -1}, 0, false
 	for i := range c.learns {
@@ -1186,6 +1186,7 @@ func (c *Compiler) prologue(pc int, h *loopHead) {
 	if c.blockEpochs(pc) {
 		// The epochs' base found once, before the loop's turns.
 		c.epochsHold()
+		c.cache.epLoop = true
 	}
 	c.a.Bind(h.body)
 	h.regs, h.bound, h.ep = c.snapRef(), true, c.cache.ep
@@ -1403,6 +1404,7 @@ const (
 	ckDictMissRoutine
 	ckDictWriteMissRoutine
 	ckDictHolder
+	ckEpochs
 	numColdKinds
 )
 

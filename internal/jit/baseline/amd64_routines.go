@@ -443,23 +443,52 @@ func (c *Compiler) entryStub(pc int) {
 	c.laterK(coldItem{f: ckEntry, l: labs(load), pc: int32(pc), n: word, r: [2]uint16{ep}})
 }
 
+// epochsRoutine is the compile's shared helper that reloads the running
+// template's epochs base into CtxFV and globalEpoch+1 into CtxEpochNext,
+// returning via R14 without clobbering RBX or RCX.
+func (c *Compiler) epochsRoutine() Label {
+	if c.epochs < 0 {
+		c.epochs = c.a.NewLabel()
+		c.laterK(coldItem{f: ckEpochs, l: labs(c.epochs)})
+	}
+	return c.epochs
+}
+
+// layEpochs lays epochsRoutine at k's label 0.
+func (c *Compiler) layEpochs(k *coldItem) {
+	a := &c.a
+	l := c.l
+	a.Bind(k.lab(0))
+	a.Load(RSI, RDI, l.CtxEpoch)
+	a.Load(RSI, RSI, 0)
+	a.OpImm(Add, RSI, 1, true)
+	a.Store(RDI, l.CtxEpochNext, RSI)
+	a.Load(RAX, RDI, l.CtxCC)
+	a.Load(RAX, RAX, l.CCEpochs)
+	a.Store(RDI, l.CtxFV, RAX)
+	a.JmpReg(R14)
+}
+
 // layEntry is the entry of the instruction at k.pc in a block whose slots
 // are held: RBX its miss word k.n, RCX its code, and the loads k.lab(0).
-// Where the block holds the epochs' base (k.r[0]), the entry finds it
-// again first: another frame may have set the word since; where it holds
-// no slot, the entry goes on at the code.
+// Where the block holds the epochs' base (k.r[0]), the entry jumps through
+// the shared epochsRoutine first; where it holds no slot, it returns
+// straight to the instruction's code.
 func (c *Compiler) layEntry(k *coldItem) {
 	a := &c.a
 	a.Bind(c.entry[k.pc])
-	if k.r[0] != 0 {
-		c.epochsFind()
-	}
 	if k.l[0] < 0 {
-		a.Jmp(c.labels[k.pc])
+		a.LeaLabel(R14, c.labels[k.pc])
+		a.Jmp(c.epochsRoutine())
 		return
 	}
 	a.MovImm(RBX, k.n)
 	a.LeaLabel(RCX, c.labels[k.pc])
+	if k.r[0] != 0 {
+		a.LeaLabel(R14, k.lab(0))
+		a.Jmp(c.epochsRoutine())
+		return
+	}
 	a.Jmp(k.lab(0))
 }
 

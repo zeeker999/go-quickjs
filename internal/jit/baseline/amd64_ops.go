@@ -66,20 +66,6 @@ func (c *Compiler) epochsFind() {
 	a.Store(RDI, l.CtxFV, RCX)
 }
 
-// epochsAt puts in r the running template's global sites' epochs' base:
-// the context's word where the block has found it, else found and kept
-// there.
-func (c *Compiler) epochsAt(r Reg) {
-	if c.cache.ep {
-		c.a.Load(r, RDI, c.l.CtxFV)
-		return
-	}
-	c.epochsHold()
-	if r != RCX {
-		c.a.MovRR(r, RCX)
-	}
-}
-
 // countAt puts in r the address of the count at byte off of the template's
 // counts (countOff): the running template's, in shared code.
 func (c *Compiler) countAt(r Reg, off uint64) {
@@ -1186,15 +1172,33 @@ func (c *Compiler) icEntry(C int) {
 // globalSlot puts in RCX the address of the global slot site C remembers
 // while the global epoch is the site's, as get_global's and set_global's
 // handlers find it; anything else goes to miss.
-func (c *Compiler) globalSlot(C int, miss Label) {
+func (c *Compiler) globalSlot(pc, C int, miss Label) {
 	a := &c.a
 	l := c.l
 	if c.t.Shared {
-		// The running template's epochs, and the global epoch past one,
-		// as the block found them.
-		c.epochsAt(RCX)
-		a.Load(RSI, RDI, l.CtxEpochNext)
-		a.CmpMem(RSI, RCX, int32(8*C), true)
+		if c.cache.ep {
+			a.Load(RCX, RDI, l.CtxFV)
+			a.Load(RSI, RDI, l.CtxEpochNext)
+			a.CmpMem(RSI, RCX, int32(8*C), true)
+			if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+				c.cache.ep = false
+			}
+		} else if last := c.lastGlobalInBlock(pc); last > pc {
+			// Hold epochs across the remaining global ops in this block;
+			// epochsHold leaves RSI = globalEpoch+1 and RCX = CCEpochs.
+			c.epochsHold()
+			c.cache.epLast = int32(last)
+			a.CmpMem(RSI, RCX, int32(8*C), true)
+		} else {
+			// Last (or only) global op in this block: check directly without
+			// setting cache.ep so subsequent instructions need no entry stubs.
+			a.Load(RSI, RDI, l.CtxEpoch)
+			a.Load(RSI, RSI, 0)
+			a.OpImm(Add, RSI, 1, true)
+			a.Load(RCX, RDI, l.CtxCC)
+			a.Load(RCX, RCX, l.CCEpochs)
+			a.CmpMem(RSI, RCX, int32(8*C), true)
+		}
 	} else {
 		a.Load(RSI, RDI, l.CtxEpoch)
 		a.Load(RSI, RSI, 0)
@@ -1222,7 +1226,7 @@ func (c *Compiler) setGlobal(pc int, w bytecode.RInstr) bool {
 		return false
 	}
 	miss := c.miss(pc, w)
-	c.globalSlot(C, miss)
+	c.globalSlot(pc, C, miss)
 	c.valueOf(w.A())
 	c.a.MovRR(RAX, RCX)
 	c.storeAt()
@@ -1246,7 +1250,7 @@ func (c *Compiler) getGlobal(pc int, w bytecode.RInstr) bool {
 		c.stats.Owned++
 		return true
 	}
-	c.globalSlot(C, miss)
+	c.globalSlot(pc, C, miss)
 	a.Load(R9, RCX, 0)
 	c.cache.drop(A)
 	c.storeValue(A, 8, RCX)

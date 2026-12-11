@@ -102,20 +102,6 @@ func (c *Compiler) epochsFind() {
 	a.Store(ctx, l.CtxFV, x1)
 }
 
-// epochsAt puts in r the running template's global sites' epochs' base:
-// the context's word where the block has found it, else found and kept
-// there.
-func (c *Compiler) epochsAt(r Reg) {
-	if c.cache.ep {
-		c.a.Load(r, ctx, c.l.CtxFV)
-		return
-	}
-	c.epochsHold()
-	if r != x1 {
-		c.a.MovRR(r, x1)
-	}
-}
-
 // countAt puts in r the address of the count at byte off of the template's
 // counts (countOff): the running template's, in shared code.
 func (c *Compiler) countAt(r Reg, off uint64) {
