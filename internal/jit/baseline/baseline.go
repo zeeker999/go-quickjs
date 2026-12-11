@@ -1553,17 +1553,17 @@ func (c *Compiler) layMissLate(k *coldItem) {
 // such step, for typed code, and where the word cannot say the pc, the
 // handler's miss (miss).
 func (c *Compiler) megaMiss(pc int, w bytecode.RInstr) Label {
-	i := megaIndex(w.Op())
+	op := w.Op()
+	i := megaIndex(op)
 	if i < 0 || c.l.MegaEntry[i] == 0 || c.t.Typed {
 		return c.miss(pc, w)
 	}
-	word, ok := c.missWord(pc, w)
-	if !ok {
+	if c.handlerOff(op)/8 >= int32(missMegaSlot) || pc >= 1<<(32-missHandlerBits) {
 		return c.miss(pc, w)
 	}
-	word += uint64(missMegaSlot + i - int(c.handlerOff(w.Op())/8))
+	word := uint64(pc)<<missHandlerBits | uint64(missMegaSlot+i)
 	l := c.a.NewLabel()
-	c.stub(stub{kind: stubMiss, at: int32(l), to: int32(c.spillOf(c.cacheDesc())), imm: word, op: w.Op()})
+	c.stub(stub{kind: stubMiss, at: int32(l), to: int32(c.spillOf(c.cacheDesc())), imm: word, op: op})
 	return l
 }
 
@@ -1607,6 +1607,18 @@ func (c *Compiler) siteKey(C int) (uint32, bool) {
 		return c.t.SiteKey(C)
 	}
 	return 0, false
+}
+
+// siteMega reports whether site C is megamorphic without reading SiteKeys.
+func (c *Compiler) siteMega(C int) bool {
+	if C < len(c.t.SiteKeys) {
+		return C < len(c.t.ICKinds) && c.t.ICKinds[C]&0x80 != 0
+	}
+	if c.t.SiteKey != nil {
+		_, mega := c.t.SiteKey(C)
+		return mega
+	}
+	return false
 }
 
 // hasSiteKeys reports whether the template gives its sites' keys, by

@@ -17,9 +17,11 @@ var stampLayout = &Layout{
 	CacheP1: 32, CacheP2: 40, CacheS1: 48, CacheIdx: 16, CellValid: 8,
 	ObjValp: 24, ObjShape: 8, ObjValn: 32, ObjFlags: 6, ObjSize: 40,
 	FlagMapped: 2, FlagShared: 8, FlagExt: 4, HoleWord: 0xfff8000000000001,
-	CtxObjBits: 40, CtxCC: 48, CCCounts: 16, CCEpochs: 24,
+	CtxObjBits: 40, CtxCC: 48, CCCounts: 16, CCEpochs: 24, CCConsts: 32,
 	CtxBLRet: 64, CtxBLNext: 72, CtxV0: 80, CtxV1: 88,
 	CtxEpoch: 104, CtxCl: 112, CtxFV: 120, CtxEpochNext: 136, ClUpvals: 16,
+	TrueWord: 0xfff8000000000003, FalseWord: 0xfff8000000000002,
+	UndefWord: 0xfff8000000000000, NullWord: 0xfff8000000000004,
 }
 
 // stampCase is a stamped sequence and its operands' bounds, of its forms.
@@ -51,6 +53,9 @@ func stampCases(l *Layout) []stampCase {
 		{"getGlobalHeld", &getGlobalHeldStamp, (*Compiler).segGetGlobalSharedHeld, nil, []int64{2046, maxC}, 3},
 		{"getGlobalHold", &getGlobalHoldStamp, (*Compiler).segGetGlobalSharedHold, nil, []int64{2046, maxC}, 3},
 		{"getGlobalDirect", &getGlobalDirectStamp, (*Compiler).segGetGlobalSharedDirect, nil, []int64{2046, maxC}, 3},
+		{"truth", &truthStamp, (*Compiler).segTruth, nil, []int64{2046}, 2},
+		{"loadConst0", &loadConst0Stamp, (*Compiler).segLoadConstShared0, nil, []int64{2046}, 2},
+		{"loadConstOff", &loadConstOffStamp, (*Compiler).segLoadConstSharedOff, loadConstOffOps0[:], []int64{2046, 255}, 2},
 	}
 }
 

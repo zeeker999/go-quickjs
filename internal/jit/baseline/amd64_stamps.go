@@ -154,7 +154,10 @@ type amd64Stamps struct {
 	primMethod [2][4]amd64StampSlot    // [bNonZero][jmpMode]
 	megaRead   [4][4]amd64StampSlot    // [protoMode][megaMode]
 
-	getGlobalShared [3][2][3]amd64StampSlot // [mode][aForm][ecForm] (shared)
+	getGlobalShared    [3][2][3]amd64StampSlot // [mode][aForm][ecForm] (shared)
+	truth              [2]amd64StampSlot       // [aForm]
+	loadConstShared0   [2]amd64StampSlot       // [aForm] (const 0)
+	loadConstSharedOff [2][2]amd64StampSlot    // [aForm][offForm] (const > 0)
 }
 
 // amd64StampsCache holds, for the process, each Layout's stamps, made at
@@ -459,10 +462,8 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 		return false
 	}
 	l := c.l
-	if l.SharedSize != 0 {
-		if _, mega := c.siteKey(C); mega {
-			return false
-		}
+	if l.SharedSize != 0 && c.siteMega(C) {
+		return false
 	}
 	off := int64(C) * int64(l.CacheSize)
 	af, bf, cf := slotForm(A), slotForm(B), icForm(off)
@@ -489,7 +490,7 @@ func (c *Compiler) getPropStamped(A, B uint16, C int, miss Label) bool {
 	ops := [3]int64{int64(A), int64(B), off}
 	labels := [5]Label{miss, proto, holder, marking, done}
 	a.Stamp(s, ops[:], labels[:])
-	c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, c.protoRoutine())})
+	c.laterK(coldItem{f: ckRoutine2, l: [6]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
@@ -539,10 +540,8 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 		return false
 	}
 	l := c.l
-	if l.SharedSize != 0 {
-		if _, mega := c.siteKey(C); mega {
-			return false
-		}
+	if l.SharedSize != 0 && c.siteMega(C) {
+		return false
 	}
 	off := int64(C) * int64(l.CacheSize)
 	af, bf, cf := mslotForm(A), slotForm(B), icForm(off)
@@ -569,8 +568,8 @@ func (c *Compiler) getMethodStamped(A, B uint16, C int, prim, done, miss Label) 
 	ops := [3]int64{int64(A), int64(B), off}
 	labels := [8]Label{prim, recvMark, recv, proto, holder, marking, storeDone, done}
 	a.Stamp(s, ops[:], labels[:])
-	c.laterK(coldItem{f: ckRecvStore, l: labs(recvMark, recv, c.barrierRoutine()), r: [2]uint16{A + 1, B}})
-	c.laterK(coldItem{f: ckRoutine2, l: labs(proto, holder, miss, c.protoRoutine())})
+	c.laterK(coldItem{f: ckRecvStore, l: [6]int32{int32(recvMark), int32(recv), int32(c.barrierRoutine())}, r: [2]uint16{A + 1, B}})
+	c.laterK(coldItem{f: ckRoutine2, l: [6]int32{int32(proto), int32(holder), int32(miss), int32(c.protoRoutine())}})
 	c.cache.drop(A)
 	c.cache.drop(A + 1)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(storeDone), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
@@ -948,6 +947,151 @@ func (c *Compiler) setIndexArrStamped(other, past, hole Label) bool {
 	}
 	labels := [3]Label{other, past, hole}
 	c.a.Stamp(s, nil, labels[:])
+	return true
+}
+
+// segTruth is truth's test of R[A] (number, true, false, undefined, null)
+// leaving truthy values falling through past yes, falsy values jumping to
+// no, and any other value jumping to slow. Operand A; labels slow and no.
+func (c *Compiler) segTruth(ops []int64, labels []Label) {
+	a := &c.a
+	A := uint16(ops[0])
+	slow, no := labels[0], labels[1]
+	l0 := a.NewLabels(2)
+	isNum, yes := l0, l0+1
+	a.Load(R9, R12, slotOff(A))
+	a.Op(Cmp, R9, R10, true)
+	c.jccNear(CondB, isNum)
+	a.MovImm(R8, c.l.TrueWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, yes)
+	a.MovImm(R8, c.l.FalseWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, no)
+	a.MovImm(R8, c.l.UndefWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, no)
+	a.MovImm(R8, c.l.NullWord)
+	a.Op(Cmp, R9, R8, true)
+	c.jccNear(CondE, no)
+	a.Jmp(slow)
+	a.Bind(isNum)
+	a.MovQToX(0, R9)
+	a.SSEOp(XorPD, 1, 1)
+	a.SSEOp(UcomiSD, 0, 1)
+	c.jccNear(CondP, no)
+	c.jccNear(CondE, no)
+	a.Bind(yes)
+}
+
+// truthStamped emits segTruth by its stamp.
+func (c *Compiler) truthStamped(A uint16, slow, no Label) bool {
+	st := c.arch.st
+	if st == nil {
+		return false
+	}
+	af := slotForm(A)
+	if af < 0 {
+		return false
+	}
+	sl := &st.truth[af]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		s = sl.record(c.l, []int64{alo}, []int64{ahi}, 2, (*Compiler).segTruth)
+	}
+	if s == nil {
+		return false
+	}
+	ops := [1]int64{int64(A)}
+	labels := [2]Label{slow, no}
+	c.a.Stamp(s, ops[:], labels[:])
+	return true
+}
+
+// segLoadConstShared0 is loadConst's non-number Shared load for constant 0.
+// Operand A; labels marking and done.
+func (c *Compiler) segLoadConstShared0(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A := uint16(ops[0])
+	a.Load(RCX, RDI, l.CtxCC)
+	a.Load(RCX, RCX, l.CCConsts)
+	a.Load(R9, RCX, 0)
+	a.Load(R8, RCX, 8)
+	c.segStoreNumPtrHot(A, labels[0], labels[1])
+}
+
+// segLoadConstSharedOff is loadConst's non-number Shared load for constant i > 0
+// at byte offset 16*i (operand 1). Operands A and 16*i; labels marking and done.
+func (c *Compiler) segLoadConstSharedOff(ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, off := uint16(ops[0]), int32(ops[1])
+	a.Load(RCX, RDI, l.CtxCC)
+	a.Load(RCX, RCX, l.CCConsts)
+	a.Lea(RCX, RCX, off)
+	a.Load(R9, RCX, 0)
+	a.Load(R8, RCX, 8)
+	c.segStoreNumPtrHot(A, labels[0], labels[1])
+}
+
+// loadConstSharedStamped emits Shared loadConst's non-number path by its stamp.
+func (c *Compiler) loadConstSharedStamped(A uint16, i int) bool {
+	st := c.arch.st
+	if st == nil {
+		return false
+	}
+	af := slotForm(A)
+	if af < 0 {
+		return false
+	}
+	a := &c.a
+	if i == 0 {
+		sl := &st.loadConstShared0[af]
+		var s *amd64.Stamp
+		if sl.done.Load() {
+			s = sl.s
+		} else {
+			alo, ahi := slotBounds(af)
+			s = sl.record(c.l, []int64{alo}, []int64{ahi}, 2, (*Compiler).segLoadConstShared0)
+		}
+		if s == nil {
+			return false
+		}
+		l0 := a.NewLabels(2)
+		marking, done := l0, l0+1
+		ops := [1]int64{int64(A)}
+		labels := [2]Label{marking, done}
+		a.Stamp(s, ops[:], labels[:])
+		c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+		return true
+	}
+	off := int64(16 * i)
+	of := icForm(off)
+	if of < 0 {
+		return false
+	}
+	sl := &st.loadConstSharedOff[af][of]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		olo, ohi := icBounds(of)
+		s = sl.record(c.l, []int64{alo, olo}, []int64{ahi, ohi}, 2, (*Compiler).segLoadConstSharedOff)
+	}
+	if s == nil {
+		return false
+	}
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [2]int64{int64(A), off}
+	labels := [2]Label{marking, done}
+	a.Stamp(s, ops[:], labels[:])
+	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
 }
 

@@ -884,6 +884,10 @@ func (c *Compiler) loadConst(pc int, w bytecode.RInstr) bool {
 	}
 	c.cache.drop(A)
 	if c.t.Shared {
+		if c.loadConstSharedStamped(A, i) {
+			c.stats.Owned++
+			return true
+		}
 		c.ccElem(RCX, c.l.CCConsts, 16*uint64(i))
 	} else {
 		a.MovAddr(RCX, uint64(c.t.ConstsAddr)+16*uint64(i))
@@ -1026,28 +1030,32 @@ func (c *Compiler) laySpent(k *coldItem) {
 func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 	a := &c.a
 	c.endBlock()
-	isNum, yes, no := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	slow := a.NewLabel()
-	a.Load(R9, R12, slotOff(w.A()))
-	a.Op(Cmp, R9, R10, true)
-	c.jccNear(CondB, isNum)
-	a.MovImm(R8, c.l.TrueWord)
-	a.Op(Cmp, R9, R8, true)
-	c.jccNear(CondE, yes)
-	for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
-		a.MovImm(R8, falsy)
+	l0 := a.NewLabels(2)
+	slow, no := l0, l0+1
+	if !c.truthStamped(w.A(), slow, no) {
+		l1 := a.NewLabels(2)
+		isNum, yes := l1, l1+1
+		a.Load(R9, R12, slotOff(w.A()))
+		a.Op(Cmp, R9, R10, true)
+		c.jccNear(CondB, isNum)
+		a.MovImm(R8, c.l.TrueWord)
 		a.Op(Cmp, R9, R8, true)
+		c.jccNear(CondE, yes)
+		for _, falsy := range []uint64{c.l.FalseWord, c.l.UndefWord, c.l.NullWord} {
+			a.MovImm(R8, falsy)
+			a.Op(Cmp, R9, R8, true)
+			c.jccNear(CondE, no)
+		}
+		a.Jmp(slow)
+		a.Bind(isNum)
+		// A number: truthy where neither zero nor NaN.
+		a.MovQToX(0, R9)
+		a.SSEOp(XorPD, 1, 1)
+		a.SSEOp(UcomiSD, 0, 1)
+		c.jccNear(CondP, no)
 		c.jccNear(CondE, no)
+		a.Bind(yes)
 	}
-	a.Jmp(slow)
-	a.Bind(isNum)
-	// A number: truthy where neither zero nor NaN.
-	a.MovQToX(0, R9)
-	a.SSEOp(XorPD, 1, 1)
-	a.SSEOp(UcomiSD, 0, 1)
-	c.jccNear(CondP, no)
-	c.jccNear(CondE, no)
-	a.Bind(yes)
 	target := pc + 1 + int(int32(w.BC()))
 	next := a.NewLabel()
 	if when {
@@ -1059,7 +1067,7 @@ func (c *Compiler) truth(pc int, w bytecode.RInstr, when bool) bool {
 		c.jump(pc, w, target, bcAlways)
 	}
 	a.Bind(next)
-	c.laterK(coldItem{f: ckToHandler, l: labs(slow), pc: int32(pc), w: w})
+	c.laterK(coldItem{f: ckToHandler, l: [6]int32{int32(slow)}, pc: int32(pc), w: w})
 	c.stats.Owned++
 	return true
 }
