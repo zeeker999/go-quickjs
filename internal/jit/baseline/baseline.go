@@ -657,14 +657,20 @@ func (c *Compiler) Compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	return code, offs, st, err
 }
 
+// ReserveBytes is the code buffer room to reserve for a batch of n
+// instructions so compiles make their code in place without spilling or
+// growing the batch buffer.
+func ReserveBytes(n int) int { return archBytesPerInsn*n + 4096 }
+
 // CompileInto is Compile with the code made in the room past dst's
 // length and dst lengthened by it: a batch's code made where the batch
 // gathers it, not copied there after. Where dst has less room than the
 // compile reserves, or the assembler makes its code elsewhere (arm64),
 // the code is copied to dst, grown within dz where it has too little room
 // (zone.Grow) -- dst a slice of dz's -- or, where dz is nil, a buffer of a
-// fixed size, not at all: the compile then answers ErrNoRoom, dst as it
-// was. The code returned is dst's.
+// fixed size, not at all: the compile then answers ErrNoRoom with dst as
+// it was, returning the already-compiled code and offs in the compiler's
+// zone so the caller can spill and copy them without compiling again.
 func (c *Compiler) CompileInto(l *Layout, t *Template, dst *[]byte, dz *zone.Zone) (code []byte, offs []uint32, st Stats, err error) {
 	c.into = dst
 	grows := dz.Grows()
@@ -678,7 +684,7 @@ func (c *Compiler) CompileInto(l *Layout, t *Template, dst *[]byte, dz *zone.Zon
 		*dst = (*dst)[:n+len(code)]
 	} else {
 		if dz == nil && cap(*dst)-n < len(code) {
-			return nil, nil, st, ErrNoRoom
+			return code, offs, st, ErrNoRoom
 		}
 		*dst = append(zone.Grow(dz, *dst, len(code)), code...)
 		IntoCopies.Add(1)
@@ -987,8 +993,8 @@ func (c *Compiler) reserve(n int) {
 	clear(c.leader)
 	// rof by label, about as many as the assembler's (routine).
 	c.rof = zone.Alloc[uint8](&c.z, 12*n+pieceLabels+64)
-	c.pool = zone.Alloc[centry](&c.z, n/2+64)
-	c.descList = zone.Alloc[descWords](&c.z, n/8+16)
+	c.pool = zone.Alloc[centry](&c.z, n+64)
+	c.descList = zone.Alloc[descWords](&c.z, n/4+32)
 	c.rused = zone.Alloc[uint8](&c.z, NumRoutines)
 }
 
@@ -1022,14 +1028,25 @@ func (c *Compiler) NoStamps() { c.noStamps = true }
 // ZoneBytes is the memory the compiler's buffers keep (Release).
 func (c *Compiler) ZoneBytes() int { return c.z.Bytes() }
 
-// Trim gives back the memory of the compiler's buffers where it is past
-// what a compiler keeps (zoneKept), a large function's: called once the
-// caller is done with the last compile's code and pc map, which are the
-// zone's.
+// Trim gives back the oversized tail memory of the compiler's buffers
+// where it is past what a compiler keeps (zoneKept), a large function's:
+// called once the caller is done with the last compile's code and pc map,
+// which are the zone's. The front warm chunks and table zone are kept
+// unless the table zone itself outgrew half the bound, avoiding re-mapping
+// and page-faulting fresh pages on the next compile.
 func (c *Compiler) Trim() {
-	if c.z.Bytes()+c.tz.Bytes() > zoneKept {
-		c.Release()
+	if c.z.Bytes()+c.tz.Bytes() <= zoneKept {
+		return
 	}
+	if c.tz.Bytes() > zoneKept/2 {
+		c.Release()
+		return
+	}
+	c.a.Drop()
+	c.cold, c.stubs, c.labels, c.entry, c.leader, c.rof, c.pool = nil, nil, nil, nil, nil, nil, nil
+	c.coldCap, c.stubCap = 0, 0
+	c.descList, c.rused, c.backs, c.heads, c.loopHeads = nil, nil, nil, nil, nil
+	c.z.Trim(zoneKept / 2)
 }
 
 // zoneKept is the most memory a compiler keeps for its buffers past a

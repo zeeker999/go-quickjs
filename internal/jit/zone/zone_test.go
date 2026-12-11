@@ -197,3 +197,29 @@ func waitSpareFill(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestZoneTrim(t *testing.T) {
+	t.Parallel()
+	var z Zone
+	defer z.Release()
+	// Allocate across multiple chunks so total exceeds 2*minChunk.
+	_ = Alloc[byte](&z, minChunk/2)
+	_ = Alloc[byte](&z, minChunk)
+	_ = Alloc[byte](&z, 2*minChunk)
+	before := z.Bytes()
+	if before <= 2*minChunk {
+		t.Fatalf("expected total > 2*minChunk, got %d", before)
+	}
+	z.Trim(minChunk)
+	if got := z.Bytes(); got != minChunk {
+		t.Fatalf("after Trim(minChunk), Bytes() = %d, want %d", got, minChunk)
+	}
+	// Front chunk stays usable after Trim.
+	s := Alloc[uint64](&z, 64)[:64]
+	for i := range s {
+		s[i] = uint64(i + 1)
+	}
+	if z.Bytes() != minChunk {
+		t.Fatalf("small alloc after Trim grew zone to %d, want %d", z.Bytes(), minChunk)
+	}
+}

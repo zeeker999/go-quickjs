@@ -157,6 +157,30 @@ func (z *Zone) Release() {
 	z.chunks, z.cur, z.used, z.total = z.chunks[:0], 0, 0, 0
 }
 
+// Trim gives back z's oversized tail mappings while keeping up to keep
+// bytes of already-faulted front chunks so subsequent compiles do not
+// immediately re-map and fault fresh pages. Every slice handed out before
+// Trim is invalid after it.
+func (z *Zone) Trim(keep uintptr) {
+	if z.total <= keep {
+		return
+	}
+	var kept uintptr
+	n := 0
+	for n < len(z.chunks) && kept+uintptr(len(z.chunks[n].mem)) <= keep {
+		kept += uintptr(len(z.chunks[n].mem))
+		n++
+	}
+	for i := n; i < len(z.chunks); i++ {
+		if !giveSpare(z.chunks[i].mem) {
+			unmapMem(z.chunks[i].mem)
+		}
+		z.chunks[i] = chunk{}
+	}
+	z.chunks = z.chunks[:n]
+	z.cur, z.used, z.total = 0, 0, kept
+}
+
 // Bytes is the memory z keeps mapped.
 func (z *Zone) Bytes() int { return int(z.total) }
 

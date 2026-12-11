@@ -756,38 +756,49 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		for i := range cc.ic {
 			kinds[i] = uint8(blICKind(&cc.ic[i]))
 		}
-		// Each named site's key, and the megamorphic mark, kinds' 0x80
-		// bit, of the read sites whose entries have been filled again,
-		// as a site's are that meets more shapes than they hold, and
-		// gives them up at its maxCacheFills-th: the realm's shared
-		// cache, read by the key, holds what such sites have found.
-		keys := make([]uint32, len(cc.ic))
-		for C := range cc.ic {
-			if C < len(c.siteName) && int(c.siteName[C]) < len(cc.names) {
-				k := uint32(cc.names[c.siteName[C]])
-				keys[C] = k
-				if cc.ic[C].fills >= 2 && k>>31 == 0 {
-					// Not an index's, which the shared cache holds none of.
-					kinds[C] |= 0x80
+		if len(c.siteName) > 0 {
+			// Each named site's key, and the megamorphic mark, kinds' 0x80
+			// bit, of the read sites whose entries have been filled again,
+			// as a site's are that meets more shapes than they hold, and
+			// gives them up at its maxCacheFills-th: the realm's shared
+			// cache, read by the key, holds what such sites have found.
+			keys := make([]uint32, len(cc.ic))
+			for C := range cc.ic {
+				if C < len(c.siteName) && int(c.siteName[C]) < len(cc.names) {
+					k := uint32(cc.names[c.siteName[C]])
+					keys[C] = k
+					if cc.ic[C].fills >= 2 && k>>31 == 0 {
+						// Not an index's, which the shared cache holds none of.
+						kinds[C] |= 0x80
+					}
 				}
 			}
+			t.SiteKeys = keys
 		}
 		t.ICKinds = kinds
-		t.SiteKeys = keys
 	}
 	if len(cc.consts) > 0 {
 		// The constants never change.
 		consts := cc.consts
 		t.Consts = len(consts)
-		t.ConstNumber = func(i int) (uint64, bool) {
-			v := consts[i]
-			if !v.IsNumber() {
-				return 0, false
+		hasNum := false
+		for i := range consts {
+			if consts[i].IsNumber() {
+				hasNum = true
+				break
 			}
-			if f := v.Number(); f != f {
-				return canonicalNaN, true
+		}
+		if hasNum {
+			t.ConstNumber = func(i int) (uint64, bool) {
+				v := consts[i]
+				if !v.IsNumber() {
+					return 0, false
+				}
+				if f := v.Number(); f != f {
+					return canonicalNaN, true
+				}
+				return math.Float64bits(v.Number()), true
 			}
-			return math.Float64bits(v.Number()), true
 		}
 	}
 	if len(cc.regEpochs) > 0 {
@@ -795,7 +806,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		// the code has them made by then (blGive).
 		t.Epochs = len(cc.regEpochs)
 	}
-	if r.jitFeed {
+	if r.jitFeed && c.bigSeen.Load() != nil {
 		// The marks a runtime that reads them has its slow paths make
 		// (regBigOf), as they are at the compile: they only grow.
 		t.BigMarks = func(pc int) (bigs, any bool) {
@@ -834,6 +845,31 @@ func blICKind(e *propCache) int {
 	return baseline.ICOwn
 }
 
+// blCompilerGet borrows a baseline compiler from the process pool or creates
+// a new one. Callers return it with blCompilerPut.
+func blCompilerGet() *baseline.Compiler {
+	select {
+	case blc := <-blCompilers:
+		return blc
+	default:
+		// A compiler made with nothing, which grows to what its compiles
+		// need (baseline.Compiler's reserve).
+		return new(baseline.Compiler)
+	}
+}
+
+// blCompilerPut trims blc and returns it to the process pool.
+func blCompilerPut(blc *baseline.Compiler) {
+	// Its buffers' oversized memory (its zone) given back past a large
+	// function's, or where the pool has no room for it.
+	blc.Trim()
+	select {
+	case blCompilers <- blc:
+	default:
+		blc.Release()
+	}
+}
+
 // blCompile compiles in's baseline code, the code appended to *out, where
 // it stays until it is placed: the batch's code in one buffer, which its
 // owner reuses, rather than a copy of each compile's. out is a slice of
@@ -842,32 +878,32 @@ func blICKind(e *propCache) int {
 // ErrNoRoom. It reads nothing of the runtime's but in and out, and runs on
 // any goroutine.
 func blCompile(in *blInput, out *[]byte, oz *zone.Zone) (blBuilt, error) {
-	// The process's compilers, each reusing its memory from one compile to
-	// the next whichever runtime asks: a runtime made for each request
-	// compiles its templates anew, and a compiler of its own grew its
-	// buffers anew each time.
-	var blc *baseline.Compiler
-	select {
-	case blc = <-blCompilers:
-	default:
-		// A compiler made with nothing, which grows to what its compiles
-		// need (baseline.Compiler's reserve).
-		blc = new(baseline.Compiler)
-	}
-	defer func() {
-		// Its buffers' memory (its zone) given back past a large
-		// function's, or where the pool has no room for it.
-		blc.Trim()
-		select {
-		case blCompilers <- blc:
-		default:
-			blc.Release()
-		}
-	}()
+	blc := blCompilerGet()
+	defer blCompilerPut(blc)
+	return blCompileWith(blc, in, out, oz, nil)
+}
+
+// blCompileWith compiles in using blc into *out/oz. When oz is nil and the
+// compiled code does not fit in *out, if bt is non-nil it spills bt into a
+// batch buffer and copies the already-compiled code there instead of
+// discarding and recompiling the function.
+func blCompileWith(blc *baseline.Compiler, in *blInput, out *[]byte, oz *zone.Zone, bt *blBatch) (blBuilt, error) {
 	t := &in.t
 	// The code made in the batch's buffer (CompileInto), where it is
 	// placed from.
 	code, offs, st, err := blc.CompileInto(blLayout, t, out, oz)
+	if err == baseline.ErrNoRoom && bt != nil && len(code) > 0 {
+		// Past the reservation's room: spill prior batch code out of the
+		// reservation and copy this already-compiled code into bt.out
+		// without recompiling the function.
+		bt.spill(len(code))
+		grows := bt.out.z.Grows()
+		at := len(bt.out.b)
+		bt.out.b = append(zone.Grow(&bt.out.z, bt.out.b, len(code)), code...)
+		code = bt.out.b[at : at+len(code) : at+len(code)]
+		st.ZoneGrows += int(bt.out.z.Grows() - grows)
+		err = nil
+	}
 	if err != nil {
 		return blBuilt{}, err
 	}
@@ -931,18 +967,17 @@ func blOutGet(n int) *blOut {
 		o = new(blOut)
 	}
 	o.z.Reset()
-	o.b = zone.Alloc[byte](&o.z, 192*n+4096)
+	o.b = zone.Alloc[byte](&o.z, baseline.ReserveBytes(n))
 	o.used = true
 	return o
 }
 
 // blOutPut gives o back to the process once its code is placed: its
-// memory given back past blOutKept, or where the pool has no room for it.
+// oversized tail memory given back past blOutKept, or all of it where the
+// pool has no room for it.
 func blOutPut(o *blOut) {
 	o.b = nil
-	if o.z.Bytes() > blOutKept {
-		o.z.Release()
-	}
+	o.z.Trim(blOutKept)
 	select {
 	case blOutBufs <- o:
 	default:
@@ -1218,7 +1253,7 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 	bt := &blBatch{built: make([]blBuilt, 0, len(ins)), codes: make([][]byte, 0, len(ins))}
 	n := (*jitState)(nil).blBatchInsns(ins)
 	if room == 0 {
-		room = 192*n + 4096
+		room = baseline.ReserveBytes(n)
 	}
 	rsv, err := arena.ReserveApart(room)
 	var buf *[]byte
@@ -1230,22 +1265,20 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 		bt.out = blOutGet(n)
 		buf, bz = &bt.out.b, &bt.out.z
 	}
+	blc := blCompilerGet()
+	defer blCompilerPut(blc)
 	for i := range ins {
 		if stop != nil && stop() {
 			bt.built, bt.codes = bt.built[:0], bt.codes[:0]
 			return bt
 		}
 		if bt.rsv != nil && !bt.rsv.Start() {
-			bt.spill()
+			bt.spill(0)
 			buf, bz = &bt.out.b, &bt.out.z
 		}
-		b, err := blCompile(&ins[i], buf, bz)
-		if err == baseline.ErrNoRoom {
-			// Past the reservation's room: the batch copied out of it, and
-			// the function compiled again into the batch buffer.
-			bt.spill()
+		b, err := blCompileWith(blc, &ins[i], buf, bz, bt)
+		if bt.rsv == nil && bt.out != nil {
 			buf, bz = &bt.out.b, &bt.out.z
-			b, err = blCompile(&ins[i], buf, bz)
 		}
 		if err != nil {
 			if errors.Is(err, crash.ErrCompilerCrash) {
@@ -1261,7 +1294,7 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 		for _, code := range bt.codes {
 			if !bt.rsv.Holds(code) {
 				// A compile past the reservation's room: the batch copied.
-				bt.spill()
+				bt.spill(0)
 				break
 			}
 		}
@@ -1275,13 +1308,14 @@ func blBatchCompile(ins []blInput, arena *jit.Arena, room int, stop func() bool)
 var blPlacedInPlace, blSpilled atomic.Int64
 
 // spill moves bt's code out of its reservation into a batch buffer, the
-// reservation given back, for PlaceRawApart to place.
-func (bt *blBatch) spill() {
+// reservation given back, for PlaceRawApart to place. extra is additional
+// code bytes about to be appended into bt.out.
+func (bt *blBatch) spill(extra int) {
 	if bt.rsv == nil {
 		return
 	}
 	blSpilled.Add(1)
-	n := 0
+	n := extra
 	for _, code := range bt.codes {
 		n += len(code)
 	}
