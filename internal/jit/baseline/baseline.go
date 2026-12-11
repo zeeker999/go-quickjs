@@ -464,23 +464,26 @@ type Stats struct {
 // Compiler compiles templates, reusing its memory from one to the next.
 // It is not safe for concurrent use.
 type Compiler struct {
-	a Asm
-	// arch is what the architecture's templates keep of a compile.
-	arch   archState
-	l      *Layout
-	t      *Template
-	pcBase Label
-	nCode  int
-	leader []bool
-	cold   []coldItem
+	a       Asm
+	l       *Layout
+	t       *Template
+	pcBase  Label
+	nCode   int
+	leader  []bool
+	cold    []coldItem
+	coldCap int
+	stubs   []stub
+	stubCap int
+	cache   cache
+	// memoLoad and memoDesc are the cache's last loader and descriptor
+	// (cacheLoader, cacheSpill).
+	memoLoad, memoDesc cacheMemo
+	stats              Stats
 	// closures are the cold code's closures (later), by their items.
 	closures []func()
-	stubs    []stub
 	// marks and markTags are a tool's marks of the cold pieces (WantAt).
 	marks    []Label
 	markTags []string
-	cache    cache
-	stats    Stats
 	// loaders are the shared loads of entries, keyed by (next<<24 | x<<16 | slot).
 	loaders ltab[uint64]
 	// pool holds the compile's snapshots of the cache's entries.
@@ -525,12 +528,9 @@ type Compiler struct {
 	loopHeads []loopHead
 	// backs are the branches back, each its pc and its target (blocks).
 	backs []int32
-	// memoLoad and memoDesc are the cache's last loader and descriptor
-	// (cacheLoader, cacheDesc). loadPrefix caches the active loader prefix
-	// labels for cache.e[:cache.loadN].
-	memoLoad, memoDesc cacheMemo
-	loadPrefix         [len(cacheRegs)]Label
-	lastLoad           struct {
+	// loadPrefix caches the active loader prefix labels for cache.e[:cache.loadN].
+	loadPrefix [len(cacheRegs)]Label
+	lastLoad   struct {
 		key uint64
 		l   Label
 	}
@@ -541,7 +541,7 @@ type Compiler struct {
 	rlab  [NumRoutines]Label
 	rword [NumRoutines]Label
 	rused []uint8
-	// lastDesc is the last write-back descriptor asked for (descOf), which
+	// lastDesc is the last write-back descriptor asked for (spillForDirty), which
 	// the next ask most often is; descList the descriptors, laid with the data.
 	lastDesc struct {
 		_          [0]func()
@@ -574,17 +574,13 @@ type Compiler struct {
 	// code with pools (arm64): at once for a function past a branch's
 	// reach (archPastReach).
 	unsized bool
-	// coldCap and stubCap are cap(c.cold) and cap(c.stubs) where laterK
-	// and stub may append to them in line, and 0 where every item goes
-	// their slow way (laterKSlow, stubSlow): coldCap where the template
-	// WantAt or under DebugX&4, stubCap under DebugX&4, whose items are
-	// closures (later). Set by reserve, kept by the slow ways and later
-	// as their slices grow, cleared by Release: a check of the length
-	// alone, which keeps laterK and stub small enough to inline.
-	coldCap, stubCap int
 	// into is, during CompileInto, the buffer whose room the code is made
 	// in where it has the room a compile reserves (archReserve).
 	into *[]byte
+	// arch is what the architecture's templates keep of a compile (kept at
+	// the end so large per-arch caches like arm64's literal table do not
+	// push hot Compiler fields onto high offsets).
+	arch archState
 }
 
 // loopHead is a loop of one block's head: the registers its prologue
@@ -824,11 +820,18 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		c.marks = append(c.marks, lb)
 		c.markTags = append(c.markTags, "stubs")
 	}
-	for i := range c.stubs {
-		if t.Room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
+	if t.Room != nil {
+		for i := range c.stubs {
 			c.ensure()
+			c.layStub(&c.stubs[i])
 		}
-		c.layStub(&c.stubs[i])
+	} else {
+		for i := range c.stubs {
+			if i&31 == 0 {
+				a.Ensure(32*64, 0, 32*4)
+			}
+			c.layStub(&c.stubs[i])
+		}
 	}
 	c.ensure()
 	if c.wb >= 0 && !c.shared() {
@@ -1877,6 +1880,15 @@ type descWords struct {
 // last named, the write-back routine's bound: the registers past it are
 // not looked at.
 func (c *Compiler) layDescs() {
+	if c.t.Room == nil {
+		if n := len(c.descList); n != 0 {
+			c.a.Ensure(n*32, 0, 0)
+		}
+		for _, e := range c.descList {
+			c.words(e.l, e.w0, e.w1, e.w2, 2*uint64(e.n))
+		}
+		return
+	}
 	for _, e := range c.descList {
 		c.ensure()
 		c.words(e.l, e.w0, e.w1, e.w2, 2*uint64(e.n))

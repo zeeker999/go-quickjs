@@ -725,6 +725,7 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		return blInput{}, false
 	}
 	u := new(blUse)
+	u.users = u.usersBuf[:0]
 	t := baseline.Template{
 		Code:     c.rc.Code,
 		CodeAddr: uintptr(c.code),
@@ -753,9 +754,6 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 		// The sites' entries' kinds and keys, as the template's tables
 		// (baseline.Template's ICKinds and SiteKeys), one of each a site.
 		kinds := make([]uint8, len(cc.ic))
-		for i := range cc.ic {
-			kinds[i] = uint8(blICKind(&cc.ic[i]))
-		}
 		if len(c.siteName) > 0 {
 			// Each named site's key, and the megamorphic mark, kinds' 0x80
 			// bit, of the read sites whose entries have been filled again,
@@ -763,17 +761,25 @@ func (r *Runtime) jitBLInput(cc *closureCode, c *regCode) (blInput, bool) {
 			// gives them up at its maxCacheFills-th: the realm's shared
 			// cache, read by the key, holds what such sites have found.
 			keys := make([]uint32, len(cc.ic))
+			sn := c.siteName
+			names := cc.names
 			for C := range cc.ic {
-				if C < len(c.siteName) && int(c.siteName[C]) < len(cc.names) {
-					k := uint32(cc.names[c.siteName[C]])
+				kind := uint8(blICKind(&cc.ic[C]))
+				if C < len(sn) && int(sn[C]) < len(names) {
+					k := uint32(names[sn[C]])
 					keys[C] = k
 					if cc.ic[C].fills >= 2 && k>>31 == 0 {
 						// Not an index's, which the shared cache holds none of.
-						kinds[C] |= 0x80
+						kind |= 0x80
 					}
 				}
+				kinds[C] = kind
 			}
 			t.SiteKeys = keys
+		} else {
+			for i := range cc.ic {
+				kinds[i] = uint8(blICKind(&cc.ic[i]))
+			}
 		}
 		t.ICKinds = kinds
 	}
@@ -1060,8 +1066,9 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 	pcmap := b.pcmap
 	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
 	t := b.t
-	bl := &jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(b.code), stencils: b.st.Owned,
+	b.u.bl = jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(b.code), stencils: b.st.Owned,
 		lattice: t.Lattice, icSites: t.ICSites, consts: t.Consts, epochs: t.Epochs, counts: t.Counts}
+	bl := &b.u.bl
 	if h := JITBaselineHook; h != nil {
 		ops := make([]bytecode.ROp, n)
 		for pc := range n {

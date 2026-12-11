@@ -640,9 +640,7 @@ func (c *Compiler) arith(pc int, w bytecode.RInstr, op fop, operand int) bool {
 	// depends on rather than on X0's value from the loop's turn before:
 	// a sum written straight to its register made loop_sum's chain of
 	// dependences a turn long, a third slower.
-	a.SSEOp(MovAPD, 0, xb)
-	a.SSEOp(op.sse(), 0, xc)
-	a.SSEOp(MovAPD, xa, 0)
+	a.EmitArith(op.sse(), xa, xb, xc)
 	c.stats.Owned++
 	return true
 }

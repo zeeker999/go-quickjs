@@ -112,7 +112,11 @@ func (c *Compiler) recordStampIC1(slot *stampSlot, seg func(*Compiler, []int64, 
 // sequential recordings reuse one Compiler without heap-allocating per slot
 // and concurrent cold starts record different slots without a global mutex.
 var arm64StampRecPool = sync.Pool{
-	New: func() any { return new(Compiler) },
+	New: func() any {
+		sc := new(Compiler)
+		sc.a.Reserve(256, 32, 32)
+		return sc
+	},
 }
 
 // recordStamp records slot's stamp (stampOf).

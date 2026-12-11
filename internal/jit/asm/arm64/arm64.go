@@ -425,10 +425,11 @@ func (a *Asm) NewLabels(n int) Label {
 
 // Bind places a label at the next instruction.
 func (a *Asm) Bind(l Label) {
-	if a.labels[l] >= 0 {
+	p := &a.labels[l]
+	if *p >= 0 {
 		panic("arm64: label bound twice")
 	}
-	a.labels[l] = int32(len(a.buf))
+	*p = int32(len(a.buf))
 }
 
 // Offset is where label l is bound, in bytes from the start.

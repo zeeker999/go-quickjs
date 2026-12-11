@@ -158,4 +158,29 @@ func TestFusedStubs(t *testing.T) {
 			t.Fatalf("fused off=%d:\ngot  %x\nwant %x", off, yb, xb)
 		}
 	}
+	// Test EmitArith across low/high XMM registers and all 4 scalar ops.
+	for _, op := range []SSE{AddSD, SubSD, MulSD, DivSD} {
+		for _, xa := range []XReg{4, 12} {
+			for _, xb := range []XReg{5, 13} {
+				for _, xc := range []XReg{1, 6, 14} {
+					var x, y Asm
+					x.SSEOp(MovAPD, 0, xb)
+					x.SSEOp(op, 0, xc)
+					x.SSEOp(MovAPD, xa, 0)
+					y.EmitArith(op, xa, xb, xc)
+					xbBytes, err := x.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					ybBytes, err := y.Finish()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(xbBytes, ybBytes) {
+						t.Fatalf("EmitArith(%v,%d,%d,%d):\ngot  %x\nwant %x", op, xa, xb, xc, ybBytes, xbBytes)
+					}
+				}
+			}
+		}
+	}
 }

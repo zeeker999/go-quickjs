@@ -432,3 +432,34 @@ func (a *Asm) EmitStoreNumPtr(off int32, marking, done Label) {
 	a.fixAt(marking, fixJcc32, 0, jAt)
 	a.Bind(done)
 }
+
+// EmitArith emits SSEOp(MovAPD, 0, xb), SSEOp(op, 0, xc), and SSEOp(MovAPD,
+// xa, 0) in a single buffer room check (max 15 bytes) for AddSD, SubSD, MulSD,
+// or DivSD.
+func (a *Asm) EmitArith(op SSE, xa, xb, xc XReg) {
+	b := a.room()
+	b[0] = 0x66
+	i := 1
+	if xb >= 8 {
+		b[1] = 0x41
+		i = 2
+	}
+	b[i], b[i+1], b[i+2] = 0x0F, byte(MovAPD), 0xC0|byte(xb)&7
+	i += 3
+	b[i] = 0xF2
+	i++
+	if xc >= 8 {
+		b[i] = 0x41
+		i++
+	}
+	b[i], b[i+1], b[i+2] = 0x0F, byte(op), 0xC0|byte(xc)&7
+	i += 3
+	b[i] = 0x66
+	i++
+	if xa >= 8 {
+		b[i] = 0x44
+		i++
+	}
+	b[i], b[i+1], b[i+2] = 0x0F, byte(MovAPD), 0xC0|(byte(xa)&7)<<3
+	a.grown(i + 3)
+}

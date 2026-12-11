@@ -101,7 +101,11 @@ func (sl *amd64StampSlot) get(l *Layout, opsLo, opsHi []int64, nlabs int, seg fu
 // sequential recordings reuse one Compiler without heap-allocating per slot
 // and concurrent cold starts record different slots without a global mutex.
 var amd64StampRecPool = sync.Pool{
-	New: func() any { return new(Compiler) },
+	New: func() any {
+		sc := new(Compiler)
+		sc.a.Reserve(256, 32, 32)
+		return sc
+	},
 }
 
 // record records sl's stamp (get) under its lock, once however many

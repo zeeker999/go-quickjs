@@ -341,12 +341,13 @@ func (a *Asm) NewLabels(n int) Label {
 
 // Bind places l at the current position.
 func (a *Asm) Bind(l Label) {
-	if a.labels[l].pos >= 0 {
+	p := &a.labels[l]
+	if p.pos >= 0 {
 		panic("amd64: label bound twice")
 	}
 	// The first fixup at or past it is the next one made: fixups are made
 	// in their positions' order, each past the labels bound before it.
-	a.labels[l] = label{pos: int32(len(a.buf)), first: int32(len(a.fixups))}
+	p.pos, p.first = int32(len(a.buf)), int32(len(a.fixups))
 }
 
 // Align pads the code to the next multiple of n bytes, n a power of two
@@ -674,15 +675,15 @@ func (a *Asm) finishSized() ([]byte, error) {
 			return nil, fmt.Errorf("amd64: label %d never bound", f.label)
 		}
 		at := int(f.at)
-		if uint8(f.kn)&^1 == fixJmp8 {
-			d := int(pos) - (at + 1)
-			if uint(d+128) > 255 {
-				return nil, fmt.Errorf("%w: %d bytes away", ErrNearJump, d)
-			}
-			buf[at] = byte(int8(d))
+		if uint8(f.kn)&^1 != fixJmp8 {
+			binary.LittleEndian.PutUint32(buf[at:at+4], uint32(int32(int(pos)-(at+4))))
 			continue
 		}
-		binary.LittleEndian.PutUint32(buf[at:], uint32(int32(int(pos)-(at+4))))
+		d := int(pos) - (at + 1)
+		if uint(d+128) > 255 {
+			return nil, fmt.Errorf("%w: %d bytes away", ErrNearJump, d)
+		}
+		buf[at] = byte(int8(d))
 	}
 	a.finished = true
 	return buf, nil
