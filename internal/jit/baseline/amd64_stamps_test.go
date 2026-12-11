@@ -20,7 +20,7 @@ var stampLayoutAMD64 = &Layout{
 	CtxEpoch: 104, CtxFV: 120, CtxEpochNext: 136, CtxScratch: 128, ClUpvals: 16, CtxCl: 112, ExitSlot: 256,
 	TrueWord: 0xfff8000000000003, FalseWord: 0xfff8000000000002,
 	UndefWord: 0xfff8000000000000, NullWord: 0xfff8000000000004,
-	ShortBigBase: 0xfff9000000000000,
+	ShortBigBase: 0xfff9000000000000, StrS: 8, KindString: 2,
 }
 
 type amd64StampCase struct {
@@ -53,6 +53,11 @@ func TestAMD64StampsAsEmitted(t *testing.T) {
 		{"getGlobalSharedHeld8", (*Compiler).segGetGlobalSharedHeld, []int64{0, 0, 0}, []int64{7, 127, 127}, 3},
 		{"getGlobalSharedHold32", (*Compiler).segGetGlobalSharedHold, []int64{8, 128, 128}, []int64{2046, 1 << 20, 1 << 20}, 3},
 		{"getGlobalSharedDirect8", (*Compiler).segGetGlobalSharedDirect, []int64{0, 0, 128}, []int64{7, 127, 1 << 20}, 3},
+		{"setGlobalSharedHeld8", (*Compiler).segSetGlobalSharedHeld, []int64{0, 0, 0}, []int64{7, 127, 127}, 3},
+		{"setGlobalSharedHold32", (*Compiler).segSetGlobalSharedHold, []int64{8, 128, 128}, []int64{2046, 1 << 20, 1 << 20}, 3},
+		{"setGlobalSharedDirect8", (*Compiler).segSetGlobalSharedDirect, []int64{0, 0, 128}, []int64{7, 127, 1 << 20}, 3},
+		{"equalityStrict88Ctx8", func(c *Compiler, o []int64, lb []Label) { c.segEquality(false, 2, o, lb) }, []int64{0, 0, 0}, []int64{7, 7, 127}, 4},
+		{"equalityLoose3232Ctx32", func(c *Compiler, o []int64, lb []Label) { c.segEquality(true, 3, o, lb) }, []int64{8, 8, 128}, []int64{2046, 2046, 1 << 20}, 4},
 		{"getIndexArr", (*Compiler).segGetIndexArr, nil, nil, 2},
 		{"setIndexArr", (*Compiler).segSetIndexArr, nil, nil, 3},
 		{"truth8", (*Compiler).segTruth, []int64{0}, []int64{7}, 2},

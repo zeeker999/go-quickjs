@@ -1251,6 +1251,10 @@ func (c *Compiler) setGlobal(pc int, w bytecode.RInstr) bool {
 		return false
 	}
 	miss := c.miss(pc, w)
+	if c.t.Shared && c.setGlobalSharedStamped(pc, w.A(), C, miss) {
+		c.stats.Owned++
+		return true
+	}
 	c.globalSlot(pc, C, miss)
 	c.valueOf(w.A())
 	c.a.MovRR(RAX, RCX)
@@ -1349,7 +1353,8 @@ func (c *Compiler) valueOf(r uint16) {
 // handlers store one.
 func (c *Compiler) storeAt() {
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	a.Store(RAX, 0, R9)
 	TestMarking(a)
 	a.Jcc(CondNE, marking)
@@ -1815,7 +1820,8 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		miss = c.goCompareMiss(pc, w)
 	}
 	A, B := w.A(), w.B()
-	yes, no := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(3)
+	yes, no, next := l0, l0+1, l0+2
 	ia, ib := c.cache.find(A), -1
 	if !imm {
 		ib = c.cache.find(B)
@@ -1847,8 +1853,11 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		c.jccNear(CondP, no)
 		c.jccNear(CondNE, no)
 		c.jmpNear(yes)
+	} else if ia < 0 && ib < 0 && c.equalityStamped(loose, A, B, yes, no, miss) {
+		// Stamped uncached equality path.
 	} else {
-		words, objs := a.NewLabel(), a.NewLabel()
+		l1 := a.NewLabels(2)
+		words, objs := l1, l1+1
 		c.valueOf(A)
 		a.MovRR(RDX, R9)
 		a.MovRR(RSI, R8)
@@ -1897,7 +1906,6 @@ func (c *Compiler) equality(pc int, w bytecode.RInstr, loose, eq, imm bool) bool
 		c.jmpNear(no)
 	}
 	target := pc + 1 + int(w.SC())
-	next := a.NewLabel()
 	if eq {
 		a.Bind(yes)
 		c.jump(pc, w, target, bcAlways)

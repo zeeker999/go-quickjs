@@ -22,6 +22,7 @@ var stampLayout = &Layout{
 	CtxEpoch: 104, CtxCl: 112, CtxFV: 120, CtxEpochNext: 136, ClUpvals: 16,
 	TrueWord: 0xfff8000000000003, FalseWord: 0xfff8000000000002,
 	UndefWord: 0xfff8000000000000, NullWord: 0xfff8000000000004,
+	StrS: 8, KindString: 2,
 }
 
 // stampCase is a stamped sequence and its operands' bounds, of its forms.
@@ -57,6 +58,12 @@ func stampCases(l *Layout) []stampCase {
 		{"getGlobalHeld1", &getGlobalStamps[0][1], (*Compiler).segGetGlobalSharedHeld, []int64{0, c1}, []int64{2046, c1 + 40}, 3},
 		{"getGlobalHold", &getGlobalStamps[1][0], (*Compiler).segGetGlobalSharedHold, nil, []int64{2046, maxC}, 3},
 		{"getGlobalDirect", &getGlobalStamps[2][0], (*Compiler).segGetGlobalSharedDirect, nil, []int64{2046, maxC}, 3},
+		{"setGlobalHeld", &setGlobalStamps[0][0], (*Compiler).segSetGlobalSharedHeld, nil, []int64{2046, maxC}, 3},
+		{"setGlobalHeld1", &setGlobalStamps[0][1], (*Compiler).segSetGlobalSharedHeld, []int64{0, c1}, []int64{2046, c1 + 40}, 3},
+		{"setGlobalHold", &setGlobalStamps[1][0], (*Compiler).segSetGlobalSharedHold, nil, []int64{2046, maxC}, 3},
+		{"setGlobalDirect", &setGlobalStamps[2][0], (*Compiler).segSetGlobalSharedDirect, nil, []int64{2046, maxC}, 3},
+		{"equalityStrict", &equalityStamps[0], (*Compiler).segEqualityStrict, nil, []int64{2046, 2046}, 4},
+		{"equalityLoose", &equalityStamps[1], (*Compiler).segEqualityLoose, nil, []int64{2046, 2046}, 4},
 		{"truth", &truthStamp, (*Compiler).segTruth, nil, []int64{2046}, 2},
 		{"loadConst0", &loadConst0Stamp, (*Compiler).segLoadConstShared0, nil, []int64{2046}, 2},
 		{"loadConstOff", &loadConstOffStamp, (*Compiler).segLoadConstSharedOff, loadConstOffOps0[:], []int64{2046, 255}, 2},

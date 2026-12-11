@@ -204,6 +204,8 @@ var (
 	setIndexArrStamp   stampSlot
 	getUpvalStamp      stampSlot
 	getGlobalStamps    [3][2]stampSlot // [mode][icForm]
+	setGlobalStamps    [3][2]stampSlot // [mode][icForm]
+	equalityStamps     [2]stampSlot    // [loose]
 	truthStamp         stampSlot
 	loadConst0Stamp    stampSlot
 	loadConstOffStamp  stampSlot
@@ -792,6 +794,178 @@ func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) b
 	c.cache.drop(A)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
+}
+
+// segSetGlobalSharedMode is setGlobal's code in Shared mode for an uncached
+// register A and one of the three epoch-check modes: 0 (held), 1 (hold via
+// epochsFind), 2 (direct). Operands A and C; labels miss, marking and done.
+func (c *Compiler) segSetGlobalSharedMode(mode int, ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, C := uint16(ops[0]), int(ops[1])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	switch mode {
+	case 0:
+		a.Load(x1, ctx, l.CtxFV)
+		a.Load(x3, ctx, l.CtxEpochNext)
+	case 1:
+		c.epochsFind()
+	default:
+		a.Load(x3, ctx, l.CtxEpoch)
+		a.Load(x3, x3, 0)
+		a.AddImm(x3, x3, 1, true)
+		a.Load(x1, ctx, l.CtxCC)
+		a.Load(x1, x1, l.CCEpochs)
+	}
+	c.cmpMem(x3, x1, int32(8*C))
+	a.BCond(a64.NE, miss)
+	c.icEntry(C)
+	a.Load(x3, x1, l.CacheP1)
+	a.LoadS32(x1, x1, l.CacheIdx)
+	a.LoadU32(x4, x3, l.ObjValn)
+	a.Cmp(x1, x4, true)
+	a.BCond(a64.HS, miss)
+	c.valp(x1, x3, x1)
+	c.ldSlot(x5, A)
+	c.ldPtr(x4, A)
+	a.MovRR(x0, x1)
+	a.Store(x0, 0, x5)
+	c.testMarking(marking)
+	a.Store(x0, 8, x4)
+	a.Bind(done)
+}
+
+func (c *Compiler) segSetGlobalSharedHeld(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(0, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedHold(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(1, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedDirect(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(2, ops, labels)
+}
+
+// setGlobalSharedStamped emits setGlobal's code in Shared mode by its stamp
+// when A is not held in the register cache and fits slotForm.
+func (c *Compiler) setGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
+	l := c.l
+	if !slotForm(A) || C >= 4096 || c.cache.find(A) >= 0 {
+		return false
+	}
+	cf := arm64ICForm(l, C)
+	if cf < 0 {
+		return false
+	}
+	mode := 2
+	last := pc
+	seg := (*Compiler).segSetGlobalSharedDirect
+	if c.cache.ep {
+		mode = 0
+		seg = (*Compiler).segSetGlobalSharedHeld
+	} else if last = c.lastGlobalInBlock(pc); last > pc {
+		mode = 1
+		seg = (*Compiler).segSetGlobalSharedHold
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [2]int64{int64(A), int64(C)}
+	labels := [3]Label{miss, marking, done}
+	var s *a64.Stamp
+	if cf == 0 {
+		s = c.stampOf(&setGlobalStamps[mode][0], seg, len(ops), labels[:])
+	} else {
+		s = c.stampOfIC1(&setGlobalStamps[mode][1], seg, len(ops), labels[:])
+	}
+	if s != nil {
+		a.Stamp(s, ops[:], labels[:])
+	} else {
+		c.segSetGlobalSharedMode(mode, ops[:], labels[:])
+	}
+	if mode == 0 {
+		if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+			c.cache.ep = false
+		}
+	} else if mode == 1 {
+		c.cache.ep = true
+		c.cache.epLast = int32(last)
+	}
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
+	return true
+}
+
+// segEqualityMode is equality's two-register uncached body with string compare.
+// Operands A and B; labels yes, no, miss, and strEq.
+func (c *Compiler) segEqualityMode(loose bool, ops []int64, labels []Label) {
+	a := &c.a
+	A, B := uint16(ops[0]), uint16(ops[1])
+	yes, no, miss, strEq := labels[0], labels[1], labels[2], labels[3]
+	l0 := a.NewLabels(2)
+	words, objs := l0, l0+1
+	c.ldSlot(x5, A)
+	c.ldPtr(x4, A)
+	a.MovRR(x2, x5)
+	a.MovRR(x3, x4)
+	c.ldSlot(x5, B)
+	c.ldPtr(x4, B)
+	a.Cmp(x2, tag, true)
+	a.BCond(a64.HS, words)
+	a.Cmp(x5, tag, true)
+	a.BCond(a64.HS, miss)
+	a.FMovToF(0, x2)
+	a.FMovToF(1, x5)
+	a.FCmp(0, 1)
+	a.BCond(a64.NE, no)
+	a.B(yes)
+	a.Bind(words)
+	a.Cmp(x2, x5, true)
+	if loose {
+		a.BCond(a64.NE, miss)
+	} else {
+		a.BCond(a64.NE, no)
+	}
+	a.Cmp(x3, x4, true)
+	a.BCond(a64.EQ, yes)
+	c.cmpMem(x2, ctx, c.l.CtxObjBits)
+	a.BCond(a64.EQ, objs)
+	c.isString(x2, miss)
+	c.link(yes)
+	a.AdrJump(x0, no)
+	a.AdrJump(x1, miss)
+	a.B(strEq)
+	a.Bind(objs)
+	a.B(no)
+}
+
+func (c *Compiler) segEqualityStrict(ops []int64, labels []Label) {
+	c.segEqualityMode(false, ops, labels)
+}
+
+func (c *Compiler) segEqualityLoose(ops []int64, labels []Label) {
+	c.segEqualityMode(true, ops, labels)
+}
+
+// equalityStamped emits equality's two-register uncached body by its stamp.
+func (c *Compiler) equalityStamped(loose bool, A, B uint16, yes, no, miss Label) bool {
+	if !slotForm(A) || !slotForm(B) || (c.l.StrS == 0 && c.l.StrLeft == 0) {
+		return false
+	}
+	li := 0
+	seg := (*Compiler).segEqualityStrict
+	if loose {
+		li = 1
+		seg = (*Compiler).segEqualityLoose
+	}
+	strEq := c.strEqRoutine()
+	ops := [2]int64{int64(A), int64(B)}
+	labels := [4]Label{yes, no, miss, strEq}
+	if s := c.stampOf(&equalityStamps[li], seg, len(ops), labels[:]); s != nil {
+		c.a.Stamp(s, ops[:], labels[:])
+		return true
+	}
+	return false
 }
 
 // segTruth is truth's test of R[A] (number, true, false, undefined, null),

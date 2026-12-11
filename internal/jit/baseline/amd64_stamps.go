@@ -158,12 +158,14 @@ type amd64Stamps struct {
 	primMethod [2][4]amd64StampSlot    // [bNonZero][jmpMode]
 	megaRead   [4][4]amd64StampSlot    // [protoMode][megaMode]
 
-	getGlobalShared    [3][2][3]amd64StampSlot // [mode][aForm][ecForm] (shared)
-	truth              [2]amd64StampSlot       // [aForm]
-	loadConstShared0   [2]amd64StampSlot       // [aForm] (const 0)
-	loadConstSharedOff [2][2]amd64StampSlot    // [aForm][offForm] (const > 0)
-	typedRead          [16]amd64StampSlot      // [elemKind]
-	typedWrite         [16]amd64StampSlot      // [elemKind]
+	getGlobalShared    [3][2][3]amd64StampSlot    // [mode][aForm][ecForm] (shared)
+	setGlobalShared    [3][2][3]amd64StampSlot    // [mode][aForm][ecForm] (shared)
+	equality           [2][2][2][4]amd64StampSlot // [loose][aForm][bForm][jmpMode]
+	truth              [2]amd64StampSlot          // [aForm]
+	loadConstShared0   [2]amd64StampSlot          // [aForm] (const 0)
+	loadConstSharedOff [2][2]amd64StampSlot       // [aForm][offForm] (const > 0)
+	typedRead          [16]amd64StampSlot         // [elemKind]
+	typedWrite         [16]amd64StampSlot         // [elemKind]
 }
 
 // amd64StampsCache holds, for the process, each Layout's stamps, made at
@@ -861,7 +863,8 @@ func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) b
 		return false
 	}
 	a := &c.a
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	ops := [3]int64{int64(A), eOff, cOff}
 	labels := [3]Label{miss, marking, done}
 	a.Stamp(s, ops[:], labels[:])
@@ -875,6 +878,227 @@ func (c *Compiler) getGlobalSharedStamped(pc int, A uint16, C int, miss Label) b
 	}
 	c.cache.drop(A)
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
+	return true
+}
+
+// segSetGlobalSharedMode is setGlobal's code in Shared mode for an uncached
+// register A and one of the three epoch-check modes. Operands A, eOff (8*C),
+// cOff (C*CacheSize); labels miss, marking and done.
+func (c *Compiler) segSetGlobalSharedMode(mode int, ops []int64, labels []Label) {
+	a := &c.a
+	l := c.l
+	A, eOff, cOff := uint16(ops[0]), int32(ops[1]), int32(ops[2])
+	miss, marking, done := labels[0], labels[1], labels[2]
+	switch mode {
+	case 0:
+		a.Load(RCX, RDI, l.CtxFV)
+		a.Load(RSI, RDI, l.CtxEpochNext)
+	case 1:
+		c.epochsFind()
+	default:
+		a.Load(RSI, RDI, l.CtxEpoch)
+		a.Load(RSI, RSI, 0)
+		a.OpImm(Add, RSI, 1, true)
+		a.Load(RCX, RDI, l.CtxCC)
+		a.Load(RCX, RCX, l.CCEpochs)
+	}
+	a.CmpMem(RSI, RCX, eOff, true)
+	a.Jcc(CondNE, miss)
+	a.Lea(RCX, R15, cOff)
+	a.Load(RSI, RCX, l.CacheP1)
+	a.LoadS32(RCX, RCX, l.CacheIdx)
+	a.LoadU32(R8, RSI, l.ObjValn)
+	a.Op(Cmp, RCX, R8, true)
+	a.Jcc(CondAE, miss)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, RSI, l.ObjValp)
+	a.Load(R9, R12, slotOff(A))
+	a.Load(R8, R12, slotOff(A)+8)
+	a.MovRR(RAX, RCX)
+	a.Store(RAX, 0, R9)
+	TestMarking(a)
+	a.Jcc(CondNE, marking)
+	a.Store(RAX, 8, R8)
+	a.Bind(done)
+}
+
+func (c *Compiler) segSetGlobalSharedHeld(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(0, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedHold(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(1, ops, labels)
+}
+
+func (c *Compiler) segSetGlobalSharedDirect(ops []int64, labels []Label) {
+	c.segSetGlobalSharedMode(2, ops, labels)
+}
+
+// setGlobalSharedStamped emits setGlobal's code in Shared mode by its stamp
+// when A is not held in the register cache.
+func (c *Compiler) setGlobalSharedStamped(pc int, A uint16, C int, miss Label) bool {
+	st := c.arch.st
+	if st == nil || c.cache.find(A) >= 0 {
+		return false
+	}
+	eOff := int64(8 * C)
+	cOff := int64(C) * int64(c.l.CacheSize)
+	af, ef, cf := slotForm(A), icForm(eOff), icForm(cOff)
+	if af < 0 || ef < 0 || cf < 0 {
+		return false
+	}
+	ecf := ef + cf
+	if ef == 1 && cf == 0 {
+		return false
+	}
+	mode := 2
+	last := pc
+	if c.cache.ep {
+		mode = 0
+	} else if last = c.lastGlobalInBlock(pc); last > pc {
+		mode = 1
+	}
+	sl := &st.setGlobalShared[mode][af][ecf]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		elo, ehi := icBounds(ef)
+		clo, chi := icBounds(cf)
+		seg := (*Compiler).segSetGlobalSharedDirect
+		if mode == 0 {
+			seg = (*Compiler).segSetGlobalSharedHeld
+		} else if mode == 1 {
+			seg = (*Compiler).segSetGlobalSharedHold
+		}
+		s = sl.record(c.l, []int64{alo, elo, clo}, []int64{ahi, ehi, chi}, 3, seg)
+	}
+	if s == nil {
+		return false
+	}
+	a := &c.a
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
+	ops := [3]int64{int64(A), eOff, cOff}
+	labels := [3]Label{miss, marking, done}
+	a.Stamp(s, ops[:], labels[:])
+	if mode == 0 {
+		if !c.cache.epLoop && int32(pc) >= c.cache.epLast {
+			c.cache.ep = false
+		}
+	} else if mode == 1 {
+		c.cache.ep = true
+		c.cache.epLast = int32(last)
+	}
+	c.stub(stub{kind: stubStoreAt, at: int32(marking), back: int32(done), to: int32(c.barrierRoutine())})
+	return true
+}
+
+// segEquality is equality's two-register uncached body with string compare,
+// its jump to strEqRoutine of jmpForm's mode. Operands A, B and (in modes
+// 2 and 3) the context word's offset; labels yes, no, miss, and strEq's
+// jmpForm label.
+func (c *Compiler) segEquality(loose bool, mode int, ops []int64, labels []Label) {
+	a := &c.a
+	A, B := uint16(ops[0]), uint16(ops[1])
+	yes, no, miss, strLab := labels[0], labels[1], labels[2], labels[3]
+	l0 := a.NewLabels(2)
+	words, objs := l0, l0+1
+	a.Load(R9, R12, slotOff(A))
+	a.Load(R8, R12, slotOff(A)+8)
+	a.MovRR(RDX, R9)
+	a.MovRR(RSI, R8)
+	a.Load(R9, R12, slotOff(B))
+	a.Load(R8, R12, slotOff(B)+8)
+	a.Op(Cmp, RDX, R10, true)
+	c.jccNear(CondAE, words)
+	a.Op(Cmp, R9, R10, true)
+	a.Jcc(CondAE, miss)
+	a.MovQToX(0, RDX)
+	a.MovQToX(1, R9)
+	a.SSEOp(UcomiSD, 0, 1)
+	c.jccNear(CondP, no)
+	c.jccNear(CondNE, no)
+	c.jmpNear(yes)
+	a.Bind(words)
+	a.Op(Cmp, RDX, R9, true)
+	if loose {
+		a.Jcc(CondNE, miss)
+	} else {
+		c.jccNear(CondNE, no)
+	}
+	a.Op(Cmp, RSI, R8, true)
+	c.jccNear(CondE, yes)
+	a.CmpMem(RDX, RDI, c.l.CtxObjBits, true)
+	c.jccNear(CondE, objs)
+	a.MovRR(RCX, RDX)
+	a.Op(Xor, RCX, R10, true)
+	a.ShiftImm(Shr, RCX, 16, true)
+	a.Jcc(CondNE, miss)
+	a.MovZX8(RCX, RDX)
+	a.OpImm(Cmp, RCX, int32(c.l.KindString), false)
+	a.Jcc(CondNE, miss)
+	a.LeaLabel(R14, yes)
+	a.LeaLabel(RAX, no)
+	a.LeaLabel(RCX, miss)
+	var off int32
+	if mode >= 2 {
+		off = int32(ops[2])
+	}
+	c.segJmpForm(mode, strLab, off)
+	a.Bind(objs)
+	c.jmpNear(no)
+}
+
+// equalityStamped emits equality's two-register uncached body by its stamp.
+func (c *Compiler) equalityStamped(loose bool, A, B uint16, yes, no, miss Label) bool {
+	st := c.arch.st
+	if st == nil || (c.l.StrS == 0 && c.l.StrLeft == 0) {
+		return false
+	}
+	af, bf := slotForm(A), slotForm(B)
+	if af < 0 || bf < 0 {
+		return false
+	}
+	mode, jlab, joff := c.jmpForm(c.strEqRoutine())
+	if mode < 0 {
+		return false
+	}
+	li := 0
+	if loose {
+		li = 1
+	}
+	sl := &st.equality[li][af][bf][mode]
+	var s *amd64.Stamp
+	if sl.done.Load() {
+		s = sl.s
+	} else {
+		alo, ahi := slotBounds(af)
+		blo, bhi := slotBounds(bf)
+		rLo, rHi := []int64{alo, blo}, []int64{ahi, bhi}
+		if mode >= 2 {
+			jlo, jhi := jmpCtxBounds(mode)
+			rLo, rHi = append(rLo, jlo), append(rHi, jhi)
+		}
+		lo, m := loose, mode
+		s = sl.record(c.l, rLo, rHi, 4,
+			func(c *Compiler, ops []int64, labels []Label) { c.segEquality(lo, m, ops, labels) })
+	}
+	if s == nil {
+		return false
+	}
+	labels := [4]Label{yes, no, miss, jlab}
+	if !c.a.CanStamp(s, labels[:]) {
+		return false
+	}
+	if mode >= 2 {
+		ops := [3]int64{int64(A), int64(B), joff}
+		c.a.Stamp(s, ops[:], labels[:])
+	} else {
+		ops := [2]int64{int64(A), int64(B)}
+		c.a.Stamp(s, ops[:], labels[:])
+	}
 	return true
 }
 
@@ -1277,7 +1501,8 @@ func (c *Compiler) layOwnedContStamped(k *coldItem) bool {
 	wOwned := c.word(c.l.OwnedCont)
 	slotStore := c.slotStoreRoutine()
 	wTable := c.word(c.l.BLTable)
-	marking, done := a.NewLabel(), a.NewLabel()
+	l0 := a.NewLabels(2)
+	marking, done := l0, l0+1
 	ops := [1]int64{int64(B)}
 	labels = [6]Label{cont, wOwned, wTable, marking, done, next}
 	a.Stamp(s, ops[:], labels[:])
