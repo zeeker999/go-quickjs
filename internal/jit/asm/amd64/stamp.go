@@ -339,34 +339,26 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 	if len(s.holes1)|len(s.holes4)|len(s.holes8) != 0 {
 		b := a.buf[base : base+nb]
 		ops0 := s.ops0
-		var dbuf [8]uint64
-		var d []uint64
-		if len(ops0) <= len(dbuf) {
-			d = dbuf[:len(ops0)]
-		} else {
-			d = make([]uint64, len(ops0))
-		}
 		if len(ops0) > 0 {
 			_ = ops[len(ops0)-1]
-			for i, o0 := range ops0 {
-				d[i] = uint64(ops[i] - o0)
-			}
 		}
 		if len(s.holes1) != 0 {
 			for _, h := range s.holes1 {
-				b[h.at] += h.k * byte(d[h.op])
+				b[h.at] += h.k * byte(ops[h.op]-ops0[h.op])
 			}
 		}
 		if len(s.holes4) != 0 {
 			for _, h := range s.holes4 {
 				at := int(h.at)
-				binary.LittleEndian.PutUint32(b[at:], binary.LittleEndian.Uint32(b[at:])+h.k*uint32(d[h.op]))
+				s4 := b[at : at+4]
+				binary.LittleEndian.PutUint32(s4, binary.LittleEndian.Uint32(s4)+h.k*uint32(ops[h.op]-ops0[h.op]))
 			}
 		}
 		if len(s.holes8) != 0 {
 			for _, h := range s.holes8 {
 				at := int(h.at)
-				binary.LittleEndian.PutUint64(b[at:], binary.LittleEndian.Uint64(b[at:])+h.k*d[h.op])
+				s8 := b[at : at+8]
+				binary.LittleEndian.PutUint64(s8, binary.LittleEndian.Uint64(s8)+h.k*uint64(ops[h.op]-ops0[h.op]))
 			}
 		}
 	}

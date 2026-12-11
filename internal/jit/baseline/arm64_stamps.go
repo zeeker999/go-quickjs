@@ -133,7 +133,6 @@ var (
 	ownedCallCntStamp    stampSlot
 	ownedCallPlainSt     stampSlot
 	ownedContBodyStamp   stampSlot
-	routine2Stamp        stampSlot
 	primMethodPreStamp   stampSlot
 	recvStoreStamp       stampSlot
 	getIndexArrStamp     stampSlot
@@ -145,8 +144,6 @@ var (
 	truthStamp           stampSlot
 	loadConst0Stamp      stampSlot
 	loadConstOffStamp    stampSlot
-	stubLinkStamp        stampSlot
-	stubStoreAtStamp     stampSlot
 )
 
 // segReadSlotKind is readSlot's code for an entry of kind ICOwn, ICCell,
@@ -506,17 +503,6 @@ func (c *Compiler) segOwnedContBody(ops []int64, labels []Label) {
 	c.storeNumPtrHot(B, marking, done)
 }
 
-// segRoutine2 is layRoutine2's code: labels[0] bound, the routine
-// labels[3] gone to, on at labels[1] (lnk) or labels[2] (x0). No
-// operands.
-func (c *Compiler) segRoutine2(ops []int64, labels []Label) {
-	a := &c.a
-	a.Bind(labels[0])
-	c.link(labels[1])
-	a.AdrJump(x0, labels[2])
-	c.jmpTo(labels[3])
-}
-
 // segPrimMethodPre is layPrimMethod's start: labels[0] (prim) bound, a
 // BigInt's receiver to labels[1] (big), and the address of labels[2]
 // (miss) in the context's scratch word. No operands; the key and the
@@ -805,26 +791,4 @@ func (c *Compiler) loadConstSharedStamped(A uint16, i int) bool {
 	}
 	c.stub(stub{kind: stubImm, at: int32(marking), back: int32(done), to: int32(c.slotStoreRoutine()), imm: uint64(slotOff(A) + 8)})
 	return true
-}
-
-// segStubLink is a stub's way to its routine: lnk set to labels[0] (back)
-// and the jump to labels[1] (to). No operands.
-func (c *Compiler) segStubLink(ops []int64, labels []Label) {
-	c.link(labels[0])
-	c.jmpTo(labels[1])
-}
-
-// segStubStoreAt is a stubStoreAt stub's code: the pointer word x4 at
-// x0+8 left where the slot already holds it, on at back, else stored by
-// the barrier's routine to. No operands; labels back and to.
-func (c *Compiler) segStubStoreAt(ops []int64, labels []Label) {
-	a := &c.a
-	back, to := labels[0], labels[1]
-	a.AddImm(x0, x0, 8, true)
-	a.Load(x6, x0, 0)
-	a.Cmp(x4, x6, true)
-	a.BCond(a64.EQ, back)
-	a.MovRR(x1, x4)
-	c.link(back)
-	c.jmpTo(to)
 }

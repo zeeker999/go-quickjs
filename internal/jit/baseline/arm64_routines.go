@@ -53,31 +53,16 @@ func (c *Compiler) layStub(s *stub) {
 		c.link(s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubLink:
-		labels := [2]Label{s.stubBack(), s.stubTo()}
-		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, labels[:]); st != nil {
-			a.Stamp(st, nil, labels[:])
-		} else {
-			c.segStubLink(nil, labels[:])
-		}
+		a.EmitStubLink(lnk, s.stubBack(), s.stubTo())
 	case stubImm:
 		if s.imm < 65536 {
-			a.Word(0xD2800000 | uint32(s.imm)<<5 | uint32(x0))
-		} else {
-			a.MovImm(x0, s.imm)
+			a.EmitStubImm(x0, lnk, uint16(s.imm), s.stubBack(), s.stubTo())
+			return
 		}
-		labels := [2]Label{s.stubBack(), s.stubTo()}
-		if st := c.stampOf(&stubLinkStamp, (*Compiler).segStubLink, 0, labels[:]); st != nil {
-			a.Stamp(st, nil, labels[:])
-		} else {
-			c.segStubLink(nil, labels[:])
-		}
+		a.MovImm(x0, s.imm)
+		a.EmitStubLink(lnk, s.stubBack(), s.stubTo())
 	case stubStoreAt:
-		labels := [2]Label{s.stubBack(), s.stubTo()}
-		if st := c.stampOf(&stubStoreAtStamp, (*Compiler).segStubStoreAt, 0, labels[:]); st != nil {
-			a.Stamp(st, nil, labels[:])
-		} else {
-			c.segStubStoreAt(nil, labels[:])
-		}
+		a.EmitStubStoreAt(x0, x1, x4, x6, lnk, s.stubBack(), s.stubTo())
 	case stubMiss:
 		if c.t.Misses != 0 || c.t.MegaMisses != 0 {
 			c.count(c.t.Misses, s.op)
@@ -86,10 +71,10 @@ func (c *Compiler) layStub(s *stub) {
 			}
 		}
 		if s.imm < 65536 {
-			a.Word(0xD2800000 | uint32(s.imm)<<5 | uint32(x1))
-		} else {
-			a.MovImm(x1, s.imm)
+			a.EmitStubMiss(x1, uint16(s.imm), s.stubTo())
+			return
 		}
+		a.MovImm(x1, s.imm)
 		c.jmpTo(s.stubTo())
 	}
 }

@@ -103,12 +103,9 @@ func (c *Compiler) readSlot(miss, goMiss Label, C int) {
 // layRoutine2 is amd64's (amd64_ops.go): k.l[0], the routine k.l[3], on
 // at k.l[1] (lnk) or k.l[2] (x0).
 func (c *Compiler) layRoutine2(k *coldItem) {
-	labels := [4]Label{k.lab(0), k.lab(1), k.lab(2), k.lab(3)}
-	if s := c.stampOf(&routine2Stamp, (*Compiler).segRoutine2, 0, labels[:]); s != nil {
-		c.a.Stamp(s, nil, labels[:])
-		return
-	}
-	c.segRoutine2(nil, labels[:])
+	a := &c.a
+	a.Bind(k.lab(0))
+	a.EmitRoutine2(lnk, x0, k.lab(1), k.lab(2), k.lab(3))
 }
 
 // layMegaRead is amd64's (amd64_ops.go).

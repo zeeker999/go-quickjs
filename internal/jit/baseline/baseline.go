@@ -1484,9 +1484,45 @@ func (c *Compiler) layCold() {
 		if room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
 			c.ensure()
 		}
-		if k := &c.cold[i]; k.f == ckClosure {
+		k := &c.cold[i]
+		switch k.f {
+		case ckEntry:
+			c.layEntry(k)
+		case ckRoutine2:
+			c.layRoutine2(k)
+		case ckOwnedCont:
+			c.layOwnedCont(k)
+		case ckRecvStore:
+			c.layRecvStore(k)
+		case ckPrimMethod:
+			c.layPrimMethod(k)
+		case ckSetPropOther:
+			c.laySetPropOther(k)
+		case ckIndexTyped:
+			c.layIndexTyped(k)
+		case ckIndexTypedStore:
+			c.layIndexTypedStore(k)
+		case ckLoader:
+			c.layLoader(k)
+		case ckWide32:
+			c.layWide32(k)
+		case ckNaNWord:
+			c.layNaNWord(k)
+		case ckToHandler:
+			c.layToHandler(k)
+		case ckSpent:
+			c.laySpent(k)
+		case ckLearn:
+			c.layLearn(k)
+		case ckSpillOf:
+			c.laySpillOf(k)
+		case ckJmpTo:
+			c.layJmpTo(k)
+		case ckIndexLearn:
+			c.layIndexLearn(k)
+		case ckClosure:
 			c.closures[k.n]()
-		} else {
+		default:
 			coldFns[k.f](c, k)
 		}
 	}

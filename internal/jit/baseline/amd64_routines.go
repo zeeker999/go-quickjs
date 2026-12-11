@@ -82,6 +82,12 @@ func (c *Compiler) layStub(s *stub) {
 		a.LeaLabel(R14, s.stubBack())
 		c.jmpTo(s.stubTo())
 	case stubStoreAt:
+		if id := c.routineOf(s.stubTo()); id >= 0 {
+			if off, ok := c.ctxRoutine(id); ok {
+				a.EmitStubStoreAt(s.stubBack(), off)
+				return
+			}
+		}
 		a.Lea(RAX, RAX, 8)
 		a.CmpMem(R8, RAX, 0, true)
 		a.Jcc(CondE, s.stubBack())

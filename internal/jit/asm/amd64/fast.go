@@ -347,6 +347,54 @@ func (a *Asm) EmitRoutine2(l1, l2 Label, ctxOff int32) {
 	a.fixAt(l2, fixLea, 0, n+10)
 }
 
+// EmitStubStoreAt emits what Lea(RAX, RAX, 8), CmpMem(R8, RAX, 0, true),
+// Jcc(CondE, back), MovRR(RCX, R8), LeaLabel(R14, back) and JmpMem(RDI,
+// ctxOff) do, in that order, byte for byte, resolving back immediately in
+// Sized mode when already bound.
+func (a *Asm) EmitStubStoreAt(back Label, ctxOff int32) {
+	n := a.ensureBytes(32)
+	b := a.buf[n : n+32]
+	// lea rax, [rax+8]
+	b[0], b[1], b[2], b[3] = 0x48, 0x8D, 0x40, 0x08
+	// cmp r8, [rax+0]
+	b[4], b[5], b[6], b[7] = 0x4C, 0x3B, 0x40, 0x00
+	i := 8
+	p := int32(-1)
+	if a.Sized {
+		p = a.labels[back].pos
+	}
+	if p >= 0 {
+		if d := int(p) - (n + 10); d >= -128 {
+			b[8], b[9] = 0x74, byte(int8(d))
+			i = 10
+		} else {
+			b[8], b[9] = 0x0F, 0x84
+			binary.LittleEndian.PutUint32(b[10:], uint32(int32(int(p)-(n+14))))
+			i = 14
+		}
+	} else {
+		b[8], b[9], b[10], b[11], b[12], b[13] = 0x0F, 0x84, 0, 0, 0, 0
+		if a.Sized {
+			a.fixAt(back, fixJcc32, 0, n+10)
+		} else {
+			a.fixAt(back, fixJcc, 0, n+10)
+		}
+		i = 14
+	}
+	// mov rcx, r8
+	b[i], b[i+1], b[i+2] = 0x4C, 0x89, 0xC1
+	// lea r14, [rip+back]
+	b[i+3], b[i+4], b[i+5] = 0x4C, 0x8D, 0x35
+	if p >= 0 {
+		binary.LittleEndian.PutUint32(b[i+6:], uint32(p-int32(n+i+10)))
+	} else {
+		b[i+6], b[i+7], b[i+8], b[i+9] = 0, 0, 0, 0
+		a.fixAt(back, fixLea, 0, n+i+6)
+	}
+	end := putJmpMemRDI(b, i+10, ctxOff)
+	a.buf = a.buf[:n+end]
+}
+
 // EmitStoreNumPtr emits what Store(R12, off, R9), Op(Test, R10, R10,
 // false), Jcc(CondNE, marking), Store(R12, off+8, R8) and Bind(done) do,
 // in that order, byte for byte and with the Jcc's fixup, written at once.
