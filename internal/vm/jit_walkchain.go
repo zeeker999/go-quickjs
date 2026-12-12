@@ -149,3 +149,46 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 	}
 	return dst
 }
+
+func (s *jitState) jitUnwindPut(u *jitUnwind) {
+	var levels []jitRegLevel
+	if clear(u.levels); cap(u.levels) <= 64 {
+		levels = u.levels[:0]
+	}
+	var frames []*frame
+	if clear(u.frames); cap(u.frames) <= 64 {
+		frames = u.frames[:0]
+	}
+	var loopFrames []bool
+	if cap(u.loopFrames) <= 64 {
+		loopFrames = u.loopFrames[:0]
+	}
+	var shown []*frame
+	if clear(u.shown); cap(u.shown) <= 64 {
+		shown = u.shown[:0]
+	}
+	var shownN []int
+	if cap(u.shownN) <= 64 {
+		shownN = u.shownN[:0]
+	}
+	var paused []*frame
+	if clear(u.paused); cap(u.paused) <= 64 {
+		paused = u.paused[:0]
+	}
+	var pausedSet []bool
+	if cap(u.pausedSet) <= 64 {
+		pausedSet = u.pausedSet[:0]
+	}
+	*u = jitUnwind{
+		levels:     levels,
+		frames:     frames,
+		loopFrames: loopFrames,
+		shown:      shown,
+		shownN:     shownN,
+		paused:     paused,
+		pausedSet:  pausedSet,
+	}
+	if len(s.unwindPool) < 16 {
+		s.unwindPool = append(s.unwindPool, u)
+	}
+}
