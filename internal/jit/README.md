@@ -3757,7 +3757,11 @@ where the top is while Go runs. The handlers' `jitIn`, the one reader that
 can meet a snapshot under a callee's window, is told of it by its entry
 (the level's `InSnap`) and finds the level's frame end, its core and record
 below it, by the link word, as V8's frames chain by their saved frame
-pointers. Where per-site liveness of these calls ever matters, the root
+pointers. Pure math stubs (`GoPow`, `GoMath`, `GoAtan2`, `GoHypot`, `GoMod`,
+`GoRandom`) that read only `GoArgs[0..1]` and never touch the VM stack use a
+companion routine (`stubSaving`) that saves and restores the code's used
+registers in `ctx.GoArgs` past the stub's operands when they fit, reserving
+no `Code.Snapshot` room and leaving `stackTop` untouched. Where per-site liveness of these calls ever matters, the root
 form is V8's: slow paths as deferred blocks in the IR the allocator sees,
 their calls of Go ordinary call sites.
 
@@ -4707,7 +4711,8 @@ call, whichever order a program met its functions in. Any other f -- a
 function a generic call does not make, one with no code yet, more
 arguments than the context holds -- is Go's
 from native code (`jitRegForwardMade`), from the arguments in the context:
-`Array.apply(null, arguments)` without a frame (`jitForwardPlain`). A method
+`Array.apply(null, arguments)` without a frame or view (`jitForwardPlain`,
+reading a native callee's arguments directly from its frame's argument area). A method
 call of the realm's `Function.prototype.call`, `G.call(x, ...)` --
 TypeScript's `_super.call(this, ...)` -- calls G natively: learned at its
 calls of Go (`jitRegViaSeen`), the call checks the method is `call` and its
