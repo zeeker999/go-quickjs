@@ -3668,11 +3668,16 @@ reference spilled is kept where the collector sees it too (see [Calls of
 Go](#calls-of-go)). The slot is still the VM stack's, which Go reads as a
 value -- the memory meter every slot below the stack's top, the collector
 every pointer word -- and which a frame before may have left a reference
-in, so the code clears the slots' pointer words at each of its entries --
-its native callers', Go's, a tail call's -- one store each, or a loop
-over a long run of them (`clearSpillRefs`), and a store of a slot writes
-its number word alone: nothing else writes a spill slot's pointer word
-while the code runs. A spill slot reads as a raw word of any tag beside
+in, so the code ensures each written spill slot's pointer word is nil
+(`computeEntryClear`): slots written inside a loop (and, on amd64, slots
+written in the entry block and again elsewhere) have their pointer words
+cleared at each entry -- native callers', Go's, a tail call's -- one store
+each or a loop over a long contiguous run (`clearSpillRefs`), so loops take
+no extra stores; unused slots, ref-record slots (which write their own
+pointer words), and non-loop branch or call-save slots are not cleared at
+entry, and instead have their pointer words cleared when a store writes
+them (`spillStore`, `spillStoreSD`/`spillStoreF`, and number-only
+`callRecords`, paired into a single `STP` with `XZR` on arm64). A spill slot reads as a raw word of any tag beside
 a nil pointer word, which every reader of a slot takes as no reference
 (`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). Go reads and writes the slots where an
 exit, a call's state or a poll's rehome names one (`abi.ExitFrame`'s
