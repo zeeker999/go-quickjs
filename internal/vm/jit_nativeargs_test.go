@@ -150,3 +150,74 @@ func TestJITArgumentsRead(t *testing.T) {
 		})
 	}
 }
+
+func TestJITObjectLengthNative(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	function Scanner(n) {
+		this.source = "abcdef";
+		this.index = 0;
+		this.length = n;
+	}
+	Scanner.prototype.eof = function() {
+		return this.index >= this.length;
+	};
+	var warmScanner = new Scanner(500);
+	function scanWarm() {
+		warmScanner.index = 0;
+		var c = 0;
+		while (!warmScanner.eof()) {
+			warmScanner.index++;
+			c++;
+		}
+		return c;
+	}
+	function lenPoly(x) {
+		return x.length;
+	}
+	function polyHot(n) {
+		var a = { a: 1, length: 10 };
+		var b = { b: 1, length: 20 };
+		var c = { c: 1, length: 30 };
+		var d = { d: 1, length: 40 };
+		var arr = [1, 2, 3];
+		var str = "hello";
+		var sum = 0;
+		for (var i = 0; i < n; i++) {
+			sum += lenPoly(a) + lenPoly(b) + lenPoly(c) + lenPoly(d) + lenPoly(arr) + lenPoly(str);
+		}
+		return sum;
+	}
+	function fallbackCases() {
+		var g = {};
+		Object.defineProperty(g, "length", { get: function() { return 77; } });
+		var nonNum = { length: "abc" };
+		var p = Object.create({ length: 55 });
+		var e5 = { e: 1, length: 50 };
+		var f6 = { f: 1, length: 60 };
+		return [lenPoly(g), lenPoly(nonNum), lenPoly(p), lenPoly(e5), lenPoly(f6)].join(",");
+	}
+	`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, src)
+			both.agree(t, "scanWarm()", "scanWarm()", "scanWarm()")
+			both.agree(t, "polyHot(200)", "polyHot(200)", "polyHot(200)")
+			// Once warm, scanWarm and polyHot should make zero get_length exits or Go calls.
+			before := both.jit.RegNativeStats()
+			both.agree(t, "scanWarm()", "polyHot(200)")
+			after := both.jit.RegNativeStats()
+			if after.GoCalls != before.GoCalls || after.HostOps["get_length"] != before.HostOps["get_length"] {
+				t.Errorf("warm scanWarm/polyHot: GoCalls %d->%d, get_length exits %d->%d (GoCallOps=%v)",
+					before.GoCalls, after.GoCalls, before.HostOps["get_length"], after.HostOps["get_length"], after.GoCallOps)
+			}
+			// Fallback cases (getter, non-number, prototype, >4 shapes) must still match interpreter.
+			both.agree(t, "fallbackCases()", "fallbackCases()", "polyHot(50)")
+		})
+	}
+}
