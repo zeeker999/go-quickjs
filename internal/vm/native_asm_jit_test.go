@@ -680,6 +680,7 @@ function check() {
 	want, _ := asmRun(t, src, "check()", false, false, "constDiv", "run")
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			// Serial: jitMarkingForTest toggles process-wide marking state.
 			if marking {
 				jitMarkingForTest(t)
 			}
