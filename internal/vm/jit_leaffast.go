@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -95,6 +96,9 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ok = r.jitGoAppend(ctx)
 	case op == ssa.GoAdd:
 		ok = r.jitGoAdd(ctx)
+	case op == ssa.GoArith:
+		bop, valid := jitArithOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
+		ok = valid && r.jitGoBig(ctx, bop, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 	case r.jitStubMarking():
 		// A runtime that waits while the collector marks, called while
 		// it marks: jitHostCall asks first.
