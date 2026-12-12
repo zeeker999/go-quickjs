@@ -4404,11 +4404,16 @@ func jitRegTailLeave(e *jitRegEntry, c *abi.Context) bool {
 // frame.
 func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	s := r.jit
-	switch run.GoOp >> abi.GoOpKindShift & 0xff {
-	case 0, abi.GoCallMethod, abi.GoCallGet, abi.GoCallSet, abi.GoCallInstanceOf:
-		// A call of a function, a method's, a property's read or write
-		// through its site's cache, an instanceof: made on the level's
-		// frame, of the call's operands.
+	kind := run.GoOp >> abi.GoOpKindShift & 0xff
+	switch kind {
+	case 0, abi.GoCallMethod, abi.GoCallGet, abi.GoCallSet, abi.GoCallInstanceOf,
+		abi.GoCallNew, abi.GoCallStep, abi.GoCallFill, abi.GoCallForOf,
+		abi.GoCallTypeOf, abi.GoCallSuper, abi.GoCallRest, abi.GoCallOp,
+		abi.GoCallForIn, abi.GoCallWhole, abi.GoCallStepResult, abi.GoCallCompare:
+		// Made on the level's frame from its records, with no view: every
+		// GoCall kind except GoCallForward, whose fallback reads ctx.Argc
+		// (Array.apply(null, arguments) is handled viewlessly by
+		// jitForwardPlain before jitGoCall).
 	default:
 		return false, false
 	}
@@ -4417,7 +4422,8 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	}
 	root := int(jitLevelOf(run).Index())
 	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != nil || jitLevelOf(run).Live() != 0 ||
-		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own || r.jitViewsTop(root) > root {
+		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own ||
+		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
 		return false, false
 	}
 	rootWin, ok := r.jitRunWindow(root)
@@ -4425,10 +4431,29 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		// The run's own level's call: its own way, its frame Go's.
 		return false, false
 	}
-	if r.jitMegaMissMade(run) {
+	if kind == abi.GoCallGet && r.jitMegaMissMade(run) {
 		// A read's miss of the megamorphic cache, which reads its
 		// operands alone.
 		return true, true
+	}
+	if kind == abi.GoCallWhole {
+		// An instruction run whole that runs no script (jitRegPlainWhole)
+		// is made frameless from the level's header closure, with no walk
+		// or frame push; one that may run script (such as whole add on an
+		// object with valueOf) continues below on the level's frame.
+		if id := run.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
+			if e := s.regSelves[id]; e != nil && e.code != nil {
+				if fr := e.code.Frame(); fr != nil {
+					if si, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Stack())); ok {
+						if p := jitStackHeaderAt(r, si, fr, abi.LevelClosure); p != nil {
+							if cl := *(**closure)(unsafe.Pointer(p)); cl != nil && cl.reg != nil && !cl.fn.Generator && cl.reg.rc == e.rc && r.jitRegPlainWhole(run, cl, cl.reg) {
+								return true, true
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 	var n jitNestedCall
 	if !r.jitRegNestedBeginRun(run, root, rootWin, &n) {
