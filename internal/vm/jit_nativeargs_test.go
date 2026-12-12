@@ -152,6 +152,7 @@ func TestJITArgumentsRead(t *testing.T) {
 }
 
 func TestJITObjectLengthNative(t *testing.T) {
+	// Serial: calls jitMarkingForTest.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

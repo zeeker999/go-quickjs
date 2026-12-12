@@ -401,6 +401,7 @@ func TestJITForwardersInlined(t *testing.T) {
 // Exercises both fn.apply(this, arguments) (mir's ownArgs) and
 // Array.apply(null, arguments) (jitForwardPlain), idle and while marking.
 func TestJITForwardRootSurvivesFrameArgsCallee(t *testing.T) {
+	// Serial: calls jitMarkingForTest.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -471,6 +472,7 @@ func TestJITForwardRootSurvivesFrameArgsCallee(t *testing.T) {
 // inlined callee's window over the caller's live registers (such as the method
 // value held across the inlined constructor).
 func TestJITFrameArgsInlinedDeopt(t *testing.T) {
+	// Serial: calls jitMarkingForTest.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -548,6 +550,7 @@ func TestJITFrameArgsInlinedDeopt(t *testing.T) {
 // deep tail calls, and interpreter calls), with locals, heap object arguments,
 // and mid-call exits, both idle and while marking.
 func TestJITArgcInPlace(t *testing.T) {
+	// Serial: calls jitMarkingForTest.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
