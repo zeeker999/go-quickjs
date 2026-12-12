@@ -77,7 +77,7 @@ func (r *Runtime) jitLevelHeader(l *jitRegLevel, w abi.LevelWord) *uint64 {
 		return nil
 	}
 	if l.ctx < len(r.jit.ssaCtxs) {
-		if c := r.jit.ssaCtxs[l.ctx]; c.Code&abi.CodeKept != 0 && jitExpanded(c, f) {
+		if c := r.jit.ssaCtxs[l.ctx]; jitLevelOf(c).Code()&abi.CodeKept != 0 && jitExpanded(c, f) {
 			return jitHeaderIn(c, f, w)
 		}
 	}
@@ -120,7 +120,7 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 	if slot < 0 {
 		return nil
 	}
-	if c.Code&abi.CodeKept != 0 && jitExpanded(c, f) {
+	if jitLevelOf(c).Code()&abi.CodeKept != 0 && jitExpanded(c, f) {
 		k := &c.In.Kept
 		if jitHeaderReadHook != nil {
 			jitHeaderReadHook(c, f, w, true)
