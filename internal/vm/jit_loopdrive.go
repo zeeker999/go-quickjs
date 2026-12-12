@@ -392,8 +392,10 @@ func (r *Runtime) jitUnwindTopBegin(n *nativeCtx, st *jitStretch, idx, k, cj int
 	if !ok {
 		return false
 	}
-	u := &jitUnwind{idx: idx, n: n, cj: cj, back: back, base: base, rpc: rpc, e: e, top: true, ce: ce}
+	u := s.jitUnwindGet()
+	u.idx, u.n, u.cj, u.back, u.base, u.rpc, u.e, u.top, u.ce = idx, n, cj, back, base, rpc, e, true, ce
 	if !r.jitRegTopBegin(idx, k, &u.nested) {
+		s.jitUnwindPut(u)
 		return false
 	}
 	l, f := &u.nested.l, u.nested.f
@@ -407,9 +409,10 @@ func (r *Runtime) jitUnwindTopBegin(n *nativeCtx, st *jitStretch, idx, k, cj int
 		st.drive = d
 	}
 	u.jst = *st
-	u.levels, u.frames = []jitRegLevel{*l}, []*frame{f}
-	u.loopFrames, u.shownN = []bool{false}, []int{0}
-	u.paused, u.pausedSet = make([]*frame, 1), make([]bool, 1)
+	u.topLevel[0], u.topFrame[0] = *l, f
+	u.levels, u.frames = u.topLevel[:], u.topFrame[:]
+	u.loopFrames, u.shownN = u.topLoopFrame[:], u.topShownN[:]
+	u.paused, u.pausedSet = u.topPaused[:], u.topPausedSet[:]
 	u.ctxTop = s.ctxTop
 	if n.framed < n.depth {
 		r.nativeMake(n)
@@ -455,9 +458,11 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 	n, jst, idx := u.n, u.jst, u.idx
 	s.unwinds[len(s.unwinds)-1] = nil
 	s.unwinds = s.unwinds[:len(s.unwinds)-1]
-	l := &u.levels[0]
-	r.stack[l.wb-bytecode.RFrameRecRegs], r.stack[l.wb-1] = u.rec[0], u.rec[1]
-	r.jitRegTopEnd(&u.nested, l, u.genObject)
+	lVal := u.levels[0]
+	ce, cj, uback, ubase, urpc, ue := u.ce, u.cj, u.back, u.base, u.rpc, u.e
+	r.stack[lVal.wb-bytecode.RFrameRecRegs], r.stack[lVal.wb-1] = u.rec[0], u.rec[1]
+	r.jitRegTopEnd(&u.nested, &lVal, u.genObject)
+	s.jitUnwindPut(u)
 	run := &s.regRuns[idx]
 	if n.depth == 0 {
 		st := n.st
@@ -467,9 +472,9 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 	}
 	n.top, n.topOK = nil, 0
 	r.stackTop = max(r.stackTop, jst.wb+int(run.c.numRegs))
-	if back := r.jitRegTopBack(l, u.ce, err); back != 0 {
-		ctx := r.jitRegTopResume(idx, l.ctx, l, u.ce, v)
-		if at := u.ce.code.ResumeAddress(back, ctx); at != 0 {
+	if back := r.jitRegTopBack(&lVal, ce, err); back != 0 {
+		ctx := r.jitRegTopResume(idx, lVal.ctx, &lVal, ce, v)
+		if at := ce.code.ResumeAddress(back, ctx); at != 0 {
 			// The loop goes on in the caller's code where the call
 			// returns to, the stretch the run's, as jitUnwindRoot has
 			// the loop go on in the run's.
@@ -482,9 +487,9 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 			s.unwoundLevels[1]++
 			return Undefined, false
 		}
-		return r.nativeJITExitEnd(n, idx, jst, u.ce.code.Resume(back, ctx))
+		return r.nativeJITExitEnd(n, idx, jst, ce.code.Resume(back, ctx))
 	}
-	b := r.jitUnwindLevels(n, &jst, idx, u.cj, u.back, u.base, u.rpc, run.c, u.e, &jitTopAnswer{l: *l, v: v, err: err})
+	b := r.jitUnwindLevels(n, &jst, idx, cj, uback, ubase, urpc, run.c, ue, &jitTopAnswer{l: lVal, v: v, err: err})
 	if len(b.levels) == 0 {
 		// Unreachable: the top's caller is a level past the run's callee.
 		panic("vm: no level below a native call's top Go finished alone")

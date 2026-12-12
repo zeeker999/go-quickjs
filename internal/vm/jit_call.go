@@ -3269,7 +3269,8 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	// read from the records -- its code, window and operands' first, and
 	// the state its callee's record names (callerSt) -- with no context of
 	// its own.
-	chain := r.jitRegChain(lz.root, nil)
+	var chainBuf [8]jitChainLevel
+	chain := r.jitRegChain(lz.root, chainBuf[:0])
 	// The call level i makes: the state its callee's record names, made
 	// at i's window and operands' first.
 	var st *abi.CallState
@@ -3596,6 +3597,32 @@ type jitUnwind struct {
 	genObject uint64
 	rec       [2]Value
 	below     *jitRegLevel
+
+	// Inline single-level storage for jitUnwindTopBegin so top-only unwinds
+	// make zero slice allocations when pooled.
+	topLevel     [1]jitRegLevel
+	topFrame     [1]*frame
+	topLoopFrame [1]bool
+	topShownN    [1]int
+	topPaused    [1]*frame
+	topPausedSet [1]bool
+}
+
+func (s *jitState) jitUnwindGet() *jitUnwind {
+	if n := len(s.unwindPool); n != 0 {
+		u := s.unwindPool[n-1]
+		s.unwindPool[n-1] = nil
+		s.unwindPool = s.unwindPool[:n-1]
+		return u
+	}
+	return new(jitUnwind)
+}
+
+func (s *jitState) jitUnwindPut(u *jitUnwind) {
+	*u = jitUnwind{}
+	if len(s.unwindPool) < 16 {
+		s.unwindPool = append(s.unwindPool, u)
+	}
 }
 
 // calleeOf is the level past u's level k: its callee, the top's below the
@@ -3634,7 +3661,8 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		// The whole walk, once: each level's own below (walkLevel).
 		h(r, jitWalkLevel)
 	}
-	for _, x := range r.jitRegChain(idx, nil) {
+	var chainBuf [8]jitChainLevel
+	for _, x := range r.jitRegChain(idx, chainBuf[:0]) {
 		if top != nil && x.ctx >= top.l.ctx {
 			break
 		}
