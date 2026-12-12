@@ -78,6 +78,7 @@ func TestJITArgumentsRead(t *testing.T) {
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -152,7 +153,7 @@ func TestJITArgumentsRead(t *testing.T) {
 }
 
 func TestJITObjectLengthNative(t *testing.T) {
-	// Serial: calls jitMarkingForTest.
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -203,6 +204,7 @@ func TestJITObjectLengthNative(t *testing.T) {
 	`
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}

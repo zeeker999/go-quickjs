@@ -101,7 +101,7 @@ result.join('|')`)
 // FrameArgs callees, varying parameter counts, guard misses, and both idle and
 // marking collector states.
 func TestJITDeepTailLeafViaGeneric(t *testing.T) {
-	// Serial: calls jitMarkingForTest.
+	t.Parallel()
 	jitMarkingForTest(t)
 	const src = `"use strict";
 const hasOwn = Object.prototype.hasOwnProperty;
