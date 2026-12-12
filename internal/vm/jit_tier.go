@@ -1295,7 +1295,7 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 			return false
 		}
 	}
-	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalledUnnamed(e) {
+	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalledBelow(e, limit) {
 		return false
 	}
 	if life.reoptNow {
@@ -1885,7 +1885,7 @@ func (r *Runtime) jitRegLoopResume(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	if !seen {
 		l.resumed = append(l.resumed, uint32(rpc))
 	}
-	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalledUnnamed(fe) {
+	if r.jit.regPendingJobs[e.key] != nil || r.jit.regCalled(fe) {
 		r.jitRegReopt(f.cl, fe)
 		return nil, true
 	}
