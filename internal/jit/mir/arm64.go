@@ -379,6 +379,9 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	callAt, resumeAt := -1, -1
 	c.enteredAtSet = false
 	c.bodyAtSet = false
+	if c.enc.CallGo != 0 {
+		c.reserveGoSlab(c.countMainGoStates())
+	}
 	emit := c.emitOrder()
 	for i, b := range emit {
 		c.entered = nil
@@ -839,7 +842,8 @@ func (c *a64Compiler) spillStoreF(slot int, src arm64.FReg) {
 // cleared at an entry, a long contiguous run of them by a loop.
 func (c *a64Compiler) clearSpillRefs(fromCtx bool) {
 	nClear := c.entryClearCount()
-	refless := c.headerRefless()
+	var reflessBuf [abi.NumLevelWords]int32
+	refless := c.headerReflessInto(&reflessBuf)
 	if nClear == 0 && len(refless) == 0 {
 		return
 	}
@@ -3940,11 +3944,13 @@ func (c *a64Compiler) propStore(v *ssa.Value, guard a64Guard) {
 	added := c.a.NewLabel()
 	if hasAdd {
 		// As amd64's: along each transition the site met.
-		adds := v.Adds()
-		if v.Add() != nil {
-			adds = append([]*ssa.PropertyAdd{v.Add()}, adds...)
+		if add := v.Add(); add != nil {
+			next := c.a.NewLabel()
+			c.addAlong(v, add, next)
+			c.a.B(added)
+			c.a.Bind(next)
 		}
-		for _, add := range adds {
+		for _, add := range v.Adds() {
 			next := c.a.NewLabel()
 			c.addAlong(v, add, next)
 			c.a.B(added)
@@ -11411,7 +11417,8 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 	c.a.B(c.startLabel())
 	c.a.Bind(other)
 	window := v.Key&ssa.TailWindow != 0
-	var sites []*ssa.CallSite
+	var sitesBuf [8]*ssa.CallSite
+	sites := sitesBuf[:0]
 	// The call's first function is jumped to too where the call is
 	// generic (its Generic, the case of any other function, which is the
 	// call's and not the function's): left out, a call whose functions

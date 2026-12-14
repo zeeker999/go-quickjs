@@ -4904,12 +4904,9 @@ func (c *core) hvo(w abi.LevelWord) int32 {
 	return slot*c.enc.ValueSize + off
 }
 
-// headerRefless is the header's slots whose pointer words hold nothing --
-// those layHeader lays no pointer word in (abi.LevelWord's Ref) -- which
-// the entries clear (clearSpillRefs), in the slots' order: no pointer
-// word is left there of what the VM's stack held before, for the
-// collector to keep alive.
-func (c *core) headerRefless() []int32 {
+// headerReflessInto appends the header's slots whose pointer words hold
+// nothing into buf and returns the resulting slice (or nil for none).
+func (c *core) headerReflessInto(buf *[abi.NumLevelWords]int32) []int32 {
 	if c.headerSlots == 0 {
 		return nil
 	}
@@ -4924,13 +4921,27 @@ func (c *core) headerRefless() []int32 {
 			refs[int(s)-base] = true
 		}
 	}
-	var out []int32
+	n := 0
 	for i := range c.headerSlots {
 		if laid[i] && !refs[i] {
-			out = append(out, int32(base+i))
+			buf[n] = int32(base + i)
+			n++
 		}
 	}
-	return out
+	if n == 0 {
+		return nil
+	}
+	return buf[:n]
+}
+
+// headerRefless is the header's slots whose pointer words hold nothing --
+// those layHeader lays no pointer word in (abi.LevelWord's Ref) -- which
+// the entries clear (clearSpillRefs), in the slots' order: no pointer
+// word is left there of what the VM's stack held before, for the
+// collector to keep alive.
+func (c *core) headerRefless() []int32 {
+	var buf [abi.NumLevelWords]int32
+	return slices.Clone(c.headerReflessInto(&buf))
 }
 
 // snapshotDisp is the displacement, from the operands' register (kvr), of
@@ -6623,6 +6634,27 @@ func (c *core) reserveExitDescs(n int) {
 	}
 }
 
+// countMainGoStates is a lower-bound size hint for goSlab from the calls
+// of Go in c's main blocks, reserved once before block emission.
+func (c *core) countMainGoStates() int {
+	n := 0
+	for _, b := range c.order {
+		for _, v := range b.Values {
+			switch v.Op {
+			case ssa.OpCall:
+				if cs := v.Calls(); len(cs) == 1 && (cs[0].Go != 0 || cs[0].Leaf != 0) {
+					n++
+				}
+			case ssa.OpMathCall:
+				if c.enc.GoFast != 0 {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
 // reserveGoSlab is reserveExitDescs for the calls' of Go states (goSlab):
 // n, a size hint, is the cold paths' (countColdGoStates).
 func (c *core) reserveGoSlab(n int) {
@@ -7334,6 +7366,9 @@ func (c *core) decideRecords() {
 	if c.opts.CheckAllocations {
 		c.checkRecordSlots()
 	}
+	if n := len(cs.ranges); n > 0 && cap(c.callSlab)-len(c.callSlab) < n {
+		c.callSlab = make([]abi.CallState, 0, n)
+	}
 }
 
 // recRange is where native call v's records, decided once
@@ -7505,7 +7540,7 @@ func (c *core) finishCalls() {
 // a list of the core's (goWritten) that the next goState reuses.
 func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*abi.GoCallState, []bool) {
 	if len(c.goSlab) == cap(c.goSlab) {
-		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 16), 4))
+		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 32), 4))
 	}
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]

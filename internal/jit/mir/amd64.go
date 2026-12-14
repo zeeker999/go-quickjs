@@ -509,6 +509,9 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	callAt, resumeAt := -1, -1
 	c.enteredAtSet = false
 	c.bodyAtSet = false
+	if c.enc.CallGo != 0 {
+		c.reserveGoSlab(c.countMainGoStates())
+	}
 	emit := c.emitOrder()
 	hasLoop := false
 	for i, b := range emit {
@@ -1193,7 +1196,8 @@ func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
 // Stack) -- Go's entries alone, whose block loads the register after.
 func (c *compiler) clearSpillRefs(fromCtx bool) {
 	nClear := c.entryClearCount()
-	refless := c.headerRefless()
+	var reflessBuf [abi.NumLevelWords]int32
+	refless := c.headerReflessInto(&reflessBuf)
 	if nClear == 0 && len(refless) == 0 {
 		return
 	}
@@ -8994,7 +8998,8 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 	c.a.Jmp(c.startLabel())
 	c.a.Bind(other)
 	window := v.Key&ssa.TailWindow != 0
-	var sites []*ssa.CallSite
+	var sitesBuf [8]*ssa.CallSite
+	sites := sitesBuf[:0]
 	// The call's first function is jumped to too where the call is
 	// generic (its Generic, the case of any other function, which is the
 	// call's and not the function's): left out, a call whose functions
@@ -12757,11 +12762,13 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 	if hasAdd {
 		// A property the cache adds, along the transition of the object's
 		// shape among those the site met, or else one the object has.
-		adds := v.Adds()
-		if v.Add() != nil {
-			adds = append([]*ssa.PropertyAdd{v.Add()}, adds...)
+		if add := v.Add(); add != nil {
+			next := c.a.NewLabel()
+			c.addAlong(v, add, next)
+			c.a.Jmp(added)
+			c.a.Bind(next)
 		}
-		for _, add := range adds {
+		for _, add := range v.Adds() {
 			next := c.a.NewLabel()
 			c.addAlong(v, add, next)
 			c.a.Jmp(added)
