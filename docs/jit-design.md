@@ -5432,6 +5432,61 @@ and may go before it; the projection counts it after.
   4.4% in four placements. Reversing the order across eight placements
   in six groups gave +0.7% steady and level with the first run.
 
+  **Follow-up backend passes (W5/W7/W8).** Five further passes addressed
+  the remaining gap to the +3.3% middle projection:
+  1. LICM deduplicates hoisted nonzero `OpConstF64` values by bit pattern
+     so repeated constants in a loop (such as `lin_solve`'s four `1.0`s)
+     share one hoisted register instead of exhausting the two-constant cap.
+  2. Double element indices immediately followed by an unsigned dense-array
+     length check (`OpElemRead`, `OpElemCell`, `OpElemWrite`, `elemStore`)
+     skip the redundant high-32-bit zero check (`indexBounded`) on both
+     arm64 and amd64; `OpElemRead` and `OpPropRead` write directly to their
+     destination FP register; arm64 `OpUnboxF64` and `truth` compare against
+     `abi.NumberLimit` directly, `looseNullish`/`truth`/`eqTagged` use
+     `knownReference`, and `OpHolderCell`/`OpGlobalCell` write directly to
+     their destination GPR.
+  3. `sinkBranchControls` moves a single-use branch condition (and its
+     negated operand) across empty single-predecessor `BlockPlain` chains
+     into `BlockIf` so `mir`'s `findFused` fuses inlined-return branches
+     (54 sites in DeltaBlue, 4 in EarleyBoyer, 4 in Splay, 2 in Richards).
+  4. `scan` pre-splits call-crossing intervals whose real uses are all local
+     and before the first saving call, avoiding immediate store-reload pairs.
+  5. `coalesceLocalPhis` now handles floating-point phis as well as integer
+     phis, `coalesceRegs` includes non-loop edges when at least two exist,
+     and `colorSpills` uses 128 position buckets with a 24-slot probe window.
+
+  Held arm64 V8 code size against `a0ff0579b` fell further across every
+  suite: Richards −10.3%, Splay −8.0%, RayTrace −6.2%, Crypto −4.2%,
+  DeltaBlue −3.4%, NavierStokes −1.5%, EarleyBoyer −1.1%. In a three-round
+  alternating V8 score run on Apple M5 Max (`-mode score -jit`), the median
+  composite rose from 29,340 (`a0ff0579b`) and 29,772 (`d856368b8`, +1.47%)
+  to **30,440 (+3.75% vs base, +2.24% vs prior stage-7b)**: Richards +7.0%,
+  Crypto +8.6%, NavierStokes +7.4%, RayTrace +6.3%, DeltaBlue +1.1%,
+  Splay +1.1%, EarleyBoyer +0.4%, RegExp −0.1%. The full 485-test
+  micro-benchmark suite on Apple M5 Max improved to geomean **0.9712
+  (−2.88%)**.
+
+  Compile-cost follow-ups reused call continuations in `mir.Workspace`,
+  replaced heap-allocated `linkTo` closures with flat cold-item records,
+  and trimmed `objectstate` and `sinkBranchControls` overhead (Octane
+  Typescript compile heap −9.0%, objects −22.9%; PdfJS −4.8%).
+
+  On amd64:
+  - **Linux AMD Ryzen Threadripper PRO 9985WX (Zen 5)** (`-mode score -jit`):
+    V8 composite rose from 19,426 (`a0ff0579b`) to **20,554 (+5.81%)** —
+    Richards +9.2%, DeltaBlue +6.1%, Crypto +9.2%, RayTrace +6.6%,
+    NavierStokes +18.0%, Splay +0.1%, RegExp −0.2%, EarleyBoyer −1.3%.
+  - **Windows Intel Core i9-9900K (Coffee Lake)**: shrinking loop bodies
+    initially shifted hot branches onto 32-byte boundaries, triggering the
+    Intel JCC erratum (+10% to +22% on `array_in`, `string_at_negative`,
+    `tail_self`, `string_switch_small`, `array_write`). Adding CPUID-gated
+    32-byte branch padding (`abi.Encoding.PadJCC`, `amd64.Asm.PadJCC`)
+    eliminated those regressions, improved the 485-test micro-benchmark
+    geomean on i9-9900K to **0.9411 (−5.89%)**, and lifted V8 composite
+    from 13,129–13,168 (`a0ff0579b`) and 13,749 (`d856368b8`, +4.7%) to
+    **14,267 (+8.67%)** — Richards +16.6%, DeltaBlue +1.8%, Crypto +9.9%,
+    RayTrace +3.0%, RegExp +2.5%, Splay +1.7%, NavierStokes +37.7%.
+
 ### Stage 8: allocation and final shapes
 
 6 to 8 weeks for bare pools, folding and W8, and a spike of 2 weeks for

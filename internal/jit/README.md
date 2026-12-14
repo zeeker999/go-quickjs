@@ -3620,7 +3620,13 @@ numbers compares their integer operands when both fit the same signed
 or unsigned int32 range, including an immediate integer constant.
 On amd64 with AVX, an arithmetic result in a different register from
 its first operand uses a three-operand scalar instruction. The SSE2
-path copies the first operand where needed. On arm64 either source can
+path copies the first operand where needed. On Intel Skylake-family
+amd64 processors affected by the Jump Conditional Code erratum
+(`abi.HostCPU`, `abi.Encoding.PadJCC`), `amd64.Asm.Finish` pads
+jumps, conditional jumps (together with a preceding macro-fusable
+compare/ALU instruction so macro-fusion stays intact), and alignment
+jumps off 32-byte boundaries so hot loops stay in the decoded stream
+buffer. On arm64 either source can
 give its register to the result at its last use. A temporary holding a
 constant can thus give a predecessor the register its phi expects.
 When another register is free, a chain of arithmetic on a local
