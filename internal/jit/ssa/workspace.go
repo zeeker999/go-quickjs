@@ -531,3 +531,19 @@ func (f *Func) lastStates(n int) []lastState {
 	}
 	return make([]lastState, n)
 }
+
+// appendLastState is append(s, x), growing s in the workspace if there is one.
+func (f *Func) appendLastState(s []lastState, x lastState) []lastState {
+	if f.ws != nil {
+		return f.ws.lastStates.Append(s, x)
+	}
+	return append(s, x)
+}
+
+// appendBool is append(s, x), growing s in the workspace if there is one.
+func (f *Func) appendBool(s []bool, x bool) []bool {
+	if f.ws != nil {
+		return f.ws.bools.Append(s, x)
+	}
+	return append(s, x)
+}

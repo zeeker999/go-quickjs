@@ -3571,8 +3571,15 @@ func InlineCallsGiven(p *ir.Program, argc func(pc int) (int, bool)) (calls, give
 	}
 	// Each loop, by its back edge: from its header to the branch.
 	type span struct{ from, to int }
-	var loops []span
-	targets := make([]bool, len(p.Code)+1)
+	var loopsBuf [8]span
+	loops := loopsBuf[:0]
+	var targetsBuf [256]bool
+	var targets []bool
+	if len(p.Code)+1 <= len(targetsBuf) {
+		targets = targetsBuf[:len(p.Code)+1]
+	} else {
+		targets = make([]bool, len(p.Code)+1)
+	}
 	for pc, in := range p.Code {
 		if !reachable(p, pc) {
 			continue
@@ -3587,22 +3594,62 @@ func InlineCallsGiven(p *ir.Program, argc func(pc int) (int, bool)) (calls, give
 			}
 		}
 	}
+	var callsBuf, givenBuf [8]int
+	callsN, givenN := 0, 0
 	looped := len(loops) == 0
 	for pc, in := range p.Code {
 		if !reachable(p, pc) || in.Op != ir.Host && !(in.Op == ir.Branch && in.Whole) {
 			continue
 		}
 		if in.Op == ir.Branch || !givenCall(p, pc, targets, argc) {
-			calls = append(calls, pc)
+			if calls == nil {
+				if callsN < len(callsBuf) {
+					callsBuf[callsN] = pc
+					callsN++
+					continue
+				}
+				calls = make([]int, len(callsBuf)+1, 16)
+				copy(calls, callsBuf[:])
+				calls[len(callsBuf)] = pc
+			} else {
+				calls = append(calls, pc)
+			}
 			continue
 		}
-		given = append(given, pc)
+		if given == nil {
+			if givenN < len(givenBuf) {
+				givenBuf[givenN] = pc
+				givenN++
+			} else {
+				given = make([]int, len(givenBuf)+1, 16)
+				copy(given, givenBuf[:])
+				given[len(givenBuf)] = pc
+			}
+		} else {
+			given = append(given, pc)
+		}
 		for _, l := range loops {
 			looped = looped || l.from <= pc && pc <= l.to
 		}
 	}
-	if !looped && !smallLoop(p, len(calls)+len(given)) {
+	nCalls := callsN
+	if calls != nil {
+		nCalls = len(calls)
+	}
+	nGiven := givenN
+	if given != nil {
+		nGiven = len(given)
+	}
+	if !looped && !smallLoop(p, nCalls+nGiven) {
 		return nil, nil, false
+	}
+	if calls == nil && callsN > 0 {
+		calls = make([]int, callsN)
+		copy(calls, callsBuf[:callsN])
+	}
+	if given == nil && givenN > 0 {
+		given = make([]int, givenN)
+		copy(given, givenBuf[:givenN])
 	}
 	return calls, given, true
 }
@@ -4321,6 +4368,9 @@ func (b *builder) scratchUsed() {
 	sc := b.f.scr()
 	if cap(b.frameOf) > cap(sc.frameOf) {
 		sc.frameOf = b.frameOf
+	}
+	if cap(b.incomplete) > cap(sc.incomplete) {
+		sc.incomplete = b.incomplete
 	}
 	if cap(b.named) > cap(sc.named) {
 		sc.named = b.named[:0]
@@ -6272,7 +6322,7 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 			// call made natively are the copy's, whose keep cells are
 			// its own (keepsApart).
 			for len(b.role) <= next.ID {
-				b.role = append(b.role, 0)
+				b.role = b.f.appendByte(b.role, 0)
 			}
 			b.role[next.ID] = roleCopy
 		}
@@ -11209,13 +11259,13 @@ func (b *builder) blockAfter(blk *Block) *Block {
 	b.nextBlock++
 	// The block's ID past every list's, which each grows to.
 	for len(b.last) <= nb.ID {
-		b.last = append(b.last, lastState{})
+		b.last = b.f.appendLastState(b.last, lastState{})
 	}
 	for len(b.sealed) <= nb.ID {
-		b.sealed = append(b.sealed, false)
+		b.sealed = b.f.appendBool(b.sealed, false)
 	}
 	for len(b.filled) <= nb.ID {
-		b.filled = append(b.filled, false)
+		b.filled = b.f.appendBool(b.filled, false)
 	}
 	for len(b.incomplete) <= nb.ID {
 		b.incomplete = append(b.incomplete, nil)
@@ -11231,7 +11281,7 @@ func (b *builder) blockAfter(blk *Block) *Block {
 	}
 	if b.roleOf(blk) == roleCopy {
 		for len(b.role) <= nb.ID {
-			b.role = append(b.role, 0)
+			b.role = b.f.appendByte(b.role, 0)
 		}
 		b.role[nb.ID] = roleCopy
 	}
