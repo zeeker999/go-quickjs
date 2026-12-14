@@ -20,10 +20,10 @@ const (
 	layoutPadNT   = 333
 	layoutPadNGT  = -1
 	layoutPadNMT  = 310
-	layoutPadNJE  = 8
+	layoutPadNJE  = 594
 	layoutPadNGJE = -1
 	layoutPadNMJE = -1
-	layoutPadNJP  = 598
+	layoutPadNJP  = 13
 	layoutPadNGJP = -1
 	layoutPadNMJP = -1
 	layoutPadNJO  = 580

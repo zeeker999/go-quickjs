@@ -40,6 +40,9 @@ type Workspace struct {
 	rehomePlans arena.Arena[rehomePlan] // findRehomes' plans
 	liveOps     arena.Arena[ir.LiveOp]
 	liveSets    arena.Arena[ir.LiveSet]
+	rangeRefs   arena.Arena[rangeRef]
+	rangesBuf   []liveRange
+	holeSegs    [64][8]liveRange
 	slotWalk    ssa.SlotWalk
 	// live is the builder of allocate's block liveness's sets
 	// (blockLiveness).
@@ -212,6 +215,7 @@ func (w *Workspace) init() {
 	w.rehomePlans.KeepBig()
 	w.liveOps.KeepBig()
 	w.liveSets.KeepBig()
+	w.rangeRefs.KeepBig()
 }
 
 // Bytes is the memory the workspace keeps between compiles: its arenas'
@@ -220,7 +224,7 @@ func (w *Workspace) init() {
 func (w *Workspace) Bytes() int {
 	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
-		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.live.Bytes()
+		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + capBytes(w.rangesBuf) + int(unsafe.Sizeof(w.holeSegs)) + w.live.Bytes()
 	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees) + capBytes(w.calls.ranges)
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
 	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.coldKeeps) + capBytes(w.amd64.keeping) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
@@ -270,6 +274,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.rehomePlans.RewindAt(cycle)
 	w.liveOps.RewindAt(cycle)
 	w.liveSets.RewindAt(cycle)
+	w.rangeRefs.RewindAt(cycle)
+	w.rangesBuf = w.rangesBuf[:0]
 	// The last compile's loop headers' plans, which were in the arenas.
 	clear(w.rehomesBuf)
 	w.rehomesBuf = w.rehomesBuf[:0]
@@ -453,6 +459,26 @@ func (c *core) groupPool(n int) []uint64 {
 func (c *core) keepGroupPool(s []uint64) {
 	if c.ws != nil {
 		c.ws.gpool, c.ws.gpoolUsed = s[:0], len(s)
+	}
+}
+
+func (c *core) rangeRefs(n int) []rangeRef {
+	if c.ws != nil {
+		return c.ws.rangeRefs.Make(n)
+	}
+	return make([]rangeRef, n)
+}
+
+func (c *core) rangesBuf() []liveRange {
+	if c.ws != nil {
+		return c.ws.rangesBuf[:0]
+	}
+	return nil
+}
+
+func (c *core) keepRangesBuf(s []liveRange) {
+	if c.ws != nil {
+		c.ws.rangesBuf = s[:0]
 	}
 }
 

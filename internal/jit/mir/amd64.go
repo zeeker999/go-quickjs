@@ -17283,10 +17283,18 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		if d != scratchA && d == kr && v.Op != ssa.OpSubI32 {
 			xr, kr = kr, xr
 		}
-		if v.Op == ssa.OpAddI32 && xr != d && kr != d && kr != amd64.RSP {
-			c.a.LeaIdx32(d, xr, kr, 1, 0)
-			c.setG(v, d)
-			break
+		if v.Op == ssa.OpAddI32 && xr != d && kr != d {
+			// Avoid a 3-component slow LEA ([rbp/r13 + idx + 0]): swap so
+			// the non-rbp/r13 operand is base, or fall back to mov+add if both are.
+			base, idx := xr, kr
+			if base&7 == 5 && idx&7 != 5 && base != amd64.RSP {
+				base, idx = idx, base
+			}
+			if base&7 != 5 && idx != amd64.RSP {
+				c.a.LeaIdx32(d, base, idx, 1, 0)
+				c.setG(v, d)
+				break
+			}
 		}
 		if d != scratchA && d != kr {
 			if xr != d {

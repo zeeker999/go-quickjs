@@ -1937,6 +1937,7 @@ func (c *core) leaves(b, to, other *ssa.Block) bool {
 type activeRange struct {
 	*interval
 	reg, cost, end int
+	cur, bound     int32
 }
 
 // scanState is what allocate's hints and its scan (scan) share: the phi
@@ -1976,6 +1977,11 @@ type scanState struct {
 	saves     callSaves
 	// spilled holds every interval that needs a slot, by register class.
 	spilled [2][]*interval
+	// Exact multi-range lifetimes for cross-block values with holes (holes.go).
+	ranges      []liveRange
+	rref        []rangeRef
+	hasHoles    bool
+	inactiveBuf [32]activeRange
 }
 
 // members is root r's members, in order of start.
@@ -2081,11 +2087,14 @@ func (sc *scanState) placeGroup(k, reg, r int) {
 // hinted is the register free holds that the value of interval it, of
 // class k and group r, is to share, or -1: its group's, else a phi's or
 // an argument's (above), not spoken for.
-func (sc *scanState) hinted(it *interval, k, r int, free []int) int {
+func (sc *scanState) hinted(it *interval, k, r int, free []int, blocked uint32) int {
 	if r >= 0 {
 		if g := sc.gm[r].end; g != 0 {
-			if i := slices.Index(free, int(g)-1); i >= 0 {
-				return i
+			reg := int(g) - 1
+			if blocked&(1<<reg) == 0 {
+				if i := slices.Index(free, reg); i >= 0 {
+					return i
+				}
 			}
 		}
 	}
@@ -2094,7 +2103,7 @@ func (sc *scanState) hinted(it *interval, k, r int, free []int) int {
 		if x == nil || !sc.c.hasLoc[x.ID] {
 			return -1
 		}
-		if l := sc.c.locAt(x); l.reg >= 0 && !sc.spoken(k, l.reg, it.start, it.end, r, hb, hi, x, v) {
+		if l := sc.c.locAt(x); l.reg >= 0 && blocked&(1<<l.reg) == 0 && !sc.spoken(k, l.reg, it.start, it.end, r, hb, hi, x, v) {
 			if i := slices.Index(free, l.reg); i >= 0 {
 				return i
 			}
@@ -2137,6 +2146,7 @@ func (c *core) scan(sc *scanState) {
 		}
 		var entries [32]activeRange
 		active := entries[:0]
+		inactive := sc.inactiveBuf[:0]
 		spilled := c.intervalRefs(len(cls))[:0]
 		nf := c.f.NumValues()
 		// idleAcross is, for budget interval it, the active interval of
@@ -2222,6 +2232,7 @@ func (c *core) scan(sc *scanState) {
 		// ends before an interval that starts no later, and the active
 		// are looked at only once one may.
 		minEnd := math.MaxInt
+		minInact := math.MaxInt
 		saves.next = 0
 		scratchEnd, stackEnd, budgetEnd := -1, -1, -1
 		for j, it := range cls {
@@ -2248,6 +2259,33 @@ func (c *core) scan(sc *scanState) {
 						// intervals: the scan prefers the last freed.
 						dying[nDying] = a.reg
 						nDying++
+					} else if a.cur >= 0 {
+						if int(a.bound) >= it.start {
+							if kept != i {
+								active[kept] = a
+							}
+							kept++
+							minEnd = min(minEnd, int(a.bound))
+							continue
+						}
+						rs := sc.rangesOf(a.v.ID)
+						for int(a.cur) < len(rs) && int(rs[a.cur].to) < it.start {
+							a.cur++
+						}
+						if int(a.cur) >= len(rs) {
+							free = append(free, a.reg)
+						} else if int(rs[a.cur].from) > it.start {
+							// Entered a live-range hole: release register while inactive.
+							a.bound = rs[a.cur].from
+							inactive = append(inactive, a)
+							minInact = min(minInact, int(a.bound))
+							free = append(free, a.reg)
+						} else {
+							a.bound = rs[a.cur].to
+							active[kept] = a
+							kept++
+							minEnd = min(minEnd, int(a.bound))
+						}
 					} else {
 						if kept != i {
 							active[kept] = a
@@ -2258,6 +2296,59 @@ func (c *core) scan(sc *scanState) {
 				}
 				active = active[:kept]
 				free = append(free, dying[:nDying]...)
+			}
+			if len(inactive) > 0 && minInact <= it.start {
+				kept := 0
+				minInact = math.MaxInt
+				for _, a := range inactive {
+					if int(a.bound) > it.start {
+						inactive[kept] = a
+						kept++
+						minInact = min(minInact, int(a.bound))
+						continue
+					}
+					rs := sc.rangesOf(a.v.ID)
+					for int(a.cur) < len(rs) && int(rs[a.cur].to) < it.start {
+						a.cur++
+					}
+					if int(a.cur) >= len(rs) {
+						continue
+					}
+					if int(rs[a.cur].from) <= it.start {
+						if fi := slices.Index(free, a.reg); fi >= 0 {
+							free = append(free[:fi], free[fi+1:]...)
+						}
+						a.bound = rs[a.cur].to
+						active = append(active, a)
+						minEnd = min(minEnd, int(a.bound))
+					} else {
+						a.bound = rs[a.cur].from
+						inactive[kept] = a
+						kept++
+						minInact = min(minInact, int(a.bound))
+					}
+				}
+				inactive = inactive[:kept]
+			}
+			var blocked, inactRegs uint32
+			if len(inactive) > 0 {
+				itEnd := int32(it.end)
+				itRs := sc.rangesOf(it.v.ID)
+				if itRs == nil {
+					for _, ia := range inactive {
+						inactRegs |= 1 << ia.reg
+						if itEnd >= ia.bound {
+							blocked |= 1 << ia.reg
+						}
+					}
+				} else {
+					for _, ia := range inactive {
+						inactRegs |= 1 << ia.reg
+						if itEnd >= ia.bound && rangesOverlap(sc.rangesOf(ia.v.ID)[ia.cur:], itRs) {
+							blocked |= 1 << ia.reg
+						}
+					}
+				}
 			}
 			r := roots[j]
 			if it.v.ID < nf && memOperand(it.v) {
@@ -2317,9 +2408,15 @@ func (c *core) scan(sc *scanState) {
 				ur := &rec[it.v.ID]
 				if it.v.Op != ssa.OpLoadSlot && it.v.Op != ssa.OpConstCell && int(ur.real) > it.start && (saves.next >= len(saves.pos) || int(saves.pos[saves.next]) >= int(ur.real)) {
 					if _, ok := splitCost(it.v, int(ur.real)+1); ok {
-						i := len(free) - 1
+						i := -1
 						for j := len(free) - 1; j >= 0; j-- {
 							reg := free[j]
+							if blocked&(1<<reg) != 0 {
+								continue
+							}
+							if i < 0 {
+								i = j
+							}
 							n := sc.waiting[k][reg]
 							if r >= 0 && gm[r].end == int32(reg)+1 && gm[r].room > 0 {
 								n--
@@ -2329,15 +2426,17 @@ func (c *core) scan(sc *scanState) {
 								break
 							}
 						}
-						reg := free[i]
-						c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: 0}, true
-						c.used[k] |= 1 << reg
-						sc.placed(k, reg, r)
-						active = append(active, activeRange{it, reg, itSlot, int(ur.real)})
-						free = append(free[:i], free[i+1:]...)
-						minEnd = min(minEnd, int(ur.real))
-						spilled = append(spilled, it)
-						continue
+						if i >= 0 {
+							reg := free[i]
+							c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: 0}, true
+							c.used[k] |= 1 << reg
+							sc.placed(k, reg, r)
+							active = append(active, activeRange{it, reg, itSlot, int(ur.real), -1, int32(ur.real)})
+							free = append(free[:i], free[i+1:]...)
+							minEnd = min(minEnd, int(ur.real))
+							spilled = append(spilled, it)
+							continue
+						}
 					}
 				}
 				c.setLoc(it.v, loc{reg: -1, spill: 0})
@@ -2348,7 +2447,7 @@ func (c *core) scan(sc *scanState) {
 			if len(free) > 0 {
 				i := -1
 				if r >= 0 || it.v.Op == ssa.OpPhi || phiOf[it.v.ID] != nil {
-					i = sc.hinted(it, k, r, free)
+					i = sc.hinted(it, k, r, free, blocked)
 				}
 				if i < 0 {
 					// Avoid registers held by other phis in the target
@@ -2371,11 +2470,25 @@ func (c *core) scan(sc *scanState) {
 					}
 					// The last freed, but one spoken for (spoken, for a
 					// value with no hint): waited for by a group but its
-					// own, whose register it is.
-					i = len(free) - 1
+					// own, whose register it is. Prefer genuinely free
+					// registers over registers inside an inactive hole.
+					firstUnblocked := -1
 					fallback := -1
+					holePick := -1
 					for j := len(free) - 1; j >= 0; j-- {
 						reg := free[j]
+						if blocked&(1<<reg) != 0 {
+							continue
+						}
+						if inactRegs&(1<<reg) != 0 {
+							if holePick < 0 {
+								holePick = j
+							}
+							continue
+						}
+						if firstUnblocked < 0 {
+							firstUnblocked = j
+						}
 						n := sc.waiting[k][reg]
 						if r >= 0 && gm[r].end == int32(reg)+1 && gm[r].room > 0 {
 							n--
@@ -2391,21 +2504,31 @@ func (c *core) scan(sc *scanState) {
 							}
 						}
 					}
-					if fallback >= 0 {
-						i = fallback
+					if i < 0 {
+						switch {
+						case fallback >= 0:
+							i = fallback
+						case firstUnblocked >= 0:
+							i = firstUnblocked
+						default:
+							i = holePick
+						}
 					}
 				}
-				reg := free[i]
-				c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: -1}, true
-				c.used[k] |= 1 << reg
-				sc.placed(k, reg, r)
-				active = append(active, activeRange{it, reg, itSlot, it.end})
-				if it.v.ID >= nf {
-					budgetEnd = max(budgetEnd, it.end)
+				if i >= 0 {
+					reg := free[i]
+					c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: -1}, true
+					c.used[k] |= 1 << reg
+					sc.placed(k, reg, r)
+					endPos, curIdx := sc.rangeInit(it, it.v)
+					active = append(active, activeRange{it, reg, itSlot, it.end, curIdx, int32(endPos)})
+					if it.v.ID >= nf {
+						budgetEnd = max(budgetEnd, it.end)
+					}
+					free = append(free[:i], free[i+1:]...)
+					minEnd = min(minEnd, endPos)
+					continue
 				}
-				free = append(free[:i], free[i+1:]...)
-				minEnd = min(minEnd, it.end)
-				continue
 			}
 			// Spill the interval whose slot costs least for the register it
 			// gives up, a budget loop's register among them, whose loop
@@ -2477,13 +2600,13 @@ func (c *core) scan(sc *scanState) {
 			// The ratios are compared as products, in floating point, which
 			// no function's weights overflow, each rounded (not fused).
 			vc, vr := float64(itSlot), float64(run[it.end+1]-run[it.start])
-			if made(it) {
+			if made(it) && blocked&(1<<active[bi].reg) == 0 {
 				victim, vi = active[bi].interval, bi
 				vc, vr = float64(active[bi].cost), float64(run[active[bi].end+1]-run[it.start])
 			}
 			for i, cur := range active {
 				e := cur.end
-				if made(cur.interval) || (cur.v.ID < nf && c.locs[cur.v.ID].spill >= 0) {
+				if blocked&(1<<cur.reg) != 0 || made(cur.interval) || (cur.v.ID < nf && c.locs[cur.v.ID].spill >= 0) {
 					continue
 				}
 				ac, ar := float64(cur.cost), float64(run[e+1]-run[it.start])
@@ -2515,7 +2638,7 @@ func (c *core) scan(sc *scanState) {
 				// its budget's register so, the caller's returned value and
 				// a cell's value read before it in two registers the loop
 				// never touched.
-				if i := idleAcross(victim); i >= 0 {
+				if i := idleAcross(victim); i >= 0 && blocked&(1<<active[i].reg) == 0 {
 					victim, vi, split = active[i].interval, i, false
 				}
 			}
@@ -2537,11 +2660,12 @@ func (c *core) scan(sc *scanState) {
 				} else {
 					c.setLoc(victim.v, loc{reg: -1, spill: s})
 				}
-				active[vi] = activeRange{it, reg, itSlot, it.end}
+				endPos, curIdx := sc.rangeInit(it, it.v)
+				active[vi] = activeRange{it, reg, itSlot, it.end, curIdx, int32(endPos)}
 				if it.v.ID >= nf {
 					budgetEnd = max(budgetEnd, it.end)
 				}
-				minEnd = min(minEnd, it.end)
+				minEnd = min(minEnd, endPos)
 			}
 			sc.placed(k, reg, r)
 			if !budget {
@@ -3010,6 +3134,7 @@ func (c *core) allocate() error {
 		r.cost = int32(min(int64(r.cost)+int64(w), math.MaxInt32))
 	}
 	mem, pairs := c.int32s(most)[:0], c.int32s(2 * most)[:0]
+	pairD := c.bytes(most)[:0]
 	gm := c.groupMembers(most)
 	member := func(r *useRec, id int) int32 {
 		if r.mid == 0 && r.def > 0 {
@@ -3019,9 +3144,10 @@ func (c *core) allocate() error {
 		return r.mid - 1
 	}
 	// Of a block with phis, each predecessor's end -- -1 for one not laid
-	// out -- and its edge's weight, found once for all its phis.
+	// out -- and its edge's weight and depth class, found once for all its phis.
 	var predEndBuf, predWBuf [16]int32
-	predEnd, predW := predEndBuf[:0], predWBuf[:0]
+	var predDBuf [16]byte
+	predEnd, predW, predD := predEndBuf[:0], predWBuf[:0], predDBuf[:0]
 	// kv are the values the calls' saves and the keep cells' coloring
 	// look at -- the calls, the keeps, the BigInts' boxes, the cells'
 	// addresses, the phis of sources -- in order, met with the uses.
@@ -3040,13 +3166,14 @@ func (c *core) allocate() error {
 			run[p+1] = run[p] + uint64(bw)
 		}
 		if len(b.Values) != 0 && b.Values[0].Op == ssa.OpPhi {
-			predEnd, predW = predEnd[:0], predW[:0]
-			for i, p := range b.Preds {
+			predEnd, predW, predD = predEnd[:0], predW[:0], predD[:0]
+			for _, p := range b.Preds {
 				e := int32(-1)
 				if inOrder[p.ID] {
 					e = int32(end[p.ID])
 				}
-				predEnd, predW = append(predEnd, e), append(predW, int32(weight(b, i)))
+				d := min(bits.OnesCount64(masks[b.ID]&masks[p.ID]), 3)
+				predEnd, predW, predD = append(predEnd, e), append(predW, int32(edgeWeights[d])), append(predD, byte(d))
 			}
 		}
 		for _, v := range b.Values {
@@ -3073,14 +3200,14 @@ func (c *core) allocate() error {
 						spend(v, predW[i])
 					}
 				}
-				if a != v && phiOf[a.ID] == nil {
-					phiOf[a.ID] = v
-				}
 				ma := int32(-1)
 				if a.ID < nv {
 					ma = member(&rec[a.ID], a.ID)
 				}
 				w := predW[i]
+				if a != v && (phiOf[a.ID] == nil || (ma >= 0 && w > gm[ma].weight)) {
+					phiOf[a.ID] = v
+				}
 				if mv >= 0 {
 					gm[mv].weight = max(gm[mv].weight, w)
 				}
@@ -3095,6 +3222,7 @@ func (c *core) allocate() error {
 				if a != v && mv >= 0 && isFloat(a) == isFloat(v) && gm[ma].off != mv+1 {
 					gm[ma].off = mv + 1
 					pairs = append(pairs, mv, ma)
+					pairD = append(pairD, predD[i])
 				}
 			}
 		}
@@ -3407,17 +3535,11 @@ func (c *core) allocate() error {
 		gm[i].off, gm[i].n, gm[i].room = int32(2*i), 1, 2
 		pool[2*i] = uint64(it.start)<<32 | uint64(i)
 	}
+	ranges, rref, hasHoles := c.buildLiveRanges(live, rec, iv, start, end, c.f.NumValues())
 	// The spill classes (spillClasses) are made of every pair, the groups
 	// of those whose intervals do not meet; the classes of a pair's
 	// component only once one of its values is spilled.
 	sclass := c.newSpillClasses(rec, iv, pos, start, xuses, live, mem, pairs)
-	kept := pairs[:0]
-	for p := 0; p < len(pairs); p += 2 {
-		if mv, ma := pairs[p], pairs[p+1]; gm[mv].start > gm[ma].end || gm[ma].start > gm[mv].end {
-			kept = append(kept, mv, ma)
-		}
-	}
-	pairs = kept
 	nm := len(mem)
 	gm = gm[:nm]
 	// The groups' tables and what the hints and the scan read of them,
@@ -3425,17 +3547,84 @@ func (c *core) allocate() error {
 	// a function of its own (scan), keeps its state off this function's
 	// frame, which is past 4 KB (TestScanFrame).
 	sc := &c.scanSt
-	*sc = scanState{c: c, gm: gm, pool: pool, rec: rec, phiOf: phiOf, inOrder: inOrder}
-	// overlap reports whether a member of group rb meets one of group ra:
-	// for each of rb's, the last of ra's to begin no later than it ends,
-	// which ends latest of those, ending no sooner than it begins.
+	*sc = scanState{c: c, gm: gm, pool: pool, rec: rec, phiOf: phiOf, inOrder: inOrder, iv: iv, ranges: ranges, rref: rref, hasHoles: hasHoles}
+	kept := pairs[:0]
+	keptD := pairD[:0]
+	var depthCount [4]int
+	for p := 0; p < len(pairs); p += 2 {
+		if mv, ma := pairs[p], pairs[p+1]; !sc.intervalsOverlap(int(mem[mv]), int(mem[ma])) {
+			kept = append(kept, mv, ma)
+			d := pairD[p/2]
+			keptD = append(keptD, d)
+			depthCount[3-d]++
+		}
+	}
+	pairs = kept
+	// Coalesce deepest-loop edges first (lsra's counting sort by weight class)
+	// so inner-loop backedges claim their phi group before outer/entry edges.
+	nonEmpty := 0
+	for _, n := range depthCount {
+		if n > 0 {
+			nonEmpty++
+		}
+	}
+	if nonEmpty > 1 {
+		var off [4]int
+		for i := 1; i < 4; i++ {
+			off[i] = off[i-1] + depthCount[i-1]
+		}
+		sorted := c.int32s(len(pairs))
+		for p := 0; p < len(pairs); p += 2 {
+			b := 3 - keptD[p/2]
+			dst := 2 * off[b]
+			sorted[dst], sorted[dst+1] = pairs[p], pairs[p+1]
+			off[b]++
+		}
+		pairs = sorted
+	}
+	var groupHole []bool
+	if hasHoles {
+		groupHole = c.bools(nm)
+		for i := range nm {
+			groupHole[i] = rref[mem[i]].n >= 2
+		}
+	}
+	// overlap reports whether a member of group rb meets one of group ra.
 	overlap := func(ra, rb int) bool {
+		if !hasHoles || (!groupHole[ra] && !groupHole[rb]) {
+			in := sc.members(ra)
+			for _, w := range sc.members(rb) {
+				s, e := w>>32, uint64(gm[uint32(w)].end)
+				i, _ := slices.BinarySearch(in, e<<32|math.MaxUint32)
+				if i > 0 && uint64(gm[uint32(in[i-1])].end) >= s {
+					return true
+				}
+			}
+			return false
+		}
+		// Keep the hole-free group (if any) on the binary-searched side so its
+		// member ends are strictly increasing and the loop can break early.
+		if groupHole[ra] && !groupHole[rb] {
+			ra, rb = rb, ra
+		}
 		in := sc.members(ra)
-		for _, w := range sc.members(rb) {
-			s, e := w>>32, uint64(gm[uint32(w)].end)
-			i, _ := slices.BinarySearch(in, e<<32|math.MaxUint32)
-			if i > 0 && uint64(gm[uint32(in[i-1])].end) >= s {
-				return true
+		mono := !groupHole[ra]
+		for _, wb := range sc.members(rb) {
+			mb := uint32(wb)
+			sb, eb := wb>>32, uint64(gm[mb].end)
+			idb := int(mem[mb])
+			i, _ := slices.BinarySearch(in, eb<<32|math.MaxUint32)
+			for j := i - 1; j >= 0; j-- {
+				ma := uint32(in[j])
+				if uint64(gm[ma].end) < sb {
+					if mono {
+						break
+					}
+					continue
+				}
+				if sc.intervalsOverlap(int(mem[ma]), idb) {
+					return true
+				}
 			}
 		}
 		return false
@@ -3465,9 +3654,10 @@ func (c *core) allocate() error {
 		if na+nb > int(gm[rx].room) {
 			// Room twice what it now holds, at the sc.pool's end.
 			at := len(sc.pool)
-			sc.pool = append(sc.pool, make([]uint64, 2*(na+nb))...)
+			need := 2 * (na + nb)
+			sc.pool = slices.Grow(sc.pool, need)[:at+need]
 			copy(sc.pool[at:], sc.members(rx))
-			gm[rx].off, gm[rx].room = int32(at), int32(2*(na+nb))
+			gm[rx].off, gm[rx].room = int32(at), int32(need)
 		}
 		to := sc.pool[gm[rx].off:][:na+nb]
 		for i, j, k := na-1, nb-1, na+nb-1; j >= 0; k-- {
@@ -3479,6 +3669,9 @@ func (c *core) allocate() error {
 		}
 		gm[rx].n = int32(na + nb)
 		gm[rx].start, gm[rx].last = min(gm[rx].start, gm[ry].start), max(gm[rx].last, gm[ry].last)
+		if hasHoles && groupHole[ry] {
+			groupHole[rx] = true
+		}
 	}
 	c.keepGroupPool(sc.pool)
 	// A group's register is waited for while members of it are still to
@@ -3641,6 +3834,9 @@ func (c *core) allocate() error {
 			vBlockID := int32(v.Block.ID) + 1
 			for i := range open {
 				oi := open[i]
+				if sc.inHoleAt(int(oi.id), int(last)) {
+					continue
+				}
 				s := int(home[oi.id]) - 1
 				if s < 0 {
 					if len(free) != 0 {
