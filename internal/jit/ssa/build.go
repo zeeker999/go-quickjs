@@ -3497,6 +3497,10 @@ func NeverInlined(p *ir.Program) bool {
 // is not done again. A callee with a loop is taken only if it is small and
 // leaves nothing to Go (smallLoop).
 func InlineCalls(p *ir.Program) ([]int, bool) {
+	return inlineCallsWith(p, nil)
+}
+
+func inlineCallsWith(p *ir.Program, f *Func) ([]int, bool) {
 	if p == nil || !p.Checked && p.Validate() != nil || inlineSize(p) > maxInline || len(p.Globals) != 0 || p.Captured != nil || p.DerivedConstructor || len(p.Handlers) != 0 || p.Forwards {
 		// A callee whose locals closures capture: an inlined frame's
 		// slots have no cells, and Go makes no closure on one. A derived
@@ -3519,12 +3523,20 @@ func InlineCalls(p *ir.Program) ([]int, bool) {
 			// leave the inlined frame at each.
 			return nil, false
 		case ir.Host:
-			calls = append(calls, pc)
+			if f != nil {
+				calls = f.appendInt(calls, pc)
+			} else {
+				calls = append(calls, pc)
+			}
 		case ir.Jump, ir.Branch:
 			if in.Whole {
 				// A comparison Go compares whole, which an inlined frame
 				// leaves to Go at.
-				calls = append(calls, pc)
+				if f != nil {
+					calls = f.appendInt(calls, pc)
+				} else {
+					calls = append(calls, pc)
+				}
 			}
 			if in.Target <= pc {
 				loops = true
@@ -4451,7 +4463,15 @@ type builder struct {
 	// dispatched are the blocks that check a call of several functions
 	// inlined at once calls one of them (planInlined), each that callee's
 	// frame (fillDispatch).
-	dispatched map[*Block]*frame
+	dispatched    []dispatchedEntry
+	dispatchedBuf [8]dispatchedEntry
+	// curDef is a flat per-block cache of b.defs for curDefBlk, valid for
+	// slot s when curDefMark[s] == curDefGen, avoiding hash probes on
+	// repeated reads and writes in the block being filled.
+	curDefBlk  *Block
+	curDef     []*Value
+	curDefMark []int32
+	curDefGen  int32
 	// through are the blocks that make a call of several natively past its
 	// checks of the functions it inlines (frame's through), at the call's
 	// own PC: the call translated as it is made, its callees not inlined.
@@ -4581,6 +4601,7 @@ type builder struct {
 	nextBlock int
 	next      *Block
 	splits    []*Block
+	splitsBuf [16]*Block
 
 	// BigInts' low bits (wraps): wrapped holds, by PC, whether the
 	// operator there is made on its operands' low 64 bits, 1 if so and 2
@@ -5270,7 +5291,8 @@ type frame struct {
 	// call -- an accessor, or Go for what a megamorphic site's own table
 	// and the megamorphic cache do not have -- which commit
 	// (commitsBuilt).
-	readCalls []int32
+	readCalls    []int32
+	readCallsBuf [8]int32
 	// base is a callee's first slot among the builder's, past the
 	// function's own and earlier callees'; blockAt its blocks, by its PC.
 	base    int
@@ -6298,9 +6320,9 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		call.Kind = BlockIf
 		first := block(call.PC)
 		if b.dispatched == nil {
-			b.dispatched = map[*Block]*frame{}
+			b.dispatched = b.dispatchedBuf[:0]
 		}
-		b.dispatched[first] = fr.poly[0]
+		b.dispatched = append(b.dispatched, dispatchedEntry{blk: first, fr: fr.poly[0]})
 		b.edge(call, first)
 		through(call, cont).Deferred = true
 		d = first
@@ -6325,9 +6347,9 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		}
 		next := block(call.PC)
 		if b.dispatched == nil {
-			b.dispatched = map[*Block]*frame{}
+			b.dispatched = b.dispatchedBuf[:0]
 		}
-		b.dispatched[next] = fr.poly[i+1]
+		b.dispatched = append(b.dispatched, dispatchedEntry{blk: next, fr: fr.poly[i+1]})
 		b.edge(d, next)
 		d = next
 	}
@@ -6507,7 +6529,7 @@ func (b *builder) inlineCallsOf(p *ir.Program) ([]int, bool) {
 			return a.calls, a.ok
 		}
 	}
-	calls, ok := InlineCalls(p)
+	calls, ok := inlineCallsWith(p, b.f)
 	b.inlineAsked = append(b.inlineAsked, inlineAnswer{p: p, calls: calls, ok: ok})
 	return calls, ok
 }
@@ -10087,7 +10109,7 @@ func (b *builder) loopEntries(entries []bool) {
 // after it -- but a callee's start, which goes to its first block -- as a
 // loop's back edges, and blk its header.
 func (b *builder) markBackedges(blk *Block) {
-	if b.dispatched[blk] != nil || b.through[blk] {
+	if b.dispatchedOf(blk) != nil || b.through[blk] {
 		// A check of which callee a call of several calls (planInlined),
 		// reached from the call's block, or the check before it, at the
 		// call's own PC -- or the call made natively past them: no loop's.
@@ -10332,6 +10354,44 @@ func (b *builder) write(slot int, blk *Block, v *Value) {
 // names apart (stateSlots).
 func (b *builder) found(slot int, blk *Block, v *Value) {
 	b.defs.put(blk.ID, slot, v)
+	if blk == b.curDefBlk && uint(slot) < uint(len(b.curDefMark)) {
+		b.curDef[slot] = v
+		b.curDefMark[slot] = b.curDefGen
+	}
+}
+
+func (b *builder) setCurDefBlock(blk *Block) {
+	if b.curDefBlk == blk {
+		return
+	}
+	b.curDefBlk = blk
+	n := b.nslots
+	if len(b.curDefMark) < n {
+		b.curDef = b.f.refsOf(n)
+		b.curDefMark = b.f.int32s(n)
+		b.curDefGen = 1
+		return
+	}
+	b.curDefGen++
+	if b.curDefGen == 0 {
+		clear(b.curDefMark)
+		b.curDefGen = 1
+	}
+}
+
+type dispatchedEntry struct {
+	_   [0]func()
+	blk *Block
+	fr  *frame
+}
+
+func (b *builder) dispatchedOf(blk *Block) *frame {
+	for i := range b.dispatched {
+		if b.dispatched[i].blk == blk {
+			return b.dispatched[i].fr
+		}
+	}
+	return nil
 }
 
 // read is slot's value in blk: a captured binding marked stale there
@@ -10359,14 +10419,21 @@ func (b *builder) read(slot int, blk *Block) *Value {
 // readVar is slot's value in blk, as SSA construction finds it (Braun et
 // al.): a captured binding's stale marker as it is.
 func (b *builder) readVar(slot int, blk *Block) *Value {
-	if v := b.defs.get(blk.ID, slot); v != nil {
-		if v.Block == &markBlock {
+	var cv *Value
+	if blk == b.curDefBlk && uint(slot) < uint(len(b.curDefMark)) && b.curDefMark[slot] == b.curDefGen {
+		cv = b.curDef[slot]
+	} else if cv = b.defs.get(blk.ID, slot); cv != nil && blk == b.curDefBlk && uint(slot) < uint(len(b.curDefMark)) {
+		b.curDef[slot] = cv
+		b.curDefMark[slot] = b.curDefGen
+	}
+	if cv != nil {
+		if cv.Block == &markBlock {
 			// Reached again while its predecessors are read: a loop's,
 			// whose phi this is, its arguments those reads find.
-			v = b.newPhiID(blk, v.ID)
-			b.found(slot, blk, v)
+			cv = b.newPhiID(blk, cv.ID)
+			b.found(slot, blk, cv)
 		}
-		return v
+		return cv
 	}
 	if ls := &b.last[blk.ID]; ls.s != nil && slot >= ls.fr.base && slot < ls.fr.base+ls.n {
 		// The value the block's last state has, which nothing wrote since
@@ -10428,7 +10495,6 @@ func (b *builder) mergeVar(slot int, blk *Block) *Value {
 	mark := b.marks[b.markDepth]
 	mark.Block = &markBlock
 	b.markDepth++
-	defer func() { b.markDepth-- }()
 	mark.ID = b.f.nextID
 	b.f.nextID++
 	b.found(slot, blk, mark)
@@ -10449,6 +10515,7 @@ func (b *builder) mergeVar(slot int, blk *Block) *Value {
 		// have, or else loaded here (heapMerge), never a phi.
 		v := b.heapMerge(blk, slot, phi, mark, args)
 		b.phiArgs = b.phiArgs[:at]
+		b.markDepth--
 		return v
 	}
 	if phi == mark {
@@ -10460,6 +10527,7 @@ func (b *builder) mergeVar(slot int, blk *Block) *Value {
 		if same {
 			v := args[0]
 			b.phiArgs = b.phiArgs[:at]
+			b.markDepth--
 			return v
 		}
 		phi = b.newPhiID(blk, mark.ID)
@@ -10473,6 +10541,7 @@ func (b *builder) mergeVar(slot int, blk *Block) *Value {
 		phi.Args = append(phi.Args, a)
 	}
 	b.phiArgs = b.phiArgs[:at]
+	b.markDepth--
 	return phi
 }
 
@@ -10923,8 +10992,9 @@ func (b *builder) prologueArgs(s *FrameState, fr *frame, pc int) {
 }
 
 func (b *builder) fill(blk *Block) {
+	b.setCurDefBlock(blk)
 	f := b.f
-	if x := b.dispatched[blk]; x != nil {
+	if x := b.dispatchedOf(blk); x != nil {
 		b.fillDispatch(blk, x)
 		return
 	}
@@ -11084,6 +11154,9 @@ func (b *builder) split(blk *Block, cond *Value, both bool) (yes, no, cont *Bloc
 	for _, x := range made {
 		b.seal(x)
 	}
+	if b.splits == nil {
+		b.splits = b.splitsBuf[:0]
+	}
 	b.splits = append(b.splits, made...)
 	b.next = cont
 	return yes, no, cont
@@ -11179,6 +11252,9 @@ func (b *builder) loop(blk *Block) (head, body, cont *Block) {
 	cont.Preds, cont.Backedge = []*Block{head}, []bool{false}
 	b.seal(body)
 	b.seal(cont)
+	if b.splits == nil {
+		b.splits = b.splitsBuf[:0]
+	}
 	b.splits = append(b.splits, made...)
 	b.next = cont
 	return head, body, cont
@@ -11207,6 +11283,9 @@ func (b *builder) loopTest(body, cont *Block, test *Value, exits bool) (yes, ste
 	}
 	b.seal(yes)
 	b.seal(step)
+	if b.splits == nil {
+		b.splits = b.splitsBuf[:0]
+	}
 	b.splits = append(b.splits, made...)
 	return yes, step
 }
@@ -11271,6 +11350,9 @@ func (b *builder) originGoesOn(pc int) bool {
 // register code, is built to call (frame's readCalls).
 func (b *builder) readCalled(pc int) {
 	if b.p.Origin != nil {
+		if b.cur.readCalls == nil {
+			b.cur.readCalls = b.cur.readCallsBuf[:0]
+		}
 		b.cur.readCalls = append(b.cur.readCalls, int32(pc))
 	}
 }
@@ -12656,7 +12738,8 @@ func (b *builder) instruction(blk *Block, pc int) {
 		c.Const = ir.Value{Bits: uint64(cell)}
 		if sf := b.strContentFB(); sf != nil {
 			if s, ok := sf.StringContent(pc); ok {
-				f.cache(c).Str = &s
+				ic := f.cache(c)
+				ic.Str, ic.HasStr = s, true
 			}
 		}
 		v := f.newValue(blk, OpLoadCell, Tagged, c)

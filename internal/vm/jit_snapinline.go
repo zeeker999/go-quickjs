@@ -454,9 +454,6 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 	if err != nil {
 		return ssa.InlineSite{}, false
 	}
-	// What its sites' caches have seen besides their entries, as its own
-	// compiles take it (jitRegSeenFeedback).
-	src.seenInlined(cl)
 	k := q.src.keep()
 	sc := k.scratch
 	var fwd *jitForwardFrame
@@ -582,6 +579,7 @@ type jitLateCallee struct {
 // ask (calleeOf).
 func (c *jitLateCallee) Resolve() (ssa.Feedback, bool) {
 	if c.fb == nil {
+		c.src.seenInlined(c.cl)
 		c.fb = c.src.calleeOf(c.cl, c.p, c.fwd)
 	}
 	// None where a snapshot's walk did not gather the callee: not inlined

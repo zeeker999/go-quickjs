@@ -94,8 +94,13 @@ rounds:
 		if intPhis(f) {
 			unboxed = true
 		}
-		first, last, guards = idTable(sc.first, f.nextID), idTable(sc.last, f.nextID), guards[:0]
-		sc.first, sc.last = first, last
+		if len(first) < f.nextID {
+			first, last = idTable(sc.first, f.nextID), idTable(sc.last, f.nextID)
+			sc.first, sc.last = first, last
+		} else {
+			first, last = first[:f.nextID], last[:f.nextID]
+		}
+		guards = guards[:0]
 		if substDirty || len(subst) < f.nextID {
 			subst = idTable(subst, f.nextID)
 		} else {
@@ -158,6 +163,10 @@ rounds:
 					}
 				}
 			}
+		}
+		for _, g := range guards {
+			id := g.v.Args[0].ID
+			first[id], last[id] = 0, 0
 		}
 		substDirty = replaced
 		if replaced {
@@ -240,9 +249,11 @@ rounds:
 	f.checkPass("numberEqualities")
 	sinkBranchControls(f)
 	f.checkPass("sinkBranchControls")
-	sinkLoopBoxes(f, false)
-	sinkLoopBoxes(f, true)
-	f.checkPass("sinkLoopBoxes")
+	if len(sc.facts.loops.header) > 0 {
+		sinkLoopBoxes(f, false)
+		sinkLoopBoxes(f, true)
+		f.checkPass("sinkLoopBoxes")
+	}
 	if rematerializeUpvalues(f) {
 		removeDead(f)
 	}

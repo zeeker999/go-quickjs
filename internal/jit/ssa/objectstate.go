@@ -2,22 +2,45 @@ package ssa
 
 // objectStatePlan replaces one tagged header slot in the states of a loop.
 type objectStatePlan struct {
+	loop     int
 	slot     int
 	old, box *Value
-	states   map[*FrameState]*FrameState
+	states   []objectStatePair
+	stateBuf [8]objectStatePair
+}
+
+type objectStatePair struct {
+	_       [0]func()
+	old, nw *FrameState
+}
+
+type loopGuard struct {
+	_    [0]func()
+	loop int
+	x, a *Value
+}
+
+type guardBox struct {
+	_      [0]func()
+	g, box *Value
 }
 
 func (p *objectStatePlan) state(f *Func, s *FrameState) *FrameState {
 	if s == nil || p.slot >= s.Len() || s.Slot(p.slot) != p.old {
 		return s
 	}
-	if out := p.states[s]; out != nil {
-		return out
+	for i := range p.states {
+		if p.states[i].old == s {
+			return p.states[i].nw
+		}
 	}
 	out := f.newState(*s)
 	f.openEdit()
 	f.setSlot(out, p.slot, p.box)
-	p.states[s] = out
+	if p.states == nil {
+		p.states = p.stateBuf[:0]
+	}
+	p.states = append(p.states, objectStatePair{old: s, nw: out})
 	return out
 }
 
@@ -66,7 +89,9 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 	for i := range lastUse {
 		lastUse[i] = -1
 	}
-	var guards map[int]map[*Value]*Value
+	var guardsBuf [16]loopGuard
+	guards := guardsBuf[:0]
+	hasGuard := f.bools(nl)
 	for _, b := range f.Blocks {
 		l := loops.loopOf(b.ID)
 		inner := l >= 0 && !outer[l] && !loops.irreducible[l]
@@ -99,13 +124,18 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 				if !inHeader[x.ID] || a.Block == h || !dom.dominates(a.Block, h) {
 					continue
 				}
-				if guards == nil {
-					guards = make(map[int]map[*Value]*Value)
+				hasGuard[l] = true
+				found := false
+				for i := range guards {
+					if guards[i].loop == l && guards[i].x == x {
+						guards[i].a = a
+						found = true
+						break
+					}
 				}
-				if guards[l] == nil {
-					guards[l] = make(map[*Value]*Value)
+				if !found {
+					guards = append(guards, loopGuard{loop: l, x: x, a: a})
 				}
-				guards[l][x] = a
 			}
 		}
 		if b.Control != nil && inHeader[b.Control.ID] {
@@ -115,13 +145,15 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 	if len(guards) == 0 {
 		return
 	}
-	var plans map[int]*objectStatePlan
-	var boxes map[*Value]*Value
+	var plansBuf [8]objectStatePlan
+	plans := plansBuf[:0]
+	var boxesBuf [8]guardBox
+	boxes := boxesBuf[:0]
 	work := nv + len(f.Blocks)
 	// Walk in block order so value and state IDs are deterministic.
 	for _, b := range f.Blocks {
 		l := loops.loopOf(b.ID)
-		if guards[l] == nil {
+		if l < 0 || !hasGuard[l] {
 			continue
 		}
 		if b.Header != nil && b.ID == int(loops.header[l]) && work > 0 {
@@ -130,29 +162,42 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 				if work < 0 {
 					break
 				}
-				g := guards[l][x]
+				var g *Value
+				for k := range guards {
+					if guards[k].loop == l && guards[k].x == x {
+						g = guards[k].a
+						break
+					}
+				}
 				if g == nil || lastUse[x.ID] >= b.ID {
 					continue
 				}
-				if plans == nil {
-					plans = make(map[int]*objectStatePlan)
-				}
-				box := boxes[g]
-				if box == nil {
-					if boxes == nil {
-						boxes = make(map[*Value]*Value)
+				var box *Value
+				for k := range boxes {
+					if boxes[k].g == g {
+						box = boxes[k].box
+						break
 					}
+				}
+				if box == nil {
 					box = f.newValue(g.Block, OpBoxObject, Tagged, x.Shadow, g)
 					box.Shadow = x.Shadow
-					boxes[g] = box
+					boxes = append(boxes, guardBox{g: g, box: box})
 				}
 				// A second pointer extends another root through the loop.
 				// Limit the exchange to one slot at this pressure.
-				plans[l] = &objectStatePlan{i, x, box, make(map[*FrameState]*FrameState)}
+				plans = append(plans, objectStatePlan{loop: l, slot: i, old: x, box: box})
 				break
 			}
 		}
-		if p := plans[l]; p != nil {
+		var p *objectStatePlan
+		for k := range plans {
+			if plans[k].loop == l {
+				p = &plans[k]
+				break
+			}
+		}
+		if p != nil {
 			b.Header, b.State = p.state(f, b.Header), p.state(f, b.State)
 			for _, v := range b.Values {
 				v.State = p.state(f, v.State)
@@ -166,8 +211,8 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 		for i := len(old); i < len(of); i++ {
 			of[i] = originAbsent
 		}
-		for _, box := range boxes {
-			of[box.ID] = OriginHeap
+		for _, gb := range boxes {
+			of[gb.box.ID] = OriginHeap
 		}
 		f.origins = OriginMap{of}
 	}

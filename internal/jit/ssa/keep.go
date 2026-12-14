@@ -56,7 +56,8 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	// order they were found; joins, the deep calls checked, with what each
 	// would have kept.
 	var kept []bool
-	var order []*Value
+	var orderBuf [16]*Value
+	order := orderBuf[:0]
 	var ph keepPhis
 	var joins []joinSaves
 	room := f.keepLimit() - f.Keeps
