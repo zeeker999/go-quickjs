@@ -17142,6 +17142,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// SSE's form is d op= y: d is v's own register, unless v is spilled
 		// or that register is y's, which d's copy of x would overwrite.
 		x, y := c.xmm(arg(0), xScratch0), c.xmm(arg(1), xScratch1)
+		if !c.enc.AVX && (v.Op == ssa.OpAddF64 || v.Op == ssa.OpMulF64) {
+			if l := c.locAt(v); l.reg >= 0 && amd64.XReg(l.reg) == y && x != y {
+				x, y = y, x
+			}
+		}
 		d := xScratch0
 		if l := c.locAt(v); l.reg >= 0 && (c.enc.AVX || amd64.XReg(l.reg) != y || y == x) {
 			d = amd64.XReg(l.reg)
@@ -17254,11 +17259,22 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		}
 		d := c.gdst(v)
 		if k.Op == ssa.OpConstI32 {
+			imm := int32(uint32(k.Const.Bits))
 			xr := c.gpr(x, d)
 			if xr != d {
+				if v.Op == ssa.OpAddI32 {
+					c.a.Lea32(d, xr, imm)
+					c.setG(v, d)
+					break
+				}
+				if v.Op == ssa.OpSubI32 && imm != math.MinInt32 {
+					c.a.Lea32(d, xr, -imm)
+					c.setG(v, d)
+					break
+				}
 				c.a.MovRR32(d, xr)
 			}
-			c.a.OpImm(op, d, int32(uint32(k.Const.Bits)), false)
+			c.a.OpImm(op, d, imm, false)
 			c.setG(v, d)
 			break
 		}
@@ -17266,6 +17282,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		kr := c.gpr(k, scratchC)
 		if d != scratchA && d == kr && v.Op != ssa.OpSubI32 {
 			xr, kr = kr, xr
+		}
+		if v.Op == ssa.OpAddI32 && xr != d && kr != d && kr != amd64.RSP {
+			c.a.LeaIdx32(d, xr, kr, 1, 0)
+			c.setG(v, d)
+			break
 		}
 		if d != scratchA && d != kr {
 			if xr != d {
