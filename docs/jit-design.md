@@ -5290,9 +5290,11 @@ and may go before it; the projection counts it after.
   and second truth test. A call-free inner loop can keep two nonzero
   double constants when its header has room. Repeated unboxings reuse a
   dominating guard's result. Floating-point arithmetic can reuse a dying
-  operand, and AVX-capable amd64 can use a three-operand instruction.
-  Over NavierStokes' 20 held compiles, the latter removed another 238
-  register copies and 1,201 bytes.
+  operand. On arm64 either source can supply the destination. A chain
+  of local results can use a fresh register when one is free, while a
+  loop-carried phi can retain its register. On AVX-capable amd64,
+  three-operand arithmetic removed another 238 register copies and
+  1,201 bytes across NavierStokes' 20 held compiles.
 
   **W6.** On amd64 the allocator can lend R11 and DX to bounded arithmetic
   intervals, using SI as the frame base across a run that borrows DX.
@@ -5331,44 +5333,56 @@ and may go before it; the projection counts it after.
 
   | Program | Compiles | Spill cost, base → stage | Edge cost, base → stage | Slots, base → stage | lsra edge cost |
   | --- | ---: | ---: | ---: | ---: | ---: |
-  | Typescript | 562 | 3,308,043 → 3,189,463 | 511,595 → 450,709 | 8,962 → 8,140 | 174,110 |
+  | Typescript | 562 | 3,311,430 → 3,190,511 | 515,674 → 450,452 | 8,960 → 8,140 | 174,109 |
   | zlib | 29 | 1,848,672 → 1,774,982 | 264,583 → 253,049 | 1,196 → 993 | 178,863 |
   | Mandreel | 100 | 2,421,953 → 2,378,906 | 190,979 → 166,622 | 1,672 → 1,616 | 65,442 |
   | PdfJS | 98 | 246,839 → 240,748 | 67,416 → 40,513 | 1,765 → 1,543 | 10,475 |
   | Gameboy | 290 | 115,890 → 95,500 | 47,555 → 43,681 | 1,565 → 1,508 | 2,768 |
 
   Counting even the intervals made again at every use gives Typescript
-  3,310,178 → 3,310,385 and PdfJS 247,218 → 247,280. Rematerialization
-  saves 120,922 and 6,532 weighted accesses respectively. Toggling just
+  3,313,565 → 3,313,004 and PdfJS 247,218 → 247,280. Rematerialization
+  saves 122,493 and 6,532 weighted accesses respectively. Toggling just
   W8's edge coalescing and slot colouring on these same inputs reduced
   edge cost and slots on all five. It kept spill cost equal on four and
   reduced it on zlib. The remaining gap to lsra is largest on Gameboy.
 
-  On the final Linux amd64 builds, six paired rounds ran ten compiles
-  per function in a fresh process per program. The two builds swapped
-  CPUs each round. Each entry is the median of the six within-round
-  percentage changes. Preparation counts ordinary uses exactly and
-  visits each shared frame-state node once to establish whether an exit
-  needs the value.
+  On Linux amd64, each program ran in a fresh process pinned to one
+  CPU, with ten compiles per function (`-jitcompile 10`). The ordinary
+  base and stage builds ran in turn, alternating which ran first.
+  Each entry is the median percentage change within eight pairs
+  (twelve for Gameboy). Preparation counts ordinary uses exactly and
+  visits each shared frame-state node once to find the exit's uses.
 
-  | Program | Prepare | Liveness | Scan | Total compile |
-  | --- | ---: | ---: | ---: | ---: |
-  | Typescript | +2.9% | −46.5% | +2.8% | +0.9% |
-  | zlib | −2.2% | −14.1% | −3.8% | −1.5% |
-  | Mandreel | +0.4% | −41.0% | +7.7% | +0.8% |
-  | PdfJS | +5.3% | −44.9% | +2.5% | −0.1% |
-  | Gameboy | +3.7% | −36.4% | +5.8% | +1.2% |
+  | Program | Prepare | Liveness | Scan | Call saves | Total compile |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Typescript | −2.3% | −48.4% | −0.7% | +1.4% | −1.8% |
+  | zlib | −4.7% | −13.5% | −3.8% | 0.0% | −0.3% |
+  | Mandreel | +0.9% | −40.8% | +7.4% | +9.3% | +0.3% |
+  | PdfJS | +6.2% | −44.7% | +4.4% | +4.7% | +1.1% |
+  | Gameboy | +2.3% | −37.8% | +2.9% | +6.0% | +0.3% |
 
-  Mandreel's scan had the largest median increase of any phase on the
-  five programs. Ten more pairs on one CPU, running the builds in turn
-  and alternating which ran first, put its median scan at 1.955 ms for
-  the base and 2.065 ms for the stage (+4.1% within pairs).
+  No phase exceeded the 10% limit on these builds. Gameboy's call saves
+  measured +11.2% in eight pairs at placement zero. Repeating at all
+  eight placements gave +6.8% across 32 pairs. The same repeats put
+  Mandreel's scan at +6.2% and its call saves at +4.3%.
 
-  The V8 version 7 composite rose from 15,509 to 15,578 (+0.4%) on
-  Linux amd64 and from 21,016 to 21,117 (+0.5%) on Darwin arm64. Each
-  score is the geometric mean of the medians of three official runs at
-  JIT placements 0, 3, 5 and 6. Both gains were below the +1.6% low
-  projection made after stage 7's int32 work.
+  The V8 version 7 composite rose from 16,718 to 17,489 (+4.6%) on
+  Linux amd64 and from 16,528 to 16,634 (+0.6%) on Darwin arm64.
+  Each score is the geometric mean of the medians of three official
+  runs at JIT placements 0, 3, 5 and 6. A serial Linux repeat on one
+  CPU scored 18,595 and 18,847 (+1.4%). The +1.6 / +3.3 / +6.8%
+  projection spans the parallel Linux result. The serial Linux and Mac
+  results fall below its low estimate. The linked arm64 RegExp routines
+  start at a 64-byte boundary. Their offset had moved UTF-16 exec by 11%
+  with the same JIT instructions.
+
+  Across all 486 microbenchmarks at eight placements, the geometric
+  mean time fell 1.0% on Linux and 3.7% on the Mac. No test took 3%
+  longer at every placement on either host. Linux Web Tooling measured
+  +3.5% steady and +3.6% including warm-up in the four-placement run.
+  Reversing the build order and repeating the 18 workloads in six
+  groups at eight placements gave −1.8% and +0.5%, respectively. The
+  Mac's four-placement Web Tooling totals were −6.7% and +1.3%.
 
 ### Stage 8: allocation and final shapes
 

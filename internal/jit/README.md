@@ -3620,7 +3620,12 @@ numbers compares their integer operands when both fit the same signed
 or unsigned int32 range, including an immediate integer constant.
 On amd64 with AVX, an arithmetic result in a different register from
 its first operand uses a three-operand scalar instruction. The SSE2
-path copies the first operand where needed.
+path copies the first operand where needed. On arm64 either source can
+give its register to the result at its last use. A temporary holding a
+constant can thus give a predecessor the register its phi expects.
+When another register is free, a chain of arithmetic on a local
+temporary can use a fresh destination at the next operation. A
+loop-carried phi can still supply its register to the result.
 Strict equality of a tagged value with a number, boolean, null or
 undefined compares its word with the constant. It has no exit state,
 and a branch can use its flags. Either zero compares equal to zero and
@@ -7353,7 +7358,9 @@ for replace and replaceAll -- jumps to a routine of its own
 rather than to `LeafFast`: machine code for amd64 and arm64 that
 `internal/vm/internal/regexpgen` lays from package vm's layout, linked
 into the binary (`internal/vm/regexproutines`), as V8's RegExp builtins
-are code of its CodeStubAssembler and Torque. A routine makes the whole
+are code of its CodeStubAssembler and Torque. On arm64 the linker aligns
+the routines' block to 64 bytes, so growth elsewhere in the binary keeps
+their instruction offsets within a cache line. A routine makes the whole
 call as Go's leaf does, or goes on to `LeafFast` with the call as it
 found it, before it has written anything a script can see. It makes it
 where the RegExp is one the realm made (its shape the realm's first
