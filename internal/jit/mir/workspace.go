@@ -482,6 +482,7 @@ func (c *core) keepRangesBuf(s []liveRange) {
 	}
 }
 
+//go:noinline
 func (c *core) words(n int) valueSet {
 	if c.ws != nil {
 		return c.ws.words.Make(n)

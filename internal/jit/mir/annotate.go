@@ -35,9 +35,13 @@ type annotation struct {
 
 // mark begins a stretch of tag at the code's end.
 func (c *compiler) mark(tag string) {
-	if c.ann == nil {
-		return
+	if c.ann != nil {
+		c.markSlow(tag)
 	}
+}
+
+//go:noinline
+func (c *compiler) markSlow(tag string) {
 	c.ann.marks = append(c.ann.marks, Mark{Off: c.a.Len(), Tag: tag})
 	c.ann.cur = tag
 }
