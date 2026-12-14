@@ -1822,6 +1822,7 @@ type scratch struct {
 	escEntries   []Entry
 	escUnresumed []int
 	escUnentered []int
+	escMatNodes  []escMatNode
 	// frameOfUsed, incompleteUsed, defUsed and phiArgsUsed are how far
 	// the compiles since the workspace's last rewind wrote frameOf,
 	// incomplete, the definitions' two tables (defEntries, defSpare)
