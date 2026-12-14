@@ -1342,7 +1342,7 @@ func (e *escaper) propagate() {
 				if ok {
 					// Kept alive with the code by the VM, as its answer
 					// was when asked here.
-					e.f.VirtualAsked = append(e.f.VirtualAsked, o.site.Pool)
+					e.f.VirtualAsked = e.f.appendUintptr(e.f.VirtualAsked, o.site.Pool)
 				}
 				if !ok || shape == 0 || proto == 0 {
 					o.escaped, changed = true, true
