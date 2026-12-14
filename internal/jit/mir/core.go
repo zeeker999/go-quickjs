@@ -2460,9 +2460,13 @@ func (c *core) scan(sc *scanState) {
 								if op.Op != ssa.OpPhi {
 									break
 								}
-								if op != p && isFloat(op) == float && c.hasLoc[op.ID] {
-									if pr := c.locs[op.ID].reg; pr >= 0 {
-										avoid |= 1 << pr
+								if op != p && isFloat(op) == float {
+									if c.hasLoc[op.ID] {
+										if pr := c.locs[op.ID].reg; pr >= 0 {
+											avoid |= 1 << pr
+										}
+									} else if or := sc.root(op); or >= 0 && gm[or].end != 0 {
+										avoid |= 1 << (gm[or].end - 1)
 									}
 								}
 							}
@@ -5385,23 +5389,26 @@ func argumentsOf(array *ssa.Value) bool {
 // arm64 instruction can overwrite either source, even for a quotient.
 func (c *core) reusableOperands(v *ssa.Value) []*ssa.Value {
 	switch v.Op {
-	case ssa.OpAddI32, ssa.OpSubI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov,
+	case ssa.OpAddI32, ssa.OpSubI32,
 		ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32,
 		ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32,
-		ssa.OpMulI32, ssa.OpDivI32, ssa.OpDivU32, ssa.OpRemI32, ssa.OpRemU32,
-		ssa.OpNotI32, ssa.OpClz32, ssa.OpNot, ssa.OpBoolToI32:
+		ssa.OpMulI32, ssa.OpNotI32:
 		return v.Args
-	case ssa.OpAddF64, ssa.OpMulF64:
-		return v.Args
-	case ssa.OpSubF64, ssa.OpDivF64:
-		if !c.localAMD64 || c.enc.AVX {
+	case ssa.OpAddI32Ov, ssa.OpSubI32Ov,
+		ssa.OpDivI32, ssa.OpDivU32, ssa.OpRemI32, ssa.OpRemU32,
+		ssa.OpClz32, ssa.OpNot, ssa.OpBoolToI32:
+		if !c.localAMD64 {
+			return v.Args
+		}
+	case ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64,
+		ssa.OpMinF64, ssa.OpMaxF64:
+		if !c.localAMD64 {
 			return v.Args
 		}
 		return v.Args[:1]
 	case ssa.OpNegF64, ssa.OpAbsF64, ssa.OpSqrtF64,
 		ssa.OpFloorF64, ssa.OpCeilF64, ssa.OpTruncF64,
-		ssa.OpRoundF64, ssa.OpSignF64, ssa.OpFroundF64,
-		ssa.OpMinF64, ssa.OpMaxF64:
+		ssa.OpRoundF64, ssa.OpSignF64, ssa.OpFroundF64:
 		return v.Args
 	}
 	return nil
