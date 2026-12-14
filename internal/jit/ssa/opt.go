@@ -106,7 +106,7 @@ rounds:
 		} else {
 			subst = subst[:f.nextID]
 		}
-		replaced := false
+		replaced, replacedTagged := false, false
 		find := func(v *Value) *Value {
 			for v.ID < len(subst) && subst[v.ID] != nil {
 				v = subst[v.ID]
@@ -129,6 +129,9 @@ rounds:
 				op := v.Op
 				if w := simplify(f, v); w != nil {
 					subst[v.ID], replaced = w, true
+					if v.Type == Tagged {
+						replacedTagged = true
+					}
 					changed = true
 					continue
 				}
@@ -144,6 +147,9 @@ rounds:
 						if v.Op == OpCheckInit {
 							if w := repeated(OpCheckInit, v.Args[0], b, v); w != nil {
 								subst[v.ID], replaced = w, true
+								if v.Type == Tagged {
+									replacedTagged = true
+								}
 								changed = true
 								continue
 							}
@@ -156,6 +162,9 @@ rounds:
 					if v.Op.isGuard() && v.Op != OpCheckInit && !v.Op.readsMemory() {
 						if w := repeated(v.Op, v.Args[0], b, v); w != nil {
 							subst[v.ID], replaced = w, true
+							if v.Type == Tagged {
+								replacedTagged = true
+							}
 							changed = true
 							continue
 						}
@@ -170,7 +179,7 @@ rounds:
 		}
 		substDirty = replaced
 		if replaced {
-			rewriteChain(f, subst)
+			rewriteChain(f, subst, replacedTagged)
 		}
 		// The truncated arithmetic and the comparisons of exact integers
 		// (ints.go), after the walk, which has folded their operands -- a
@@ -1616,13 +1625,37 @@ func rewriteSlotsChain(nd *slotNode, seen []bool, subst []*Value) {
 // replaced with, followed to its end: its walk with the look-up in line,
 // at every value, operand and slot, where a call of a function's value,
 // which cannot be, had been a third of the walk's time.
-func rewriteChain(f *Func, subst []*Value) {
+func rewriteChain(f *Func, subst []*Value, states bool) {
 	n := len(subst)
 	find := func(v *Value) *Value {
 		for v.ID < n && subst[v.ID] != nil {
 			v = subst[v.ID]
 		}
 		return v
+	}
+	if !states {
+		for _, b := range f.Blocks {
+			kept := b.Values[:0]
+			for _, v := range b.Values {
+				if v.ID < n && subst[v.ID] != nil {
+					continue
+				}
+				for i, a := range v.Args {
+					if a != nil && a.ID < n && subst[a.ID] != nil {
+						v.Args[i] = find(a)
+					}
+				}
+				if v.Op == OpLoadCell || v.Op == OpKept {
+					v.Shadow = v.Args[0]
+				}
+				kept = append(kept, v)
+			}
+			b.Values = kept
+			if b.Control != nil && b.Control.ID < n && subst[b.Control.ID] != nil {
+				b.Control = find(b.Control)
+			}
+		}
+		return
 	}
 	// A node of states' slots is rewritten once, for every state that has
 	// it (rewriteSlotsChain).
@@ -1736,6 +1769,21 @@ func removeDead(f *Func) bool {
 				if x != nil && !live[x.ID] {
 					live[x.ID] = true
 					work = append(work, x)
+				}
+			}
+			return
+		}
+		if s.height == 1 {
+			for _, kid := range nd.kids {
+				if seen[kid.id] {
+					continue
+				}
+				seen[kid.id] = true
+				for _, x := range kid.vals {
+					if x != nil && !live[x.ID] {
+						live[x.ID] = true
+						work = append(work, x)
+					}
 				}
 			}
 			return

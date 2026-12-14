@@ -3207,7 +3207,7 @@ func (e *escaper) transform() {
 			}
 		}
 	}
-	rewriteChain(f, subst)
+	rewriteChain(f, subst, true)
 	if hasChecks {
 		chainChecks(f)
 	}

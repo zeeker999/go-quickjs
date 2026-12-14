@@ -10711,12 +10711,25 @@ func (sf *stateFrame) names(pc, n, i int) bool {
 func (sf *stateFrame) slotsAt(l []int32, pc, n int) []int32 {
 	liveEnd := sf.liveEnd(n)
 	if liveEnd > 0 {
-		for i := range sf.p.Live.Slots(pc) {
-			if i >= liveEnd {
-				break
+		if m, ok := sf.p.Live.SlotsMask(pc); ok {
+			for m != 0 {
+				i := bits.TrailingZeros64(m)
+				if i >= liveEnd {
+					break
+				}
+				m &= m - 1
+				if !sf.excluded(i) {
+					l = append(l, int32(i))
+				}
 			}
-			if !sf.excluded(i) {
-				l = append(l, int32(i))
+		} else {
+			for i := range sf.p.Live.Slots(pc) {
+				if i >= liveEnd {
+					break
+				}
+				if !sf.excluded(i) {
+					l = append(l, int32(i))
+				}
 			}
 		}
 	}
@@ -10751,12 +10764,23 @@ func (sf *stateFrame) slotsChanged(l []int32, pc0, n0, pc1, n1 int, dirty ...[]i
 		}
 	}
 	le0, le1 := sf.liveEnd(n0), sf.liveEnd(n1)
-	if lo := min(le0, le1); lo > 0 {
-		for i := range sf.p.Live.Changed(pc0, pc1) {
-			if i >= lo {
-				break
+	if lo := min(le0, le1); lo > 0 && pc0 != pc1 {
+		if m, ok := sf.p.Live.ChangedMask(pc0, pc1); ok {
+			for m != 0 {
+				i := bits.TrailingZeros64(m)
+				if i >= lo {
+					break
+				}
+				m &= m - 1
+				l = append(l, int32(i))
 			}
-			l = append(l, int32(i))
+		} else {
+			for i := range sf.p.Live.Changed(pc0, pc1) {
+				if i >= lo {
+					break
+				}
+				l = append(l, int32(i))
+			}
 		}
 	}
 	for i := min(le0, le1); i < max(le0, le1); i++ {
@@ -10764,6 +10788,18 @@ func (sf *stateFrame) slotsChanged(l []int32, pc0, n0, pc1, n1 int, dirty ...[]i
 	}
 	for i := min(n0, n1); i < top; i++ {
 		l = append(l, int32(i))
+	}
+	switch len(l) {
+	case 0, 1:
+		return l
+	case 2:
+		if l[0] == l[1] {
+			return l[:1]
+		}
+		if l[0] > l[1] {
+			l[0], l[1] = l[1], l[0]
+		}
+		return l
 	}
 	slices.Sort(l)
 	return slices.Compact(l)
