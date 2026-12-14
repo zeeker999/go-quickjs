@@ -826,28 +826,49 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, bool, error) {
 		first = firstChanged
 	}
 	// Cold fixups (padN..n-1): no JCC padding, only alignments and shortened jumps.
-	sum := int(before[padN])
-	if !a.aligned {
-		for i := padN; i < n; i++ {
-			before[i] = int32(sum)
-			if short[i] {
-				sum += int(fixups[i].kind()) + 2
+	// Interior hot padding or an earlier cold jump losing rel8 shortening can
+	// push a cold jump past rel8 range, so converge short[padN..n-1] here.
+	for {
+		sum := int(before[padN])
+		if !a.aligned {
+			for i := padN; i < n; i++ {
+				before[i] = int32(sum)
+				if short[i] {
+					sum += int(fixups[i].kind()) + 2
+				}
+			}
+		} else {
+			for i := padN; i < n; i++ {
+				before[i] = int32(sum)
+				f := fixups[i]
+				if f.kind() == fixAlign {
+					al := int(f.align())
+					cur := int(f.at) - sum
+					sum += al - 1 - (al-cur%al)%al
+				} else if short[i] {
+					sum += int(f.kind()) + 2
+				}
 			}
 		}
-	} else {
+		before[n] = int32(sum)
+		coldOverflow := false
 		for i := padN; i < n; i++ {
-			before[i] = int32(sum)
-			f := fixups[i]
-			if f.kind() == fixAlign {
-				al := int(f.align())
-				cur := int(f.at) - sum
-				sum += al - 1 - (al-cur%al)%al
-			} else if short[i] {
-				sum += int(f.kind()) + 2
+			if !short[i] {
+				continue
 			}
+			f := fixups[i]
+			lb := labels[f.label]
+			from := int(f.start) - int(before[i]) + 2
+			to := int(lb.pos) - int(before[lb.first])
+			if uint(to-from+128) > 255 {
+				short[i] = false
+				coldOverflow = true
+			}
+		}
+		if !coldOverflow {
+			break
 		}
 	}
-	before[n] = int32(sum)
 	// Verify any hot short jump whose target is past padN (rare: right at the
 	// hot/cold boundary). If one overflows, un-shorten it and recompute once.
 	overflow := false

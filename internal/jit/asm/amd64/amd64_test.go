@@ -334,6 +334,56 @@ func TestFinishPadJCC(t *testing.T) {
 	}
 }
 
+func TestFinishPadJCCColdShortBackJump(t *testing.T) {
+	t.Parallel()
+	// Regression test: a cold backward jump after MarkPadJCCEnd that is within
+	// rel8 range before hot JCC padding can be pushed past -128 bytes once hot
+	// JCC padding inserts NOPs between the hot target and MarkPadJCCEnd.
+	for lead := range 32 {
+		var a Asm
+		a.PadJCC = true
+		for range lead {
+			a.buf = append(a.buf, 0x90)
+		}
+		hot := a.NewLabel()
+		far := a.NewLabel()
+		a.Bind(hot)
+		// Emit 17 dense long hot jumps into far cold code (~119 bytes total) so
+		// none shortens, leaving cold backward jumps at -121..-123 (within rel8
+		// range) until hot jccPad NOPs at 32-byte boundaries push them past -128.
+		for range 17 {
+			a.buf = append(a.buf, 0x90)
+			a.Jcc(CondE, far)
+		}
+		a.MarkPadJCCEnd(true)
+		a.Jcc(CondNE, hot)
+		a.Jmp(hot)
+		for range 200 {
+			a.buf = append(a.buf, 0x90)
+		}
+		a.Bind(far)
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("lead=%d: Finish: %v", lead, err)
+		}
+		targets, _ := decodeJumps(t, code)
+		want := make([]int, 19)
+		for i := range 17 {
+			want[i] = a.Offset(far)
+		}
+		want[17] = a.Offset(hot)
+		want[18] = a.Offset(hot)
+		if len(targets) != len(want) {
+			t.Fatalf("lead=%d: got %d jumps, want %d", lead, len(targets), len(want))
+		}
+		for i, to := range targets {
+			if to != want[i] {
+				t.Fatalf("lead=%d jump %d: got target %d, want %d", lead, i, to, want[i])
+			}
+		}
+	}
+}
+
 func TestLea32(t *testing.T) {
 	t.Parallel()
 	var a Asm
