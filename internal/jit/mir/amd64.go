@@ -487,6 +487,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.a, c.stubs = &amd64.Asm{}, map[stubKey]amd64.Label{}
 		c.labels = make([]amd64.Label, numBlocks(f))
 	}
+	c.a.PadJCC = c.enc.PadJCC
 	entries := make(map[int]int, len(f.Entries))
 	for _, b := range c.order {
 		c.labels[b.ID] = c.a.NewLabel()
@@ -571,6 +572,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		}
 		c.block(b, next)
 	}
+	c.a.MarkPadJCCEnd()
 	// The exits, each a description where they have one (TableExits):
 	// room for one each reserved at once, a size hint, which the
 	// descriptions not made leave unused.

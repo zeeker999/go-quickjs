@@ -250,3 +250,86 @@ func TestAlign(t *testing.T) {
 		t.Errorf("%d jumps short, want the forward and the back one", short)
 	}
 }
+
+func TestFinishPadJCC(t *testing.T) {
+	t.Parallel()
+	// Exercise every starting offset mod 32 for both short and long jumps,
+	// plus an enclosing short jump pushed past 127 bytes by interior padding.
+	for lead := range 32 {
+		var a Asm
+		a.PadJCC = true
+		for range lead {
+			a.buf = append(a.buf, 0x90)
+		}
+		near, far := a.NewLabel(), a.NewLabel()
+		a.Jcc(CondE, near)
+		for range 120 {
+			a.buf = append(a.buf, 0x90)
+		}
+		a.Jcc(CondNE, far)
+		a.Bind(near)
+		for range 140 {
+			a.buf = append(a.buf, 0x90)
+		}
+		a.Jmp(near)
+		a.Bind(far)
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("lead=%d: Finish: %v", lead, err)
+		}
+		targets, _ := decodeJumps(t, code)
+		want := []int{a.Offset(near), a.Offset(far), a.Offset(near)}
+		if len(targets) != len(want) {
+			t.Fatalf("lead=%d: got %d jumps, want %d", lead, len(targets), len(want))
+		}
+		for i, to := range targets {
+			if to != want[i] {
+				t.Fatalf("lead=%d jump %d: got target %d, want %d", lead, i, to, want[i])
+			}
+		}
+		// Verify no jump crosses or ends on a 32-byte boundary.
+		for i := 0; i < len(code); {
+			b := code[i]
+			var blen int
+			switch {
+			case b == 0xEB || (b >= 0x70 && b <= 0x7F):
+				blen = 2
+			case b == 0xE9:
+				blen = 5
+			case b == 0x0F && i+1 < len(code) && code[i+1] >= 0x80 && code[i+1] <= 0x8F:
+				blen = 6
+			default:
+				i++
+				continue
+			}
+			end := i + blen
+			if i/32 != (end-1)/32 || end%32 == 0 {
+				t.Fatalf("lead=%d: jump at %d..%d crosses or ends on 32B boundary", lead, i, end)
+			}
+			i = end
+		}
+	}
+
+	// Verify a macro-fusable CMP+Jcc pair crossing or ending on a 32-byte
+	// boundary is padded before CMP so the fused pair starts at 0 mod 32.
+	for lead := 26; lead <= 31; lead++ {
+		var a Asm
+		a.PadJCC = true
+		for range lead {
+			a.buf = append(a.buf, 0x90)
+		}
+		target := a.NewLabel()
+		a.OpImm(Cmp, RAX, 1, true) // 4 bytes: 48 83 f8 01
+		a.Jcc(CondE, target)       // 2 bytes: 74 00
+		a.Bind(target)
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("fused lead=%d: Finish: %v", lead, err)
+		}
+		// Total fused pair is 6 bytes, so lead in 26..31 always crosses or
+		// ends on 32 and must be padded to offset 32 (48 83 f8 01 74 00).
+		if len(code) < 38 || code[32] != 0x48 || code[33] != 0x83 || code[36] != 0x74 {
+			t.Fatalf("fused lead=%d: expected CMP+Jcc fused at offset 32, got %x", lead, code[26:])
+		}
+	}
+}
