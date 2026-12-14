@@ -243,8 +243,12 @@ type core struct {
 	// rehomeFollow's where there is no workspace (else the workspace's).
 	rehomes     []*rehomePlan
 	rehomeStack []*ssa.Value
-	// shadowSeen is stableShadow's list of the phis its walk has met.
-	shadowSeen []int
+	// shadowSeen is stableShadow's list of the phis its walk has met,
+	// and snapRegs/snapRegsBuf cache snapshotRegs for the compile.
+	shadowSeen  []int
+	snapRegs    []uint8
+	snapRegsBuf [32]uint8
+	snapRegsSet bool
 }
 
 // budget is an innermost loop that calls nothing (findBudgets): its back
@@ -1036,7 +1040,7 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, regs reg
 		// The lists of the calls' states and of the cells are built in
 		// the workspace's buffers, which finishExits copies out.
 		*c = core{f: f, enc: enc, opts: opts, registerFile: regs, ws: w, sched: &w.sched, cs: &w.calls,
-			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
+			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0], shadowSeen: w.shadowSeen[:0]}
 		c.cs.records = c.cs.records[:0]
 		c.cs.out = c.cs.out[:0]
 		c.cs.ranges = c.cs.ranges[:0]
@@ -4951,18 +4955,31 @@ func (c *core) snapshotDisp() int32 { return int32(c.pastStack()) * c.enc.ValueS
 
 // snapshotRegs is the registers the snapshot holds in order (abi.ExitFrame's
 // Snapshot): the code's allocatable general registers, then its float ones.
+// The returned slice may be backed by core and must not be mutated or retained
+// past the compile without copying.
 func (c *core) snapshotRegs() []uint8 {
+	if c.snapRegsSet {
+		return c.snapRegs
+	}
+	c.snapRegsSet = true
 	g, f := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
-	if len(g)+len(f) == 0 {
+	n := len(g) + len(f)
+	if n == 0 {
 		return nil
 	}
-	out := make([]uint8, 0, len(g)+len(f))
+	var out []uint8
+	if n <= len(c.snapRegsBuf) {
+		out = c.snapRegsBuf[:0]
+	} else {
+		out = make([]uint8, 0, n)
+	}
 	for _, r := range g {
 		out = append(out, uint8(r))
 	}
 	for _, r := range f {
 		out = append(out, uint8(r)|abi.SnapFloat)
 	}
+	c.snapRegs = out
 	return out
 }
 
@@ -6949,7 +6966,7 @@ func (c *core) exitLayout() *abi.ExitFrame {
 		f.FrameLocals, f.ThisSlot, f.Locals = int32(c.f.FrameLocals), int32(c.f.ThisSlot), int32(c.f.Locals)
 		f.CallRegs, f.Scratch, f.SpillBase, f.KeepBase = int32(c.callRegs()), int32(c.f.Scratch), int32(c.spillBase()), int32(c.keepBase())
 		f.RegHomes, f.Header, f.Enc, f.Kinds = c.regHomes, c.header, c.encoding(), c.f.Kinds
-		f.SnapAt, f.Snapshot = int32(c.pastStack()), c.snapshotRegs()
+		f.SnapAt, f.Snapshot = int32(c.pastStack()), exact(c.snapshotRegs())
 	}
 	return f
 }
@@ -7889,6 +7906,7 @@ func (c *core) finishExits() {
 		w.goCallsBuf = c.goCalls[:0]
 		w.callsBuf = c.calls[:0]
 		w.cellsBuf = c.cells[:0]
+		w.shadowSeen = c.shadowSeen[:0]
 		c.goCalls, c.calls, c.cells = goCalls, calls, cells
 	}
 	if f := c.exitFrame; f != nil {
