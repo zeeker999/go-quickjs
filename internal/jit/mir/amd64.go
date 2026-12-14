@@ -1482,6 +1482,11 @@ func (c *compiler) countColdGoStates() int {
 // coldItems.
 func (c *compiler) addCold(item amd64Cold) {
 	c.cold = append(c.cold, nil)
+	c.appendColdItem(item)
+}
+
+//go:noinline
+func (c *compiler) appendColdItem(item amd64Cold) {
 	c.coldItems = append(c.coldItems, item)
 }
 
