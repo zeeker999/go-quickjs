@@ -4099,32 +4099,6 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 			phis = c.appendValue(phis, v)
 		}
 	}
-	// A check that fails leaves at the call's state (abi.ExitJoinLeft), which
-	// Go expands there (jit.ExpandCall): the call's description may read a
-	// value's words from a keep cell (callWord's and callShadow's), so each
-	// value of the state is live to the check for the cells it reads, as a
-	// value live there is, though the code reads it no more after the call.
-	walkJoins := func(fn func(*ssa.Value, int32, int32)) {
-		for _, j := range joins {
-			w := j.Args[0]
-			ds := w.State
-			if lo := w.LeftOut(); lo != nil {
-				ds = lo
-			}
-			if ds == nil {
-				continue
-			}
-			s, e := int32(pos[w.ID]), int32(pos[j.ID])
-			for _, x := range ds.All() {
-				c.steps++
-				if x != nil && x.ID < nf {
-					fn(x, s, e)
-				}
-			}
-		}
-	}
-	// Fast path when nk <= 64: keep-cell sets fit in a single uint64 bitmask,
-	// avoiding [][]int tables and linear slices.Contains scans.
 	if nk <= 64 {
 		var phiAt []int32
 		var mergedBits valueSet
@@ -4228,60 +4202,76 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 				}
 			}
 		}
-		if phiAt == nil && len(c.heldCells) == 0 {
-			addDirect := func(v *ssa.Value, s, e int32) {
-				if k := cell[v.ID]; k > 0 {
-					extend(int(k)-1, s, e)
-				}
-				if sh := v.Shadow; sh != nil && sh.ID < nf {
-					if k := cell[sh.ID]; k > 0 {
-						extend(int(k)-1, s, e)
-					}
+		addMasked := func(v *ssa.Value, s, e int32) {
+			var m uint64
+			if k := cell[v.ID]; k > 0 {
+				m |= uint64(1) << (k - 1)
+			} else if k < 0 {
+				m |= setBits[-k-1]
+			}
+			if phiAt != nil {
+				if j := phiAt[v.ID]; j != 0 {
+					m |= mergedBits[j-1]
 				}
 			}
-			for _, it := range all {
-				if it.v.ID < nf {
-					addDirect(it.v, int32(it.start), int32(it.end))
-				}
-			}
-			walkJoins(addDirect)
-		} else {
-			addMasked := func(v *ssa.Value, s, e int32) {
-				var m uint64
-				if k := cell[v.ID]; k > 0 {
+			if sh := v.Shadow; sh != nil && sh.ID < nf {
+				if k := cell[sh.ID]; k > 0 {
 					m |= uint64(1) << (k - 1)
 				} else if k < 0 {
 					m |= setBits[-k-1]
 				}
 				if phiAt != nil {
-					if j := phiAt[v.ID]; j != 0 {
+					if j := phiAt[sh.ID]; j != 0 {
 						m |= mergedBits[j-1]
 					}
 				}
-				if sh := v.Shadow; sh != nil && sh.ID < nf {
-					if k := cell[sh.ID]; k > 0 {
-						m |= uint64(1) << (k - 1)
-					} else if k < 0 {
-						m |= setBits[-k-1]
+			}
+			for m != 0 {
+				k := bits.TrailingZeros64(m)
+				m &= m - 1
+				extend(k, s, e)
+			}
+		}
+		if phiAt == nil && len(c.heldCells) == 0 {
+			for _, it := range all {
+				if v := it.v; v.ID < nf {
+					s, e := int32(it.start), int32(it.end)
+					if k := cell[v.ID]; k > 0 {
+						extend(int(k)-1, s, e)
 					}
-					if phiAt != nil {
-						if j := phiAt[sh.ID]; j != 0 {
-							m |= mergedBits[j-1]
+					if sh := v.Shadow; sh != nil && sh.ID < nf {
+						if k := cell[sh.ID]; k > 0 {
+							extend(int(k)-1, s, e)
 						}
 					}
 				}
-				for m != 0 {
-					k := bits.TrailingZeros64(m)
-					m &= m - 1
-					extend(k, s, e)
-				}
 			}
+		} else {
 			for _, it := range all {
 				if it.v.ID < nf {
 					addMasked(it.v, int32(it.start), int32(it.end))
 				}
 			}
-			walkJoins(addMasked)
+		}
+		// A check that fails leaves at the call's state (abi.ExitJoinLeft),
+		// which Go expands there: keep each state value's keep cell live
+		// across the check.
+		for _, j := range joins {
+			w := j.Args[0]
+			ds := w.State
+			if lo := w.LeftOut(); lo != nil {
+				ds = lo
+			}
+			if ds == nil {
+				continue
+			}
+			s, e := int32(pos[w.ID]), int32(pos[j.ID])
+			for _, x := range ds.All() {
+				c.steps++
+				if x != nil && x.ID < nf {
+					addMasked(x, s, e)
+				}
+			}
 		}
 	} else {
 		// The cells each phi of addresses may be the address of: its
@@ -4435,7 +4425,23 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 				addLarge(it.v, int32(it.start), int32(it.end))
 			}
 		}
-		walkJoins(addLarge)
+		for _, j := range joins {
+			w := j.Args[0]
+			ds := w.State
+			if lo := w.LeftOut(); lo != nil {
+				ds = lo
+			}
+			if ds == nil {
+				continue
+			}
+			s, e := int32(pos[w.ID]), int32(pos[j.ID])
+			for _, x := range ds.All() {
+				c.steps++
+				if x != nil && x.ID < nf {
+					addLarge(x, s, e)
+				}
+			}
+		}
 	}
 	// A BigInt's box made only at its exits (findLazy) is written to its
 	// cell there, by an exit's code (bigRebox), wherever a state names its
