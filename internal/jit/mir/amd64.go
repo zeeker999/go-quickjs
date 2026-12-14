@@ -1530,8 +1530,12 @@ func (c *compiler) countColdGoStates() int {
 	n := 0
 	for i := range c.coldItems {
 		switch c.coldItems[i].kind {
-		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdStrictRope, amd64ColdTailPoll, amd64ColdStringAddSite, amd64ColdKeyFill, amd64ColdModGo, amd64ColdRandomFill, amd64ColdPowGo, amd64ColdStringAbsent, amd64ColdNumberGo, amd64ColdIterClose:
+		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdElemCellSlow, amd64ColdTypedStaleArray, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdPushGrow, amd64ColdStrictRope, amd64ColdTailPoll, amd64ColdStringAddSite, amd64ColdKeyFill, amd64ColdModGo, amd64ColdRandomFill, amd64ColdPowGo, amd64ColdStringAbsent, amd64ColdNumberGo, amd64ColdIterClose:
 			n++
+		case amd64ColdTailSelf:
+			if c.coldItems[i].v.Key&ssa.TailWindow != 0 {
+				n++
+			}
 		case amd64ColdNumberSite:
 			if c.coldItems[i].flags != 0 {
 				n++

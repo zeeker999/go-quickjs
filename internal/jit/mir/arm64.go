@@ -1867,8 +1867,12 @@ func (c *a64Compiler) countColdGoStates() int {
 	n := 0
 	for i := range c.coldItems {
 		switch c.coldItems[i].kind {
-		case a64ColdEntryPoll, a64ColdEdgePoll, a64ColdEdgePollBudget, a64ColdPoolRefill, a64ColdElemStoreSlow, a64ColdElemWriteSlow, a64ColdGoCall, a64ColdEqGo, a64ColdLengthStale, a64ColdStringUnitGo, a64ColdStrictRope, a64ColdTailPoll, a64ColdStringAddSite, a64ColdKeyFill, a64ColdModGo, a64ColdRandomFill, a64ColdPowGo, a64ColdStringAbsent, a64ColdNumberGo, a64ColdIterClose:
+		case a64ColdEntryPoll, a64ColdEdgePoll, a64ColdEdgePollBudget, a64ColdPoolRefill, a64ColdElemStoreSlow, a64ColdElemWriteSlow, a64ColdElemCellSlow, a64ColdTypedStaleArray, a64ColdGoCall, a64ColdEqGo, a64ColdLengthStale, a64ColdStringUnitGo, a64ColdPushGrow, a64ColdStrictRope, a64ColdTailPoll, a64ColdStringAddSite, a64ColdKeyFill, a64ColdModGo, a64ColdRandomFill, a64ColdPowGo, a64ColdStringAbsent, a64ColdNumberGo, a64ColdIterClose:
 			n++
+		case a64ColdTailSelf:
+			if c.coldItems[i].v.Key&ssa.TailWindow != 0 {
+				n++
+			}
 		case a64ColdNumberSite:
 			if c.coldItems[i].flags != 0 {
 				n++

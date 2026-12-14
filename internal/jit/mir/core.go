@@ -6642,7 +6642,10 @@ func (c *core) countMainGoStates() int {
 		for _, v := range b.Values {
 			switch v.Op {
 			case ssa.OpCall:
-				if cs := v.Calls(); len(cs) == 1 && (cs[0].Go != 0 || cs[0].Leaf != 0) {
+				cs := v.Calls()
+				if len(cs) == 1 && (cs[0].Go != 0 || cs[0].Leaf != 0) {
+					n++
+				} else if len(cs) > 0 && cs[len(cs)-1].Generic && linkInSite(cs[len(cs)-1], c.enc) {
 					n++
 				}
 			case ssa.OpMathCall:
