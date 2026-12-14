@@ -220,12 +220,20 @@ func (c *core) regUsedInBlock(b *ssa.Block, reg int, float bool, sc *scanState, 
 		}
 	}
 	// Avoid moving a phi into a register across a saving call in b.
-	if len(b.Values) > 0 {
-		bStart := int(sc.rec[b.Values[0].ID].start)
-		for _, pos := range sc.saves.pos {
-			if int(pos) >= bStart && int(pos) <= blockEnd {
-				return true
+	if len(b.Values) > 0 && len(sc.saves.pos) > 0 {
+		bStart := int32(sc.rec[b.Values[0].ID].start)
+		pos := sc.saves.pos
+		lo, hi := 0, len(pos)
+		for lo < hi {
+			m := int(uint(lo+hi) >> 1)
+			if pos[m] < bStart {
+				lo = m + 1
+			} else {
+				hi = m
 			}
+		}
+		if lo < len(pos) && int(pos[lo]) <= blockEnd {
+			return true
 		}
 	}
 	return false

@@ -496,6 +496,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 	c.enteredAtSet = false
 	c.bodyAtSet = false
 	emit := c.emitOrder()
+	hasLoop := false
 	for i, b := range emit {
 		c.entered = nil
 		if f.CallEntry && b == c.entryAt(0) && b.PC < 0 {
@@ -526,6 +527,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 				// As startsLoop does for block loops: align the self-tail-call
 				// target to a 64-byte op-cache line.
 				c.a.Align(64)
+				hasLoop = true
 			}
 			body := c.a.NewLabel()
 			c.a.Bind(body)
@@ -552,6 +554,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 				// slower than main at every placement with their loops'
 				// starts a few bytes on.
 				c.a.Align(64)
+				hasLoop = true
 			}
 			c.a.Bind(c.labels[b.ID])
 			if c.ann != nil {
@@ -572,7 +575,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		}
 		c.block(b, next)
 	}
-	c.a.MarkPadJCCEnd()
+	c.a.MarkPadJCCEnd(hasLoop)
 	// The exits, each a description where they have one (TableExits):
 	// room for one each reserved at once, a size hint, which the
 	// descriptions not made leave unused.

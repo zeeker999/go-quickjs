@@ -120,6 +120,7 @@ type Asm struct {
 	// JCC erratum. MarkPadJCCEnd limits padding to fixups emitted before it
 	// (the hot blocks, excluding cold stubs and routines).
 	PadJCC             bool
+	padJCCLoop         bool
 	padJCCFixups       int
 	jccPad             []uint8
 	out                []byte
@@ -217,6 +218,7 @@ func (a *Asm) Reset() {
 	a.open, a.openQ, a.sums = a.open[:0], a.openQ[:0], a.sums[:0]
 	a.Steps = 0
 	a.aligned, a.finished = false, false
+	a.padJCCLoop = false
 	a.padJCCFixups = 0
 	a.fuseStart, a.fuseEnd = 0, -1
 }
@@ -374,8 +376,11 @@ func (a *Asm) Bind(l Label) {
 
 // MarkPadJCCEnd marks the end of hot code for PadJCC: fixups emitted after
 // this point (cold stubs and routines) are not padded off 32-byte boundaries.
-func (a *Asm) MarkPadJCCEnd() {
+// hasLoop reports whether the function has a loop or self-tail-call; large
+// straight-line functions without one skip PadJCC to keep encode time low.
+func (a *Asm) MarkPadJCCEnd(hasLoop bool) {
 	if a.PadJCC {
+		a.padJCCLoop = hasLoop
 		a.padJCCFixups = len(a.fixups) + 1
 		a.fuseEnd = -1
 	}
@@ -489,12 +494,13 @@ func (a *Asm) Finish() ([]byte, error) {
 	open := a.open[:0]
 	long := a.Long
 	anyShort := false
-	// Under PadJCC, leave a 16-byte margin on rel8 shortening so interior
-	// 32-byte boundary padding rarely forces finishPadJCC into extra rounds.
-	shortLo, shortSpan := 128, uint(255)
-	if a.PadJCC {
-		shortLo, shortSpan = 112, uint(223)
+	padN := n
+	if a.padJCCFixups > 0 && a.padJCCFixups-1 < n {
+		padN = a.padJCCFixups - 1
 	}
+	// Only run PadJCC on functions with a loop/self-tail-call, small hot
+	// bodies (<= 16 fixups), or when MarkPadJCCEnd was not called (tests).
+	padActive := a.PadJCC && (a.padJCCFixups == 0 || a.padJCCLoop || padN <= 16)
 	for i, f := range fixups {
 		lb := labels[f.label]
 		at := int(lb.pos)
@@ -504,6 +510,10 @@ func (a *Asm) Finish() ([]byte, error) {
 		k := f.kind()
 		if uint(k-fixJmp) > 1 || long {
 			continue
+		}
+		shortLo, shortSpan := 128, uint(255)
+		if padActive && i < padN {
+			shortLo, shortSpan = 112, uint(223)
 		}
 		start := int(f.start)
 		d := at - (start + 2)
@@ -576,6 +586,10 @@ func (a *Asm) Finish() ([]byte, error) {
 					// A label past it comes nearer by what it loses itself.
 					d -= int(f.kind()) + 2
 				}
+				shortLo, shortSpan := 128, uint(255)
+				if padActive && i < padN {
+					shortLo, shortSpan = 112, uint(223)
+				}
 				if uint(d+shortLo) <= shortSpan {
 					short[i], changed = true, true
 				} else {
@@ -587,8 +601,10 @@ func (a *Asm) Finish() ([]byte, error) {
 		a.openQ = cand[:0]
 	}
 	a.open = open[:0]
-	if a.PadJCC {
-		return a.finishPadJCC(short)
+	if padActive {
+		if code, ok, err := a.finishPadJCC(short); ok || err != nil {
+			return code, err
+		}
 	}
 	if !anyShort && !a.aligned {
 		// No jump shortened and no padding: no code moves, nothing is
@@ -703,10 +719,11 @@ func (a *Asm) Finish() ([]byte, error) {
 	return a.buf, nil
 }
 
-// finishPadJCC is Finish with PadJCC enabled: every jump and conditional jump
-// that would cross or end on a 32-byte boundary is preceded by a multi-byte
-// NOP so it starts at offset 0 mod 32.
-func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
+// finishPadJCC is Finish with PadJCC enabled: every hot jump and conditional
+// jump that would cross or end on a 32-byte boundary is preceded by a
+// multi-byte NOP so it starts at offset 0 mod 32. Returns ok=false when no
+// hot fixup needed padding so Finish can take its in-place path.
+func (a *Asm) finishPadJCC(short []bool) ([]byte, bool, error) {
 	fixups := a.fixups
 	labels := a.labels
 	n := len(fixups)
@@ -721,10 +738,13 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 
 	shortIdx := a.open[:0]
 	first := 0
+	anyPad := false
 	for round := 0; ; round++ {
 		sum := 0
 		if first > 0 {
 			sum = int(before[first])
+		} else {
+			anyPad = false
 		}
 		for i := first; i < padN; i++ {
 			f := fixups[i]
@@ -763,6 +783,7 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 				p := 32 - pos&31
 				jccPad[i] = uint8(p)
 				sum -= p
+				anyPad = true
 			} else {
 				jccPad[i] = 0
 			}
@@ -771,6 +792,10 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 			}
 		}
 		before[padN] = int32(sum)
+		if !anyPad {
+			a.open = shortIdx[:0]
+			return nil, false, nil
+		}
 		firstChanged := padN
 		kept := shortIdx[:0]
 		for _, idx := range shortIdx {
@@ -845,9 +870,9 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 		// Rare boundary case: re-run with padN == n so everything settles.
 		saved := a.padJCCFixups
 		a.padJCCFixups = 0
-		res, err := a.finishPadJCC(short)
+		res, ok, err := a.finishPadJCC(short)
 		a.padJCCFixups = saved
-		return res, err
+		return res, ok, err
 	}
 
 	outLen := len(a.buf) - int(before[n])
@@ -866,7 +891,7 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 			if k&^1 == fixJmp8 {
 				d := to - (from + 1)
 				if uint(d+128) > 255 {
-					return nil, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
+					return nil, false, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
 				}
 				buf[at] = byte(int8(d))
 			} else {
@@ -924,7 +949,7 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 		if k&^1 == fixJmp8 {
 			d := to - (w + 1)
 			if uint(d+128) > 255 {
-				return nil, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
+				return nil, false, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
 			}
 			out[w] = byte(int8(d))
 			w, last = w+1, at+1
@@ -944,7 +969,7 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 			if k&^1 == fixJmp8 {
 				d := to - (from + 1)
 				if uint(d+128) > 255 {
-					return nil, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
+					return nil, false, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
 				}
 				buf[at] = byte(int8(d))
 			} else {
@@ -991,7 +1016,7 @@ func (a *Asm) finishPadJCC(short []bool) ([]byte, error) {
 		copy(a.buf, out[:w])
 	}
 	a.finished = true
-	return a.buf, nil
+	return a.buf, true, nil
 }
 
 // finishSized is Finish of Sized code, whose jumps' lengths were chosen as

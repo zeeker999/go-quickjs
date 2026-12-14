@@ -199,18 +199,20 @@ rounds:
 		escaped = true
 		var ok bool
 		ok, dom = scalarReplace(f, dom)
+		if ok {
+			f.checkPass("escape analysis")
+		}
+		if threadBooleans(f) {
+			dom = nil
+			ok = true
+			f.checkPass("boolean branch threading")
+		}
 		if dom == nil {
 			dom = dominators(f)
 		}
 		if ok {
-			f.checkPass("escape analysis")
 			goto rounds
 		}
-	}
-	if threadBooleans(f) {
-		dom = dominators(f)
-		f.checkPass("boolean branch threading")
-		goto rounds
 	}
 	// The int32 marks intPhis and int32Bounds did not take, before value
 	// numbering, which marks would keep apart (dropSpecInt32).
