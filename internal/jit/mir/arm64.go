@@ -358,7 +358,10 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.a, c.stubs = &arm64.Asm{}, map[stubKey]arm64.Label{}
 		c.labels = make([]arm64.Label, numBlocks(f))
 	}
-	entries := make(map[int]int, len(f.Entries))
+	var entries map[int]int
+	if len(f.Entries) > 0 {
+		entries = make(map[int]int, len(f.Entries))
+	}
 	for _, b := range c.order {
 		c.labels[b.ID] = c.a.NewLabel()
 	}
@@ -6326,12 +6329,11 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	// As amd64's: a callee with no call entry, the handlers' linkIn first
 	// (linkTo).
-	noEntry := goCall
+	var lk a64LinkIn
 	if win && generic && linkInSite(site, c.enc) && c.callSkip == 0 && leftOut == nil {
-		lk := &a64LinkIn{v: v, site: site, callees: callees, back: cs.back}
-		noEntry = func() arm64.Label { return c.linkTo(lk, nil, goCall) }
-		cs.link = lk
-		c.linkCont(lk)
+		lk = a64LinkIn{v: v, site: site, callees: callees, back: cs.back}
+		cs.link = &lk
+		c.linkCont(&lk)
 	}
 	for i, t := range sites {
 		if genOnly {
@@ -6399,7 +6401,13 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if win {
 			// As amd64's: no code, Go's call, with no entry from Go of its
 			// own, or the handlers' linkIn's first.
-			c.a.Cbz(a64D, noEntry(), true)
+			var noEntryLabel arm64.Label
+			if cs.link != nil {
+				noEntryLabel = c.linkTo(cs.link, nil, goCall)
+			} else {
+				noEntryLabel = goCall()
+			}
+			c.a.Cbz(a64D, noEntryLabel, true)
 		} else {
 			c.a.Cbz(a64D, none, true)
 		}

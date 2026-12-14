@@ -488,7 +488,10 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.labels = make([]amd64.Label, numBlocks(f))
 	}
 	c.a.PadJCC = c.enc.PadJCC
-	entries := make(map[int]int, len(f.Entries))
+	var entries map[int]int
+	if len(f.Entries) > 0 {
+		entries = make(map[int]int, len(f.Entries))
+	}
 	for _, b := range c.order {
 		c.labels[b.ID] = c.a.NewLabel()
 	}
@@ -3685,12 +3688,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// (linkTo), which makes the call natively by the register
 	// interpreter's handlers on the level's native loop, else the call of
 	// Go it was.
-	noEntry := goCall
+	var lk amd64LinkIn
 	if win && generic && linkInSite(site, c.enc) && c.callSkip == 0 && leftOut == nil {
-		lk := &amd64LinkIn{v: v, site: site, callees: callees, back: cs.back}
-		noEntry = func() amd64.Label { return c.linkTo(lk, nil, goCall) }
-		cs.link = lk
-		c.linkCont(lk)
+		lk = amd64LinkIn{v: v, site: site, callees: callees, back: cs.back}
+		cs.link = &lk
+		c.linkCont(&lk)
 	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
@@ -3765,7 +3767,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// callee with none is register code's -- no entry from Go of
 			// its own, which nothing would jump to -- or the handlers'
 			// linkIn's first.
-			c.a.Jcc(amd64.CondE, noEntry())
+			var noEntryLabel amd64.Label
+			if cs.link != nil {
+				noEntryLabel = c.linkTo(cs.link, nil, goCall)
+			} else {
+				noEntryLabel = goCall()
+			}
+			c.a.Jcc(amd64.CondE, noEntryLabel)
 			c.callSetupGen(&cs)
 			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)

@@ -2063,17 +2063,32 @@ func (e *escaper) pruneMade() {
 		return
 	}
 	f := e.f
-	made := make([][]bool, len(e.objs))
+	nb := len(f.Blocks)
+	nObj := len(e.objs)
+	hasMade := f.bools(nObj)
+	nMade := 0
+	for _, objs := range e.mats {
+		for _, o := range objs {
+			if !hasMade[o.id] {
+				hasMade[o.id] = true
+				nMade++
+			}
+		}
+	}
+	madeFlat := f.bools(nMade * nb)
+	made := make([][]bool, nObj)
+	off := 0
 	for v, objs := range e.mats {
 		for _, o := range objs {
 			if made[o.id] == nil {
-				made[o.id] = make([]bool, len(f.Blocks))
+				made[o.id] = madeFlat[off : off+nb]
+				off += nb
 			}
 			made[o.id][v.Block.ID] = true
 		}
 	}
-	seen := make([]bool, len(f.Blocks))
-	needed := make([]bool, len(e.objs))
+	seen := f.bools(nb)
+	needed := f.bools(nObj)
 	for changed := true; changed; {
 		changed = false
 		clear(needed)

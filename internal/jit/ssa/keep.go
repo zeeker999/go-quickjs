@@ -374,13 +374,14 @@ func keepWhereMade(f *Func, kept []bool, order []*Value) []*Value {
 		*c = Value{ID: c.ID, Op: OpKept, Type: Tagged, Args: f.refsOf(2), Block: c.Block, Uses: c.Uses, Shadow: k}
 		c.Args[0], c.Args[1] = k, m
 	}
+	var phisBuf [16]*Value
 	for _, b := range f.Blocks {
 		n := count[b.ID]
 		if n == 0 {
 			continue
 		}
 		values := f.refsOf(len(b.Values) + 3*n)[:0]
-		var phis []*Value
+		phis := phisBuf[:0]
 		lead := 0
 		for _, v := range b.Values {
 			// A kept phi is its copy by now, its phi made anew.
@@ -403,7 +404,8 @@ func keepWhereMade(f *Func, kept []bool, order []*Value) []*Value {
 				phis = append(phis, v)
 				continue
 			}
-			values = keepGroup(values, []*Value{v})
+			one := [1]*Value{v}
+			values = keepGroup(values, one[:])
 		}
 		if lead == len(b.Values) && len(phis) != 0 {
 			values = keepGroup(values, phis)

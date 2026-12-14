@@ -7259,7 +7259,7 @@ func (c *core) finishCalls() {
 // a list of the core's (goWritten) that the next goState reuses.
 func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*abi.GoCallState, []bool) {
 	if len(c.goSlab) == cap(c.goSlab) {
-		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 8), 2))
+		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 16), 4))
 	}
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]
