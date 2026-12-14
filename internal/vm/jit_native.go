@@ -3790,8 +3790,8 @@ func (e *jitRegEntry) jitRegLoopCallsNatively(rpc int) bool {
 		end := int(e.rc.BackLive[i])
 		start := end + 1 + int(regJumpOff(e.rc.Code[end]))
 		if start <= rpc && rpc <= end {
-			for _, call := range e.life.nativeCalls {
-				if start <= int(call.pc) {
+			for i := range e.life.nativeCalls {
+				if start <= int(e.life.nativeCalls[i].pc) {
 					return true
 				}
 			}
@@ -6385,7 +6385,9 @@ func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, 
 		}
 		o := fn.Object()
 		fd := o.fn()
-		for _, x := range l.nativeCalls[e.learnedCalls:] {
+		calls := l.nativeCalls[e.learnedCalls:]
+		for i := range calls {
+			x := &calls[i]
 			if int(x.pc) != rpc {
 				continue
 			}

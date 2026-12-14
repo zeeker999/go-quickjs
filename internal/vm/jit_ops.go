@@ -351,7 +351,8 @@ func (r *Runtime) jitRegAllocLength(f *frame, e *jitRegEntry, rpc int, w bytecod
 		room = jitArrayRoom(float64(argc))
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
-	for _, x := range l.nativeCalls {
+	for i := range l.nativeCalls {
+		x := &l.nativeCalls[i]
 		if int(x.pc) == rpc && !x.cl.set() && !x.forEach && x.pool != nil {
 			return false
 		}
