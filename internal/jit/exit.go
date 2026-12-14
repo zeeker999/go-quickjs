@@ -358,6 +358,15 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	switch l.Kind {
 	case abi.ExitObjectReg, abi.ExitObjectSpill:
 		return enc.Object
+	case abi.ExitTableReg, abi.ExitTableSpill:
+		var at *uint64
+		if l.Kind == abi.ExitTableReg {
+			at = f.reg(l.N & 0xffff)
+		} else {
+			at = f.spill(l.N & 0xffff)
+		}
+		slot := uint32(l.N) >> 16
+		return uint64(uintptr(unsafe.Add(asPointer(at), uintptr(slot)*uintptr(enc.ValueSize))))
 	case abi.ExitReg:
 		return *f.reg(l.N)
 	case abi.ExitSpill:

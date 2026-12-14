@@ -45,6 +45,17 @@ func (c *core) colorSpills(slots int, rec []useRec, xuses []xuse, live blockSets
 		}
 		row[b] |= right
 	}
+	// A dense live set numbers just the cross-block values. Only a
+	// spill live at both ends of a block occupies the whole block.
+	var across valueSet
+	if live.words != 0 {
+		across = c.words(live.words)
+		for i, id := range live.ids {
+			if c.hasLoc[id] && c.locs[id].spill >= 0 {
+				across.add(i)
+			}
+		}
+	}
 	for _, b := range c.order {
 		for _, v := range b.Values {
 			if !c.hasLoc[v.ID] {
@@ -68,13 +79,31 @@ func (c *core) colorSpills(slots int, rec []useRec, xuses []xuse, live blockSets
 				h = u.next
 			}
 		}
-		live.eachIn(b.ID, func(id int) bool {
-			if slot := c.locs[id].spill; c.hasLoc[id] && slot >= 0 && live.has(b.ID, id, true) {
-				mark(slot, start[b.ID], end[b.ID])
+		if across != nil {
+			row := live.rows[2*b.ID*live.words:]
+			for i, mask := range across {
+				w := row[i]
+				// Keep the colouring budget independent of the set's
+				// representation. A probe counted each live-in before.
+				work -= bits.OnesCount64(w)
+				if work <= 0 {
+					work = 0
+					return slots
+				}
+				for w &= row[live.words+i] & mask; w != 0; w &= w - 1 {
+					id := live.ids[i*64+bits.TrailingZeros64(w)]
+					mark(c.locs[id].spill, start[b.ID], end[b.ID])
+				}
 			}
-			work--
-			return work > 0
-		})
+		} else {
+			live.eachIn(b.ID, func(id int) bool {
+				if slot := c.locs[id].spill; c.hasLoc[id] && slot >= 0 && live.has(b.ID, id, true) {
+					mark(slot, start[b.ID], end[b.ID])
+				}
+				work--
+				return work > 0
+			})
+		}
 		if work <= 0 {
 			return slots
 		}

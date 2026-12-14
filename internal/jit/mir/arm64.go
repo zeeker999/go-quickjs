@@ -639,6 +639,14 @@ func (c *a64Compiler) slotSource(slot int, dst arm64.Reg) {
 // cellWord returns the base and displacement of a word in cell. A local's
 // address is a displacement from the window itself.
 func (c *a64Compiler) cellWord(cell *ssa.Value, off int32, scratch arm64.Reg) (arm64.Reg, int32) {
+	if c.tableCell(cell) {
+		l := c.locAt(cell)
+		if l.reg >= 0 {
+			return arm64.Reg(l.reg), int32(cell.Index)*c.enc.ValueSize + off
+		}
+		c.spillLoad(scratch, l.spill)
+		return scratch, int32(cell.Index)*c.enc.ValueSize + off
+	}
 	if cell.Op == ssa.OpLocalCell {
 		return a64Locals, int32(cell.Index)*c.enc.ValueSize + off
 	}
@@ -648,6 +656,11 @@ func (c *a64Compiler) cellWord(cell *ssa.Value, off int32, scratch arm64.Reg) (a
 // gpr returns a register holding v's word, loading a spilled or lazy value
 // into scratch.
 func (c *a64Compiler) gpr(v *ssa.Value, scratch arm64.Reg) arm64.Reg {
+	if c.tableCell(v) {
+		base, off := c.cellWord(v, 0, scratch)
+		c.a.AddImm(scratch, base, int64(off), true)
+		return scratch
+	}
 	if c.isLazy(v) {
 		c.materialize(v, scratch)
 		return scratch
@@ -693,6 +706,10 @@ func (c *a64Compiler) gdst(v *ssa.Value) arm64.Reg {
 
 // gprInto puts v's word in dst, as amd64's does.
 func (c *a64Compiler) gprInto(v *ssa.Value, dst arm64.Reg) {
+	if c.tableCell(v) {
+		c.gpr(v, dst)
+		return
+	}
 	if c.isLazy(v) {
 		c.materialize(v, dst)
 		return
@@ -5089,7 +5106,7 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 		c.a.Load(a64A, p, c.enc.ObjectProps)
 		// A write that compares another live cell needs the address.
 		// Other monomorphic accesses carry the slot displacement.
-		if !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) {
+		if !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v) {
 			c.a.Bind(found)
 			return int32(v.Index) * c.enc.ValueSize
 		}

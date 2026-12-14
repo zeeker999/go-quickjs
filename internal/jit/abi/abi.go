@@ -1868,6 +1868,10 @@ const (
 	// the shadow keeps the original source for a poll resuming natively.
 	ExitObjectReg
 	ExitObjectSpill
+	// The source is a property in the saved table. N holds the slot index
+	// in its high 16 bits and the register or spill number in its low 16.
+	ExitTableReg
+	ExitTableSpill
 )
 
 // EntryHome is a register an entry Go makes at slot IR PC PC reads from

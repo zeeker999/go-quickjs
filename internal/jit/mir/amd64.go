@@ -1000,6 +1000,14 @@ func (c *compiler) slotSource(slot int, dst amd64.Reg) {
 // cellWord returns the base and displacement of a word in cell. A local's
 // address is a displacement from the window itself.
 func (c *compiler) cellWord(cell *ssa.Value, off int32, scratch amd64.Reg) (amd64.Reg, int32) {
+	if c.tableCell(cell) {
+		l := c.locAt(cell)
+		if l.reg >= 0 {
+			return amd64.Reg(l.reg), int32(cell.Index)*c.enc.ValueSize + off
+		}
+		c.spillLoad(scratch, l.spill)
+		return scratch, int32(cell.Index)*c.enc.ValueSize + off
+	}
 	if cell.Op == ssa.OpLocalCell {
 		return regLocals, int32(cell.Index)*c.enc.ValueSize + off
 	}
@@ -1009,6 +1017,11 @@ func (c *compiler) cellWord(cell *ssa.Value, off int32, scratch amd64.Reg) (amd6
 // gpr returns a register holding v's word, loading a spilled or lazy value
 // into scratch.
 func (c *compiler) gpr(v *ssa.Value, scratch amd64.Reg) amd64.Reg {
+	if c.tableCell(v) {
+		base, off := c.cellWord(v, 0, scratch)
+		c.a.Lea(scratch, base, off)
+		return scratch
+	}
 	if c.isLazy(v) {
 		c.materialize(v, scratch)
 		return scratch
@@ -1053,6 +1066,10 @@ func (c *compiler) gdst(v *ssa.Value) amd64.Reg {
 // gprInto puts v's word in dst: moved, loaded from its spill slot, or
 // made there if it is lazy.
 func (c *compiler) gprInto(v *ssa.Value, dst amd64.Reg) {
+	if c.tableCell(v) {
+		c.gpr(v, dst)
+		return
+	}
 	if c.isLazy(v) {
 		c.materialize(v, dst)
 		return
@@ -13604,7 +13621,7 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 		c.a.Load(scratchA, p, c.enc.ObjectProps)
 		// A write that compares another live cell needs the address.
 		// Other monomorphic accesses carry the slot displacement.
-		if !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) {
+		if !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v) {
 			c.a.Bind(found)
 			return int32(v.Index) * c.enc.ValueSize
 		}
@@ -17054,8 +17071,13 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// or that register is y's, which d's copy of x would overwrite.
 		x, y := c.xmm(arg(0), xScratch0), c.xmm(arg(1), xScratch1)
 		d := xScratch0
-		if l := c.locAt(v); l.reg >= 0 && (amd64.XReg(l.reg) != y || y == x) {
+		if l := c.locAt(v); l.reg >= 0 && (c.enc.AVX || amd64.XReg(l.reg) != y || y == x) {
 			d = amd64.XReg(l.reg)
+		}
+		if c.enc.AVX && x != d {
+			c.a.ArithSD3(sseOp(v.Op), d, x, y)
+			c.setX(v, d)
+			break
 		}
 		if x != d {
 			c.a.SSEOp(amd64.MovAPD, d, x)
@@ -17365,7 +17387,7 @@ func (c *compiler) looseNullish(v *ssa.Value, guard guardTo, to *target) {
 
 // strictConst is OpEqTagged's x === k where k is a constant whose
 // strict equality is a test of x's word -- a number, a boolean, null or
-// undefined (eqConstOf) -- or an ASCII string constant (strConstOf): x
+// undefined (WordConstant) -- or an ASCII string constant (strConstOf): x
 // is a string of k's length, its bytes k's, compared with k's as
 // immediates, a word at a time, as V8's code compares a string with an
 // internalized constant it cannot compare by address; a rope of that

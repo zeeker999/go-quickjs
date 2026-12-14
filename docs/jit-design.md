@@ -5291,7 +5291,10 @@ and may go before it; the projection counts it after.
   frame spill slot. Floating-point
   arithmetic reuses a dying first operand's register. In NavierStokes'
   held amd64 compiles the 537 scalar arithmetic operations took 241
-  register copies against 533. Equality of boxed integers in one signed
+  register copies against 533. An AVX-capable amd64 uses three operands
+  where SSE2 would still copy the first. On the Linux machine this
+  removed 238 register copies and 1,201 bytes across NavierStokes'
+  20 held compiles. Equality of boxed integers in one signed
   or unsigned range compares the integer words. Strict equality with a
   primitive word constant needs no exit state or property address. On
   the Linux machine, 27 such comparisons in 100 held V8 compiles
@@ -5306,6 +5309,11 @@ and may go before it; the projection counts it after.
   general-to-floating-point moves. At four placements, nine rounds, its
   time went from 3.8% above int-s29b to 1.3% above. Richards' compile at
   line 374 lost 26 bytes on amd64 and three instructions on arm64.
+  A loop whose incoming paths both store a captured double now takes
+  that double through a phi. The four updates in func_closure_call
+  keep their stores and lose the reload on each turn. At four Linux
+  placements over nine rounds this took 0.69 ns per update against
+  int-s29b's 1.18 ns, after the backend alone had been 6% slower.
   W6 started with fixed cell addresses:
   a captured local's is made from the window, and a constant cell's
   address spilled whole is made at its uses. At full register pressure
@@ -5343,7 +5351,12 @@ and may go before it; the projection counts it after.
   and 176 bytes on amd64, with unchanged frame sizes. On a monomorphic
   write with no cell-alias check, the two stores also take the slot
   displacement. This removes the address addition on the ordinary path
-  of a nonzero slot. W8's block liveness uses dense rows where their size is linear
+  of a nonzero slot. An unpaired source needed by an exit in the
+  same call-free stretch now keeps the table. The reference is read at
+  its slot displacement on both architectures, including when Go
+  reconstructs a guard's state. Across 300 held Linux V8 compiles,
+  44 became smaller, saving 1,347 bytes in total.
+  W8's block liveness uses dense rows where their size is linear
   in the input. On Linux amd64 with `-jitcompile 10`, the liveness
   phase in ms per run went from 10.11 to 4.37 on Typescript (fixed
   random seed), 2.21 to 2.05 on zlib, 1.37 to 0.90 on Mandreel, 1.13
@@ -5356,7 +5369,11 @@ and may go before it; the projection counts it after.
   Gameboy. Spill cost was equal on all five. Edge cost fell on
   Typescript and PdfJS and was equal on the others. The extra work is
   in the scan phase (Typescript 12.26 to 17.27 ms, with liveness
-  already using dense rows). Sampling distinct overlapping spill slots
+  already using dense rows). Intersecting the live-in, live-out and spill
+  rows by words then cut scan on Typescript from 23.15 to 21.42 ms,
+  zlib from 4.43 to 4.31, Mandreel from 2.99 to 2.76, PdfJS from
+  3.14 to 2.99 and Gameboy from 2.81 to 2.69 (20 compiles per function).
+  Sampling distinct overlapping spill slots
   before allocating the rows avoids an unfinishable colouring. On amd64
   this took scan allocations on the 400-guard, heavy-spill and phi-group
   fixtures from 421,280, 534,536 and 801,936 bytes to 320,800, 396,296

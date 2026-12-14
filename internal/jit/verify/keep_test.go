@@ -467,3 +467,41 @@ func TestPropertyReturnLoads(t *testing.T) {
 	}
 	t.Fatal("no property returned through its nonzero table displacement")
 }
+
+// A local property whose value survives another guard can describe its
+// reference to that guard's exit as a displacement from the saved table.
+func TestPropertyTableGuard(t *testing.T) {
+	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	const src = "function f(o,p){let a=o.a,b=o.b;return p.z+b.z+a.z}"
+	for _, p := range lowered(t, src) {
+		f, err := ssa.BuildWith(p, props{p: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regShape(f, p)
+		ssa.Optimize(f)
+		enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xfff8000000000007, StoreRef: 0x70000}
+		for _, compile := range []func(*ssa.Func, abi.Encoding, mir.Options) (*mir.Code, error){mir.CompileAMD64With, mir.CompileARM64With} {
+			opts := annotated()
+			opts.TableExits = true
+			code, err := compile(f, enc, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, d := range code.Exits {
+				for _, slot := range d.Frame.Slots {
+					s := slot.Shadow
+					if (s.Kind == abi.ExitTableReg || s.Kind == abi.ExitTableSpill) && uint32(s.N)>>16 > 0 {
+						found = true
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("no exit names a nonzero property in its table:\n%s", code.Listing)
+			}
+		}
+		return
+	}
+	t.Fatal("no function compiled")
+}

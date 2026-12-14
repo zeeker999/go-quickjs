@@ -3327,6 +3327,13 @@ it uses that same environment. Native calls and generator entries read
 the environment through the template and the realm from the closure
 when checking their target.
 
+A loop can carry a captured number in a double phi. Its first numeric
+read must be on the straight-line path from its header, and both
+incoming edges must have stored a boxed double into the same binding.
+The proof stops at calls, writes to other bindings that could alias it,
+and paths with another entry. The stores still update the cell at their
+original instructions, including before a poll or guard can exit.
+
 Code whose locals an inner closure captures keeps them in cells of its own
 (`ir.Program`'s `Cells`), as V8 allocates a function's context: the
 context's `Cells`, each an upvalue holding its value, which native code
@@ -3609,6 +3616,9 @@ with zero is false for both signs of zero and for NaN. A branch that
 alone uses the result emits the comparison itself. Equality of boxed
 numbers compares their integer operands when both fit the same signed
 or unsigned int32 range, including an immediate integer constant.
+On amd64 with AVX, an arithmetic result in a different register from
+its first operand uses a three-operand scalar instruction. The SSE2
+path copies the first operand where needed.
 Strict equality of a tagged value with a number, boolean, null or
 undefined compares its word with the constant. It has no exit state,
 and a branch can use its flags. Either zero compares equal to zero and
@@ -3632,8 +3642,13 @@ that word from the table. A return loads the tag and, for a native
 caller, the reference through the table. Only a return to Go forms
 the source address its ABI requires. The initialization check on the
 return still exits at its original PC, with the uninitialized sentinel
-in every state slot that held the checked value. Other frame states
-can still need the source. A monomorphic write with no other live cell to compare
+in every state slot that held the checked value. When an unpaired
+source stays within its defining block after the last call, its location
+can hold the property table. Both reads carry the fixed slot displacement.
+An exit describes the table's register or spill slot and the property
+index. A record that takes the full address forms it at that use. Sources
+published across an edge or call keep their ordinary address.
+A monomorphic write with no other live cell to compare
 stores both words at their table displacements. The marking path takes
 the address of the reference word for the write barrier.
 
@@ -3641,7 +3656,9 @@ Spill slots of the same register class can share a frame slot. After
 the scan, each slot's row marks the local ranges of its definitions
 and the blocks they cross. In a block a value enters and dies in,
 the row ends at its last use there, including uses in exit states and
-on outgoing edges. A slot joins the first colour with
+on outgoing edges. Dense live-in and live-out rows intersect with the
+spilled values' mask to find the slots live through the block. A slot
+joins the first colour with
 a disjoint row. A large function groups adjacent positions into a bit,
 and the scan's original slots stand when the workspace or work bound
 is reached. Before allocating a large set of rows, a sample of local

@@ -1479,6 +1479,14 @@ func (c *core) layout() {
 // propNeedsRef marks a load whose uses can inspect the reference word.
 const propNeedsRef byte = 1 << 3
 
+// propTable keeps the table as a local cell's location. Reads carry its
+// slot displacement, and an exit describes the slot relative to the table.
+const propTable byte = 1 << 4
+
+func (c *core) tableCell(v *ssa.Value) bool {
+	return v.Op == ssa.OpPropCell && c.propUses != nil && c.propUses[v.ID]&propTable != 0
+}
+
 // readsTagOnly lists operations whose native path reads only the tag
 // and number word. Their exit states account for their own uses.
 func readsTagOnly(v *ssa.Value) bool {
@@ -1655,13 +1663,16 @@ func (c *core) findLazy() error {
 				}
 			case ssa.OpPropCell:
 				tail := b.Values[i:]
+				if !ownPropertyLoad(tail, uses) {
+					break
+				}
 				returning := false
-				if !f.GenEntry && b.Kind == ssa.BlockReturn && len(tail) >= 2 && b.Control == tail[1] {
+				if !f.GenEntry && b.Kind == ssa.BlockReturn && b.Control == tail[1] {
 					returning = len(tail) == 2 && uses[b.Control.ID] == 1 ||
 						len(tail) == 3 && tail[2].Op == ssa.OpCheckInit && tail[2].Args[0] == b.Control && uses[b.Control.ID] == 2
 				}
-				if pairedProperty(b.Values[i:], uses, flags, returning) {
-					c.propUses = flags
+				c.propUses = flags
+				if pairedProperty(tail, uses, flags, returning) {
 					c.lazy[v.ID] = true
 					if returning {
 						c.lazy[b.Control.ID] = true
@@ -1669,6 +1680,8 @@ func (c *core) findLazy() error {
 							c.lazy[tail[2].ID] = true
 						}
 					}
+				} else if v.Index > 0 && v.Index <= 65535 {
+					flags[v.ID] |= propTable
 				}
 			case ssa.OpConstSource:
 				c.lazy[v.ID] = true
@@ -1738,19 +1751,21 @@ func (c *core) findLazy() error {
 	return nil
 }
 
-// pairedProperty recognizes a monomorphic own-property read whose two
-// words feed the next guard or keep. Nothing needs the cell's address,
-// including the guards' exit states. The guard of the property itself
-// stays at its definition, before either word is read.
+// ownPropertyLoad is a guarded own property followed by the load that
+// takes its cell as operand and shadow. Nothing else takes the address.
+func ownPropertyLoad(values []*ssa.Value, uses []int32) bool {
+	if len(values) < 2 {
+		return false
+	}
+	cell, load := values[0], values[1]
+	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() && cell.Holders() == nil && len(cell.Cases()) == 0 &&
+		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 2
+}
+
+// pairedProperty reports whether the load needs only the number word,
+// or can consume both words while the reference stays in scratch.
 func pairedProperty(values []*ssa.Value, uses []int32, flags []byte, returning bool) bool {
-	cell := values[0]
-	if len(values) < 2 || cell.Const.Bits == 0 || cell.Tries() || cell.Megamorphic() || cell.Holders() != nil || len(cell.Cases()) != 0 {
-		return false
-	}
 	load := values[1]
-	if load.Op != ssa.OpLoadCell || load.Args[0] != cell || load.Shadow != cell || uses[cell.ID] != 2 {
-		return false
-	}
 	if returning || flags[load.ID]&propNeedsRef == 0 {
 		return true
 	}
@@ -3541,6 +3556,14 @@ func (c *core) allocate() error {
 		}
 		it := &iv[id]
 		it.end = int(r.end)
+		if c.tableCell(it.v) {
+			// An outgoing edge or a call can publish the actual cell
+			// address or let a poll rehome it. Keep its usual form there.
+			b := it.v.Block
+			if r.xhead != 0 || it.end >= end[b.ID] || callIn[b.ID] >= it.start {
+				c.propUses[id] &^= propTable
+			}
+		}
 		if lo[id] >= 0 {
 			it.start, it.end = min(it.start, lo[id]), max(it.end, hi[id])
 		}
@@ -8087,6 +8110,15 @@ func (c *core) exitSource(s *ssa.Value) (abi.ExitLoc, bool) {
 	switch {
 	case !ok || c.isLazy(s) || isFloat(s):
 		return abi.ExitLoc{}, false
+	case c.tableCell(s):
+		kind, at := abi.ExitTableReg, l.reg
+		if at < 0 {
+			kind, at = abi.ExitTableSpill, l.spill
+			if at > 65535 {
+				return abi.ExitLoc{}, false
+			}
+		}
+		return abi.ExitLoc{Kind: kind, N: int32(s.Index<<16 | at)}, true
 	case l.reg >= 0:
 		return abi.ExitLoc{Kind: abi.ExitReg, N: int32(l.reg)}, true
 	}
