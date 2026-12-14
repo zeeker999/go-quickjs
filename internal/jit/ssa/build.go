@@ -4522,10 +4522,6 @@ type builder struct {
 	curDef     []*Value
 	curDefMark []int32
 	curDefGen  int32
-	// through are the blocks that make a call of several natively past its
-	// checks of the functions it inlines (frame's through), at the call's
-	// own PC: the call translated as it is made, its callees not inlined.
-	through map[*Block]bool
 	// stepOn is the register a register loop's step writes, by the block
 	// where its loop goes on, which assigns it there (iterStep).
 	stepOn map[*Block]stepDef
@@ -6335,10 +6331,7 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 		at := b.endOf[call.ID]
 		through := block(at)
 		b.endOf[through.ID] = at
-		if b.through == nil {
-			b.through = map[*Block]bool{}
-		}
-		b.through[through] = true
+		b.setThrough(through)
 		b.edge(d, through)
 		if to != nil {
 			b.edge(through, to)
@@ -6770,6 +6763,9 @@ var errUnmadeSeen = errors.New("ssa: a closure not made is seen")
 // in the loop's turn -- which this one does.
 func (b *builder) unmadeAlone() error {
 	frames := b.closureFrames()
+	p := b.root.p
+	copies := newResumeCopies(b.f, p)
+	defer copies.release()
 	for pc0 := range b.madeCalls {
 		tmpl := b.made[pc0]
 		var closes []*frame
@@ -6792,35 +6788,34 @@ func (b *builder) unmadeAlone() error {
 		// calledClosures has it, and so is its dead zone's marker; and,
 		// in register code, a copy of it an entry after an operation Go
 		// ran loads (resumeCopies).
-		p := b.root.p
 		home := calledHome(p, pc0, b.f.FrameLocals)
-		set, also := map[*Value]bool{}, map[*Value]bool{}
+		set := b.f.int32List(b.f.nextID)
+		also := b.f.bools(b.f.nextID)
 		var phis []*Value
 		for _, blk := range b.f.Blocks {
 			for _, v := range blk.Values {
 				switch {
 				case v.Op == OpLoadCell && len(v.Args) == 1 && v.Args[0].Op == OpConstCell && v.Args[0].Const.Bits == uint64(tmpl):
-					set[v] = true
+					set[v.ID] = 1
 				case v.Op == OpPhi:
 					phis = append(phis, v)
 				case home >= 0 && (v.Op == OpLoadSlot && blk.PC < 0 && v.Aux == home || v.Op == OpConst && v.Const.Kind == ir.Uninitialized):
-					also[v] = true
+					also[v.ID] = true
 				}
 			}
 		}
 		for _, v := range phis {
-			set[v] = true
+			set[v.ID] = 1
 		}
-		copies := newResumeCopies(b.f, p)
 		for changed := true; changed; {
 			changed = false
 			for _, v := range phis {
-				if !set[v] {
+				if set[v.ID] == 0 {
 					continue
 				}
 				for _, a := range v.Args {
-					if !set[a] && !also[a] && !copies.holds(a, set) {
-						delete(set, v)
+					if set[a.ID] == 0 && !also[a.ID] && !copies.holds(a, set, 1) {
+						set[v.ID] = 0
 						changed = true
 						break
 					}
@@ -6828,22 +6823,22 @@ func (b *builder) unmadeAlone() error {
 			}
 		}
 		for _, blk := range b.f.Blocks {
-			if blk.Control != nil && set[blk.Control] {
+			if blk.Control != nil && set[blk.Control.ID] != 0 {
 				return errUnmadeSeen
 			}
 			for _, v := range blk.Values {
-				if set[v] && v.Op == OpPhi || v.Op == OpCheckInit {
+				if set[v.ID] != 0 && v.Op == OpPhi || v.Op == OpCheckInit {
 					continue
 				}
 				for _, a := range v.Args {
-					if set[a] {
+					if set[a.ID] != 0 {
 						return errUnmadeSeen
 					}
 				}
 			}
 		}
 		for _, fr := range closes {
-			if fr.callee == nil || !set[fr.callee] {
+			if fr.callee == nil || fr.callee.ID >= len(set) || set[fr.callee.ID] == 0 {
 				return errUnmadeSeen
 			}
 		}
@@ -7097,7 +7092,7 @@ func (b *builder) tailLeftOut(blk *Block, pc int) bool {
 	if b.cur == b.root {
 		return false
 	}
-	if b.through[blk] {
+	if b.isThrough(blk) {
 		return true
 	}
 	fr := b.inlinedAt(blk, pc)
@@ -10159,7 +10154,7 @@ func (b *builder) loopEntries(entries []bool) {
 // after it -- but a callee's start, which goes to its first block -- as a
 // loop's back edges, and blk its header.
 func (b *builder) markBackedges(blk *Block) {
-	if b.dispatchedOf(blk) != nil || b.through[blk] {
+	if b.dispatchedOf(blk) != nil || b.isThrough(blk) {
 		// A check of which callee a call of several calls (planInlined),
 		// reached from the call's block, or the check before it, at the
 		// call's own PC -- or the call made natively past them: no loop's.
@@ -10203,14 +10198,28 @@ const (
 	// rolePoll is a peeled iteration's back edge to its loop's header,
 	// which polls there (peel.go).
 	rolePoll
+	// roleThrough is a bit on a block making a call of several natively
+	// past its checks of the functions it inlines (planInlined).
+	roleThrough uint8 = 1 << 7
 )
 
 // roleOf is blk's role, or 0 for a block of a frame's instructions.
 func (b *builder) roleOf(blk *Block) uint8 {
 	if blk.ID < len(b.role) {
-		return b.role[blk.ID]
+		return b.role[blk.ID] &^ roleThrough
 	}
 	return 0
+}
+
+func (b *builder) isThrough(blk *Block) bool {
+	return blk.ID < len(b.role) && b.role[blk.ID]&roleThrough != 0
+}
+
+func (b *builder) setThrough(blk *Block) {
+	for len(b.role) <= blk.ID {
+		b.role = b.f.appendByte(b.role, 0)
+	}
+	b.role[blk.ID] |= roleThrough
 }
 
 // planBlock is a block planning makes at pc in fr, nil for the root
@@ -11170,7 +11179,7 @@ func (b *builder) fill(blk *Block) {
 		b.assign(d.slot, blk, d.v)
 	}
 	end := b.endOf[blk.ID]
-	if b.cur == b.root && blk.PC == 0 && b.p.Origin != nil && !looped(b.p, 0) && !b.through[blk] {
+	if b.cur == b.root && blk.PC == 0 && b.p.Origin != nil && !looped(b.p, 0) && !b.isThrough(blk) {
 		// Register code's start, where a call enters it -- a native
 		// caller's above all, which no interpreter's call counts -- polls
 		// as a back edge does (OpPoll): a recursion that runs natively, no
@@ -13203,7 +13212,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.typeofCall(blk, pc, cells)
 			break
 		}
-		if fr := b.inlinedAt(blk, pc); fr != nil && !b.through[blk] {
+		if fr := b.inlinedAt(blk, pc); fr != nil && !b.isThrough(blk) {
 			b.inlineCall(blk, pc, fr, gd, state)
 			break
 		}
@@ -13514,7 +13523,7 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 		// frame takes the inlined frames' slots, its callee's window past
 		// them.
 		f.InlineCallsEnd = max(f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
-		if in.Tail && b.through[blk] {
+		if in.Tail && b.isThrough(blk) {
 			// In tail position where the stack is deep (frame's
 			// tailDeep): fr left out, as the interpreter gives it up,
 			// the call described by the state at fr's own call, whose

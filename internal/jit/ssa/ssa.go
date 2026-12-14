@@ -1836,9 +1836,10 @@ type scratch struct {
 	// calledClosures' of the root's states by PC, given back cleared at
 	// its end; slotOrder and slotWalk, slotWeights' order of the states'
 	// nodes and its walk's stack.
-	states    []*FrameState
-	slotOrder []slotAt
-	slotWalk  []slotAt
+	states       []*FrameState
+	resumeStates []*FrameState
+	slotOrder    []slotAt
+	slotWalk     []slotAt
 	// aliases is the store passes' answers (newAliases).
 	aliases aliases
 	// facts is knownFacts' tables.

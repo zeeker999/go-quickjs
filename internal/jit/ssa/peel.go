@@ -375,14 +375,27 @@ func (b *builder) keepsApart() {
 	// owner is, by cell, one plus the instance that wrote it first; an
 	// instance is a frame's number, twice, plus one for its copy.
 	owner := f.ints(n)
-	frames := map[*frame]int{}
-	var fresh map[[2]int]int
+	var framesBuf [8]*frame
+	frames := framesBuf[:0]
+	type freshKeep struct {
+		_         [0]func()
+		inst, old int
+		k         int
+	}
+	var freshBuf [16]freshKeep
+	fresh := freshBuf[:0]
 	for _, blk := range f.Blocks {
 		fr := b.frameAt(blk)
-		num, ok := frames[fr]
-		if !ok {
+		num := -1
+		for i, existing := range frames {
+			if existing == fr {
+				num = i
+				break
+			}
+		}
+		if num < 0 {
 			num = len(frames)
-			frames[fr] = num
+			frames = append(frames, fr)
 		}
 		inst := 2 * num
 		if b.roleOf(blk) == roleCopy {
@@ -397,15 +410,17 @@ func (b *builder) keepsApart() {
 				owner[v.Index] = inst + 1
 			case inst + 1:
 			default:
-				key := [2]int{inst, v.Index}
-				k, ok := fresh[key]
-				if !ok {
-					if fresh == nil {
-						fresh = map[[2]int]int{}
+				k := -1
+				for _, fk := range fresh {
+					if fk.inst == inst && fk.old == v.Index {
+						k = fk.k
+						break
 					}
+				}
+				if k < 0 {
 					k = f.Keeps
 					f.Keeps++
-					fresh[key] = k
+					fresh = append(fresh, freshKeep{inst: inst, old: v.Index, k: k})
 				}
 				v.Index = k
 			}
