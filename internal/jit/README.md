@@ -2221,9 +2221,10 @@ where an int32's conversion or a step reaches it, its uses want an int32
 -- a ToInt32, a comparison, an element's key (`intKeyed`'s accesses),
 truncated arithmetic, its own step -- and none in its loop wants a
 double (`intPhiUses`), and its
-loop's budget of five general registers holds it, a phi read after its loop
+loop's budget of seven general registers holds it, a phi read after its loop
 counting two, its interval having no holes (`intPhiBudgets`): amd64's code
-has seven general registers for values against thirteen SSE ones. A phi of
+can hold seven values through a loop and lend two further registers to
+short arithmetic temporaries. It has thirteen SSE registers for values. A phi of
 no loop's header whose arguments are all int32s -- conversions, constants,
 others of its group, no entry's number -- is one whatever its uses: as an
 int32 it is converted once after the merge, not in each predecessor --
@@ -2336,7 +2337,11 @@ scheduler.cc 1700-1717), a value moves only from a block that dominates
 every block of the loop that leaves it, tested against their nearest
 common dominator, so that no path out of the loop computes what it would
 not have; and a loop that calls keeps its values, which would live
-across each call. A branch's condition stays with its branch. The
+across each call. An innermost loop can also keep up to two nonzero double
+constants from those blocks in registers when its floating-point header
+phis leave room, enough for the step and bound
+of a counted loop. Zero takes no load on amd64. A branch's condition
+stays with its branch. The
 backend makes a branch on a comparison one comparison of the branch's
 own operands and a jump (mir's compare-and-branch fusion), and the
 operands of an invariant comparison are live across the loop anyway;
@@ -2574,8 +2579,10 @@ with [[IsHTMLDDA]] answering undefined, a proxy left to Go. The
 implications are the kinds' sets': an Array is an object and an Array or
 a typed array, as Maglev's `NodeType` lattice has `JSArray` within
 `JSReceiver` (maglev-node-type.h 51 and 86-87). A guard all of whose
-operand's kinds it takes checks nothing: an unboxing is the number's word
-(`OpNumberF64`), an initialization check goes, and a guard of a pointer is
+operand's kinds it takes checks nothing: an unboxing uses the double
+a dominating guard of the same value extracted or reads the number's
+word (`OpNumberF64`) if no such guard dominates it. An initialization
+check goes, and a guard of a pointer is
 the pointer a dominating guard of the same value found -- of any of the
 three, all finding the one object -- or, where none dominates it, finds
 the pointer alone (`Known`: no word compared, no class). A merge knows a
@@ -2600,12 +2607,16 @@ takes a loop's checks from its entry edge (384-391). A check's value
 there is its input's word, a tagged pointer, and the check is replaced
 by its input when lowered (`simplified-lowering.cc` 3968-3978), so one
 value stays live; here the pointer is a value of its own, and the
-states, which name tagged values alone, keep the tagged one. Making the
-body's guard `Known` instead -- the pointer found again from the tagged
-value at each guard -- keeps one value live at the cost of that read; a
-state that held the pointer itself, re-tagged where the code exits,
-would keep one without it, a change of the states' representation, not
-of the redundancy, left to the allocator's work.
+states usually keep the tagged one. A spilled guard of a stable entry
+slot can read its pointer from the slot. For a kept value, a cell load
+or a phi, an innermost loop can instead name the checked pointer in one
+header slot. The guard must dominate the header from outside, its pointer
+must be used in the body, and the tagged word must have had its last
+ordinary use before the header. Each matching state in the loop names
+the pointer and its original reference source. The exit reads the pointer
+from its register or spill and supplies the object tag. A keep remains a
+collector-visible root until the pointer's last use. An entry past the
+guard keeps its original state.
 
 **Primitive cases.** A method read whose receivers have been strings, BigInts,
 numbers or booleans reads the method off the prototype the realm fixed for
@@ -3585,20 +3596,69 @@ runtime's next loop takes that cursor rather than making one (the VM's
 
 ## The backend
 
+At a two-way merge whose only work is testing its tagged phi, an
+incoming edge with known truth goes straight to the selected successor.
+A plain predecessor bringing a boxed boolean can test its unboxed
+operand there. The other incoming edge retains its own test and guard.
+The branch can also be in the merge's sole successor, as when an
+inlined callee returns a boolean its caller tests. The merge stays
+where a later use or exit needs its definition.
+
+A truth test of a boxed double uses the unboxed operand. Its comparison
+with zero is false for both signs of zero and for NaN. A branch that
+alone uses the result emits the comparison itself. Equality of boxed
+numbers compares their integer operands when both fit the same signed
+or unsigned int32 range, including an immediate integer constant.
+Strict equality of a tagged value with a number, boolean, null or
+undefined compares its word with the constant. It has no exit state,
+and a branch can use its flags. Either zero compares equal to zero and
+NaN compares unequal to everything.
+
 `mir` selects instructions, allocates registers by linear scan and encodes
 amd64 or arm64 machine code (`CompileWith`, the target's; `CompileAMD64` and
 `CompileARM64` make either on any machine). The two backends share one core
 (`core.go`) and move together: a change to how the JIT compiles lands in
 amd64's and arm64's in the same commit.
 
+For a numeric read of a receiver's own property at a monomorphic site,
+the number-word load addresses the slot by its offset from the table.
+The shape check and the check that the word is a number keep their
+respective exits. For a tagged read whose immediate guard or keep alone
+consumes the two words, the shape guard leaves the table in a scratch
+register. The load reads both words at their displacements. The next
+tag check or keep's write-barrier test preserves the reference word.
+If every use reads only the tag or number word, the load reads just
+that word from the table. A return loads the tag and, for a native
+caller, the reference through the table. Only a return to Go forms
+the source address its ABI requires. The initialization check on the
+return still exits at its original PC, with the uninitialized sentinel
+in every state slot that held the checked value. Other frame states
+can still need the source. A monomorphic write with no other live cell to compare
+stores both words at their table displacements. The marking path takes
+the address of the reference word for the write barrier.
+
+Spill slots of the same register class can share a frame slot. After
+the scan, each slot's row marks the local ranges of its definitions
+and the blocks they cross. In a block a value enters and dies in,
+the row ends at its last use there, including uses in exit states and
+on outgoing edges. A slot joins the first colour with
+a disjoint row. A large function groups adjacent positions into a bit,
+and the scan's original slots stand when the workspace or work bound
+is reached. Before allocating a large set of rows, a sample of local
+live ranges can prove that the colour probes would exhaust the work
+bound. Each distinct scan slot contributes at most one range, so
+every slot counted at one position needs a distinct colour. Call-save
+slots follow the packed slots.
+
 **Register allocation.** `mir`'s scan (`allocate`) gives each value an
 interval from its definition to its last use, stretched over every block it
 is live in or out of. Which blocks those are is a backward dataflow over the
 blocks of the values used in another block than their own (`blockLiveness`),
-each block's set an `ir.LiveBuilder` persistent set, as the slot liveness's
-are, and an interval's ends are read along the layout, each block's sets
-against the one before: what the sets change from block to block, not what
-they hold. A walk of each value's blocks back from its uses had taken as
+64 cross-block values per word. Dense rows are bounded by the size of
+the use tables and by two MiB for the four matrices. Larger sparse
+functions use the persistent sets of `ir.LiveBuilder`. Both forms find
+an interval's ends along the layout and answer the spill classes' and
+loop polls' liveness queries. A walk of each value's blocks back from its uses had taken as
 many steps as values are live in each block, summed over the blocks -- n
 values live across a loop of 2n blocks 2n² steps, 40 s of a compile of
 16,000. A frame state's slot is a use, which keeps the value
@@ -3680,9 +3740,25 @@ closure capturing one, no generator's or async function's frame restored
 over them (`ir.Program`'s `ParamsHome`) -- which no frame state names at
 another slot and no phi takes: spilled, it is read from the parameter's
 own slot where it is used, as an entry's load the frame states alone name
-is (`homeParams`, `materialize`), and stored nowhere, as V8's allocator
+is (`homeSpills`, `materialize`), and stored nowhere, as V8's allocator
 spills a parameter to its incoming stack slot. Octane's compiles had
-stored 1,634 parameters at their entries so.
+stored 1,634 parameters at their entries so. A constant cell can keep a
+register across repeated reads. If spilled whole, its uses take its
+address from the code and an exit takes it from the description's
+constants. A captured local's cell is always at a fixed displacement
+from the window. Its word loads address the window directly. An object,
+array or indexed-object guard of an unchanged tagged entry slot still
+checks its operand at the guard. If its pointer spills for its whole
+interval, later uses load the slot's reference word directly. A guard
+that can return a null pointer on failure needs its own result.
+
+A spilled int32 conversion can use the original double when it stays
+in one floating-point register past all uses of the integer. The
+allocator checks that every use reads it as the first operand of a
+bitwise operation, sum or difference, where both backends have their
+conversion scratch registers free. Those uses run the full conversion,
+including its out-of-range path. A double at the end of its interval
+may be restored only on a call's refusal and cannot supply a later use.
 
 A slot asks less of its values than a register does: only that no two
 are live at once, where an interval spans every position from a value's
@@ -3915,8 +3991,30 @@ none through its loop for a parameter only the loop's test unboxes, first
 in the block after the entry's, where the test is copied before the loop.
 
 An int32 operation's result takes the register of an operand whose interval
-ends at it (`takesOperand`): each backend reads the operands before it
-writes the result.
+ends at it (`reusableOperands`): each backend reads the operands before it
+writes the result. A double's sum, difference, product or quotient can
+take its first operand's register at its last use. On amd64 the SSE
+instruction then writes its result there without a copy.
+
+After the scan, a phi and its input in different registers may still be
+coalesced. For the two registers, overlapping intervals form components.
+Exchanging their names throughout one component preserves its allocation,
+including any two-address operation and every live register at a call.
+The allocator tries up to six pairs of each class, starting with those
+that move the most weight. Each register has its intervals in scan order.
+An exchange merges just the two registers’ lists and rebuilds them with
+their new occupants. It exchanges a component only if its edges to
+other components cost less, accounting for each exchange before choosing
+the next (`coalesceRegs`).
+
+A general-register phi whose input is computed in its predecessor can
+also receive that input directly in its register, even where a value on
+another path has an interval spanning the predecessor. Block liveness
+and the last use of each register must leave it free from the input's
+definition to the edge. The definition must follow the last call and
+all phis taking the input must agree on its register. A loop budget's
+register is reserved. The allocation checker independently checks real
+liveness at the definitions that share these intervals.
 
 What lives across a native call in a register is saved to a slot of its own
 and restored after (a split value is never live there in its register). A
@@ -3938,6 +4036,18 @@ frame state's.
 | Fixed | DI the context, SI the frame's first slot (`Locals`), DX its first operand (`Stack`) | R0 the context, R1 `Locals`, R2 `Stack` |
 | Scratch | AX, CX (shift counts), R11; X0, X1, X15 | R15, R16, R17, R26; F0 to F2; R27 the encoder's |
 | Clobbered | the rest, X15 included | the rest, R19 to R25 included |
+
+At full pressure the amd64 scan also lends R11 to a block-local value
+whose uses and the instructions between them leave R11 available. It
+checks up to 24 instructions. The register is free again before any
+edge, exit or call. An operand that may run a conversion's slow path
+ends the stretch. The scan can lend DX to another such value. After
+allocation, a stretch of integer arithmetic uses CX instead if it takes
+only immediate shifts and its binary operations can read the second
+operand without a scratch register. Across consecutive loans of DX
+with only eligible arithmetic between them the code holds the operand base in SI, saving the locals base in X15. Spills use
+SI directly. Both frame bases are restored before an instruction that
+can read a frame home, a call or the end of the block.
 
 ABI0 callers expect clobbering: on amd64, Go restores X15 and R14 after any
 ABI0 call. A native call passes where it returns to, the callee's closure

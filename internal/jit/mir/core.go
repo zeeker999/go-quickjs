@@ -42,10 +42,14 @@ type core struct {
 	// and boxes used only by frame states and returns, which are
 	// rematerialized where needed. lazy, locs and hasLoc are by value ID.
 	lazy []bool
+	// propUses holds findLazy's reference-use flags for property reads.
+	propUses []byte
 	// stateOther marks, by value ID, an entry's load of a slot that a
 	// frame state names at another slot (findLazy): its slot alone does
-	// not hold it for every exit (homeParams).
+	// not hold it for every exit (homeSpills).
 	stateOther []bool
+	// intOther counts uses that cannot run a conversion in scratch.
+	intOther []int32
 	// fused values are computed by the branch that ends their block, as a
 	// compare and a conditional jump, rather than where they are, as a
 	// boolean (findFused). Each is lazy too.
@@ -60,8 +64,14 @@ type core struct {
 	// origin is each tagged value's (ssa.Origins): the slot an exit looks
 	// in for the reference the value may be.
 	origin ssa.OriginMap
-	// gprs and fprs are the architecture's allocatable registers, by number.
-	gprs, fprs []int
+	// The target's register classes and local scratch constraints.
+	registerFile
+	// stackFirst indexes the DX loans of each block in scan order. The
+	// emitter can lay out deferred blocks after their successors.
+	stackFirst []int32
+	stackRuns  []stackRun
+	// localPhi marks local phi inputs placed by block liveness for checkAllocation.
+	localPhi []bool
 	// spills counts the spill slots the allocation took (Code's Spills).
 	spills int
 	// entryClear marks each spill slot (0 <= s < spills) whose pointer word
@@ -1002,16 +1012,21 @@ type schedule struct {
 	ahead, behind []int32
 }
 
+type registerFile struct {
+	gprs, fprs []int
+	localAMD64 bool
+}
+
 // prepare checks that f is one the backends compile, and analyses and
 // allocates it, with the architecture's allocatable registers.
-func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fprs []int) (*core, error) {
+func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, regs registerFile) (*core, error) {
 	f.Finish()
 	var c *core
 	if w != nil {
 		c = &w.core
 		// The lists of the calls' states and of the cells are built in
 		// the workspace's buffers, which finishExits copies out.
-		*c = core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, ws: w, sched: &w.sched, cs: &w.calls,
+		*c = core{f: f, enc: enc, opts: opts, registerFile: regs, ws: w, sched: &w.sched, cs: &w.calls,
 			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
 		c.cs.records = c.cs.records[:0]
 		c.cs.out = c.cs.out[:0]
@@ -1019,7 +1034,7 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 		c.cs.goArgs = c.cs.goArgs[:0]
 		c.cs.callees = c.cs.callees[:0]
 	} else {
-		c = &core{f: f, enc: enc, opts: opts, gprs: gprs, fprs: fprs, cs: new(callScratch)}
+		c = &core{f: f, enc: enc, opts: opts, registerFile: regs, cs: new(callScratch)}
 		c.sched = &c.own
 	}
 	for i := range c.header {
@@ -1064,7 +1079,34 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 	return c, nil
 }
 
-// homeParams reads each spilled entry's load of a parameter from its slot
+// entryPointer reports a guard whose successful result is the reference
+// word of a frame slot that holds its entry value throughout execution.
+func (c *core) entryPointer(v *ssa.Value) bool {
+	if !pointerGuard(v.Op) || v.Op == ssa.OpObjectOf && v.Index == ssa.ObjectOfTry || c.f.GenEntry {
+		return false
+	}
+	x := v.Args[0]
+	if x.Op != ssa.OpLoadSlot || x.Type != ssa.Tagged || x.Shadow != nil || x.Aux < 0 || x.Aux >= c.f.FrameLocals {
+		return false
+	}
+	if x.Aux >= 2 && x.Aux < c.f.Params && !c.f.ParamsHome {
+		return false
+	}
+	o, known := c.origin.Of(x)
+	return known && o == x.Aux && c.entrySlot(o)
+}
+
+func pointerGuard(op ssa.Op) bool {
+	return op == ssa.OpObjectOf || op == ssa.OpArrayOf || op == ssa.OpIndexedOf
+}
+
+// skipValue reports a definition that emits no instructions. A pointer
+// rematerialized from its input's home still has its guard at definition.
+func (c *core) skipValue(v *ssa.Value) bool {
+	return v.Op == ssa.OpPhi || c.isLazy(v) && !pointerGuard(v.Op) && v.Op != ssa.OpPropCell
+}
+
+// homeSpills reads each spilled entry's load of a parameter from its slot
 // where it is used, as findLazy's loads that only frame states name are
 // (materialize), rather than store it to its spill slot at the entry and
 // load it from there: in code whose parameters' slots hold their values
@@ -1074,10 +1116,10 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, gprs, fp
 // a parameter's live range its incoming stack slot as its spill operand
 // (ConstraintBuilder), so that spilling it stores nothing. Each such
 // parameter had been a store at every entry: Octane's compiles spill
-// 1,634 of them.
-func (c *core) homeParams(paramLoads []*ssa.Value) {
-	for _, v := range paramLoads {
-		if c.stateOther[v.ID] {
+// 1,634 of them. A constant cell spilled whole has its address in the code.
+func (c *core) homeSpills(spillHomes []*ssa.Value, iv []interval) {
+	for _, v := range spillHomes {
+		if v.Op == ssa.OpLoadSlot && c.stateOther[v.ID] {
 			continue
 		}
 		if l, ok := c.loc(v); !ok || l.reg >= 0 || l.spill < 0 {
@@ -1085,6 +1127,18 @@ func (c *core) homeParams(paramLoads []*ssa.Value) {
 		}
 		if _, _, split := c.split(v); split {
 			continue
+		}
+		if v.Op == ssa.OpToInt32 {
+			// The same double must still be in its register at every
+			// use. A call can restore a value only on its exit path.
+			x := v.Args[0]
+			xl := c.locs[x.ID]
+			src, dst := iv[x.ID], iv[v.ID]
+			// A save at the double's final instruction or its predecessor
+			// may be cold (savesOf). Earlier calls restore it on success.
+			if !c.hasLoc[x.ID] || xl.reg < 0 || xl.spill >= 0 || src.start > dst.start || src.end <= dst.end+1 {
+				continue
+			}
 		}
 		c.lazy[v.ID] = true
 	}
@@ -1422,6 +1476,23 @@ func (c *core) layout() {
 	c.order = append(c.blockList(len(c.f.Blocks))[:0], c.f.Blocks...)
 }
 
+// propNeedsRef marks a load whose uses can inspect the reference word.
+const propNeedsRef byte = 1 << 3
+
+// readsTagOnly lists operations whose native path reads only the tag
+// and number word. Their exit states account for their own uses.
+func readsTagOnly(v *ssa.Value) bool {
+	switch v.Op {
+	case ssa.OpUnboxF64, ssa.OpNumberF64, ssa.OpNumberIs, ssa.OpEqWord, ssa.OpStrictNullish, ssa.OpCheckInit, ssa.OpCheckTrue:
+		return true
+	case ssa.OpOddballF64:
+		// Index 1 can convert a string or call Go with the value.
+		return v.Index != 1
+
+	}
+	return false
+}
+
 // findLazy marks values that need no location of their own.
 //
 // It reads every frame state once: each value, block state and loop
@@ -1487,6 +1558,9 @@ func (c *core) findLazy() error {
 			for _, a := range v.Args {
 				id := a.ID
 				flags[id] |= fbit
+				if a.Op == ssa.OpLoadCell && !readsTagOnly(v) {
+					flags[id] |= propNeedsRef
+				}
 				uses[id]++
 				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
 					// But its unboxing in its entry block, or in the
@@ -1513,6 +1587,7 @@ func (c *core) findLazy() error {
 		if b.Control != nil {
 			cid := b.Control.ID
 			uses[cid]++
+			flags[cid] |= propNeedsRef
 			if b.Kind != ssa.BlockReturn {
 				flags[cid] |= lazyUsed
 			}
@@ -1547,6 +1622,7 @@ func (c *core) findLazy() error {
 			i := base + bits.TrailingZeros64(m)
 			m &= m - 1
 			uses[v.ID] += k
+			flags[v.ID] |= propNeedsRef
 			if v.Op != ssa.OpLoadSlot || v.Aux != i {
 				// A state's value of another slot: made, not left lazy. A
 				// slot's own load is left where the code keeps the slot --
@@ -1569,11 +1645,39 @@ func (c *core) findLazy() error {
 	var boxBuf [16]*ssa.Value
 	boxCands := boxBuf[:0]
 	for _, b := range f.Blocks {
-		for _, v := range b.Values {
+		for i, v := range b.Values {
 			switch v.Op {
+			case ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpAddI32, ssa.OpSubI32:
+				// The first operand is read before the instruction needs
+				// either scratch values or flags on both architectures.
+				if x := v.Args[0]; x.Op == ssa.OpToInt32 {
+					uses[x.ID]--
+				}
+			case ssa.OpPropCell:
+				tail := b.Values[i:]
+				returning := false
+				if !f.GenEntry && b.Kind == ssa.BlockReturn && len(tail) >= 2 && b.Control == tail[1] {
+					returning = len(tail) == 2 && uses[b.Control.ID] == 1 ||
+						len(tail) == 3 && tail[2].Op == ssa.OpCheckInit && tail[2].Args[0] == b.Control && uses[b.Control.ID] == 2
+				}
+				if pairedProperty(b.Values[i:], uses, flags, returning) {
+					c.propUses = flags
+					c.lazy[v.ID] = true
+					if returning {
+						c.lazy[b.Control.ID] = true
+						if len(tail) == 3 {
+							c.lazy[tail[2].ID] = true
+						}
+					}
+				}
 			case ssa.OpConstSource:
 				c.lazy[v.ID] = true
 				homes.mark(c, b, v)
+			case ssa.OpBoxObject:
+				c.lazy[v.ID] = true
+			case ssa.OpLocalCell:
+				// A fixed displacement from the window.
+				c.lazy[v.ID] = true
 			case ssa.OpCallCell:
 				// A call's keep cell's address no phi merges: made where it
 				// is read, from the operands' register (keepCellIndex), in
@@ -1630,7 +1734,42 @@ func (c *core) findLazy() error {
 	}
 	c.layRegHomes(homes)
 	c.findFused(uses)
+	c.intOther = uses
 	return nil
+}
+
+// pairedProperty recognizes a monomorphic own-property read whose two
+// words feed the next guard or keep. Nothing needs the cell's address,
+// including the guards' exit states. The guard of the property itself
+// stays at its definition, before either word is read.
+func pairedProperty(values []*ssa.Value, uses []int32, flags []byte, returning bool) bool {
+	cell := values[0]
+	if len(values) < 2 || cell.Const.Bits == 0 || cell.Tries() || cell.Megamorphic() || cell.Holders() != nil || len(cell.Cases()) != 0 {
+		return false
+	}
+	load := values[1]
+	if load.Op != ssa.OpLoadCell || load.Args[0] != cell || load.Shadow != cell || uses[cell.ID] != 2 {
+		return false
+	}
+	if returning || flags[load.ID]&propNeedsRef == 0 {
+		return true
+	}
+	if len(values) < 3 {
+		return false
+	}
+	next := values[2]
+	if pointerGuard(next.Op) {
+		return next.Args[0] == load && uses[load.ID] == 1
+	}
+	if next.Op != ssa.OpKeep || len(next.Args) != 1 || next.Args[0] != load || uses[load.ID] != 2 || len(values) < 4 {
+		return false
+	}
+	kept := values[3]
+	return kept.Op == ssa.OpKept && kept.Args[0] == next && kept.Args[1] == load && kept.Shadow == next
+}
+
+func (c *core) pairedCell(cell *ssa.Value) bool {
+	return cell != nil && cell.Op == ssa.OpPropCell && c.isLazy(cell)
 }
 
 // frameKept reports whether a value of op leaves the frame's registers as
@@ -1644,7 +1783,7 @@ func frameKept(op ssa.Op) bool {
 	switch op {
 	case ssa.OpLoadSlot, ssa.OpConst, ssa.OpConstF64, ssa.OpConstI32, ssa.OpConstI64, ssa.OpConstSource,
 		ssa.OpBoxF64, ssa.OpBoxBool, ssa.OpUnboxF64, ssa.OpPoll,
-		ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64, ssa.OpCmpF64, ssa.OpNot,
+		ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64, ssa.OpTruthF64, ssa.OpCmpF64, ssa.OpNot,
 		ssa.OpToInt32, ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32,
 		ssa.OpNotI32, ssa.OpMulI32, ssa.OpClz32, ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpBoolToF64, ssa.OpBoolToI32,
 		ssa.OpAddI32, ssa.OpSubI32, ssa.OpCmpI32, ssa.OpCheckI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov,
@@ -1662,7 +1801,7 @@ func frameKept(op ssa.Op) bool {
 // changes nothing it reads, its operands kept live to the branch.
 func fusable(op ssa.Op) (ok, pure bool) {
 	switch op {
-	case ssa.OpNot, ssa.OpCmpF64, ssa.OpCmpI64, ssa.OpCmpI32, ssa.OpStrictNullish, ssa.OpCellNone, ssa.OpObjectIs, ssa.OpTailShallow:
+	case ssa.OpNot, ssa.OpTruthF64, ssa.OpCmpF64, ssa.OpCmpI64, ssa.OpCmpI32, ssa.OpEqWord, ssa.OpStrictNullish, ssa.OpCellNone, ssa.OpObjectIs, ssa.OpTailShallow:
 		return true, true
 	case ssa.OpLooseNullish, ssa.OpEqTagged, ssa.OpTypeIs, ssa.OpInstanceOf, ssa.OpTruth, ssa.OpKeyIs, ssa.OpCodeIs:
 		// They read the objects and strings their operands are, through
@@ -1804,6 +1943,7 @@ type scanState struct {
 	// (ord, the general registers' first) and the roots of their groups
 	// (rootIn), the intervals by value ID (iv), how often the positions
 	// up to each run (run), the spill classes and the calls' saves.
+	start     []int
 	ord       []*interval
 	rootIn    []int
 	n, floats int
@@ -2382,14 +2522,23 @@ func (c *core) scan(sc *scanState) (int, error) {
 		// are looked at only once one may.
 		minEnd := math.MaxInt
 		saves.next = 0
+		scratchEnd, stackEnd := -1, -1
 		for j, it := range cls {
-			if minEnd < it.start {
+			operands := reusableOperands(it.v)
+			if minEnd < it.start || minEnd == it.start && len(operands) != 0 {
+				var dying [2]int
+				nDying := 0
 				kept := 0
 				minEnd = math.MaxInt
 				c.steps += len(active)
 				for i, a := range active {
 					if e := aEnd[i]; e < it.start {
 						free = append(free, aReg[i])
+					} else if e == it.start && slices.Contains(operands, a.v) {
+						// Free a dying operand after the strictly expired
+						// intervals: the scan prefers the last freed.
+						dying[nDying] = aReg[i]
+						nDying++
 					} else {
 						active[kept], aEnd[kept], aReg[kept], aCost[kept] = a, e, aReg[i], aCost[i]
 						kept++
@@ -2397,6 +2546,7 @@ func (c *core) scan(sc *scanState) (int, error) {
 					}
 				}
 				active, aEnd, aReg, aCost = active[:kept], aEnd[:kept], aReg[:kept], aCost[:kept]
+				free = append(free, dying[:nDying]...)
 			}
 			done = done[:0]
 			for len(ends) > 0 && int(ends[0]>>32) < it.start {
@@ -2456,23 +2606,20 @@ func (c *core) scan(sc *scanState) (int, error) {
 				push(len(spilled) - 1)
 				continue
 			}
-			if takesOperand(it.v) {
-				// An operand whose interval ends here gives its register
-				// to the result: the operation reads its operands before
-				// it writes it (takesOperand). An int32 phi's sum had
-				// needed a register of its own, beside the phi's, which
-				// its back edge moved it into.
-				kept := 0
-				c.steps += len(active)
-				for i, a := range active {
-					if aEnd[i] == it.start && a.v.ID < nf && reads(it.v, a.v) {
-						free = append(free, aReg[i])
+			if c.localAMD64 && !float && len(free) == 0 && r < 0 {
+				if it.start > scratchEnd && sc.localArithmetic(it, false) != nil {
+					c.setLoc(it.v, loc{reg: int(scratchB), spill: -1})
+					scratchEnd = it.end
+					continue
+				}
+				if it.start > stackEnd {
+					if last := sc.localArithmetic(it, true); last != nil {
+						c.setLoc(it.v, loc{reg: int(regStack), spill: -1})
+						sc.lendStack(it, last, stackEnd)
+						stackEnd = it.end
 						continue
 					}
-					active[kept], aEnd[kept], aReg[kept], aCost[kept] = a, aEnd[i], aReg[i], aCost[i]
-					kept++
 				}
-				active, aEnd, aReg, aCost = active[:kept], aEnd[:kept], aReg[:kept], aCost[:kept]
 			}
 			// itSlot is inSlot(it.v) once found, -1 before.
 			itSlot, spill := -1, false
@@ -2491,7 +2638,7 @@ func (c *core) scan(sc *scanState) (int, error) {
 				// calls, had been stored and loaded back at each, as a
 				// parameter's load in int_to_string_uncached, which
 				// spilled whole costs nothing in its own slot
-				// (homeParams). Spilled whole, as an interval live across
+				// (homeSpills). Spilled whole, as an interval live across
 				// a call is spilled there where every register is the
 				// call's, and reloaded where it is next read.
 				s, err := slot(it.start, it.v)
@@ -2783,8 +2930,8 @@ func (c *core) allocate() error {
 	count, most := 0, 0
 	inOrder := c.bools(nb)
 	wantHome := c.f.ParamsHome && c.f.Kinds == nil && !c.f.GenEntry && c.f.Params > 2
-	var paramLoadsBuf [16]*ssa.Value
-	paramLoads := paramLoadsBuf[:0]
+	var spillHomesBuf [16]*ssa.Value
+	spillHomes := spillHomesBuf[:0]
 	for _, b := range c.order {
 		inOrder[b.ID] = true
 		start[b.ID] = count
@@ -2802,8 +2949,10 @@ func (c *core) allocate() error {
 			if v.Op == ssa.OpPhi {
 				most += 1 + len(v.Args)
 				p = start[v.Block.ID]
+			} else if v.Op == ssa.OpConstCell || c.entryPointer(v) || v.Op == ssa.OpToInt32 && c.intOther[v.ID] == 0 {
+				spillHomes = append(spillHomes, v)
 			} else if wantHome && v.Op == ssa.OpLoadSlot && v.Aux >= 2 && v.Aux < c.f.Params && !c.captured(v.Aux) && !c.isLazy(v) && !c.stateOther[v.ID] && !isFloat(v) {
-				paramLoads = append(paramLoads, v)
+				spillHomes = append(spillHomes, v)
 			}
 			r := &rec[v.ID]
 			r.def = -1
@@ -2925,7 +3074,7 @@ func (c *core) allocate() error {
 					add(x)
 					continue
 				}
-				for _, a := range v.Args {
+				for _, a := range stateOperands(v) {
 					add(a)
 				}
 				continue
@@ -3023,7 +3172,7 @@ func (c *core) allocate() error {
 					useAsk(x, a)
 					continue
 				}
-				for _, x := range v.Args {
+				for _, x := range stateOperands(v) {
 					useAsk(x, a)
 				}
 				continue
@@ -3210,6 +3359,9 @@ func (c *core) allocate() error {
 			switch v.Op {
 			case ssa.OpPhi:
 				continue // phi arguments are used at their predecessors' ends
+			case ssa.OpBoxObject:
+				kv = append(kv, v)
+				continue // made only at a state, which uses its operands there
 			case ssa.OpCall, ssa.OpKeep, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell, ssa.OpMathCall, ssa.OpJoinCheck:
 				kv = append(kv, v)
 				if v.Op == ssa.OpKeep {
@@ -3379,7 +3531,7 @@ func (c *core) allocate() error {
 	//
 	// Each value's interval is then made, and counted by its start for the
 	// sort (below): first, n and floats.
-	lo, hi, liveIn, liveOut, lb := c.blockLiveness(rec, xuses, inOrder, start, end, nb)
+	lo, hi, live := c.blockLiveness(rec, xuses, inOrder, start, end, nb)
 	first := c.ints(count + 1)
 	n, floats := 0, 0
 	for id := range rec {
@@ -3408,7 +3560,7 @@ func (c *core) allocate() error {
 	}
 	// What the loops' polls let Go write into the frame (findRehomes), of
 	// what is live into their headers.
-	c.findRehomes(liveIn, lb, iv)
+	c.findRehomes(live, iv)
 	c.lap(PhaseLiveness)
 	// Each budget loop's register, from its header's start to the end of
 	// the last of its blocks laid out.
@@ -3503,7 +3655,7 @@ func (c *core) allocate() error {
 	// The spill classes (spillClasses) are made of every pair, the groups
 	// of those whose intervals do not meet; the classes of a pair's
 	// component only once one of its values is spilled.
-	sclass := c.newSpillClasses(rec, iv, pos, start, xuses, liveIn, liveOut, lb, mem, pairs)
+	sclass := c.newSpillClasses(rec, iv, pos, start, xuses, live, mem, pairs)
 	kept := pairs[:0]
 	for p := 0; p < len(pairs); p += 2 {
 		if mv, ma := pairs[p], pairs[p+1]; gm[mv].start > gm[ma].end || gm[ma].start > gm[mv].end {
@@ -3618,6 +3770,7 @@ func (c *core) allocate() error {
 		at[k]++
 	}
 	c.lap(PhaseHints)
+	sc.start = start
 	sc.ord, sc.rootIn, sc.n, sc.floats, sc.nv, sc.iv, sc.run, sc.sclass = ord, rootIn, n, floats, nv, iv, run, sclass
 	// What the calls cost an interval in a register (callSaves), kept
 	// out of the scan's body: a body past the compiler's size for a large
@@ -3627,6 +3780,12 @@ func (c *core) allocate() error {
 	if err != nil {
 		return err
 	}
+	c.coalesceRegs(all, inOrder, most)
+	if len(c.stackRuns) != 0 {
+		sc.useCountRegister(pos)
+	}
+	spills = c.colorSpills(spills, rec, xuses, live, start, end, count)
+	c.coalesceLocalPhis(sc, live, end, xuses)
 	c.lap(PhaseScan)
 	scanSpills := spills
 
@@ -3783,8 +3942,8 @@ func (c *core) allocate() error {
 		c.decideRecords()
 		c.lap(PhaseRecords)
 		c.layHeader()
-		if len(paramLoads) != 0 {
-			c.homeParams(paramLoads)
+		if len(spillHomes) != 0 {
+			c.homeSpills(spillHomes, iv)
 		}
 	}
 	c.keepKeepList(kv)
@@ -3950,6 +4109,11 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	hasLazyBigBox := false
 	for _, v := range kv {
 		switch {
+		case v.Op == ssa.OpBoxObject:
+			if k, ok := keepCellIndex(v.Shadow); ok {
+				it := &iv[v.Args[1].ID]
+				extend(k, int32(it.start), int32(it.end))
+			}
 		case v.WritesKeepCell():
 			if v.Index < 0 || v.Index >= nk {
 				return fmt.Errorf("%w: keep cell %d of %d", ErrUnsupported, v.Index, nk)
@@ -4525,24 +4689,6 @@ func (c *core) constWord(k ir.Value) uint64 {
 // maxConstString is the longest string constant, in bytes, a strict
 // equality compares a string with as immediates (strConstOf).
 const maxConstString = 64
-
-// eqConstOf is v's operands, an OpEqTagged's, where one is a constant
-// whose strict equality is its word's -- a number, a boolean, null or
-// undefined -- the other and the constant; false for any other.
-func eqConstOf(v *ssa.Value) (*ssa.Value, ir.Value, bool) {
-	x, y := v.Args[0], v.Args[1]
-	if x.Op == ssa.OpConst {
-		x, y = y, x
-	}
-	if y.Op != ssa.OpConst || x.Op == ssa.OpConst {
-		return nil, ir.Value{}, false
-	}
-	switch y.Const.Kind {
-	case ir.Number, ir.Boolean, ir.Null, ir.Undefined:
-		return x, y.Const, true
-	}
-	return nil, ir.Value{}, false
-}
 
 // strConstOf is v's operands, an OpEqTagged's, where one is a string
 // constant's cell loaded whose string is known (ssa.Value's ConstString),
@@ -5284,20 +5430,19 @@ func argumentsOf(array *ssa.Value) bool {
 	return array.Op == ssa.OpArrayOf && array.Index == ssa.ArrayOfArguments
 }
 
-// takesOperand reports an operation whose result may take the register of
-// an operand whose interval ends at it (allocate's scan): each backend's
-// code for it reads its operands -- into scratch registers, or in its one
-// instruction -- before it writes its result.
-func takesOperand(v *ssa.Value) bool {
+// reusableOperands are the operands whose register the result may take at
+// their last use. Integer operations read both before writing the result.
+// SSE scalar arithmetic writes the first operand, which arm64 can also
+// use as the destination of its three-register instruction.
+func reusableOperands(v *ssa.Value) []*ssa.Value {
 	switch v.Op {
 	case ssa.OpAddI32, ssa.OpSubI32, ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32, ssa.OpMulI32, ssa.OpNotI32:
-		return true
+		return v.Args
+	case ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64:
+		return v.Args[:1]
 	}
-	return false
+	return nil
 }
-
-// reads reports whether a is an operand of v.
-func reads(v, a *ssa.Value) bool { return slices.Contains(v.Args, a) }
 
 func remat(v *ssa.Value) bool {
 	return v.Op == ssa.OpBoxF64 || v.Op == ssa.OpBoxBool || v.Op == ssa.OpConst
@@ -5452,15 +5597,13 @@ type gmember struct {
 // classes had made the allocator's hints four to six times as long
 // (Octane's Mandreel, zlib).
 type spillClasses struct {
-	c       *core
-	rec     []useRec
-	iv      []interval
-	pos     []int
-	start   []int
-	xuses   []xuse
-	liveIn  []ir.LiveSet
-	liveOut []ir.LiveSet
-	lb      *ir.LiveBuilder
+	c     *core
+	rec   []useRec
+	iv    []interval
+	pos   []int
+	start []int
+	xuses []xuse
+	live  blockSets
 	// mem and pairs, copied: allocate takes their room for other tables
 	// before the scan asks.
 	mem, pairs []int32
@@ -5492,9 +5635,9 @@ type spillClasses struct {
 // newSpillClasses is the spill classes of pairs, members' (allocate's
 // mem) by twos, each a phi's and an argument's of one class of register,
 // which root makes as they are asked for.
-func (c *core) newSpillClasses(rec []useRec, iv []interval, pos, start []int, xuses []xuse, liveIn, liveOut []ir.LiveSet, lb *ir.LiveBuilder, mem, pairs []int32) *spillClasses {
+func (c *core) newSpillClasses(rec []useRec, iv []interval, pos, start []int, xuses []xuse, live blockSets, mem, pairs []int32) *spillClasses {
 	sc := &c.sc
-	*sc = spillClasses{c: c, rec: rec, iv: iv, pos: pos, start: start, xuses: xuses, liveIn: liveIn, liveOut: liveOut, lb: lb}
+	*sc = spillClasses{c: c, rec: rec, iv: iv, pos: pos, start: start, xuses: xuses, live: live}
 	if len(pairs) == 0 {
 		return sc
 	}
@@ -5740,20 +5883,20 @@ func (sc *spillClasses) dominates(a, b int32) bool {
 // is live where b is made.
 func (sc *spillClasses) liveAt(a, b int32) bool {
 	id := int(sc.mem[a])
-	rec, lb := sc.rec, sc.lb
-	cross := rec[id].xhead != 0 && lb != nil
+	rec := sc.rec
+	cross := rec[id].xhead != 0
 	bb := sc.blk[b]
 	if sc.phi[b] {
 		if sc.blk[a] == bb {
 			return true
 		}
-		return cross && lb.Has(sc.liveIn[bb], id)
+		return cross && sc.live.has(int(bb), id, false)
 	}
 	p := sc.at[b]
-	if !(sc.blk[a] == bb || cross && lb.Has(sc.liveIn[bb], id)) {
+	if !(sc.blk[a] == bb || cross && sc.live.has(int(bb), id, false)) {
 		return false
 	}
-	if cross && lb.Has(sc.liveOut[bb], id) {
+	if cross && sc.live.has(int(bb), id, true) {
 		return true
 	}
 	if sc.blk[a] == bb {
@@ -5762,8 +5905,8 @@ func (sc *spillClasses) liveAt(a, b int32) bool {
 	}
 	for u := rec[id].xhead; u != 0; u = sc.xuses[u-1].next {
 		sc.c.steps++
-		if sc.xuses[u-1].bid == bb {
-			return sc.xuses[u-1].at > p
+		if use := sc.xuses[u-1]; use.bid == bb && use.at > p {
+			return true
 		}
 	}
 	return false
@@ -6674,11 +6817,15 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 			if e.Value, ok = c.exitBig(b); !ok {
 				return c.exitNodeUndo(x, slots, words, at)
 			}
+		} else if v.Op == ssa.OpBoxObject {
+			if e.Value, ok = c.exitValAt(v.Args[1], abi.ExitObjectReg, abi.ExitObjectSpill); !ok {
+				return c.exitNodeUndo(x, slots, words, at)
+			}
 		} else if e.Value, ok = c.exitValue(v); !ok {
 			return c.exitNodeUndo(x, slots, words, at)
 		}
 		if e.Value.Kind == abi.ExitConst {
-			e.Value.N = c.exitWord(c.constWord(v.Const))
+			e.Value.N = c.exitWord(c.exitConstWord(v))
 		}
 		if big, _ := e.Value.IsBig(); big {
 			// Its pointer word is made of it too.
@@ -7438,7 +7585,7 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 	}
 	switch l.Kind {
 	case abi.ExitConst:
-		a.Kind, a.Word = abi.GoArgConst, c.constWord(x.Const)
+		a.Kind, a.Word = abi.GoArgConst, c.exitConstWord(x)
 	case abi.ExitReg:
 		// In a register, which the call's routine saved past the frame's
 		// end (savingCall).
@@ -7473,7 +7620,7 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 			a.Base, a.From = c.slotPlace(int(src.N))
 		case src.Kind == abi.ExitKeepAddr:
 			a.Ref, a.From = abi.GoRefKeep, src.N
-		case src.Kind == abi.ExitConst:
+		case src.Kind == abi.ExitConst && src.N < 0:
 			// No source: no pointer word.
 		default:
 			return a, false
@@ -7597,7 +7744,7 @@ func (c *core) callWord(x *ssa.Value, saves []saved, callKeep int) (abi.ExitLoc,
 	}
 	switch l.Kind {
 	case abi.ExitConst:
-		l.N = c.exitWord(c.constWord(x.Const))
+		l.N = c.exitWord(c.exitConstWord(x))
 		return l, true
 	case abi.ExitSpill, abi.ExitF64Spill, abi.ExitBoolSpill, abi.ExitI32Spill:
 		return l, true
@@ -7773,7 +7920,7 @@ func (c *core) exitValAt(x *ssa.Value, reg, spill uint8) (abi.ExitLoc, bool) {
 // spill slot, or what it is made from (materialize).
 func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 	switch v.Op {
-	case ssa.OpConst:
+	case ssa.OpConst, ssa.OpBoxObject:
 		// Its word is the description's (exitDescriptor).
 		return abi.ExitLoc{Kind: abi.ExitConst}, true
 	case ssa.OpBoxF64:
@@ -7798,6 +7945,24 @@ func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 		}
 	}
 	return c.exitValAt(v, abi.ExitReg, abi.ExitSpill)
+}
+
+// stateOperands are the locations needed to make a lazy state value.
+// A keep at a fixed frame offset has no address to keep in a register.
+// colorKeeps holds that slot over the guarded pointer's interval.
+func stateOperands(v *ssa.Value) []*ssa.Value {
+	if v.Op == ssa.OpBoxObject && isKeepCell(v.Shadow) {
+		return v.Args[1:]
+	}
+	return v.Args
+}
+
+// exitConstWord supplies a lazy constant's tag in a frame or a call.
+func (c *core) exitConstWord(v *ssa.Value) uint64 {
+	if v.Op == ssa.OpBoxObject {
+		return c.enc.Object
+	}
+	return c.constWord(v.Const)
 }
 
 // bigKept is the unboxed BigInt v, a tagged value, is the box of (ssa's
@@ -7901,6 +8066,19 @@ func (c *core) exitSource(s *ssa.Value) (abi.ExitLoc, bool) {
 			return abi.ExitLoc{Kind: abi.ExitConst, N: -1}, true
 		}
 		return abi.ExitLoc{Kind: abi.ExitSlotAddr, N: int32(s.Aux)}, true
+	}
+	switch s.Op {
+	case ssa.OpLocalCell:
+		// LocalCell names the original window even in code that keeps
+		// a register in a separate home. Only describe an identical slot.
+		if _, home := c.regHome(s.Index); !home && s.Index >= 0 && s.Index < c.f.FrameLocals {
+			return abi.ExitLoc{Kind: abi.ExitSlotAddr, N: int32(s.Index)}, true
+		}
+		return abi.ExitLoc{}, false
+	case ssa.OpConstCell:
+		if c.isLazy(s) {
+			return abi.ExitLoc{Kind: abi.ExitConst, N: c.exitWord(s.Const.Bits)}, true
+		}
 	}
 	if k, ok := keepCellIndex(s); ok {
 		return abi.ExitLoc{Kind: abi.ExitKeepAddr, N: int32(c.keepSlot(k))}, true

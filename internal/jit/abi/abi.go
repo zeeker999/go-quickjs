@@ -1864,6 +1864,10 @@ const (
 	// or a call other than the one described wrote it there.
 	ExitKeepAddr
 	ExitKeepWord
+	// A guarded object pointer. The exit supplies the object tag and
+	// the shadow keeps the original source for a poll resuming natively.
+	ExitObjectReg
+	ExitObjectSpill
 )
 
 // EntryHome is a register an entry Go makes at slot IR PC PC reads from
