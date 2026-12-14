@@ -2031,9 +2031,11 @@ loop header's, `keep.go`) copies its path. A state's slots count as their
 values' uses once for each value and block naming the state: `recount`
 weighs each node by the states and nodes that have it, from the roots
 down (`slotWeights`), and the builder counts no state's uses before it.
-The backend does the same: `findLazy` counts a state's references into its
-values through its nodes (`ssa.SlotWalk`), and `allocate` puts a block's
-states off to its end and meets each node once, every value at the last
+In the backend, `findLazy` counts ordinary uses exactly. A value needed
+at any exit cannot be folded into its ordinary uses alone, so the first
+visit to a slot node records one extra use per leaf entry. Shared nodes
+are skipped thereafter. `allocate` puts a block's states off to its end
+and meets each node once (`ssa.SlotWalk`), every value at the last
 position, the last Go does not refuse and the first instruction's own of
 the states naming it. An exit's description is its state's nodes too
 (Exits and deoptimization).
@@ -3653,19 +3655,15 @@ stores both words at their table displacements. The marking path takes
 the address of the reference word for the write barrier.
 
 Spill slots of the same register class can share a frame slot. After
-the scan, each slot's row marks the local ranges of its definitions
-and the blocks they cross. In a block a value enters and dies in,
-the row ends at its last use there, including uses in exit states and
-on outgoing edges. Dense live-in and live-out rows intersect with the
-spilled values' mask to find the slots live through the block. A slot
-joins the first colour with
-a disjoint row. A large function groups adjacent positions into a bit,
-and the scan's original slots stand when the workspace or work bound
-is reached. Before allocating a large set of rows, a sample of local
-live ranges can prove that the colour probes would exhaust the work
-bound. Each distinct scan slot contributes at most one range, so
-every slot counted at one position needs a distinct colour. Call-save
-slots follow the packed slots.
+the scan, its spill lists supply the definitions by register class.
+Each slot has a 64-bit row of positions, rounded outwards to a power
+of two positions per bit. With dense block liveness, the row marks
+local ranges, blocks entered up to their last use and blocks crossed
+from entry to exit. The last use includes exit states and phi edges.
+For a large function with persistent live sets, the row holds each
+member's whole scan interval, leaving the holes between members.
+The most recent sixteen colours are candidates for a disjoint slot
+of the same class. Call-save slots follow the packed slots.
 
 **Register allocation.** `mir`'s scan (`allocate`) gives each value an
 interval from its definition to its last use, stretched over every block it
@@ -3727,29 +3725,18 @@ phi's
 edge move to a slot its phi or argument already holds, and may share, costs
 nothing, and so is taken off the cost of that value in a slot (`inSlot`):
 spilled together, the two share the slot and the edge moves nothing.
-Beyond that hint, a group's spilled members share one slot (`gslot`): its
-first spilled member takes a slot for the group, which every later one
-spilled takes too -- the members' intervals meet none of each other's, so
-the slot holds each in turn. Freed at a member's end while the group has
-members to come, the slot is held for them, until the group's last member
-ends. Another value takes it only where no slot of the free list may hold
-it, only if its interval ends before the group's next member begins (the
-slot's gap) -- so that the group keeps it (`lends`) -- and not if it is a
-member of another group, which is to keep the slot it takes. The held
-slots are in a heap by gap, the greatest first: where its gap is too
-short, every other one's is; found by a walk of every held slot, each
-checked against its group's members, they had taken zlib's compiles ten
-times as long to allocate. An edge's move between
-two spilled members is then none. Given only a register's coalescing and
-the hint, a large function's spilled phis had each been a slot of its own
-and its edges copied them slot to slot: Octane zlib's largest asm.js
-function had 2.4 MB of its 3 MB of code at its edges. Given to any value
-where the free list had none, the groups lost their slots where most
-values were spilled, and zlib's edges moved nearly as much as without the
-sharing. A function takes more slots so where many values are live at
-once and few slots are free between a group's members -- 199 to 269 in
-one of `TestSSANativeHighPressure`'s random programs -- each a slot of
-the frame (below). Spilled, an interval is in its slot whole:
+The scan records which intervals spilled. Once the registers are
+settled, a second pass gives physical slots to just those intervals.
+A phi and an input which both spilled can share a class even when their
+linear intervals overlap, provided their live ranges are disjoint. A
+class gets one slot. The other intervals are met in order of start,
+including an interval evicted after it began. A heap for each register
+class gives the next interval the slot whose occupant ended earliest
+if it has expired. Slot colouring can subsequently pack holes in those
+slots. An eviction in the register scan needs only to mark the value
+as spilled and record it.
+
+Spilled, an interval is in its slot whole:
 stored where it is made, loaded at each use. But for an entry's load of a
 parameter, in code whose parameters' slots hold their values for its
 whole run -- none assigned, no sloppy arguments object aliasing them, no
@@ -3779,7 +3766,7 @@ may be restored only on a call's refusal and cannot supply a later use.
 
 A slot asks less of its values than a register does: only that no two
 are live at once, where an interval spans every position from a value's
-first to its last. So a phi and its arguments are also joined into spill
+first to its last. Spilled phis and their spilled inputs are joined into
 classes (`spillClasses`) of every pair whose values are never live at once,
 their intervals meeting or not, as V8's allocator merges the spill ranges
 of a phi and its inputs where their use intervals, holes and all, do not
@@ -3789,8 +3776,12 @@ and an interfering pair cannot become disjoint as its classes grow. The
 member's pool offset holds the last phi paired with it until the groups
 are filled, so recognizing repeats needs no additional table.
 A value of a class of more than one is spilled to the class's own
-slot, which no other value takes, and the group's slot and the free list
-are for the rest. Two values of strict SSA are live at once only if one's
+slot before the remaining intervals are assigned. For up to 64
+spilled pairs a bounded walk checks the members of two classes
+directly. In distinct blocks a value live where the other is defined
+must enter its block. In one block the definitions' order decides
+which live range to test. Larger sets of pairs, or a walk that runs
+out of probes, use the dominator order. Two values of strict SSA are live at once only if one's
 definition dominates the other's and it is live there (Budimlić et al.):
 two classes are joined where, their values merged in the order of the
 dominator tree's walk (`ssa.Func`'s `DomOrder`) and walked with a stack of
@@ -3821,9 +3812,9 @@ to six times as long in Octane's Mandreel and zlib; made so, hints and the
 scan take 10 to 23% longer than with no classes, the price of zlib's
 code, which runs in 38% less time with them.
 
-**Spill slots.** Nothing bounds how many a function takes: the free slots'
-lists grow, doubling, as the slots taken pass them, and the code says how
-many it uses (`Code`'s `Spills`). They are the frame's: slot n is the
+**Spill slots.** The number of spilled intervals bounds the slot heap.
+The code records the number of physical slots it uses (`Code`'s
+`Spills`). They are the frame's: slot n is the
 number word of the VM stack's slot `spillBase()+n` past the frame's
 operands' first, past its values and its registers' homes (`spillDisp`,
 `Code.SpillBase`), a displacement from the operands' register, as V8's
@@ -4017,10 +4008,10 @@ After the scan, a phi and its input in different registers may still be
 coalesced. For the two registers, overlapping intervals form components.
 Exchanging their names throughout one component preserves its allocation,
 including any two-address operation and every live register at a call.
-The allocator tries up to six pairs of each class, starting with those
-that move the most weight. Each register has its intervals in scan order.
-An exchange merges just the two registers’ lists and rebuilds them with
-their new occupants. It exchanges a component only if its edges to
+The allocator selects up to six disjoint register pairs per class,
+starting with the largest weight moved inside a loop. One walk over
+the intervals in scan order finds the components of all selected pairs.
+It exchanges a component only if its edges to
 other components cost less, accounting for each exchange before choosing
 the next (`coalesceRegs`).
 

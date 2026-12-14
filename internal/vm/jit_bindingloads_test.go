@@ -137,8 +137,9 @@ function numbers(n) {
 // A captured binding's value is what its cell's load read or a write to it
 // stored (ssa's knownFacts), until a write to any captured binding's cell,
 // a call or an entry. four's code for its loop, which inlines f four times
-// a turn, carries the sum in a double phi from its incoming stores. A call that writes the binding (bump, kept
-// from the inliner by its try statement) is read past again, as is one
+// a turn, carries the sum in a double phi from its incoming stores. A
+// call that writes the binding (bump, kept from the inliner by its try
+// statement) is read past again, as is one
 // that writes a sloppy function's parameter through its mapped arguments
 // object (put); a write of it in place (viaArgs') native code makes only
 // after an exit, its element stores taking no mapped arguments object. An

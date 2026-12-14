@@ -14678,7 +14678,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			// The guard left the table in A. Keep the reference in C
 			// across the next tag check or write-barrier test.
 			at := int32(cell.Index) * c.enc.ValueSize
-			if c.propUses[v.ID]&propNeedsRef != 0 {
+			if c.useFlags[v.ID]&propNeedsRef != 0 {
 				c.a.Load(a64C, a64A, at+c.enc.RefOffset)
 			}
 			c.a.Load(d, a64A, at+c.enc.NumOffset)

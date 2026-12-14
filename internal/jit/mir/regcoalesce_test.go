@@ -21,8 +21,11 @@ func TestExchangeRegisterComponents(t *testing.T) {
 	}
 	c := &core{locs: []loc{{reg: 1}, {reg: 2}, {reg: 2}, {reg: 1}, {reg: 3}}}
 	edges := []registerEdge{{phi: 2, input: 0, weight: 16}, {phi: 3, input: 0, weight: 1}}
-	spans := c.registerSpans(all)
-	c.exchangeRegs(all, &spans, edges, make([]int32, 5), make([]int32, 6), make([]int32, 6), 0, 1, 2)
+	var chosen [2][32]byte
+	chosen[0][1], chosen[0][2] = 1, 1
+	var xor [32]int
+	xor[1] = 1 ^ 2
+	c.exchangeRegisterPairs(all, edges, &chosen, &xor)
 	for id, want := range []int{2, 1, 2, 2, 3} {
 		if got := c.locs[id].reg; got != want {
 			t.Errorf("v%d in register %d, want %d", id, got, want)

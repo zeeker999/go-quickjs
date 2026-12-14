@@ -5280,138 +5280,95 @@ and may go before it; the projection counts it after.
   spill cost, edge cost and slots no worse than mir's on any of
   Typescript, zlib, Mandreel, PdfJS and Gameboy, and the edge cost
   approaching lsra's, before anything is timed.
-- **Status:** W5 started. A truth test of a boxed double tests the
-  double directly on both architectures. Its branch can fuse the test
-  with an ordered comparison against zero. A short-circuit edge can
-  bypass the repeated truth test of a two-input phi, and a predecessor
-  bringing a boxed comparison can branch directly on it. The test can
-  be in an inlined callee's caller: Richards' schedule skips the phi,
-  its initialization check and the second truth test on its held-state
-  edge. Its held amd64 compile shrank by 311 bytes, with one more
-  frame spill slot. Floating-point
-  arithmetic reuses a dying first operand's register. In NavierStokes'
-  held amd64 compiles the 537 scalar arithmetic operations took 241
-  register copies against 533. An AVX-capable amd64 uses three operands
-  where SSE2 would still copy the first. On the Linux machine this
-  removed 238 register copies and 1,201 bytes across NavierStokes'
-  20 held compiles. Equality of boxed integers in one signed
-  or unsigned range compares the integer words. Strict equality with a
-  primitive word constant needs no exit state or property address. On
-  the Linux machine, 27 such comparisons in 100 held V8 compiles
-  reduced their combined amd64 text by 199 bytes. A call-free innermost loop can
-  keep two nonzero double constants in registers where its header phis
-  leave room. On the 400-branch compile-work case this kept liveness at
-  the original 6,838 steps, down from 10,028 with two constants held. Against int-s29b at
-  four placements, seven rounds, int_arith took 3.6% less time on
-  Linux amd64 and 8.5% less on darwin arm64, float_arith 3.2% and
-  6.9% less. Repeated unboxings of a tagged number use the double from
-  its dominating guard. The Mac's global_read inner loop lost four
-  general-to-floating-point moves. At four placements, nine rounds, its
-  time went from 3.8% above int-s29b to 1.3% above. Richards' compile at
-  line 374 lost 26 bytes on amd64 and three instructions on arm64.
-  A loop whose incoming paths both store a captured double now takes
-  that double through a phi. The four updates in func_closure_call
-  keep their stores and lose the reload on each turn. At four Linux
-  placements over nine rounds this took 0.69 ns per update against
-  int-s29b's 1.18 ns, after the backend alone had been 6% slower.
-  W6 started with fixed cell addresses:
-  a captured local's is made from the window, and a constant cell's
-  address spilled whole is made at its uses. At full register pressure
-  amd64 now gives R11 to a short arithmetic interval that can use it
-  throughout. Per held compile run, R11 took 231 values on Typescript,
-  255 on zlib, 225 on Mandreel, 13 on PdfJS and 75 on Gameboy. A second arithmetic interval can
-  borrow DX with the operand base held in SI. Against the seven
-  registers, the two together reduced weighted spill cost from
-  1,848,672 to 1,776,006 on zlib and from 2,421,120 to 2,391,307 on
-  Mandreel. Spills on Gameboy and PdfJS fell by 460 and 36, and
-  Typescript was unchanged. Zlib used ten fewer slots and Gameboy
-  eight. Mandreel gained two weighted edge moves relative to the
-  preceding coalescing change. Saving and restoring DX for each value
-  made the eight-stream FNV benchmark three times slower on Linux.
-  Sharing the save across adjacent arithmetic and addressing spills
-  directly from SI brought it to 0.78 ns a word against int-s29b's
-  0.79, four placements and nine rounds. Integer arithmetic that leaves
-  the count register free uses CX in place of DX. On loop_int32 this
-  removes four frame-base moves per turn and takes a 79% slowdown to
-  0.1% on Linux, four placements and nine rounds. The int32 phi budget now allows
-  seven registers through a loop. A six-variable integer loop keeps
-  six int32 phis against five. At four placements and seven rounds,
-  Richards, Crypto and NavierStokes together took 1.3% less time
-  steady on Linux and the same on the Mac with the wider budget. W7 started
-  with numeric reads of the receiver's own property at a monomorphic
-  site. The table's load takes the slot's displacement on amd64 and
-  arm64. A tagged read immediately guarded or copied to a keep can
-  load both words through that displacement, with no location for the
-  cell address. A tagged read used only for tag tests or numeric
-  extraction loads just the number word at its displacement, even when
-  a later block uses it. A returned own property now loads its tag and
-  reference directly for a native caller. The return to Go alone forms
-  the source address. The encoder check covers a nonzero slot and the
-  return's initialization guard. The two held Richards compiles at line 188 lost 154
-  and 176 bytes on amd64, with unchanged frame sizes. On a monomorphic
-  write with no cell-alias check, the two stores also take the slot
-  displacement. This removes the address addition on the ordinary path
-  of a nonzero slot. An unpaired source needed by an exit in the
-  same call-free stretch now keeps the table. The reference is read at
-  its slot displacement on both architectures, including when Go
-  reconstructs a guard's state. Across 300 held Linux V8 compiles,
-  44 became smaller, saving 1,347 bytes in total.
-  W8's block liveness uses dense rows where their size is linear
-  in the input. On Linux amd64 with `-jitcompile 10`, the liveness
-  phase in ms per run went from 10.11 to 4.37 on Typescript (fixed
-  random seed), 2.21 to 2.05 on zlib, 1.37 to 0.90 on Mandreel, 1.13
-  to 0.82 on PdfJS and 1.47 to 0.92 on Gameboy. The allocator shadow
-  counted the same spill cost, edge cost and slots on all five. W8's
-  slot colouring then packed each class's scan slots where their live
-  blocks and local ranges are disjoint. Per run the slots fell from
-  8,912 to 7,622 on Typescript, 1,196 to 1,027 on zlib, 1,670 to
-  1,583 on Mandreel, 1,768 to 1,489 on PdfJS and 1,550 to 1,490 on
-  Gameboy. Spill cost was equal on all five. Edge cost fell on
-  Typescript and PdfJS and was equal on the others. The extra work is
-  in the scan phase (Typescript 12.26 to 17.27 ms, with liveness
-  already using dense rows). Intersecting the live-in, live-out and spill
-  rows by words then cut scan on Typescript from 23.15 to 21.42 ms,
-  zlib from 4.43 to 4.31, Mandreel from 2.99 to 2.76, PdfJS from
-  3.14 to 2.99 and Gameboy from 2.81 to 2.69 (20 compiles per function).
-  Sampling distinct overlapping spill slots
-  before allocating the rows avoids an unfinishable colouring. On amd64
-  this took scan allocations on the 400-guard, heavy-spill and phi-group
-  fixtures from 421,280, 534,536 and 801,936 bytes to 320,800, 396,296
-  and 591,632. An object, array or indexed-object guard of
-  an unchanged entry load can now read its spilled pointer from the
-  slot. Held compiles rematerialized 58 such definitions over V8 and
-  1,468 over Octane. Alternating the old and new allocator on identical
-  input left the shadow's three measures equal on all five programs.
-  For a non-entry input, one state slot per innermost loop can
-  name the guarded pointer with its original reference source. The
-  exit supplies its object tag. On identical inputs this removed 64
-  weighted spill accesses and four slots on Typescript, nine and one
-  on PdfJS, and seven and seven on Gameboy. Zlib and Mandreel had no
-  such candidates. Edge costs were unchanged. Extending more than one
-  root per loop raised Typescript's spill cost.
-  Ending a spill's range at its last use in the block it dies in
-  saved another 28 slots on Typescript, two on zlib, four on PdfJS and
-  one on Gameboy, with Mandreel and both weighted costs unchanged.
-  A spill of a conversion from a still-live double can be made again
-  at an integer operation. The held Typescript run used this for 15
-  conversions. The other four runs had none with the double kept in
-  a register and all uses able to run the conversion. Paired compiles
-  kept the shadow's three measures unchanged.
-  Coalescing register-to-register phi edges after the scan then cut the
-  shadow's weighted edge cost from 502,564 to 457,523 on Typescript,
-  264,583 to 258,699 on zlib, 182,752 to 153,811 on Mandreel, 43,624
-  to 39,897 on PdfJS and 43,797 to 43,395 on Gameboy. Spill cost and
-  slots were equal on identical input. Edges between registers and
-  slots still account for much of the gap to lsra. Indexing intervals by
-  physical register kept the assignments on all five held programs and
-  took Typescript’s scan from 25.00 to 23.13 ms per run on Linux
-  (ten compiles per function).
-  Computing a local phi input in its successor's register where the
-  predecessor leaves it free then removed 14,277 weighted edge moves
-  on Typescript, 1,254 on zlib, 257 on PdfJS, 64 on Gameboy and one on
-  Mandreel. Zlib also lost 1,024 weighted spill accesses. Other spill
-  costs and all five slot counts were unchanged on paired inputs.
-  The stage's projected composite gain has yet to be established.
+- **Status:** W5 through W8 are implemented on `zk/int-s29b`.
+  The measurements below compare against `fe206661b`.
+
+  **W5.** A branch can test the unboxed double, or use the flags of the
+  comparison that supplied its boolean. A short-circuit predecessor can
+  bypass a phi and its repeated truth test, including across an inlined
+  return. Richards' held-state edge loses its phi, initialization check
+  and second truth test. A call-free inner loop can keep two nonzero
+  double constants when its header has room. Repeated unboxings reuse a
+  dominating guard's result. Floating-point arithmetic can reuse a dying
+  operand, and AVX-capable amd64 can use a three-operand instruction.
+  Over NavierStokes' 20 held compiles, the latter removed another 238
+  register copies and 1,201 bytes.
+
+  **W6.** On amd64 the allocator can lend R11 and DX to bounded arithmetic
+  intervals, using SI as the frame base across a run that borrows DX.
+  Operations that leave the count register free can borrow CX instead.
+  The int32 loop-phi budget rises from five to seven. Fixed cell addresses
+  can be made again at their uses. The eight-stream `asm_fnv8` benchmark
+  exercises the save and restore at full pressure. Sharing the save
+  across adjacent operations brought it from three times the base time
+  during development to 0.78 ns per word against 0.79 on Linux amd64,
+  over four placements and nine rounds.
+
+  **W7.** On both architectures, monomorphic reads of an own property
+  use the displacement from its table. A read used only for a tag test
+  or a numeric extraction needs one word. A read immediately guarded,
+  kept or returned can load both words without keeping the cell address.
+  An exit can describe a property relative to its table, including a
+  source used elsewhere in the same call-free stretch. Eligible writes
+  use the displacement for both stores and retain the write barrier.
+  Across 300 held V8 compiles, keeping the table for these sources
+  shortened 44 compiles by a combined 1,347 bytes on amd64.
+
+  **W8.** MIR computes block liveness in dense rows where their size is
+  linear in the input. The scan assigns registers first. Only phi pairs
+  with two actual spills need spill classes. Small sets test interference
+  directly. Other spills reuse slots in order of their intervals' ends.
+  A bounded occupancy mask lets disjoint live ranges share a slot.
+  Register-to-register phi coalescing considers hot edges first. An
+  incoming local value can also use its successor's register when free.
+  An unchanged entry slot, a kept reference or a still-live double can
+  supply certain spilled values at their uses.
+
+  The Linux amd64 shadow gave both allocators each held SSA graph.
+  Spill and edge costs weight accesses and moves by loop depth. Spill
+  cost excludes accesses made unnecessary by rematerialization. Slots
+  are summed over the compiles.
+
+  | Program | Compiles | Spill cost, base → stage | Edge cost, base → stage | Slots, base → stage | lsra edge cost |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Typescript | 562 | 3,308,043 → 3,189,463 | 511,595 → 450,709 | 8,962 → 8,140 | 174,110 |
+  | zlib | 29 | 1,848,672 → 1,774,982 | 264,583 → 253,049 | 1,196 → 993 | 178,863 |
+  | Mandreel | 100 | 2,421,953 → 2,378,906 | 190,979 → 166,622 | 1,672 → 1,616 | 65,442 |
+  | PdfJS | 98 | 246,839 → 240,748 | 67,416 → 40,513 | 1,765 → 1,543 | 10,475 |
+  | Gameboy | 290 | 115,890 → 95,500 | 47,555 → 43,681 | 1,565 → 1,508 | 2,768 |
+
+  Counting even the intervals made again at every use gives Typescript
+  3,310,178 → 3,310,385 and PdfJS 247,218 → 247,280. Rematerialization
+  saves 120,922 and 6,532 weighted accesses respectively. Toggling just
+  W8's edge coalescing and slot colouring on these same inputs reduced
+  edge cost and slots on all five. It kept spill cost equal on four and
+  reduced it on zlib. The remaining gap to lsra is largest on Gameboy.
+
+  On the final Linux amd64 builds, six paired rounds ran ten compiles
+  per function in a fresh process per program. The two builds swapped
+  CPUs each round. Each entry is the median of the six within-round
+  percentage changes. Preparation counts ordinary uses exactly and
+  visits each shared frame-state node once to establish whether an exit
+  needs the value.
+
+  | Program | Prepare | Liveness | Scan | Total compile |
+  | --- | ---: | ---: | ---: | ---: |
+  | Typescript | +2.9% | −46.5% | +2.8% | +0.9% |
+  | zlib | −2.2% | −14.1% | −3.8% | −1.5% |
+  | Mandreel | +0.4% | −41.0% | +7.7% | +0.8% |
+  | PdfJS | +5.3% | −44.9% | +2.5% | −0.1% |
+  | Gameboy | +3.7% | −36.4% | +5.8% | +1.2% |
+
+  Mandreel's scan had the largest median increase of any phase on the
+  five programs. Ten more pairs on one CPU, running the builds in turn
+  and alternating which ran first, put its median scan at 1.955 ms for
+  the base and 2.065 ms for the stage (+4.1% within pairs).
+
+  The V8 version 7 composite rose from 15,509 to 15,578 (+0.4%) on
+  Linux amd64 and from 21,016 to 21,117 (+0.5%) on Darwin arm64. Each
+  score is the geometric mean of the medians of three official runs at
+  JIT placements 0, 3, 5 and 6. Both gains were below the +1.6% low
+  projection made after stage 7's int32 work.
 
 ### Stage 8: allocation and final shapes
 

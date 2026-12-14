@@ -500,22 +500,6 @@ func (c *core) xuseList() []xuse {
 	return nil
 }
 
-// stateList is an empty list for findLazy's states: the workspace's, if
-// there is one, which keepStates gives back, emptied.
-func (c *core) stateList() []*ssa.FrameState {
-	if c.ws != nil {
-		return c.ws.states[:0]
-	}
-	return nil
-}
-
-func (c *core) keepStates(s []*ssa.FrameState) {
-	if c.ws != nil {
-		clear(s)
-		c.ws.states = s[:0]
-	}
-}
-
 // keepList is an empty list for allocate's values of keeps and calls
 // (kv): the workspace's, if there is one, which keepKeepList gives back,
 // emptied.
