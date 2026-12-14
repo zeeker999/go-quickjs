@@ -5306,6 +5306,28 @@ and may go before it; the projection counts it after.
   during development to 0.78 ns per word against 0.79 on Linux amd64,
   over four placements and nine rounds.
 
+  In Richards, the held-state branch still converts the loaded state
+  and its mask to int32 before the bit test. On arm64 with FEAT_JSCVT,
+  those conversions now write their allocated registers in one
+  instruction each. The two held arm64 compiles of `schedule` used 13
+  and nine such instructions and shrank from 24,860 to 23,460 bytes
+  and from 23,588 to 22,620 bytes. A loop that converts its own
+  arithmetic result can bypass the conversion when its exponent makes
+  the low word zero. On the M5 Max this returned `loop_arith` from
+  5.5 ns per iteration to the previous backend's 2.5 ns.
+  Across eight placements on the M5 Max, steady time against that
+  backend changed +0.4% on Richards, −6.7% on Crypto and −2.1% on
+  NavierStokes. Including the first run gave +2.6%, −7.4% and −2.0%
+  elapsed time respectively. Held native text fell 72,396 → 68,624,
+  201,720 → 197,012 and 320,408 → 319,112 bytes across their seven,
+  21 and 21 compiles. The amd64 conversion stayed as it was: a shorter
+  sequence lowered the official V8 score in two trials by 1.1% and
+  1.3%. The arm64 emitter tests its own host feature. Across all eight
+  V8 programs the 150 final amd64 native compiles matched the previous
+  stage in executable text and frame descriptions. An amd64 build also
+  keeps all 19,396 Go text symbols at the same addresses and the same
+  layout pads.
+
   **W7.** On both architectures, monomorphic reads of an own property
   use the displacement from its table. A read used only for a tag test
   or a numeric extraction needs one word. A read immediately guarded,
@@ -5383,6 +5405,32 @@ and may go before it; the projection counts it after.
   Reversing the build order and repeating the 18 workloads in six
   groups at eight placements gave −1.8% and +0.5%, respectively. The
   Mac's four-placement Web Tooling totals were −6.7% and +1.3%.
+
+  With the host-specific conversion, the three-way serial V8 repeat
+  gave the following scores. Each build ran first, second and third
+  once at each of four placements. The Linux runs shared one pinned
+  CPU in turn. The earlier stage is `d41a0b418`.
+
+  | Host | int-s29b | Earlier stage | Final | Against int-s29b | Against earlier stage |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | M5 Max | 24,933 | 25,361 | 25,658 | +2.9% | +1.2% |
+  | Linux amd64 | 16,597 | 17,561 | 16,928 | +2.0% | −3.6% |
+
+  A first three-way run during other checks gave −1.0% against
+  int-s29b on the Mac and +1.6% on Linux. The repeat fell short of
+  the +3.3% middle projection on both. Linux also scored below the
+  earlier stage in the first run (−1.6%). Its fixed-work V8 time
+  fell 0.3% steady and 0.8% with the first run included. The
+  disassembly of the two Linux builds matched apart from RIP-relative
+  data addresses. The cause of the score difference is unresolved.
+
+  The 486 microbenchmarks against the earlier stage took 0.2% less
+  time on the Mac and 0.3% more on Linux by geometric mean. None took
+  3% longer at every placement. Mac Fresh SSR's cold run rose 3.1%,
+  then 4.9% in reverse order. All six build orders in fresh processes
+  gave 395.39 ms against 395.10. Linux Web Tooling's steady time rose
+  4.4% in four placements. Reversing the order across eight placements
+  in six groups gave +0.7% steady and level with the first run.
 
 ### Stage 8: allocation and final shapes
 

@@ -4013,6 +4013,17 @@ After the scan, a phi and its input in different registers may still be
 coalesced. For the two registers, overlapping intervals form components.
 Exchanging their names throughout one component preserves its allocation,
 including any two-address operation and every live register at a call.
+On arm64 a double used by a bitwise operation converts straight into
+the chosen integer register. FEAT_JSCVT gives FJCVTZS for JavaScript's
+truncation modulo 2³², including infinities and NaN. In a loop header,
+an arithmetic result of magnitude at least 2⁸⁴ can supply zero without
+waiting for the conversion. At that exponent even adjacent doubles
+are 2³² apart. The exponent check also takes infinities and NaNs.
+Other arm64
+machines and cross-compilers target the ordinary FCVTZS conversion
+and its saturation checks. The host feature belongs to the arm64
+emitter. Calls and exits use the same frame layouts on either path.
+
 The allocator selects up to six disjoint register pairs per class,
 starting with the largest weight moved inside a loop. One walk over
 the intervals in scan order finds the components of all selected pairs.
