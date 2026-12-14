@@ -311,6 +311,16 @@ const (
 	amd64ColdCellsCloseMarking
 	amd64ColdClosureTakeMarking
 	amd64ColdGoLiveFail
+	amd64ColdNumberRoutine
+	amd64ColdKeyFill
+	amd64ColdModStub
+	amd64ColdModGo
+	amd64ColdRandomFill
+	amd64ColdPowStub
+	amd64ColdPowGo
+	amd64ColdStringAbsent
+	amd64ColdNumberGo
+	amd64ColdIterClose
 )
 
 // amd64Cold is a cold path as data, added (addCold) in place of a closure,
@@ -372,6 +382,16 @@ const (
 //	CellsCloseMarking  site; l1 done, l2 empty
 //	ClosureTakeMarking v, site; l1 done, l2 empty
 //	GoLiveFail         v; l1 target stub
+//	NumberRoutine      l0 numberStr
+//	KeyFill            v; l1 yes, l2 no; i0 budget
+//	ModStub            l1 done; op stub
+//	ModGo              l1 done, l2 stub
+//	RandomFill         l1 done
+//	PowStub            l1 done; op stub
+//	PowGo              l1 done, l2 stub
+//	StringAbsent       l1 done, l2 stub
+//	NumberGo           v; l1 done
+//	IterClose          v; l1 closed, l2 stub
 //
 // "The budget" is the budget loop the path was added in (setBudget),
 // which it runs with. The zero-length func field makes the type not
@@ -1510,7 +1530,7 @@ func (c *compiler) countColdGoStates() int {
 	n := 0
 	for i := range c.coldItems {
 		switch c.coldItems[i].kind {
-		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdStrictRope, amd64ColdTailPoll, amd64ColdStringAddSite:
+		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdStrictRope, amd64ColdTailPoll, amd64ColdStringAddSite, amd64ColdKeyFill, amd64ColdModGo, amd64ColdRandomFill, amd64ColdPowGo, amd64ColdStringAbsent, amd64ColdNumberGo, amd64ColdIterClose:
 			n++
 		case amd64ColdNumberSite:
 			if c.coldItems[i].flags != 0 {
@@ -2368,6 +2388,84 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdGoLiveFail:
 		c.a.Bind(it.l0)
 		c.goLiveRestore(it.v, true)
+		c.a.Jmp(it.l1)
+	case amd64ColdNumberRoutine:
+		c.a.Bind(it.l0)
+		c.mark("routine numberString")
+		c.numberStringCall()
+	case amd64ColdKeyFill:
+		saved := c.budget
+		c.budget = int(it.i0)
+		c.a.Bind(it.l0)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.goArg(it.v, abi.OffGoArgs, it.v.Args[0])
+		c.movImm(scratchA, uint64(uint32(it.v.Const.Bits)))
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.goSaving(uint64(ssa.GoKeyFill)|uint64(it.v.Index&ssa.KeyIsAny)<<abi.GoOpIndexShift, nil)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondNE, it.l1)
+		c.a.Jmp(it.l2)
+		c.budget = saved
+	case amd64ColdModStub:
+		c.a.Bind(it.l0)
+		c.mathStubSaving(it.op)
+		c.a.Jmp(it.l1)
+	case amd64ColdModGo:
+		c.a.Bind(it.l0)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.MovQFromX(scratchA, xScratch0)
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.NumOffset, scratchA)
+		c.a.MovQFromX(scratchA, xScratch1)
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		stub := it.l2
+		c.goSaving(uint64(ssa.GoMod), &stub)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+	case amd64ColdRandomFill:
+		c.a.Bind(it.l0)
+		c.goSaving(uint64(ssa.GoRandom), nil)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+	case amd64ColdPowStub:
+		c.a.Bind(it.l0)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.LoadSD(xScratch1, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.mathStubSaving(it.op)
+		c.a.Jmp(it.l1)
+	case amd64ColdPowGo:
+		c.a.Bind(it.l0)
+		stub := it.l2
+		c.goSaving(uint64(ssa.GoPow), &stub)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+	case amd64ColdStringAbsent:
+		c.a.Bind(it.l0)
+		size := int32(unsafe.Sizeof(abi.GoArg{}))
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
+		c.a.Cvtsi2sd(xScratch0, scratchA, true)
+		c.a.MovQFromX(scratchA, xScratch0)
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		stub := it.l2
+		c.goSaving(uint64(ssa.GoStringAbsent), &stub)
+		c.movImm(scratchA, c.enc.UndefinedCell)
+		c.a.Jmp(it.l1)
+	case amd64ColdNumberGo:
+		c.a.Bind(it.l0)
+		other := c.a.NewLabel()
+		c.digits(it.v.Args[0], other)
+		c.a.Jmp(it.l1)
+		c.a.Bind(other)
+		stub := c.stubLabel(it.v.State, exitKind(it.v.Aux))
+		c.goArg(it.v, abi.OffGoArgs, it.v.Args[0])
+		c.goSaving(uint64(ssa.GoNumber), &stub)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+	case amd64ColdIterClose:
+		c.a.Bind(it.l0)
+		c.goArg(it.v, abi.OffGoArgs, it.v.Args[0])
+		c.goLive(it.v, uint64(ssa.GoIterClose), it.l2)
 		c.a.Jmp(it.l1)
 	}
 }
@@ -5880,11 +5978,7 @@ func (c *compiler) numberRoutine() {
 		return
 	}
 	c.numberStr, c.numberInt32, c.numberUsed = c.a.NewLabel(), c.a.NewLabel(), true
-	c.cold = append(c.cold, func() {
-		c.a.Bind(c.numberStr)
-		c.mark("routine numberString")
-		c.numberStringCall()
-	})
+	c.addCold(amd64Cold{kind: amd64ColdNumberRoutine, l0: c.numberStr})
 }
 
 // numberStringCall is the routine numberTo's sites share, V8-like: of the
@@ -12606,22 +12700,7 @@ func (c *compiler) keyIs(v *ssa.Value, to *target) {
 	c.a.Jcc(amd64.CondNE, miss)
 	c.a.LoadU32(scratchC, scratchA, abi.KeyAtomAtom)
 	if fill {
-		budget := c.budget
-		c.cold = append(c.cold, func() {
-			saved := c.budget
-			c.budget = budget
-			c.a.Bind(miss)
-			size := int32(unsafe.Sizeof(abi.GoArg{}))
-			c.goArg(v, abi.OffGoArgs, key)
-			c.movImm(scratchA, uint64(uint32(v.Const.Bits)))
-			c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-			c.goSaving(uint64(ssa.GoKeyFill)|uint64(v.Index&ssa.KeyIsAny)<<abi.GoOpIndexShift, nil)
-			c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-			c.a.Op(amd64.Test, scratchA, scratchA, true)
-			c.a.Jcc(amd64.CondNE, t.yes)
-			c.a.Jmp(t.no)
-			c.budget = saved
-		})
+		c.addCold(amd64Cold{kind: amd64ColdKeyFill, l0: miss, l1: t.yes, l2: t.no, v: v, i0: int32(c.budget)})
 	}
 	if v.Index&ssa.KeyIsAny != 0 {
 		// Any atom but an index's, whose top bit is set.
@@ -13319,11 +13398,7 @@ func (c *compiler) catchStub(v *ssa.Value) amd64.Label {
 		return l
 	}
 	flush, reg := c.a.NewLabel(), amd64.Reg(c.budgetReg(c.budget))
-	c.cold = append(c.cold, func() {
-		c.a.Bind(flush)
-		c.budgetFlush(reg)
-		c.a.Jmp(l)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdBudgetStub, l0: flush, l1: l, r: reg})
 	return flush
 }
 
@@ -14495,27 +14570,13 @@ func (c *compiler) remainder(v *ssa.Value, guard guardTo) {
 		// the scratch registers the guards below leave as they are.
 		slow := c.a.NewLabel()
 		guard = guardLabel(c, slow)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(slow)
-			c.mathStubSaving(stub)
-			c.a.Jmp(done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdModStub, l0: slow, l1: done, op: stub})
 	} else if c.enc.CallGo != 0 {
 		// The operands' bits in the context's GoArgs, from the scratch
 		// registers the guards below leave as they are.
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
 		slow, stub := c.a.NewLabel(), c.stubLabel(v.State, exitKind(v.Aux))
 		guard = guardLabel(c, slow)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(slow)
-			c.a.MovQFromX(scratchA, xScratch0)
-			c.a.Store(regCtx, abi.OffGoArgs+c.enc.NumOffset, scratchA)
-			c.a.MovQFromX(scratchA, xScratch1)
-			c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-			c.goSaving(uint64(ssa.GoMod), &stub)
-			c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-			c.a.Jmp(done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdModGo, l0: slow, l1: done, l2: stub})
 	}
 	for _, p := range []struct {
 		r amd64.Reg
@@ -14651,12 +14712,7 @@ func (c *compiler) random(v *ssa.Value) {
 	c.a.LoadSD(xScratch0, scratchA, c.enc.RandomNumbers)
 	c.a.Bind(done)
 	c.setX(v, xScratch0)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(fill)
-		c.goSaving(uint64(ssa.GoRandom), nil)
-		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdRandomFill, l0: fill, l1: done})
 }
 
 // mathCall has Go compute a Math function of numbers (ssa.OpMathCall), as
@@ -14832,13 +14888,7 @@ func (c *compiler) power(v *ssa.Value, guard guardTo) {
 		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
 		slow := c.a.NewLabel()
 		guard = guardLabel(c, slow)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(slow)
-			c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-			c.a.LoadSD(xScratch1, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
-			c.mathStubSaving(stub)
-			c.a.Jmp(done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdPowStub, l0: slow, l1: done, op: stub})
 	} else if c.enc.CallGo != 0 {
 		// What is not exact Go computes (ssa.GoPow), as V8's code calls
 		// its ieee754 pow: the operands' bits in the context's GoArgs.
@@ -14849,12 +14899,7 @@ func (c *compiler) power(v *ssa.Value, guard guardTo) {
 		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
 		slow, stub := c.a.NewLabel(), c.stubLabel(v.State, exitKind(v.Aux))
 		guard = guardLabel(c, slow)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(slow)
-			c.goSaving(uint64(ssa.GoPow), &stub)
-			c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-			c.a.Jmp(done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdPowGo, l0: slow, l1: done, l2: stub})
 	}
 	// y an integer from 0 to 64 (unsigned, so none below), x an integer.
 	for _, p := range []struct {
@@ -15003,18 +15048,7 @@ func (c *compiler) stringChar(v *ssa.Value, guard guardTo) {
 		slow, stub := c.a.NewLabel(), c.stubLabel(v.State, exitKind(v.Aux))
 		done = c.a.NewLabel()
 		past = guardLabel(c, slow)
-		c.cold = append(c.cold, func() {
-			// The string in scratchC, its index in scratchA (stringUnit).
-			c.a.Bind(slow)
-			size := int32(unsafe.Sizeof(abi.GoArg{}))
-			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
-			c.a.Cvtsi2sd(xScratch0, scratchA, true)
-			c.a.MovQFromX(scratchA, xScratch0)
-			c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
-			c.goSaving(uint64(ssa.GoStringAbsent), &stub)
-			c.movImm(scratchA, c.enc.UndefinedCell)
-			c.a.Jmp(done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdStringAbsent, l0: slow, l1: done, l2: stub})
 	}
 	if !c.stringUnitPast(v, v.Args[0], v.Args[1], guard, past) {
 		return
@@ -15422,18 +15456,7 @@ func (c *compiler) oddball(v *ssa.Value, fail guardTo) {
 		// (ssa.GoNumber); what it refuses leaves.
 		slow := c.a.NewLabel()
 		c.a.Jcc(amd64.CondNE, slow)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(slow)
-			other := c.a.NewLabel()
-			c.digits(v.Args[0], other)
-			c.a.Jmp(done)
-			c.a.Bind(other)
-			stub := c.stubLabel(v.State, exitKind(v.Aux))
-			c.goArg(v, abi.OffGoArgs, v.Args[0])
-			c.goSaving(uint64(ssa.GoNumber), &stub)
-			c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-			c.a.Jmp(done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdNumberGo, l0: slow, l1: done, v: v})
 	} else {
 		fail.jump(amd64.CondNE)
 	}
@@ -16449,12 +16472,7 @@ func (c *compiler) iterClosed(v *ssa.Value, guard guardTo) {
 	if v.Index == 1 && c.enc.CallGo != 0 && exitKind(v.Aux) == abi.ExitHost {
 		open, stub := c.a.NewLabel(), c.stubLabel(v.State, exitKind(v.Aux))
 		closed = c.a.NewLabel()
-		c.cold = append(c.cold, func() {
-			c.a.Bind(open)
-			c.goArg(v, abi.OffGoArgs, x)
-			c.goLive(v, uint64(ssa.GoIterClose), stub)
-			c.a.Jmp(closed)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdIterClose, l0: open, l1: closed, l2: stub, v: v})
 		guard = guardLabel(c, open)
 	}
 	fail, _ := guard.label()
