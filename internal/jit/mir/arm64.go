@@ -229,6 +229,14 @@ const (
 	a64ColdTailWindowRoot
 	a64ColdTailGenericViaFail
 	a64ColdTailGenericRoot
+	a64ColdStringAddSite
+	a64ColdStringAddRoutine
+	a64ColdNumberSite
+	a64ColdPushMarked
+	a64ColdCellsTakeMarking
+	a64ColdCellsCloseMarking
+	a64ColdClosureTakeMarking
+	a64ColdGoLiveFail
 )
 
 // a64Cold is amd64's amd64Cold: a kind's fields are those of amd64's of
@@ -241,6 +249,14 @@ const (
 //	PoolRefill         v, op the pool; l1 where Go's refusal goes; l2 the retry
 //	ToInt32            v the double; l1 back, its ToInt32 in A
 //	GoRestore          v; l1 where it goes on; flags != 0 direct
+//	StringAddSite      v; l1 call, l2 done
+//	StringAddRoutine   l0 stringAddStr
+//	NumberSite         v, site; l1 call, l2 done; i0 operand index; flags != 0 replace
+//	PushMarked         v; l1 done; flags != 0 reload result
+//	CellsTakeMarking   site; l1 done, l2 slow, l3 empty
+//	CellsCloseMarking  site; l1 done, l2 empty
+//	ClosureTakeMarking v, site; l1 done, l2 empty
+//	GoLiveFail         v; l1 target stub
 //
 // Of amd64's equalities' kinds it has EqGo alone, and no TruthOther.
 type a64Cold struct {
@@ -274,6 +290,16 @@ type a64CatchStub struct {
 type a64Stub struct {
 	key   stubKey
 	label arm64.Label
+}
+
+// a64ExitScalarClear is a slot whose pointer word exitScalars clears out
+// of line.
+type a64ExitScalarClear struct {
+	_           [0]func()
+	clear, done arm64.Label
+	slot        int
+	word        arm64.Reg
+	own         bool
 }
 
 // CompileARM64 compiles f for arm64, given the VM's value encoding.
@@ -1192,7 +1218,8 @@ func (c *a64Compiler) exitThen(s *ssa.FrameState, kind uint64, then *arm64.Label
 // again first, a slot that held a reference its pointer word cleared
 // after its number word, through the barrier while the collector marks.
 func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
-	var clears []func()
+	var clearsBuf [8]a64ExitScalarClear
+	clears := clearsBuf[:0]
 	for _, sv := range scalars {
 		i, v := sv.slot, sv.v
 		if isKeepCell(v.Shadow) {
@@ -1227,39 +1254,42 @@ func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
 		base, disp = c.slotAddr(i, false, a64C)
 		c.a.Store(base, disp, w)
 		c.a.Bind(done)
-		slot, word := i, w
-		clears = append(clears, func() {
-			c.a.Bind(clear)
-			if own {
-				// As amd64's: its slot's own reference, left as it is.
-				base, disp := c.slotAddr(slot, false, a64C)
-				c.a.Load(a64C, base, disp)
-				c.a.Cmp(word, a64C, true)
-				c.a.BCond(arm64.EQ, done)
-			}
-			base, disp := c.slotAddr(slot, false, a64C)
-			c.a.Store(base, disp, word)
-			marked := c.a.NewLabel()
-			c.movImm(a64B, c.enc.WriteBarrier)
-			c.a.LoadU8(a64B, a64B, 0)
-			c.a.Cbnz(a64B, marked, false)
-			base, disp = c.slotAddr(slot, true, a64C)
-			c.a.Store(base, disp, arm64.ZR)
-			c.a.B(done)
-			c.a.Bind(marked)
-			base, disp = c.slotAddr(slot, true, a64A)
-			c.a.AddImm(a64A, base, int64(disp), true)
-			c.a.MovRR(a64C, arm64.ZR)
-			c.refStore()
-			c.a.B(done)
+		clears = append(clears, a64ExitScalarClear{
+			clear: clear,
+			done:  done,
+			slot:  i,
+			word:  w,
+			own:   own,
 		})
 	}
 	// On past the exit; then the clearing of pointer words, seldom run,
 	// past that jump: an exit may be emitted among the cold paths, past
 	// which nothing more is emitted.
 	c.a.B(then)
-	for _, f := range clears {
-		f()
+	for _, cl := range clears {
+		c.a.Bind(cl.clear)
+		if cl.own {
+			// As amd64's: its slot's own reference, left as it is.
+			base, disp := c.slotAddr(cl.slot, false, a64C)
+			c.a.Load(a64C, base, disp)
+			c.a.Cmp(cl.word, a64C, true)
+			c.a.BCond(arm64.EQ, cl.done)
+		}
+		base, disp := c.slotAddr(cl.slot, false, a64C)
+		c.a.Store(base, disp, cl.word)
+		marked := c.a.NewLabel()
+		c.movImm(a64B, c.enc.WriteBarrier)
+		c.a.LoadU8(a64B, a64B, 0)
+		c.a.Cbnz(a64B, marked, false)
+		base, disp = c.slotAddr(cl.slot, true, a64C)
+		c.a.Store(base, disp, arm64.ZR)
+		c.a.B(cl.done)
+		c.a.Bind(marked)
+		base, disp = c.slotAddr(cl.slot, true, a64A)
+		c.a.AddImm(a64A, base, int64(disp), true)
+		c.a.MovRR(a64C, arm64.ZR)
+		c.refStore()
+		c.a.B(cl.done)
 	}
 }
 
@@ -1817,8 +1847,14 @@ func (c *a64Compiler) countColdGoStates() int {
 	n := 0
 	for i := range c.coldItems {
 		switch c.coldItems[i].kind {
-		case a64ColdEntryPoll, a64ColdEdgePoll, a64ColdEdgePollBudget, a64ColdPoolRefill, a64ColdElemStoreSlow, a64ColdElemWriteSlow, a64ColdGoCall, a64ColdEqGo, a64ColdLengthStale, a64ColdStringUnitGo, a64ColdStrictRope, a64ColdTailPoll:
+		case a64ColdEntryPoll, a64ColdEdgePoll, a64ColdEdgePollBudget, a64ColdPoolRefill, a64ColdElemStoreSlow, a64ColdElemWriteSlow, a64ColdGoCall, a64ColdEqGo, a64ColdLengthStale, a64ColdStringUnitGo, a64ColdStrictRope, a64ColdTailPoll, a64ColdStringAddSite:
 			n++
+		case a64ColdNumberSite:
+			if c.coldItems[i].flags != 0 {
+				n++
+			} else {
+				n += 2
+			}
 		}
 	}
 	return n
@@ -2484,6 +2520,41 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Load(a64C, a64Ctx, abi.OffCallLink)
 		c.a.B(it.l2)
 		c.budget = prevBudget
+	case a64ColdStringAddSite:
+		c.a.Bind(it.l0)
+		c.stringAddSite(it.v, it.l1, it.l2)
+	case a64ColdStringAddRoutine:
+		c.a.Bind(it.l0)
+		c.stringAddRoutine()
+	case a64ColdNumberSite:
+		c.a.Bind(it.l0)
+		c.numberSite(it.v, it.site, int(it.i0), it.flags != 0, it.l1, it.l2)
+	case a64ColdPushMarked:
+		c.a.Bind(it.l0)
+		c.a.FMovFromF(a64A, a64F2)
+		c.a.AddImm(a64A, a64A, int64(c.enc.RefOffset), true)
+		c.a.FMovFromF(a64C, a64F1)
+		c.refStore()
+		if it.flags != 0 {
+			c.a.Load(a64A, c.kvr(), c.keepDisp(it.v.Index)+c.enc.NumOffset)
+		}
+		c.a.B(it.l1)
+	case a64ColdCellsTakeMarking:
+		c.a.Bind(it.l0)
+		c.cellsTakeMarking(it.site, it.l2, it.l3)
+		c.a.B(it.l1)
+	case a64ColdCellsCloseMarking:
+		c.a.Bind(it.l0)
+		c.cellsCloseMarking(it.site, it.l2)
+		c.a.B(it.l1)
+	case a64ColdClosureTakeMarking:
+		c.a.Bind(it.l0)
+		c.closureTakeMarking(it.v, it.site, it.l2)
+		c.a.B(it.l1)
+	case a64ColdGoLiveFail:
+		c.a.Bind(it.l0)
+		c.goLiveRestore(it.v, true)
+		c.a.B(it.l1)
 	}
 }
 
@@ -4356,21 +4427,7 @@ func (c *a64Compiler) goLive(v *ssa.Value, op uint64, stub arm64.Label) {
 	c.movImm(a64B, c.enc.GoFast)
 	c.a.Br(a64B)
 	c.a.Bind(back)
-	restore := func(refused bool) {
-		c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
-		c.a.Load(a64Stack, a64Ctx, abi.OffStack)
-		for _, sv := range saves {
-			switch {
-			case sv.cold && !refused:
-				// What its state reads, read by its refusal's exit alone.
-			case sv.float:
-				c.spillLoadF(arm64.FReg(sv.reg), sv.slot)
-			default:
-				c.spillLoad(arm64.Reg(sv.reg), sv.slot)
-			}
-		}
-	}
-	restore(false)
+	c.goLiveRestore(v, false)
 	if reg >= 0 {
 		c.budgetStart(arm64.Reg(reg))
 	}
@@ -4379,11 +4436,22 @@ func (c *a64Compiler) goLive(v *ssa.Value, op uint64, stub arm64.Label) {
 		to = real
 	}
 	c.goFails = append(c.goFails, a64GoFail{st, back, fail})
-	c.cold = append(c.cold, func() {
-		c.a.Bind(fail)
-		restore(true)
-		c.a.B(to)
-	})
+	c.addCold(a64Cold{kind: a64ColdGoLiveFail, l0: fail, l1: to, v: v})
+}
+
+func (c *a64Compiler) goLiveRestore(v *ssa.Value, refused bool) {
+	c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
+	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
+	for _, sv := range c.savesOf(v) {
+		switch {
+		case sv.cold && !refused:
+			// What its state reads, read by its refusal's exit alone.
+		case sv.float:
+			c.spillLoadF(arm64.FReg(sv.reg), sv.slot)
+		default:
+			c.spillLoad(arm64.Reg(sv.reg), sv.slot)
+		}
+	}
 }
 
 // liveCall is amd64's.
@@ -7312,17 +7380,7 @@ func (c *a64Compiler) push(v *ssa.Value) {
 		c.a.LoadU8(a64B, a64B, 0)
 		c.a.Cbnz(a64B, marked, false)
 		c.a.Bind(done)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(marked)
-			c.a.FMovFromF(a64A, a64F2)
-			c.a.AddImm(a64A, a64A, int64(c.enc.RefOffset), true)
-			c.a.FMovFromF(a64C, a64F1)
-			c.refStore()
-			if last && !dropped {
-				c.a.Load(a64A, c.kvr(), at+c.enc.NumOffset)
-			}
-			c.a.B(done)
-		})
+		c.addCold(a64Cold{kind: a64ColdPushMarked, l0: marked, l1: done, v: v, flags: uint8(b2u(last && !dropped))})
 	}
 	if !dropped {
 		c.setG(v, a64A)
@@ -8139,9 +8197,19 @@ func (c *a64Compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 
 // pushGrow is amd64's: a push with no room for its values, push's leaf.
 func (c *a64Compiler) pushGrow(v *ssa.Value, site *ssa.CallSite) {
-	st, _ := c.goState(goOpWord(&ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}), v.Index, v, nil)
+	ls := ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}
+	st, _ := c.goState(goOpWord(&ls), v.Index, v, nil)
 	st.Leaf, st.Unused, st.Give = site.Callee, c.resultDropped(v), 0
-	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...), c.enc.LeafFast)
+	var opsBuf [8]*ssa.Value
+	var ops []*ssa.Value
+	if len(v.Args) <= len(opsBuf) {
+		ops = opsBuf[:len(v.Args)]
+	} else {
+		ops = make([]*ssa.Value, len(v.Args))
+	}
+	ops[0], ops[1] = v.Args[1], v.Args[0]
+	copy(ops[2:], v.Args[2:])
+	c.leafCallOf(v, st, ops, c.enc.LeafFast)
 }
 
 // leafCallOf is amd64's: leafCall of st's leaf, its operands ops.
@@ -8196,11 +8264,7 @@ func (c *a64Compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.movImm(a64A, c.enc.WriteBarrier)
 	c.a.LoadU8(a64A, a64A, 0)
 	c.a.Cbnz(a64A, marked, false)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.cellsTakeMarking(site, slow, empty)
-		c.a.B(done)
-	})
+	c.addCold(a64Cold{kind: a64ColdCellsTakeMarking, l0: marked, l1: done, l2: slow, l3: empty, site: site})
 	defer c.a.Bind(done)
 	c.calledNatively(a64A)
 	c.a.BCond(arm64.NE, slow)
@@ -8244,11 +8308,7 @@ func (c *a64Compiler) cellsClose(v *ssa.Value, site *ssa.CallSite, slow arm64.La
 	c.movImm(a64A, c.enc.WriteBarrier)
 	c.a.LoadU8(a64A, a64A, 0)
 	c.a.Cbnz(a64A, marked, false)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.cellsCloseMarking(site, empty)
-		c.a.B(done)
-	})
+	c.addCold(a64Cold{kind: a64ColdCellsCloseMarking, l0: marked, l1: done, l2: empty, site: site})
 	defer c.a.Bind(done)
 	c.movImm(a64A, uint64(site.Pool))
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
@@ -8423,11 +8483,7 @@ func (c *a64Compiler) closureTake(v *ssa.Value, site *ssa.CallSite, slow arm64.L
 	c.movImm(a64A, c.enc.WriteBarrier)
 	c.a.LoadU8(a64A, a64A, 0)
 	c.a.Cbnz(a64A, marked, false)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.closureTakeMarking(v, site, empty)
-		c.a.B(done)
-	})
+	c.addCold(a64Cold{kind: a64ColdClosureTakeMarking, l0: marked, l1: done, l2: empty, v: v, site: site})
 	defer c.a.Bind(done)
 	c.movImm(a64A, uint64(site.Pool))
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
@@ -9849,10 +9905,7 @@ func (c *a64Compiler) numberCall(v *ssa.Value, site *ssa.CallSite, guard a64Guar
 		c.numberInt(call)
 	}
 	c.a.B(cold)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(cold)
-		c.numberSite(v, site, k, replace, call, done)
-	})
+	c.addCold(a64Cold{kind: a64ColdNumberSite, l0: cold, l1: call, l2: done, v: v, site: site, i0: int32(k), flags: uint8(b2u(replace))})
 	c.a.Bind(call)
 	c.numberAt = v
 	c.goCall(v, site, guard)
@@ -10058,11 +10111,7 @@ func (c *a64Compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard a64G
 		strNum(1, 0, colds[2])
 	}
 	for k := range colds {
-		k := k
-		c.cold = append(c.cold, func() {
-			c.a.Bind(colds[k])
-			c.stringAddSite(v, call, done)
-		})
+		c.addCold(a64Cold{kind: a64ColdStringAddSite, l0: colds[k], l1: call, l2: done, v: v})
 	}
 	c.a.Bind(call)
 	c.numberAt = v
@@ -10077,10 +10126,7 @@ func (c *a64Compiler) stringAddSite(v *ssa.Value, call, done arm64.Label) {
 	keep := c.keepDisp(v.Index)
 	if !c.stringAddUsed {
 		c.stringAddStr, c.stringAddUsed = c.a.NewLabel(), true
-		c.cold = append(c.cold, func() {
-			c.a.Bind(c.stringAddStr)
-			c.stringAddRoutine()
-		})
+		c.addCold(a64Cold{kind: a64ColdStringAddRoutine, l0: c.stringAddStr})
 	}
 	top, made, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(top)

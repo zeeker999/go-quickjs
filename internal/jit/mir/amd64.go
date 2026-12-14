@@ -303,6 +303,14 @@ const (
 	amd64ColdTailWindowRoot
 	amd64ColdTailGenericViaFail
 	amd64ColdTailGenericRoot
+	amd64ColdStringAddSite
+	amd64ColdStringAddRoutine
+	amd64ColdNumberSite
+	amd64ColdPushMarked
+	amd64ColdCellsTakeMarking
+	amd64ColdCellsCloseMarking
+	amd64ColdClosureTakeMarking
+	amd64ColdGoLiveFail
 )
 
 // amd64Cold is a cold path as data, added (addCold) in place of a closure,
@@ -356,6 +364,14 @@ const (
 //	CallKeepMarked     l1 back; i0 the keep cell (keepDisp's k); flags != 0 a super()'s
 //	StringUnitGo       l1 back; i0 the budget
 //	PopMarked          l1 back; i0 the keep cell (keepDisp's k)
+//	StringAddSite      v; l1 call, l2 done
+//	StringAddRoutine   l0 stringAddStr
+//	NumberSite         v, site; l1 call, l2 done; i0 operand index; flags != 0 replace
+//	PushMarked         v; l1 done; flags != 0 reload result
+//	CellsTakeMarking   site; l1 done, l2 slow, l3 empty
+//	CellsCloseMarking  site; l1 done, l2 empty
+//	ClosureTakeMarking v, site; l1 done, l2 empty
+//	GoLiveFail         v; l1 target stub
 //
 // "The budget" is the budget loop the path was added in (setBudget),
 // which it runs with. The zero-length func field makes the type not
@@ -396,6 +412,16 @@ type catchStub struct {
 type stub struct {
 	key   stubKey
 	label amd64.Label
+}
+
+// amd64ExitScalarClear is a slot whose pointer word exitScalars clears out
+// of line.
+type amd64ExitScalarClear struct {
+	_           [0]func()
+	clear, done amd64.Label
+	slot        int
+	word        amd64.Reg
+	own         bool
 }
 
 // CompileAMD64 compiles f for amd64, given the VM's value encoding.
@@ -1484,8 +1510,14 @@ func (c *compiler) countColdGoStates() int {
 	n := 0
 	for i := range c.coldItems {
 		switch c.coldItems[i].kind {
-		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdStrictRope, amd64ColdTailPoll:
+		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdStrictRope, amd64ColdTailPoll, amd64ColdStringAddSite:
 			n++
+		case amd64ColdNumberSite:
+			if c.coldItems[i].flags != 0 {
+				n++
+			} else {
+				n += 2
+			}
 		}
 	}
 	return n
@@ -2301,6 +2333,42 @@ func (c *compiler) runCold(i int) {
 		c.a.Load(scratchC, regCtx, abi.OffCallLink)
 		c.a.Jmp(it.l2)
 		c.budget = prevBudget
+	case amd64ColdStringAddSite:
+		c.a.Bind(it.l0)
+		c.stringAddSite(it.v, it.l1, it.l2)
+	case amd64ColdStringAddRoutine:
+		c.a.Bind(it.l0)
+		c.mark("routine stringAdd")
+		c.stringAddRoutine()
+	case amd64ColdNumberSite:
+		c.a.Bind(it.l0)
+		c.numberSite(it.v, it.site, int(it.i0), it.flags != 0, it.l1, it.l2)
+	case amd64ColdPushMarked:
+		c.a.Bind(it.l0)
+		c.a.MovQFromX(scratchA, xScratch2)
+		c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
+		c.a.MovQFromX(scratchC, xScratch1)
+		c.refStore()
+		if it.flags != 0 {
+			c.a.Load(scratchA, c.kvr(), c.keepDisp(it.v.Index)+c.enc.NumOffset)
+		}
+		c.a.Jmp(it.l1)
+	case amd64ColdCellsTakeMarking:
+		c.a.Bind(it.l0)
+		c.cellsTakeMarking(it.site, it.l2, it.l3)
+		c.a.Jmp(it.l1)
+	case amd64ColdCellsCloseMarking:
+		c.a.Bind(it.l0)
+		c.cellsCloseMarking(it.site, it.l2)
+		c.a.Jmp(it.l1)
+	case amd64ColdClosureTakeMarking:
+		c.a.Bind(it.l0)
+		c.closureTakeMarking(it.v, it.site, it.l2)
+		c.a.Jmp(it.l1)
+	case amd64ColdGoLiveFail:
+		c.a.Bind(it.l0)
+		c.goLiveRestore(it.v, true)
+		c.a.Jmp(it.l1)
 	}
 }
 
@@ -5100,9 +5168,19 @@ func (c *compiler) leafCall(v *ssa.Value, site *ssa.CallSite) {
 // room of the literal the array came from; native code's literal learns it
 // itself (the VM's jitFillLiteral).
 func (c *compiler) pushGrow(v *ssa.Value, site *ssa.CallSite) {
-	st, _ := c.goState(goOpWord(&ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}), v.Index, v, nil)
+	ls := ssa.CallSite{Go: ssa.GoLeaf, Argc: site.Argc, Method: true}
+	st, _ := c.goState(goOpWord(&ls), v.Index, v, nil)
 	st.Leaf, st.Unused, st.Give = site.Callee, c.resultDropped(v), 0
-	c.leafCallOf(v, st, append([]*ssa.Value{v.Args[1], v.Args[0]}, v.Args[2:]...), c.enc.LeafFast)
+	var opsBuf [8]*ssa.Value
+	var ops []*ssa.Value
+	if len(v.Args) <= len(opsBuf) {
+		ops = opsBuf[:len(v.Args)]
+	} else {
+		ops = make([]*ssa.Value, len(v.Args))
+	}
+	ops[0], ops[1] = v.Args[1], v.Args[0]
+	copy(ops[2:], v.Args[2:])
+	c.leafCallOf(v, st, ops, c.enc.LeafFast)
 }
 
 // leafCallOf is leafCall of the leaf st describes, its operands ops: the
@@ -5198,10 +5276,7 @@ func (c *compiler) numberCall(v *ssa.Value, site *ssa.CallSite, guard guardTo, k
 		c.numberInt(call)
 	}
 	c.a.Jmp(cold)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(cold)
-		c.numberSite(v, site, k, replace, call, done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdNumberSite, l0: cold, l1: call, l2: done, v: v, site: site, i0: int32(k), flags: uint8(b2u(replace))})
 	c.a.Bind(call)
 	c.numberAt = v
 	c.goCall(v, site, guard)
@@ -5464,11 +5539,7 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 		strNum(1, 0, colds[2])
 	}
 	for k := range colds {
-		k := k
-		c.cold = append(c.cold, func() {
-			c.a.Bind(colds[k])
-			c.stringAddSite(v, call, done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdStringAddSite, l0: colds[k], l1: call, l2: done, v: v})
 	}
 	c.a.Bind(call)
 	c.numberAt = v
@@ -5485,11 +5556,7 @@ func (c *compiler) stringAddSite(v *ssa.Value, call, done amd64.Label) {
 	keep := c.keepDisp(v.Index)
 	if !c.stringAddUsed {
 		c.stringAddStr, c.stringAddUsed = c.a.NewLabel(), true
-		c.cold = append(c.cold, func() {
-			c.a.Bind(c.stringAddStr)
-			c.mark("routine stringAdd")
-			c.stringAddRoutine()
-		})
+		c.addCold(amd64Cold{kind: amd64ColdStringAddRoutine, l0: c.stringAddStr})
 	}
 	top, made, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(top)
@@ -6423,11 +6490,7 @@ func (c *compiler) closureTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Labe
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, empty)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.closureTakeMarking(v, site, empty)
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdClosureTakeMarking, l0: marked, l1: done, l2: empty, v: v, site: site})
 	defer c.a.Bind(done)
 	c.poolTakeLoaded(v, site)
 	// The object in scratchC: its function data, then its closure's
@@ -6509,11 +6572,7 @@ func (c *compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 	c.movImm(scratchA, c.enc.WriteBarrier)
 	c.a.TestMem8(scratchA, 0, 0xFF)
 	c.a.Jcc(amd64.CondNE, marked)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.cellsTakeMarking(site, slow, empty)
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdCellsTakeMarking, l0: marked, l1: done, l2: slow, l3: empty, site: site})
 	defer c.a.Bind(done)
 	c.calledNatively()
 	c.a.Jcc(amd64.CondNE, slow)
@@ -6569,11 +6628,7 @@ func (c *compiler) cellsClose(v *ssa.Value, site *ssa.CallSite, slow amd64.Label
 	c.movImm(scratchA, c.enc.WriteBarrier)
 	c.a.TestMem8(scratchA, 0, 0xFF)
 	c.a.Jcc(amd64.CondNE, marked)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.cellsCloseMarking(site, empty)
-		c.a.Jmp(done)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdCellsCloseMarking, l0: marked, l1: done, l2: empty, site: site})
 	defer c.a.Bind(done)
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
@@ -10421,17 +10476,7 @@ func (c *compiler) push(v *ssa.Value) {
 		c.markingLoaded(scratchB)
 		c.a.Jcc(amd64.CondNE, marked)
 		c.a.Bind(done)
-		c.cold = append(c.cold, func() {
-			c.a.Bind(marked)
-			c.a.MovQFromX(scratchA, xScratch2)
-			c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
-			c.a.MovQFromX(scratchC, xScratch1)
-			c.refStore()
-			if last && !dropped {
-				c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
-			}
-			c.a.Jmp(done)
-		})
+		c.addCold(amd64Cold{kind: amd64ColdPushMarked, l0: marked, l1: done, v: v, flags: uint8(b2u(last && !dropped))})
 	}
 	if !dropped {
 		c.setG(v, scratchA)
@@ -11436,7 +11481,8 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 // number throughout. A slot so written takes four instructions where its
 // record and the record's two passes took some thirty.
 func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
-	var clears []func()
+	var clearsBuf [8]amd64ExitScalarClear
+	clears := clearsBuf[:0]
 	for _, sv := range scalars {
 		i, v := sv.slot, sv.v
 		if isKeepCell(v.Shadow) {
@@ -11476,40 +11522,43 @@ func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
 		base, disp = c.slotAddr(i, false, scratchC)
 		c.a.Store(base, disp, w)
 		c.a.Bind(done)
-		slot, word := i, w
-		clears = append(clears, func() {
-			c.a.Bind(clear)
-			if own {
-				// Its slot's reference, which it is where the number
-				// word is its own too: the slot as it is.
-				base, disp := c.slotAddr(slot, false, scratchC)
-				c.a.Load(scratchC, base, disp)
-				c.a.Op(amd64.Cmp, word, scratchC, true)
-				c.a.Jcc(amd64.CondE, done)
-			}
-			base, disp := c.slotAddr(slot, false, scratchC)
-			c.a.Store(base, disp, word)
-			marked := c.a.NewLabel()
-			c.movImm(scratchB, c.enc.WriteBarrier)
-			c.a.TestMem8(scratchB, 0, 0xFF)
-			c.a.Jcc(amd64.CondNE, marked)
-			base, disp = c.slotAddr(slot, true, scratchC)
-			c.a.StoreImm(base, disp, 0)
-			c.a.Jmp(done)
-			c.a.Bind(marked)
-			base, disp = c.slotAddr(slot, true, scratchA)
-			c.a.Lea(scratchA, base, disp)
-			c.movImm(scratchC, 0)
-			c.refStore()
-			c.a.Jmp(done)
+		clears = append(clears, amd64ExitScalarClear{
+			clear: clear,
+			done:  done,
+			slot:  i,
+			word:  w,
+			own:   own,
 		})
 	}
 	// On past the exit; then the clearing of pointer words, seldom run,
 	// past that jump: an exit may be emitted among the cold paths, past
 	// which nothing more is emitted.
 	c.a.Jmp(then)
-	for _, f := range clears {
-		f()
+	for _, cl := range clears {
+		c.a.Bind(cl.clear)
+		if cl.own {
+			// Its slot's reference, which it is where the number
+			// word is its own too: the slot as it is.
+			base, disp := c.slotAddr(cl.slot, false, scratchC)
+			c.a.Load(scratchC, base, disp)
+			c.a.Op(amd64.Cmp, cl.word, scratchC, true)
+			c.a.Jcc(amd64.CondE, cl.done)
+		}
+		base, disp := c.slotAddr(cl.slot, false, scratchC)
+		c.a.Store(base, disp, cl.word)
+		marked := c.a.NewLabel()
+		c.movImm(scratchB, c.enc.WriteBarrier)
+		c.a.TestMem8(scratchB, 0, 0xFF)
+		c.a.Jcc(amd64.CondNE, marked)
+		base, disp = c.slotAddr(cl.slot, true, scratchC)
+		c.a.StoreImm(base, disp, 0)
+		c.a.Jmp(cl.done)
+		c.a.Bind(marked)
+		base, disp = c.slotAddr(cl.slot, true, scratchA)
+		c.a.Lea(scratchA, base, disp)
+		c.movImm(scratchC, 0)
+		c.refStore()
+		c.a.Jmp(cl.done)
 	}
 }
 
@@ -13356,21 +13405,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 	c.movImm(scratchB, c.enc.GoFast)
 	c.a.JmpReg(scratchB)
 	c.a.Bind(back)
-	restore := func(refused bool) {
-		c.a.Load(regLocals, regCtx, abi.OffLocals)
-		c.a.Load(regStack, regCtx, abi.OffStack)
-		for _, sv := range saves {
-			switch {
-			case sv.cold && !refused:
-				// What its state reads, read by its refusal's exit alone.
-			case sv.float:
-				c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
-			default:
-				c.spillLoad(amd64.Reg(sv.reg), sv.slot)
-			}
-		}
-	}
-	restore(false)
+	c.goLiveRestore(v, false)
 	if reg >= 0 {
 		c.budgetStart(amd64.Reg(reg))
 	}
@@ -13379,11 +13414,22 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 		to = real
 	}
 	c.goFails = append(c.goFails, goFail{st, back, fail})
-	c.cold = append(c.cold, func() {
-		c.a.Bind(fail)
-		restore(true)
-		c.a.Jmp(to)
-	})
+	c.addCold(amd64Cold{kind: amd64ColdGoLiveFail, l0: fail, l1: to, v: v})
+}
+
+func (c *compiler) goLiveRestore(v *ssa.Value, refused bool) {
+	c.a.Load(regLocals, regCtx, abi.OffLocals)
+	c.a.Load(regStack, regCtx, abi.OffStack)
+	for _, sv := range c.savesOf(v) {
+		switch {
+		case sv.cold && !refused:
+			// What its state reads, read by its refusal's exit alone.
+		case sv.float:
+			c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
+		default:
+			c.spillLoad(amd64.Reg(sv.reg), sv.slot)
+		}
+	}
 }
 
 // liveCall is the routine of goCallingLive's calls: the description and
