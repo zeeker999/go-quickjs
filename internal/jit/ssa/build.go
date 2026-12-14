@@ -4356,7 +4356,7 @@ func (b *builder) scratchUsed() {
 	sc.frameCallUsed = 0
 	sc.frameOfUsed = max(sc.frameOfUsed, len(b.frameOf))
 	sc.incompleteUsed = max(sc.incompleteUsed, len(b.incomplete))
-	sc.defUsed = max(sc.defUsed, len(b.defs.vals), len(b.defs.spareVals))
+	sc.defUsed = max(sc.defUsed, len(b.defs.entries), len(b.defs.spare))
 	sc.phiArgsUsed = max(sc.phiArgsUsed, b.phiArgsTop)
 }
 
@@ -10201,12 +10201,11 @@ func (b *builder) translate() {
 	n := len(b.f.Blocks)
 	b.nextBlock = n
 	sc0 := b.f.scr()
-	b.defs.reset(sc0.defKeys, sc0.defVals, sc0.defSpareKeys, sc0.defSpareVals, 4*n)
+	b.defs.reset(sc0.defEntries, sc0.defSpare, 4*n)
 	b.marks, b.phiArgs, b.dirtyLists, b.mergeDiff = sc0.marks, sc0.phiArgs[:0], sc0.dirtyLists[:0], sc0.mergeDiff[:0]
 	b.translating = true
 	defer func() {
-		sc0.defKeys, sc0.defVals = b.defs.keys, b.defs.vals
-		sc0.defSpareKeys, sc0.defSpareVals = b.defs.spareKeys, b.defs.spareVals
+		sc0.defEntries, sc0.defSpare = b.defs.entries, b.defs.spare
 		clear(b.dirtyLists[:cap(b.dirtyLists)])
 		sc0.marks, sc0.phiArgs, sc0.dirtyLists, sc0.mergeDiff = b.marks, b.phiArgs[:0], b.dirtyLists[:0], b.mergeDiff[:0]
 	}()

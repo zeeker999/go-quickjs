@@ -1769,16 +1769,14 @@ type scratch struct {
 	// incomplete and frameOf are the builder's, by block ID.
 	incomplete [][]slotPhi
 	frameOf    []*frame
-	// defKeys and defVals are the builder's definitions' table (defTable);
+	// defEntries and defSpare are the builder's definitions' table (defTable);
 	// marks, phiArgs, dirtyLists and mergeDiff its lists (builder's).
-	defKeys      []uint64
-	defVals      []*Value
-	defSpareKeys []uint64
-	defSpareVals []*Value
-	marks        []*Value
-	phiArgs      []*Value
-	dirtyLists   [][]int32
-	mergeDiff    []int32
+	defEntries []defEntry
+	defSpare   []defEntry
+	marks      []*Value
+	phiArgs    []*Value
+	dirtyLists [][]int32
+	mergeDiff  []int32
 	// named is the builder's list of the slots a state names (builder's
 	// named), and sbUses stringBuilders' uses of each value, cleared at
 	// its end.
@@ -1826,7 +1824,7 @@ type scratch struct {
 	escUnentered []int
 	// frameOfUsed, incompleteUsed, defUsed and phiArgsUsed are how far
 	// the compiles since the workspace's last rewind wrote frameOf,
-	// incomplete, the definitions' two tables (defVals, defSpareVals)
+	// incomplete, the definitions' two tables (defEntries, defSpare)
 	// and phiArgs (builder's scratchUsed): the most of each builder's
 	// slice's length. Each rewind clears that far and no further, which
 	// is what the compiles wrote: every entry past a mark is zero.
