@@ -4104,8 +4104,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	// value's words from a keep cell (callWord's and callShadow's), so each
 	// value of the state is live to the check for the cells it reads, as a
 	// value live there is, though the code reads it no more after the call.
-	if len(joins) != 0 {
-		all = all[:len(all):len(all)]
+	walkJoins := func(fn func(*ssa.Value, int32, int32)) {
 		for _, j := range joins {
 			w := j.Args[0]
 			ds := w.State
@@ -4115,10 +4114,11 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 			if ds == nil {
 				continue
 			}
+			s, e := int32(pos[w.ID]), int32(pos[j.ID])
 			for _, x := range ds.All() {
 				c.steps++
 				if x != nil && x.ID < nf {
-					all = append(all, &interval{v: x, start: pos[w.ID], end: pos[j.ID]})
+					fn(x, s, e)
 				}
 			}
 		}
@@ -4229,26 +4229,24 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 			}
 		}
 		if phiAt == nil && len(c.heldCells) == 0 {
-			for _, it := range all {
-				v := it.v
-				if v.ID >= nf {
-					continue
-				}
+			addDirect := func(v *ssa.Value, s, e int32) {
 				if k := cell[v.ID]; k > 0 {
-					extend(int(k)-1, int32(it.start), int32(it.end))
+					extend(int(k)-1, s, e)
 				}
 				if sh := v.Shadow; sh != nil && sh.ID < nf {
 					if k := cell[sh.ID]; k > 0 {
-						extend(int(k)-1, int32(it.start), int32(it.end))
+						extend(int(k)-1, s, e)
 					}
 				}
 			}
-		} else {
 			for _, it := range all {
-				v := it.v
-				if v.ID >= nf {
-					continue
+				if it.v.ID < nf {
+					addDirect(it.v, int32(it.start), int32(it.end))
 				}
+			}
+			walkJoins(addDirect)
+		} else {
+			addMasked := func(v *ssa.Value, s, e int32) {
 				var m uint64
 				if k := cell[v.ID]; k > 0 {
 					m |= uint64(1) << (k - 1)
@@ -4272,15 +4270,18 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 						}
 					}
 				}
-				if m != 0 {
-					s, e := int32(it.start), int32(it.end)
-					for m != 0 {
-						k := bits.TrailingZeros64(m)
-						m &= m - 1
-						extend(k, s, e)
-					}
+				for m != 0 {
+					k := bits.TrailingZeros64(m)
+					m &= m - 1
+					extend(k, s, e)
 				}
 			}
+			for _, it := range all {
+				if it.v.ID < nf {
+					addMasked(it.v, int32(it.start), int32(it.end))
+				}
+			}
+			walkJoins(addMasked)
 		}
 	} else {
 		// The cells each phi of addresses may be the address of: its
@@ -4407,12 +4408,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 				}
 			}
 		}
-		for _, it := range all {
-			v := it.v
-			if v.ID >= nf {
-				continue
-			}
-			s, e := int32(it.start), int32(it.end)
+		addLarge := func(v *ssa.Value, s, e int32) {
 			for _, x := range [2]*ssa.Value{v, v.Shadow} {
 				if x == nil || x.ID >= nf {
 					continue
@@ -4434,6 +4430,12 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 				}
 			}
 		}
+		for _, it := range all {
+			if it.v.ID < nf {
+				addLarge(it.v, int32(it.start), int32(it.end))
+			}
+		}
+		walkJoins(addLarge)
 	}
 	// A BigInt's box made only at its exits (findLazy) is written to its
 	// cell there, by an exit's code (bigRebox), wherever a state names its
