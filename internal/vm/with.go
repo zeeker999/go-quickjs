@@ -35,6 +35,9 @@ func (r *Runtime) withFound(scopes []*Object, name Atom, limit int) (*Object, bo
 	}
 	for i := len(scopes) - 1; i >= 0; i-- {
 		o := scopes[i]
+		if withAbsent(o, name) {
+			continue
+		}
 		has, err := r.hasPropErr(o, name)
 		if err != nil {
 			return nil, false, err
@@ -117,4 +120,28 @@ func (r *Runtime) unscopable(o *Object, name Atom) (bool, error) {
 		return false, err
 	}
 	return blocked.Truthy(), nil
+}
+
+// withAbsent recognizes a name missing all the way up an ordinary
+// object's chain. An empty table needs no lookup and a larger one's
+// index remembers misses until the next insertion of that name.
+func withAbsent(o *Object, name Atom) bool {
+	if name.IsIndex() {
+		return false
+	}
+	for ; o != nil; o = o.proto() {
+		if o.class != ClassObject {
+			return false
+		}
+		if o.valn != 0 {
+			x := o.shapeIndex()
+			if x == nil {
+				return false
+			}
+			if e := &x.recent[name&15]; e.key != name || e.idx >= 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
