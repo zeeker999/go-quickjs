@@ -664,7 +664,12 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	}
 	live := ctx.In.InLive != 0
 	lv.ExitKind = 0
-	fail := jit.ExpandGoCall(lv)
+	// The callee has returned or thrown. Only the continuation needs
+	// the call description, and none of it reads the arguments.
+	var fail int32
+	if st := jit.ResumeGoCall(lv); st != nil {
+		fail = st.Fail
+	}
 	lv.GoStatus = 1
 	rpc := int(lv.ExitPC)
 	ok := false
