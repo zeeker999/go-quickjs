@@ -156,6 +156,11 @@ func (j *subject) sliceUnits(i, k int) string {
 	if j.inPair(i) || j.inPair(k) {
 		return wtf8.FromUTF16(j.units[i:k])
 	}
+	return j.sliceWhole(i, k)
+}
+
+// sliceWhole cuts a non-ASCII subject at two code point boundaries.
+func (j *subject) sliceWhole(i, k int) string {
 	if j.text == "" {
 		j.text = j.s.Go()
 	}
@@ -1132,10 +1137,14 @@ func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, 
 		if lo >= hi {
 			return true
 		}
-		if j.inPair(lo) || j.inPair(hi) {
-			return false
+		if j.ascii {
+			parts[n] = j.bytes[lo:hi]
+		} else {
+			if j.inPair(lo) || j.inPair(hi) {
+				return false
+			}
+			parts[n] = j.sliceWhole(lo, hi)
 		}
-		parts[n] = j.slice(lo, hi)
 		units += int64(hi - lo)
 		n++
 		return true
@@ -1171,10 +1180,17 @@ func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, 
 		return emptyString
 	}
 	out, buf := newFlatBytes(int(size))
-	buf = buf[:0]
+	// A low surrogate starts with ED in WTF-8. Only such a piece
+	// can join a high surrogate at the end of the preceding text.
+	w := 0
 	for _, t := range parts[:n] {
-		buf = wtf8.AppendJoin(buf, t)
+		if len(t) >= 3 && t[0] == 0xED {
+			w = len(wtf8.AppendJoin(buf[:w], t))
+		} else {
+			w += copyJoinPart(buf[w:], t)
+		}
 	}
+	buf = buf[:w]
 	out.setBytes(buf)
 	out.length, out.ascii = int(units), units == int64(len(buf))
 	if !out.ascii {
