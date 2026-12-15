@@ -424,6 +424,25 @@ func TestWithRechecksTheBinding(t *testing.T) {
 		  var out
 		  with (env) { out = String(binding) }
 		  out`, "undefined"},
+		// GetBindingValue checks HasProperty after the getter runs.
+		// Node 26.8.1 went straight to get here ("42|get:x").
+		{"proxy installed while looking", `var log = [], env = {x: 1}
+		  Object.defineProperty(env, Symbol.unscopables, {get() {
+		    delete env.x
+		    Object.setPrototypeOf(env, new Proxy({}, {
+		      has(t, k) { log.push("has:" + k); return false },
+		      get(t, k) { log.push("get:" + k); return 42 }
+		    }))
+		  }})
+		  function read() { with (env) { return x } }
+		  String(read()) + "|" + log.join()`, "undefined|has:x"},
+		{"inherited getter installed while looking", `var env = {x: 1, y: 2}
+		  Object.defineProperty(env, Symbol.unscopables, {get() {
+		    delete env.x
+		    Object.setPrototypeOf(env, {get x() { return this.y + 1 }})
+		  }})
+		  function read() { with (env) { return x } }
+		  String(read())`, "3"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) { checkEval(t, tc.src, tc.want) })

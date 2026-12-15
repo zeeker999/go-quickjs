@@ -200,6 +200,14 @@ func (r *Runtime) regWithFind(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 
 // regWithGet is with_get and with_get_this.
 func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
+	// An empty scope whose prototypes are known to miss leaves the
+	// name to the static instruction that follows. Leave nonempty
+	// tables to regWithFind so a hit does not probe them twice.
+	if len(f.withScopes) == 1 && w.C() != 0 && f.withScopes[0].valn == 0 &&
+		withAbsent(f.withScopes[0], regName(f.cl, c, pc, w.B())) {
+		regs[regAuxAt(c, pc)] = Bool(false)
+		return nil
+	}
 	o, name, found, err := r.regWithFind(f, c, pc, w, regs)
 	if err != nil || !found {
 		return err

@@ -72,12 +72,24 @@ func chainHasProxy(o *Object) bool {
 
 // withRead reads a binding through a `with` object.
 //
-// It asks again whether the property is there, because deciding that the object
-// answers for the name runs user code -- the unscopables getter, or a proxy's
+// It checks the binding anew because deciding that the object answers for
+// the name runs user code -- the unscopables getter, or a proxy's
 // traps -- and the property may be gone by the time the read happens. A binding
 // that vanished reads as undefined in sloppy code and is a ReferenceError in
 // strict code, which is what an environment record does with one.
 func (r *Runtime) withRead(o *Object, name Atom, strict bool) (Value, error) {
+	// On an ordinary chain Get itself gives undefined for a missing
+	// binding in sloppy code. Check the chain after unscopables: a
+	// getter may have installed a proxy, whose has trap must run.
+	if !strict {
+		p := o
+		for p != nil && p.class == ClassObject {
+			p = p.proto()
+		}
+		if p == nil {
+			return r.getProp(o, name, Obj(o))
+		}
+	}
 	has, err := r.hasPropErr(o, name)
 	if err != nil {
 		return Undefined, err
