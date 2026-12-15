@@ -625,3 +625,27 @@ func TestWithMissingName(t *testing.T) {
 		a.push(read(obj, 7), calls);
 		a.join()`, "1,2,3,5,6,2")
 }
+
+// Both the binding and its visibility can come from prototypes. Reading
+// the visibility flag can change the binding before the call takes it.
+func TestWithInheritedVisibility(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `
+		var flags = { f: false }, mask = Object.create(flags);
+		var parent = { f() { return this.x }, [Symbol.unscopables]: mask };
+		var scope = Object.create(parent);
+		scope.x = 7;
+		function f() { return "outer" }
+		function read() { with (scope) { return f() } }
+		var values = [read()];
+		flags.f = true;
+		values.push(read());
+		var calls = 0;
+		Object.defineProperty(flags, "f", { get() {
+			calls++;
+			scope.f = function () { return this.x + 1 };
+			return false;
+		}});
+		values.push(read(), calls);
+		values.join() `, "7,outer,8,1")
+}

@@ -157,3 +157,47 @@ func withAbsent(o *Object, name Atom) bool {
 	}
 	return true
 }
+
+// withData resolves a name and reads it together where neither the
+// binding nor the check of Symbol.unscopables can run script. Otherwise
+// start the ordinary probe at the scope object, with no observable work
+// done yet.
+func (r *Runtime) withData(o *Object, name Atom) (ownProp, bool) {
+	if name.IsIndex() {
+		return ownProp{}, false
+	}
+	prop, ok := withPlainProperty(o, name)
+	if !ok || !prop.ok() {
+		return prop, ok
+	}
+	u, ok := withPlainProperty(o, r.atoms.internSymbol(r.wellKnown.unscopables))
+	if !ok {
+		return ownProp{}, false
+	}
+	if u.ok() && u.value().IsObject() {
+		blocked, ok := withPlainProperty(u.value().Object(), name)
+		if !ok {
+			return ownProp{}, false
+		}
+		if blocked.ok() && blocked.value().Truthy() {
+			return ownProp{i: -1}, true
+		}
+	}
+	return prop, true
+}
+
+// withPlainProperty finds a named data property or its absence on an
+// ordinary chain. An accessor or exotic object needs the full lookup.
+func withPlainProperty(o *Object, key Atom) (ownProp, bool) {
+	for ; o != nil; o = o.proto() {
+		if o.class != ClassObject {
+			return ownProp{}, false
+		}
+		if o.valn != 0 {
+			if p := o.getOwnVisible(key); p.ok() {
+				return p, !p.isAccessor()
+			}
+		}
+	}
+	return ownProp{i: -1}, true
+}

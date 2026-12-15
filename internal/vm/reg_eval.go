@@ -200,13 +200,21 @@ func (r *Runtime) regWithFind(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 
 // regWithGet is with_get and with_get_this.
 func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	// An empty scope whose prototypes are known to miss leaves the
-	// name to the static instruction that follows. Leave nonempty
-	// tables to regWithFind so a hit does not probe them twice.
-	if len(f.withScopes) == 1 && w.C() != 0 && f.withScopes[0].valn == 0 &&
-		withAbsent(f.withScopes[0], regName(f.cl, c, pc, w.B())) {
-		regs[regAuxAt(c, pc)] = Bool(false)
-		return nil
+	if len(f.withScopes) == 1 && w.C() != 0 {
+		o := f.withScopes[0]
+		name := regName(f.cl, c, pc, w.B())
+		if o.valn == 0 {
+			if withAbsent(o, name) {
+				regs[regAuxAt(c, pc)] = False
+				return nil
+			}
+		} else if p, ok := r.withData(o, name); ok {
+			regs[regAuxAt(c, pc)] = Bool(p.ok())
+			if p.ok() {
+				regWithResult(w, regs, o, p.value())
+			}
+			return nil
+		}
 	}
 	o, name, found, err := r.regWithFind(f, c, pc, w, regs)
 	if err != nil || !found {
@@ -216,6 +224,13 @@ func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 	if err != nil {
 		return err
 	}
+	regWithResult(w, regs, o, v)
+	return nil
+}
+
+// regWithResult gives a call the scope object as its receiver even
+// when the property came from a prototype.
+func regWithResult(w bytecode.RInstr, regs *[1 << 16]Value, o *Object, v Value) {
 	regs[w.A()] = v
 	if w.Op() == bytecode.RWithGetThis {
 		// The bindings a direct eval declared are no object a script
@@ -225,7 +240,6 @@ func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 			regs[w.A()+1] = Undefined
 		}
 	}
-	return nil
 }
 
 // regWithDelete is with_delete.
