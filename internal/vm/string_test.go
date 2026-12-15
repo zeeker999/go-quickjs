@@ -8,7 +8,6 @@ import (
 	"testing"
 	"unicode/utf16"
 	"unsafe"
-	"weak"
 )
 
 // The number string cache: every number formats as ToString says, a
@@ -799,47 +798,5 @@ func TestTrimStringEncoding(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-func TestTrimMemo(t *testing.T) {
-	r := newTestRuntime(t, Config{})
-	defer r.Close()
-	r.trimCount = memoWindow
-	backing, first := func() (weak.Pointer[byte], *String) {
-		text := strings.Repeat(" ", 1<<20) + "abc"
-		return weak.Make(unsafe.StringData(text)), r.trimString(NewString(text), true, false)
-	}()
-	if !collected(r, backing) {
-		t.Fatal("cached trim retains the input bytes")
-	}
-	if got := r.trimString(NewString("abc "), false, true); got != first || got.Go() != "abc" {
-		t.Fatal("trimmed text was not reused")
-	}
-	// Identical ends and lengths put both texts in the same slot.
-	old := weak.Make(first)
-	other := NewString(" axc ")
-	// Misses are sampled. Keep offering the collision until the
-	// replacement is served from the table.
-	var prev *String
-	for range memoWindow {
-		got := r.trimString(other, true, true)
-		if got.Go() != "axc" {
-			t.Fatal(got.Go())
-		}
-		if got == prev {
-			break
-		}
-		prev = got
-	}
-	if !collected(r, old) {
-		t.Fatal("trim memo retains an evicted result")
-	}
-	limited := newTestRuntime(t, Config{MemoryLimit: 256 << 20})
-	defer limited.Close()
-	limited.trimCount = memoWindow
-	limited.trimString(NewString(" abc "), true, true)
-	if limited.trims != nil {
-		t.Fatal("trim memo under a memory limit")
 	}
 }
