@@ -137,12 +137,13 @@ func (r *Runtime) regWithPush(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 		// The body's eval bindings live inside the parameters' scope.
 		o = &Object{class: ClassObject, flags: objExtensible | objEvalVars}
 		f.evalVars = o
+	} else if v := regs[w.A()]; v.IsObject() {
+		o = v.Object()
 	} else {
-		v := regs[w.A()]
-		var err error
 		if v.IsNullish() {
 			return r.throwTypeError("cannot use %s as a with scope", v.Kind())
 		}
+		var err error
 		o, err = r.toObject(v)
 		if err != nil {
 			return err
