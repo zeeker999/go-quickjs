@@ -229,6 +229,7 @@ func TestSetPrefixResumesAtHole(t *testing.T) {
 }
 
 func TestMapPrefixResumesAtGetter(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `

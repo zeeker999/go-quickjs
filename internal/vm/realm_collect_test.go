@@ -467,6 +467,7 @@ func TestShapeBudgetRealms(t *testing.T) {
 // The first exec result supplies the realm's match layout. After a later
 // match replaces the legacy statics it must no longer hold the first input.
 func TestMatchLayoutReleasesInput(t *testing.T) {
+	// Serial: forces collections to check that the input is released.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `/(?<part>a)/.exec("a".repeat(1024 * 1024)).input`))

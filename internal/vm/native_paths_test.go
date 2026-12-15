@@ -1632,6 +1632,8 @@ func TestRegNativeAppend(t *testing.T) {
 // following code. The scope and its prototypes must still be checked
 // each time, including after changing a previously absent property.
 func TestRegNativeWithAbsent(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
 	const reads = `
 		function read(o, x, f) { with (o) { return x + f() } }
 		function fallback() { return 2 }

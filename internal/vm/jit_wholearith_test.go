@@ -126,8 +126,10 @@ func TestJITArithmeticOnObjectsThrows(t *testing.T) {
 // without making the frames below it. Replacing either method or its
 // receiver must still have the effect it has on the interpreter.
 func TestJITNestedArithmeticConversion(t *testing.T) {
+	t.Parallel()
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}

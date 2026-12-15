@@ -286,8 +286,10 @@ func TestJITPrototypesUsedOnceKeepTheirLayout(t *testing.T) {
 // prototypes. Its entry must check each link, including the one loaded
 // from a slot, before it can answer a read or an absence.
 func TestJITMegaChainPrototypeSlot(t *testing.T) {
+	t.Parallel()
 	for _, marking := range jitMarkingModes() {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
@@ -348,7 +350,8 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 // A miss may use the data slot its fill found, but only for that read.
 // Changing a prototype to an accessor must send the next read to script.
 func TestJITMegaFillRead(t *testing.T) {
-	regBothMarking(t, func(t *testing.T) {
+	t.Parallel()
+	regBothMarkingParallel(t, func(t *testing.T) {
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		run := func(src string) Value {
 			t.Helper()

@@ -132,6 +132,7 @@ func TestMatchAllASCIIAgrees(t *testing.T) {
 }
 
 func TestMatchAllUTF16(t *testing.T) {
+	t.Parallel()
 	// é😀é, with the pair at offsets 1 and 2.
 	units := []uint16{'é', 0xd83d, 0xde00, 'é'}
 	for _, tc := range []struct {
@@ -192,6 +193,7 @@ func TestMatchAllUTF16(t *testing.T) {
 // divide batchSlots. An interrupt just after the flush leaves one full
 // hit for the statics and preserves the caller's prefix.
 func TestMatchAllCaptureBatches(t *testing.T) {
+	t.Parallel()
 	re, err := Compile("(a)(b)?", "g")
 	if err != nil {
 		t.Fatal(err)

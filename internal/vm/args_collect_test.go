@@ -90,6 +90,7 @@ func TestArgumentSweepPreservesLiveArguments(t *testing.T) {
 // The realm's first mapped arguments object supplies a layout, but its
 // callee and everything that closure captured belong to the call.
 func TestArgumentsLayoutReleasesCallee(t *testing.T) {
+	// Serial: forces collections to check that the callee is released.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	if _, err := r.Run(compileForTest(t, `

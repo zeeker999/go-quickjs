@@ -46,6 +46,7 @@ func TestJITRegExpReplaceFlat(t *testing.T) {
 // The native routines prepare the subject before matching. A global
 // literal can search its bytes without caching a second copy in UTF-16.
 func TestJITRegExpWideLiteral(t *testing.T) {
+	t.Parallel()
 	const src = `
 function replace(s, re, n) {
 	var sum = 0;
@@ -57,7 +58,7 @@ function match(s, re, n) {
 	for (var i = 0; i < n; i++) sum += s.match(re).length;
 	return sum;
 }`
-	regBothMarking(t, func(t *testing.T) {
+	regBothMarkingParallel(t, func(t *testing.T) {
 		r := regNativeRuntimes(t, src)[0]
 		r.SetJITReport(true)
 		for _, name := range []string{"match", "replace"} {

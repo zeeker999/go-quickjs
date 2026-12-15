@@ -433,6 +433,7 @@ func TestReplaceAllDirect(t *testing.T) {
 // Dense literal matches need only their count and the final match, even
 // when the replacement is empty, identical or longer than the match.
 func TestRegExpReplaceLiteral(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
@@ -489,6 +490,7 @@ func TestRegExpReplaceLiteral(t *testing.T) {
 // statics on either side of a range boundary. A sticky class stops at
 // the first gap, and a template may ask for the matched byte itself.
 func TestRegExpReplaceClass(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
@@ -533,10 +535,12 @@ func TestRegExpReplaceClass(t *testing.T) {
 // A tick follows even the last match. Stopping there leaves lastIndex
 // past that match, before the failed search would have reset it to zero.
 func TestRegExpReplaceLiteralInterrupt(t *testing.T) {
+	t.Parallel()
 	testFixedInterrupt(t, false)
 }
 
 func TestRegExpMatchFixedInterrupt(t *testing.T) {
+	t.Parallel()
 	testFixedInterrupt(t, true)
 }
 
@@ -589,6 +593,7 @@ func testFixedInterrupt(t *testing.T, match bool) {
 // A global ASCII literal can be found in the original text. Even a hit
 // needs no copy of the subject as UTF-16.
 func TestRegExpReplaceLiteralWide(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	rx, err := r.Run(compileForTest(t, "var re = /ab/g; re"))
@@ -621,6 +626,7 @@ func TestRegExpReplaceLiteralWide(t *testing.T) {
 // A low surrogate may come from the template, a capture or the gap
 // following a match. Each join shortens the result by two bytes.
 func TestRegExpReplacePieceBoundaries(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
@@ -649,6 +655,7 @@ func TestRegExpReplacePieceBoundaries(t *testing.T) {
 // across the array. Check the result and last match across long gaps,
 // adjacent hits, a wide subject and a miss.
 func TestRegExpMatchFixed(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	for _, tc := range []struct{ pattern, text, want string }{
@@ -705,6 +712,7 @@ func TestRegExpMatchFixed(t *testing.T) {
 // The batch boundaries can fall in a run, on a zero-width hit or
 // immediately before the last hit. Gaps and matches vary independently.
 func TestRegExpReplaceBatches(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
@@ -746,6 +754,7 @@ func TestRegExpReplaceBatches(t *testing.T) {
 // The byte cursor can resume after a shared cut. A hit that splits a
 // surrogate pair or is too far to share leaves that cursor where it was.
 func TestRegExpGlobalMatchCuts(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
@@ -769,6 +778,7 @@ func TestRegExpGlobalMatchCuts(t *testing.T) {
 // A missing name is text supplied by the caller. Interning it would
 // retain the template's backing bytes for the life of the runtime.
 func TestRegExpReplaceTemplateNames(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `
@@ -798,6 +808,7 @@ func TestRegExpReplaceTemplateNames(t *testing.T) {
 // Once the output is too long we can stop recording offsets, but exec
 // must still reach the last hit before the RangeError is reported.
 func TestRegExpReplaceCaptureOverflow(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `

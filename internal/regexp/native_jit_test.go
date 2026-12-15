@@ -991,6 +991,7 @@ func TestNativeLongCode(t *testing.T) {
 // the stack. Its start is a unit index, including after a failed attempt
 // starting on a supplementary character.
 func TestNativeWholeMatchBounds(t *testing.T) {
+	t.Parallel()
 	_, re, ok := compileBoth(t, `.[23]`, "u")
 	if !ok {
 		t.Fatal("compile")

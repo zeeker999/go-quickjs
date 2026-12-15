@@ -10,6 +10,7 @@ import (
 // Failed starts need no undo record for the whole match. Only the
 // successful attempt's bounds may escape, even on a reused matcher.
 func TestWholeMatchBounds(t *testing.T) {
+	t.Parallel()
 	re, err := Compile(`[ab]+[23]`, "u")
 	if err != nil {
 		t.Fatal(err)

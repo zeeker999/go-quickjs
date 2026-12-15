@@ -436,6 +436,7 @@ func TestCanonical(t *testing.T) {
 }
 
 func TestDecodeUTF16(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(9))
 	for i := 0; i < 2000; i++ {
 		u := make([]uint16, rng.Intn(128))

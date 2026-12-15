@@ -822,6 +822,7 @@ func TestTrimStringEncoding(t *testing.T) {
 // Positions returned by byte searches are UTF-16 indices. Include
 // boundaries inside a pair, which must go to the code-unit matcher.
 func TestStringSearchWide(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(7))
 	alphabet := []uint16{'a', 'b', 0, 0x80, 0x7ff, 0x800, 0xd800, 0xdc00, 0xdbff, 0xdfff, 0xffff, '東', '京', '語'}
 	gen := func(n int) []uint16 {
@@ -865,6 +866,7 @@ func TestStringSearchWide(t *testing.T) {
 }
 
 func TestStringSearchWithoutUnits(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	s := NewString("😀" + strings.Repeat("中", 8192)).Concat(NewString("!尾😀"))
@@ -885,6 +887,7 @@ func TestStringSearchWithoutUnits(t *testing.T) {
 // A one-unit search cannot straddle the join. A longer needle can.
 // Include a nested child and an index inside a supplementary character.
 func TestStringRopeSearch(t *testing.T) {
+	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	a := NewString(strings.Repeat("界", 200)).Concat(NewString("😀甲"))
@@ -917,6 +920,7 @@ func TestStringRopeSearch(t *testing.T) {
 }
 
 func TestStringThreeByteUnits(t *testing.T) {
+	t.Parallel()
 	u := slices.Repeat([]uint16{0x800, 0xdfff, '界', 0xd800, 0xffff}, 100)
 	s := fromUnits(u)
 	for i, want := range u {

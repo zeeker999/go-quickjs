@@ -5,6 +5,7 @@ import "testing"
 // An insertion run needs no buffer, nor do two runs already in order.
 // A merge of an odd number of values needs room for the smaller half.
 func TestStableSortBuffer(t *testing.T) {
+	// Serial: AllocsPerRun counts allocations across the process.
 	less := func(a, b Value) (bool, error) { return a.Number() < b.Number(), nil }
 	for _, n := range []int{insertionRun, insertionRun + 1, 4 * insertionRun, 4*insertionRun + 1} {
 		v := make([]Value, n)
