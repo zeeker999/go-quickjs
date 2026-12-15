@@ -183,8 +183,8 @@ differ, the prototype's own layout may already hold a constructor root
 for this tree as its first root. The object can start there, keeping
 F's cached root for its other calls. A different constructor may have
 taught that root how much room to give an object, so the allocation
-uses F's count of properties assigned to `this`. F's own root keeps
-its usual size feedback.
+uses F's count of properties assigned to `this` whenever it takes the
+prototype's root. The ordinary constructor path keeps its size feedback.
 
 ## The plain call handlers
 

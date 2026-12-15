@@ -325,8 +325,7 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 	var root *shape
 	room := int(cl.fn.ThisProps)
 	if ps := proto.shape; nt != o && ps != nil && ps.unique {
-		if k := ps.protoRoot(); k != nil && k.rootClass == ctorRootClass && k.tree == r.shapes &&
-			k.proto == proto && k != fd.ctorShape() {
+		if k := ps.protoRoot(); k != nil && k.rootClass == ctorRootClass && k.tree == r.shapes && k.proto == proto {
 			root = k
 		}
 	}
