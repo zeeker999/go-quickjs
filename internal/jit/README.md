@@ -2675,8 +2675,11 @@ for it (`abi.Encoding`'s `RealmProtoStr`, `RealmProtoNum`,
 `ObjectOfTry`): an entry by the prototype's layout names the prototype's
 own data property, or, past it, its holder by its chain's cell (the VM's
 `jitMegaFillPrim`). A string's length and its indexes are its own, and
-are not probed for. Go fills an entry at a read's exit, and
-empties the cache once a collection has ended (`flush`, at the next
+are not probed for. Go fills an entry at a read's exit. When a miss
+finds a prototype's data property, the same walk supplies its slot for
+that read alone (`jitMegaFillRead`). An absent property gives undefined.
+Later reads check the chain as usual. A replacement reuses the displaced
+entry's short chain, which no other entry shares. Go empties the cache once a collection has ended (`flush`, at the next
 back-edge check), as V8 clears its stub caches after every full
 collection: an entry holds its shape, and the shape its prototype, whose
 methods hold all they capture. A read

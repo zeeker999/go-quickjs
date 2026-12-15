@@ -745,7 +745,11 @@ func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
 		gone = (*abi.MegaChain)(set[at].Chain)
 	}
 	copy(set[1:at+1], set[:at])
-	if chain != nil {
+	if chain != nil && gone != nil {
+		// The entry being replaced owns its chain. None of the entries
+		// moved down can point to it, so reuse it without searching.
+		*gone, n.Chain = *chain, unsafe.Pointer(gone)
+	} else if chain != nil {
 		if s.megaChains == nil {
 			s.megaChains = new([abi.MegaEntries]abi.MegaChain)
 		}
@@ -841,11 +845,18 @@ func (r *Runtime) jitNoteChainRead(o *Object, key Atom) {
 // base class, read of objects of many subclasses -- then finds it
 // natively, as V8's megamorphic loads do, where it had left native code.
 func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
+	_, absent = r.jitMegaProtoSlot(o, key)
+	return absent
+}
+
+// jitMegaProtoSlot returns the data slot the fill found, or reports that
+// nothing on the chain has key. Neither on a chain it cannot cache.
+func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent bool) {
 	s := r.jit
 	sh := o.shape
 	if s.mega == nil || sh == nil || sh == noShape || sh.loose || o.class != ClassObject && o.class != ClassFunction ||
 		key.IsIndex() || synthesized(o.class, key) || o.findOwn(key) >= 0 {
-		return false
+		return nil, false
 	}
 	var chain abi.MegaChain
 	n := 0
@@ -857,7 +868,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 		// until a longer chain needs a cell (chainCell).
 		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
 			p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
-			return false
+			return nil, false
 		}
 		if n < abi.MegaDepth {
 			chain[n] = abi.MegaLink{Object: unsafe.Pointer(p), Shape: unsafe.Pointer(p.shape)}
@@ -868,7 +879,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 			continue
 		}
 		if i >= p.shape.n || int(i) >= int(p.valn) || p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
-			return false
+			return nil, false
 		}
 		holder, foundIdx = p, i
 		break
@@ -882,12 +893,12 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 			depoly[struct{}](o)
 			sh = o.shape
 			if sh == nil || sh.loose || o.flags&objPolyProto != 0 {
-				return false
+				return nil, false
 			}
 		}
 		cell := r.chainCell(o.proto())
 		if cell == nil {
-			return false
+			return nil, false
 		}
 		remember(sh)
 		if holder != nil {
@@ -898,7 +909,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 				Index: uint32(foundIdx) | abi.MegaCell,
 				Next:  unsafe.Pointer(holder),
 			}, nil)
-			return false
+			return &holder.vals()[foundIdx], false
 		}
 		s.megaPut(abi.MegaEntry{
 			Shape: unsafe.Pointer(sh),
@@ -906,7 +917,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 			Key:   uint32(key),
 			Index: abi.MegaAbsent | abi.MegaCell,
 		}, nil)
-		return true
+		return nil, true
 	}
 	remember(sh)
 	for _, l := range chain[:n] {
@@ -914,14 +925,14 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 	}
 	if holder != nil {
 		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(foundIdx)}, &chain)
-		return false
+		return &holder.vals()[foundIdx], false
 	}
 	// On none of them: the read's value is undefined, the chain all of
 	// them (abi.MegaAbsent), as V8's loads of a nonexistent property find
 	// it. Box2D's tree nodes, given a child only once they have one, read
 	// a leaf's child1 so at every IsLeaf, which had left native code.
 	s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: abi.MegaAbsent}, &chain)
-	return true
+	return nil, true
 }
 
 // jitPrimProto is the realm's prototype a read of key on recv, a string, a
