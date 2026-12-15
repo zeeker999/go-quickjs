@@ -4865,7 +4865,21 @@ makes -- that met an object at an exit or a deoptimization (the VM's
 Host from then on, as V8's code calls its Add, Subtract or Multiply builtin
 for feedback any and goes on after it. Each had left native code at every
 turn -- `s += o`, `new Date() - start`, `o * 2` -- 64 exits, the loop then
-run in the interpreter. A loose equality's branch, `==` or `!=` (`jeq`,
+run in the interpreter.
+
+A native callee's whole arithmetic need not make its frame
+(`jitNestedArith`). Go takes numbers and objects whose conversion to a
+number it can finish without observable effects. It reads
+`Symbol.toPrimitive` and `valueOf` from data properties along the chain
+(`jitTableRead`). With the former absent or nullish, a script method
+that calls nothing can answer through `pureInvoke` with stores forbidden.
+Only numeric answers count. A miss on either operand leaves both
+conversions to the frame, in order. The successful path charges the
+calls against the interrupt counter and writes the result to the keep
+cell. A due interrupt, metering or the frame limit takes the ordinary
+path.
+
+A loose equality's branch, `==` or `!=` (`jeq`,
 `jne` and their immediates), that compared an object with a primitive
 neither null nor undefined, and a relational comparison's branch -- `jlt`,
 `jnge` and the rest, their immediates' and `jlt_upval`'s kind, which compare
