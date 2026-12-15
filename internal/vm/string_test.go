@@ -571,6 +571,24 @@ func TestSearchUnitsMatchesNaive(t *testing.T) {
 // the ropes rather than flattening them -- gives the code units of the
 // pieces laid end to end, in the one WTF-8 spelling those units have,
 // whatever shape of rope either side is.
+func TestTrimSurrogateEnds(t *testing.T) {
+	t.Parallel()
+	for _, u := range [][]uint16{
+		{}, {'x'}, {'é'}, {0xd800}, {0xdc00}, {0xd83d, 0xde00},
+		{0xdc00, 'a', 0xd800}, utf16.Encode([]rune(strings.Repeat("界😀", 512))),
+	} {
+		want := fromUnits(u)
+		hi := fromUnits(append(slices.Clone(u), 0xd800))
+		lo := fromUnits(append([]uint16{0xdc00}, u...))
+		for _, got := range []*String{hi.withoutLast(), lo.withoutFirst()} {
+			if got.Go() != want.Go() || got.length != want.length || got.ascii != want.ascii ||
+				got.startsLow != want.startsLow || got.endsHigh != want.endsHigh {
+				t.Fatalf("trimming around %x gave %+v, want %+v", u, got, want)
+			}
+		}
+	}
+}
+
 func TestConcatAcrossSurrogatesAgreesWithUnits(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewSource(3))
