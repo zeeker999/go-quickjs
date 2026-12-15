@@ -284,6 +284,7 @@ const (
 	amd64ColdPushGrow
 	amd64ColdCallKeepMarked
 	amd64ColdLengthStale
+	amd64ColdThreeByteUnit
 	amd64ColdStringUnitGo
 	amd64ColdPopMarked
 	amd64ColdPropNone
@@ -374,6 +375,7 @@ const (
 //	TruthOther         v; l1 yes, l2 no; guard l3
 //	PushGrow           v, site; l1 back
 //	CallKeepMarked     l1 back; i0 the keep cell (keepDisp's k); flags != 0 a super()'s
+//	ThreeByteUnit      l1 back, l2 miss
 //	StringUnitGo       l1 back; i0 the budget
 //	PopMarked          l1 back; i0 the keep cell (keepDisp's k)
 //	PropNone           l1 found, with no cell (0)
@@ -2021,6 +2023,10 @@ func (c *compiler) runCold(i int) {
 		c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
 		c.a.Jmp(it.l1)
 		c.budget = saved
+	case amd64ColdThreeByteUnit:
+		c.a.Bind(it.l0)
+		stringunit.AMD64(c.a, scratchC, scratchA, scratchB, c.enc.StringData, c.enc.StringLength, it.l2)
+		c.a.Jmp(it.l1)
 	case amd64ColdStringUnitGo:
 		saved := c.budget
 		c.budget = int(it.i0)
@@ -15293,11 +15299,10 @@ func (c *compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none amd64.Label
 	c.a.Op(amd64.Add, scratchB, scratchA, true)
 	c.a.LoadU8(scratchA, scratchB, 0)
 	if units {
-		c.movImm(scratchC, 1)
-		c.a.Jmp(done)
-		c.a.Bind(direct)
-		stringunit.AMD64(c.a, scratchC, scratchA, scratchB, c.enc.StringData, c.enc.StringLength, none)
-		// A three-byte unit cannot begin a pair.
+		one := c.a.NewLabel()
+		c.addCold(amd64Cold{kind: amd64ColdThreeByteUnit, l0: direct, l1: one, l2: none})
+		c.a.Bind(one)
+		// Neither an ASCII nor a three-byte unit can begin a pair.
 		c.movImm(scratchC, 1)
 	}
 	c.a.Bind(done)
@@ -15830,10 +15835,8 @@ func (c *compiler) stringUnitPast(v, str, key *ssa.Value, guard, past guardTo) b
 	c.a.Op(amd64.Add, scratchA, scratchA, true)
 	c.a.Op(amd64.Add, scratchB, scratchA, true)
 	c.a.LoadU16(scratchA, scratchB, 0)
-	c.a.Jmp(done)
-	c.a.Bind(direct)
 	fail, _ := slow.label()
-	stringunit.AMD64(c.a, scratchC, scratchA, scratchB, c.enc.StringData, c.enc.StringLength, fail)
+	c.addCold(amd64Cold{kind: amd64ColdThreeByteUnit, l0: direct, l1: done, l2: fail})
 	c.a.Bind(done)
 	return true
 }
