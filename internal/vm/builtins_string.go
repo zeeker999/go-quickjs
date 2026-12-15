@@ -935,7 +935,10 @@ func asciiTrimSpace(c byte) bool {
 // its end, where right: s itself where there is none, and otherwise the
 // bytes between, which are s's, in one allocation.
 func (r *Runtime) trimString(s *String, left, right bool) *String {
-	g := s.Go()
+	if s.left != nil {
+		s.flatten()
+	}
+	g := s.s
 	t := g
 	from := 0
 	if s.ascii {
@@ -966,6 +969,11 @@ func (r *Runtime) trimString(s *String, left, right bool) *String {
 	case len(t) == 1:
 		return r.asciiCharString(t[0])
 	case s.ascii:
+		if r.trimCount < memoWindow {
+			r.trimCount++
+		} else if len(t) <= 32 && r.meter == nil {
+			return trimResult[struct{}](r, t)
+		}
 		return &String{s: t, length: len(t), ascii: true}
 	}
 	// Every non-ASCII character in WTF-8 takes more bytes than
@@ -1461,4 +1469,40 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 		pos = i + sep.Len()
 	}
 	return Obj(rt.splitArray(out)), nil
+}
+
+// trimMemo remembers a few short ASCII results. A slice of the input
+// could keep arbitrarily many bytes alive, so each entry owns its text.
+type trimMemo struct {
+	slots [32]*String
+	gate  memoGate
+}
+
+func trimResult[_ any](r *Runtime, t string) *String {
+	m := r.trims
+	if m == nil {
+		m = new(trimMemo)
+		r.trims = m
+	}
+	i := (len(t)*7 + int(t[0])*3 + int(t[len(t)-1])) & (len(m.slots) - 1)
+	if s := m.slots[i]; s != nil && s.s == t {
+		m.gate.hits++
+		return s
+	}
+	m.gate.miss()
+	if m.gate.skip != 0 {
+		r.trimCount = memoWindow - int32(m.gate.skip)
+		m.gate.skip = 0
+	}
+	// Sample misses at a prime interval to avoid copying every result
+	// in a stream of distinct strings. Hits still check the full text.
+	if m.gate.misses%17 != 1 {
+		return &String{s: t, length: len(t), ascii: true}
+	}
+	s, b := newStringBytes(len(t))
+	copy(b, t)
+	s.setBytes(b)
+	s.ascii, s.length = true, len(t)
+	m.slots[i] = s
+	return s
 }

@@ -447,6 +447,11 @@ type Runtime struct {
 	// than each job taken from the front of the slice, which made an append
 	// at its end reallocate it about once a job.
 	jobHead int
+	// Short ASCII trim results, once enough have been made to pay for
+	// a table. trimCount starts at zero and reaches memoWindow before
+	// the first lookup. A poor hit rate sets it back by memoSkip.
+	trims     *trimMemo
+	trimCount int32
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
