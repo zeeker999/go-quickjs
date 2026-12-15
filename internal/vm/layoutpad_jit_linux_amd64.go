@@ -19,7 +19,7 @@ const (
 	layoutPadNME  = 872
 	layoutPadNT   = 342
 	layoutPadNGT  = -1
-	layoutPadNMT  = 813
+	layoutPadNMT  = 804
 	layoutPadNJE  = 8
 	layoutPadNGJE = -1
 	layoutPadNMJE = -1
