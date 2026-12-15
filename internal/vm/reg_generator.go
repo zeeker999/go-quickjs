@@ -374,7 +374,11 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 		// Native code made from its register code, entered where the
 		// frame resumes (jitRegEnter); a first run past gen_entry, which
 		// does nothing there.
-		v, err = r.jitRegEnter(f, g.cl, c, base, max(start, 1))
+		if r.jitResumeInReg(g.cl) {
+			v, err = r.runRegFor(f, c, max(start, 1))
+		} else {
+			v, err = r.jitRegEnter(f, g.cl, c, base, max(start, 1))
+		}
 	} else {
 		v, err = r.runReg(f, c, start)
 	}

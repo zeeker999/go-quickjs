@@ -539,3 +539,15 @@ func (r *Runtime) jitAwaitSettled(ctx *abi.Context) bool {
 	}
 	return ok
 }
+
+// jitResumeInReg takes a resumption jitRegEnter has already counted
+// towards retrying slow code. Leave a pending compile to jitRegEnter,
+// which installs it before deciding where to resume.
+func (r *Runtime) jitResumeInReg(cl *closure) bool {
+	cc := cl.closureCode
+	if cc.jitResumeSkip == 0 || r.jit != nil && r.jit.inFlight() {
+		return false
+	}
+	cc.jitResumeSkip--
+	return true
+}

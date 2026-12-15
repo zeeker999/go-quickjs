@@ -274,3 +274,6 @@ func (r *Runtime) jitScopeChanged(*Realm) {}
 
 // jitSweepNote tells no test anything: no JIT.
 func (r *Runtime) jitSweepNote(int) {}
+
+func (*Runtime) jitResumeInReg(*closure) bool                   { return false }
+func (*Runtime) runRegFor(*frame, *regCode, int) (Value, error) { return Undefined, nil }
