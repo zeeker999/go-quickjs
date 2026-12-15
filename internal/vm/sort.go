@@ -18,9 +18,7 @@ func stableSort(vals []Value, less func(a, b Value) (bool, error)) error {
 		return nil
 	}
 	s := sorter{vals: vals, less: less}
-	s.buf = make([]Value, len(vals)/2+1)
 	s.sort(0, len(vals))
-	clear(s.buf)
 	return s.err
 }
 
@@ -89,6 +87,11 @@ func (s *sorter) merge(lo, mid, hi int) {
 	if s.err != nil || !s.lessThan(v[mid], v[mid-1]) {
 		// Already in order, or failed.
 		return
+	}
+	// Only a merge out of order needs the buffer. Each split puts
+	// the shorter half on the left, so half the input always fits it.
+	if s.buf == nil {
+		s.buf = make([]Value, len(v)/2)
 	}
 	left := s.buf[:mid-lo]
 	copy(left, v[lo:mid])
