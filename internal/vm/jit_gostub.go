@@ -108,6 +108,7 @@ func jitCharCodeGo(ctx *abi.Context) {
 	r.jit.goStubCharCode++
 	arg := &ctx.GoArgs[abi.MaxGoArgs-1]
 	s := *(**String)(unsafe.Pointer(&arg.Ref))
+	s.flatten() // Leave the whole string ready for subsequent native reads.
 	arg.Num = uint64(s.CharCodeAt(int(arg.Num)))
 }
 

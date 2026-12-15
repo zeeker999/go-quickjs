@@ -3304,12 +3304,13 @@ func jitElemAbsent(o *Object, n float64) bool {
 // length, of a string native code does not read a unit of in place -- a
 // rope, or a flat string whose code units are not made -- the string in
 // ctx's first operand and the index, an integer, in the second's number
-// word; the unit to the first's number word. The string is flattened or
-// its units made, as the interpreter's charCodeAt does, so that the reads
-// after this one are native code's own: how a string is held is no reason
-// to leave native code, nor anything to learn from.
+// word, the unit to the first's number word. Prepare the whole string
+// here so that subsequent reads can stay in native code. The interpreter
+// can read one child of a rope, but the native loop expects a flat string
+// with its code units ready.
 func jitCharCode(ctx *abi.Context) {
 	s := *(**String)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
+	s.flatten() // Leave the whole string ready for subsequent native reads.
 	ctx.GoArgs[0].Num = uint64(s.CharCodeAt(int(ctx.GoArgs[1].Num)))
 }
 
