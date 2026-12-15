@@ -5145,11 +5145,17 @@ func (r *Runtime) jitNestedArith(ctx *abi.Context, l *jitRegLevel, depth uint64)
 			return false
 		}
 		o := v.Object()
-		sym, ok := r.jitTableRead(o, r.atoms.internSymbol(r.wellKnown.toPrimitive))
-		if !ok || !sym.IsNullish() {
-			return false
+		symKey := r.atoms.internSymbol(r.wellKnown.toPrimitive)
+		m, ok := plainConversion[struct{}](o, symKey, hintNumber)
+		if !ok {
+			// A nullish symbol or a built-in prototype can still leave
+			// valueOf a plain data property.
+			sym, safe := r.jitTableRead(o, symKey)
+			if !safe || !sym.IsNullish() {
+				return false
+			}
+			m, ok = r.jitTableRead(o, atomValueOf)
 		}
-		m, ok := r.jitTableRead(o, atomValueOf)
 		if !ok || !m.IsObject() {
 			return false
 		}

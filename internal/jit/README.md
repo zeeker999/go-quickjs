@@ -4869,10 +4869,13 @@ run in the interpreter.
 
 A native callee's whole arithmetic need not make its frame
 (`jitNestedArith`). Go takes numbers and objects whose conversion to a
-number it can finish without observable effects. It reads
-`Symbol.toPrimitive` and `valueOf` from data properties along the chain
-(`jitTableRead`). With the former absent or nullish, a script method
-that calls nothing can answer through `pureInvoke` with stores forbidden.
+number it can finish without observable effects. The same lookup as
+the interpreter's (`plainConversion`) finds a data property `valueOf`
+and checks that the whole chain of ordinary objects lacks
+`Symbol.toPrimitive`. Failing that, `jitTableRead` can still answer
+both reads, as for an explicitly nullish symbol or an array. A script
+method that calls nothing can then answer through `pureInvoke` with
+stores forbidden.
 Only numeric answers count. A miss on either operand leaves both
 conversions to the frame, in order. The successful path charges the
 calls against the interrupt counter and writes the result to the keep
