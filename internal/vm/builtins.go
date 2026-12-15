@@ -3369,7 +3369,7 @@ func (r *Runtime) sortValues(items []Value, cmp Value) error {
 	// through callDirect needs an argument list kept across comparisons.
 	if cb := r.regCallbackOf(cmp, Undefined); cb != nil {
 		defer cb.end()
-		return stableSort(items, cb.sortLess)
+		return (&sorter{cb: cb}).run(items)
 	}
 	var argv [2]Value
 	return stableSort(items, func(x, y Value) (bool, error) {
@@ -3594,23 +3594,6 @@ func (r *Runtime) fillArray(o *Object, start, end int64, v Value) (int64, error)
 		o.flags &^= objHasSparseElements
 	}
 	return start, nil
-}
-
-// sortLess compares two elements by a register callback. Array sorts
-// undefined last without calling it. A typed array has no such elements.
-func (cb *regCallback) sortLess(x, y Value) (bool, error) {
-	if x.IsUndefined() || y.IsUndefined() {
-		return !x.IsUndefined(), nil
-	}
-	res, err := cb.call([]Value{x, y})
-	if err != nil {
-		return false, err
-	}
-	if res.IsNumber() {
-		return res.Number() < 0, nil
-	}
-	n, err := cb.r.toNumber(res)
-	return n < 0, err
 }
 
 // compareForSort reports whether x sorts before y by the default
