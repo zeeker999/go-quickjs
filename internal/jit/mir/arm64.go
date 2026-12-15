@@ -12,6 +12,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
 )
 
 // arm64's fixed registers. SP, X18 (the platform's), X28 (Go's g), X29 (the
@@ -13095,7 +13096,11 @@ func (c *a64Compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none arm64.La
 	c.a.LoadU8(a64B, a64C, c.enc.StringASCII)
 	c.a.Cbnz(a64B, ascii, false)
 	c.a.Load(a64B, a64C, c.enc.StringU16)
-	c.a.Cbz(a64B, none, true)
+	direct := none
+	if units {
+		direct = c.a.NewLabel()
+	}
+	c.a.Cbz(a64B, direct, true)
 	if units {
 		c.a.Load(a64C, a64C, c.enc.StringLength)
 		c.a.Op(arm64.Sub, a64C, a64C, a64A, true)
@@ -13109,6 +13114,11 @@ func (c *a64Compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none arm64.La
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.LoadU8(a64A, a64B, 0)
 	if units {
+		c.movImm(a64C, 1)
+		c.a.B(done)
+		c.a.Bind(direct)
+		stringunit.ARM64(c.a, a64C, a64A, a64B, c.enc.StringData, c.enc.StringLength, none)
+		// A three-byte unit cannot begin a pair.
 		c.movImm(a64C, 1)
 	}
 	c.a.Bind(done)
@@ -13567,10 +13577,14 @@ func (c *a64Compiler) stringUnitPast(key *ssa.Value, guard, past a64Guard, fail 
 	c.a.B(done)
 	c.a.Bind(units)
 	c.a.Load(a64B, a64C, c.enc.StringU16)
-	c.a.Cbz(a64B, fail, true)
+	direct := c.a.NewLabel()
+	c.a.Cbz(a64B, direct, true)
 	c.a.Op(arm64.Add, a64A, a64A, a64A, true)
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.LoadU16(a64A, a64B, 0)
+	c.a.B(done)
+	c.a.Bind(direct)
+	stringunit.ARM64(c.a, a64C, a64A, a64B, c.enc.StringData, c.enc.StringLength, fail)
 	c.a.Bind(done)
 }
 
