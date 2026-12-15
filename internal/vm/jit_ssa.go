@@ -835,7 +835,10 @@ func (r *Runtime) jitNoteChainRead(o *Object, key Atom) {
 // a cacheable shape therefore suffices even if the prototype is in a
 // slot. Only a missing or loose shape needs ensureProtoShape. A longer
 // chain still goes through chainCell, which fixes the prototypes.
-//
+func (r *Runtime) jitMegaPrototype(p *Object) bool {
+	return shapeClass(p.class) && (p.cacheShape() != nil || r.ensureProtoShape(p) != nil)
+}
+
 // jitMegaFillProto has the megamorphic cache name the data property key a
 // prototype of o has, or that none has, o having none of its own, for
 // objects of o's shape:
@@ -858,7 +861,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 	var holder *Object
 	foundIdx := int32(-1)
 	for p := o.proto(); p != nil; p = p.proto() {
-		if !shapeClass(p.class) || p.cacheShape() == nil && r.ensureProtoShape(p) == nil || synthesized(p.class, key) {
+		if !r.jitMegaPrototype(p) || synthesized(p.class, key) {
 			return false
 		}
 		if n < abi.MegaDepth {
@@ -1036,7 +1039,7 @@ func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 	var chain abi.MegaChain
 	n := 0
 	for p := o.proto(); p != nil; p = p.proto() {
-		if n == abi.MegaDepth || !shapeClass(p.class) || p.cacheShape() == nil && r.ensureProtoShape(p) == nil || synthesized(p.class, key) ||
+		if n == abi.MegaDepth || !r.jitMegaPrototype(p) || synthesized(p.class, key) ||
 			p.findOwn(key) >= 0 {
 			return
 		}
