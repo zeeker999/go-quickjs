@@ -882,6 +882,9 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 			return nil, false
 		}
 		holder, foundIdx = p, i
+		// i is below valn. Take the slot directly as valAt does:
+		// checkptr moves vals' temporary slice header to the heap.
+		slot = (*Value)(unsafe.Add(unsafe.Pointer(p.valp), uintptr(i)*unsafe.Sizeof(Value{})))
 		break
 	}
 	if n > abi.MegaDepth {
@@ -909,7 +912,7 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 				Index: uint32(foundIdx) | abi.MegaCell,
 				Next:  unsafe.Pointer(holder),
 			}, nil)
-			return &holder.vals()[foundIdx], false
+			return slot, false
 		}
 		s.megaPut(abi.MegaEntry{
 			Shape: unsafe.Pointer(sh),
@@ -925,7 +928,7 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 	}
 	if holder != nil {
 		s.megaPut(abi.MegaEntry{Shape: unsafe.Pointer(sh), Key: uint32(key), Index: uint32(foundIdx)}, &chain)
-		return &holder.vals()[foundIdx], false
+		return slot, false
 	}
 	// On none of them: the read's value is undefined, the chain all of
 	// them (abi.MegaAbsent), as V8's loads of a nonexistent property find
