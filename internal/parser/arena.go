@@ -31,7 +31,7 @@ const (
 	// kilobytes per type.
 	slabMin = 8
 	// slabMax bounds the waste from the final, partly-filled block.
-	slabMax = 512
+	slabMax = 4096
 )
 
 func (s *slab[T]) alloc() *T {
@@ -70,11 +70,12 @@ type lists[T any] struct {
 	scratch []T
 	buf     []T
 	nextCap int
+	high    int
 }
 
 const (
 	listMin = 64
-	listMax = 4096
+	listMax = 8192
 )
 
 // begin starts a list, returning where it begins on the stack.
@@ -86,11 +87,16 @@ func (l *lists[T]) add(x T) {
 		l.grow()
 	}
 	l.scratch = append(l.scratch, x)
+	if len(l.scratch) > l.high {
+		l.high = len(l.scratch)
+	}
 }
 
 // grow doubles the stack. append would grow a large one by a quarter, and
 // have copied it four or five times over by the time it is as long as a
 // generated program's longest function.
+//
+//go:noinline
 func (l *lists[T]) grow() {
 	l.scratch = append(make([]T, 0, max(2*cap(l.scratch), listMin)), l.scratch...)
 }
@@ -103,16 +109,34 @@ func (l *lists[T]) finish(mark int) []T {
 		return nil
 	}
 	if cap(l.buf)-len(l.buf) < n {
-		if l.nextCap < listMax {
-			l.nextCap = max(l.nextCap*2, listMin)
-		}
-		l.buf = make([]T, 0, max(n, l.nextCap))
+		l.growBuf(n)
 	}
 	start := len(l.buf)
-	l.buf = append(l.buf, items...)
-	clear(items)
+	end := start + n
+	l.buf = l.buf[:end]
+	copy(l.buf[start:end], items)
 	l.scratch = l.scratch[:mark]
-	return l.buf[start:len(l.buf):len(l.buf)]
+	return l.buf[start:end:end]
+}
+
+//go:noinline
+func (l *lists[T]) growBuf(n int) {
+	if l.nextCap < listMax {
+		l.nextCap = max(l.nextCap*2, listMin)
+	}
+	l.buf = make([]T, 0, max(n, l.nextCap))
+}
+
+// clearScratch zeroes all scratch slots touched during this parse before
+// returning the backing array to the pool.
+func (l *lists[T]) clearScratch() []T {
+	if l.high > 0 {
+		if l.high > cap(l.scratch) {
+			l.high = cap(l.scratch)
+		}
+		clear(l.scratch[:l.high])
+	}
+	return l.scratch[:0]
 }
 
 // listScratch is a parse's lists' scratch stacks, kept from one parse for
@@ -145,15 +169,12 @@ func (a *arena) takeScratch() {
 // a parse that stopped at an error leaves lists unfinished on them.
 func (a *arena) giveScratch() {
 	s := a.scratch
-	clear(a.exprs.scratch)
-	clear(a.stmts.scratch)
-	clear(a.decls.scratch)
-	clear(a.props.scratch)
-	clear(a.cases.scratch)
-	clear(a.quasis.scratch)
-	s.exprs, s.stmts = a.exprs.scratch[:0], a.stmts.scratch[:0]
-	s.decls, s.props = a.decls.scratch[:0], a.props.scratch[:0]
-	s.cases, s.quasis = a.cases.scratch[:0], a.quasis.scratch[:0]
+	s.exprs = a.exprs.clearScratch()
+	s.stmts = a.stmts.clearScratch()
+	s.decls = a.decls.clearScratch()
+	s.props = a.props.clearScratch()
+	s.cases = a.cases.clearScratch()
+	s.quasis = a.quasis.clearScratch()
 	a.exprs.scratch, a.stmts.scratch, a.decls.scratch, a.props.scratch, a.cases.scratch, a.quasis.scratch = nil, nil, nil, nil, nil, nil
 	a.scratch = nil
 	listScratchPool.Put(s)

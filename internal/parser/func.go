@@ -51,7 +51,6 @@ func (p *parser) parseFunctionRest(start int, kind ast.FuncKind, async, generato
 // context that fn's flags imply.
 func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 	ctx := p.saveContext()
-	defer p.restoreContext(ctx)
 
 	p.inFunc = true
 	p.inLoop = false
@@ -86,6 +85,7 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 	fn.Idents = p.nodes.endIdents(outer)
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
+	p.restoreContext(ctx)
 }
 
 // checkParamNames rejects a parameter list that binds a name twice.
@@ -371,7 +371,6 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	fn.Start = start
 
 	ctx := p.saveContext()
-	defer p.restoreContext(ctx)
 
 	p.inFunc = true
 	p.inLoop = false
@@ -410,6 +409,7 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	fn.Idents = p.nodes.endIdents(outer)
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
+	p.restoreContext(ctx)
 	return fn
 }
 
