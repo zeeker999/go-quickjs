@@ -148,14 +148,13 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 		return left
 	}
 	op := p.tok.Value
-	opTok := p.tok
-	p.next()
 
 	switch code {
 	case lexer.TokAssign:
 		// The left side of a plain assignment may be a destructuring pattern,
 		// which until now was parsed as an object or array literal.
-		p.checkAssignTarget(left, opTok)
+		p.checkAssignTarget(left, &p.tok)
+		p.next()
 		if !p.isCallTarget(left) {
 			left = p.toPattern(left, false)
 		}
@@ -163,11 +162,13 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 		// A logical assignment may skip the store, so its target has to be
 		// one that can be stored to: a call is not, even in sloppy code.
 		if _, call := left.(*ast.Call); call {
-			p.errorAt(opTok, "invalid assignment target")
+			p.errorAt(&p.tok, "invalid assignment target")
 		}
-		p.checkSimpleAssignTarget(left, opTok)
+		p.checkSimpleAssignTarget(left, &p.tok)
+		p.next()
 	default:
-		p.checkSimpleAssignTarget(left, opTok)
+		p.checkSimpleAssignTarget(left, &p.tok)
+		p.next()
 	}
 	right := p.parseAssign()
 	return p.nodes.assignOp(op, left, right)
@@ -179,7 +180,7 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 // one and it is an expression again, and an expression that is not a reference
 // may not be assigned to -- which is also what rules out `(a = b) = c`, whose
 // left side looks like a pattern element but is not in a pattern.
-func (p *parser) checkAssignTarget(target ast.Expr, tok lexer.Token) {
+func (p *parser) checkAssignTarget(target ast.Expr, tok *lexer.Token) {
 	switch t := target.(type) {
 	case *ast.ArrayLit:
 		if !t.Paren {
@@ -200,7 +201,7 @@ func (p *parser) checkAssignTarget(target ast.Expr, tok lexer.Token) {
 
 // checkSimpleAssignTarget rejects assignment to anything that is not a
 // reference, which compound assignment and update operators require.
-func (p *parser) checkSimpleAssignTarget(target ast.Expr, tok lexer.Token) {
+func (p *parser) checkSimpleAssignTarget(target ast.Expr, tok *lexer.Token) {
 	switch t := target.(type) {
 	case *ast.Ident:
 		if p.strict && (t.Name == "eval" || t.Name == "arguments") {
@@ -414,7 +415,7 @@ func (p *parser) parseUnary() ast.Expr {
 		opTok := p.tok
 		p.next()
 		operand := p.parseUnaryOperand()
-		p.checkSimpleAssignTarget(operand, opTok)
+		p.checkSimpleAssignTarget(operand, &opTok)
 		return p.nodes.updateOp(op, operand, true, start)
 	}
 
@@ -463,8 +464,7 @@ func (p *parser) parsePostfix() ast.Expr {
 	// A newline before a postfix operator triggers ASI, so `a\n++b` is two
 	// statements rather than a postfix increment.
 	if (p.tok.Code == lexer.TokInc || p.tok.Code == lexer.TokDec) && !p.tok.NewlineBefore {
-		opTok := p.tok
-		p.checkSimpleAssignTarget(expr, opTok)
+		p.checkSimpleAssignTarget(expr, &p.tok)
 		op := p.tok.Value
 		p.next()
 		return p.nodes.updateOp(op, expr, false, expr.Pos())
@@ -732,7 +732,7 @@ func (p *parser) parsePrimary() ast.Expr {
 		name := &ast.PrivateName{Name: p.tok.Value, Start: start}
 		p.next()
 		if !p.isKeyword("in") || p.noIn {
-			p.errorAt(p.tok, "a private name is only valid as the left operand of \"in\"")
+			p.errorAt(&p.tok, "a private name is only valid as the left operand of \"in\"")
 		}
 		p.next()
 		relPrec := relationalPrec
@@ -1192,7 +1192,7 @@ func (p *parser) parseObjectProperty() ast.Property {
 	}
 	// A shorthand is an identifier reference, so a word that cannot be referred
 	// to where it stands cannot be one.
-	p.checkIdentReference(id.Name, p.tok)
+	p.checkIdentReference(id.Name, &p.tok)
 	p.nodes.numberIdent(id)
 	if p.tok.Code == lexer.TokAssign {
 		p.next()
