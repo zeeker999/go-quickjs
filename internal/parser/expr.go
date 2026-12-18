@@ -9,69 +9,61 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
-// binaryPrec is a binary operator's precedence, and false for what is not
-// one. Higher binds tighter. It is a switch rather than a map, since it is
-// asked after every operand.
+// binPrec maps a token's TokCode to its binary operator precedence, or 0 for
+// tokens that are not binary operators. Higher binds tighter.
 //
 // `in` and `instanceof` share the relational level, and `**` is the only
 // right-associative entry.
-func binaryPrec(op string) (int, bool) {
-	switch op {
-	case "??":
-		return 1, true
-	case "||":
-		return 2, true
-	case "&&":
-		return 3, true
-	case "|":
-		return 4, true
-	case "^":
-		return 5, true
-	case "&":
-		return 6, true
-	case "==", "!=", "===", "!==":
-		return 7, true
-	case "<", ">", "<=", ">=", "instanceof", "in":
-		return relationalPrec, true
-	case "<<", ">>", ">>>":
-		return 9, true
-	case "+", "-":
-		return 10, true
-	case "*", "/", "%":
-		return 11, true
-	case "**":
-		return 12, true
-	}
-	return 0, false
+var binPrec = [128]uint8{
+	lexer.TokNullish:   1,
+	lexer.TokLogOr:     2,
+	lexer.TokLogAnd:    3,
+	lexer.TokBitOr:     4,
+	lexer.TokBitXor:    5,
+	lexer.TokBitAnd:    6,
+	lexer.TokEq:        7,
+	lexer.TokNeq:       7,
+	lexer.TokStrictEq:  7,
+	lexer.TokStrictNeq: 7,
+	lexer.TokLT:        relationalPrec,
+	lexer.TokGT:        relationalPrec,
+	lexer.TokLE:        relationalPrec,
+	lexer.TokGE:        relationalPrec,
+	lexer.KwInstanceof: relationalPrec,
+	lexer.KwIn:         relationalPrec,
+	lexer.TokShl:       9,
+	lexer.TokShr:       9,
+	lexer.TokUShr:      9,
+	lexer.TokPlus:      10,
+	lexer.TokMinus:     10,
+	lexer.TokStar:      11,
+	lexer.TokSlash:     11,
+	lexer.TokMod:       11,
+	lexer.TokExp:       12,
 }
 
 // relationalPrec is the precedence of <, in and instanceof.
 const relationalPrec = 8
 
-// isAssignOp reports whether op is an assignment operator, = or a compound
+// isAssignCode reports whether c is an assignment operator, = or a compound
 // one.
-func isAssignOp(op string) bool {
-	switch op {
-	case "=", "+=", "-=", "*=", "/=", "%=",
-		"**=", "<<=", ">>=", ">>>=", "&=",
-		"|=", "^=", "&&=", "||=", "??=":
-		return true
-	}
-	return false
+func isAssignCode(c lexer.TokCode) bool {
+	return c >= lexer.TokAssign && c <= lexer.TokNullishEq
 }
 
 // parseExpr parses a full Expression, including the comma operator.
 func (p *parser) parseExpr() ast.Expr {
 	start := p.tok.Pos
 	first := p.parseAssign()
-	if !p.isPunct(",") {
+	if p.tok.Code != lexer.TokComma {
 		return first
 	}
-	exprs := []ast.Expr{first}
-	for p.eatPunct(",") {
-		exprs = append(exprs, p.parseAssign())
+	mark := p.nodes.exprs.begin()
+	p.nodes.exprs.add(first)
+	for p.eat(lexer.TokComma) {
+		p.nodes.exprs.add(p.parseAssign())
 	}
-	return &ast.Sequence{Exprs: exprs, Start: start}
+	return p.nodes.sequence(p.nodes.exprs.finish(mark), start)
 }
 
 // parseExprFrom continues parsing an expression whose first primary has already
@@ -82,66 +74,74 @@ func (p *parser) parseExprFrom(left ast.Expr) ast.Expr {
 	left = p.parseBinaryFrom(left, 0)
 	left = p.parseConditionalFrom(left)
 	left = p.parseAssignFrom(left)
-	if !p.isPunct(",") {
+	if p.tok.Code != lexer.TokComma {
 		return left
 	}
-	exprs := []ast.Expr{left}
-	for p.eatPunct(",") {
-		exprs = append(exprs, p.parseAssign())
+	mark := p.nodes.exprs.begin()
+	p.nodes.exprs.add(left)
+	for p.eat(lexer.TokComma) {
+		p.nodes.exprs.add(p.parseAssign())
 	}
-	return &ast.Sequence{Exprs: exprs, Start: left.Pos()}
+	return p.nodes.sequence(p.nodes.exprs.finish(mark), left.Pos())
 }
 
 // parseAssign parses an AssignmentExpression.
 func (p *parser) parseAssign() ast.Expr {
-	defer p.leave(p.enter())
+	peak := p.enter()
 
 	// This is where an arrow function may begin, whatever position the
 	// assignment expression itself is in.
-	if p.noArrow || p.noPrivateName {
-		savedArrow, savedPrivate := p.noArrow, p.noPrivateName
-		p.noArrow, p.noPrivateName = false, false
-		defer func() { p.noArrow, p.noPrivateName = savedArrow, savedPrivate }()
-	}
+	savedArrow, savedPrivate := p.noArrow, p.noPrivateName
+	p.noArrow, p.noPrivateName = false, false
 
+	var res ast.Expr
+	switch {
 	// `yield` is an operator rather than an identifier inside a generator.
-	if p.allowYield && p.isContextual("yield") {
+	case p.allowYield && p.isContextual("yield"):
 		if p.inParams {
 			p.errorf("\"yield\" is not allowed in a parameter list")
 		}
-		return p.parseYield()
-	}
+		res = p.parseYield()
 	// An arrow function with a single unparenthesized parameter is the one form
 	// that cannot be recognized from a cover grammar, because `x` alone is a
 	// valid expression. One token of lookahead past the identifier settles it.
-	if arrow := p.tryParseSingleParamArrow(); arrow != nil {
-		return arrow
+	case p.tok.Kind == lexer.Ident:
+		if arrow := p.tryParseSingleParamArrow(); arrow != nil {
+			res = arrow
+		} else {
+			res = p.parseAssignFrom(p.parseConditional())
+		}
+	default:
+		// The parenthesized arrow form does not need handling here: parseParenOrArrow
+		// consumes the `=>` itself, because it is the only place that still holds
+		// the cover list needed to reinterpret the parentheses as parameters.
+		res = p.parseAssignFrom(p.parseConditional())
 	}
 
-	// The parenthesized arrow form does not need handling here: parseParenOrArrow
-	// consumes the `=>` itself, because it is the only place that still holds
-	// the cover list needed to reinterpret the parentheses as parameters.
-	return p.parseAssignFrom(p.parseConditional())
+	p.noArrow, p.noPrivateName = savedArrow, savedPrivate
+	p.leave(peak)
+	return res
 }
 
 // parseAssignFrom completes an assignment whose left side is already parsed.
 func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
-	if p.tok.Kind != lexer.Punct || !isAssignOp(p.tok.Value) {
+	code := p.tok.Code
+	if !isAssignCode(code) {
 		return left
 	}
 	op := p.tok.Value
 	opTok := p.tok
 	p.next()
 
-	switch op {
-	case "=":
+	switch code {
+	case lexer.TokAssign:
 		// The left side of a plain assignment may be a destructuring pattern,
 		// which until now was parsed as an object or array literal.
 		p.checkAssignTarget(left, opTok)
 		if !p.isCallTarget(left) {
 			left = p.toPattern(left, false)
 		}
-	case "&&=", "||=", "??=":
+	case lexer.TokLogAndEq, lexer.TokLogOrEq, lexer.TokNullishEq:
 		// A logical assignment may skip the store, so its target has to be
 		// one that can be stored to: a call is not, even in sloppy code.
 		if _, call := left.(*ast.Call); call {
@@ -246,7 +246,7 @@ func (p *parser) parseConditional() ast.Expr {
 }
 
 func (p *parser) parseConditionalFrom(test ast.Expr) ast.Expr {
-	if !p.isPunct("?") {
+	if p.tok.Code != lexer.TokQuestion {
 		return test
 	}
 	p.next()
@@ -259,7 +259,7 @@ func (p *parser) parseConditionalFrom(test ast.Expr) ast.Expr {
 	p.noIn = false
 	cons := p.parseAssign()
 	p.noIn = saved
-	p.expectPunct(":")
+	p.expect(lexer.TokColon, ":")
 	alt := p.parseAssign()
 	return p.nodes.conditional(test, cons, alt)
 }
@@ -278,17 +278,19 @@ func (p *parser) parseBinaryFrom(left ast.Expr, minPrec int) ast.Expr {
 	// with until the run is done; nil while there is none.
 	var cat *strCat
 	for {
-		op, prec, ok := p.peekBinaryOp()
-		if !ok || prec <= minPrec {
+		code := p.tok.Code
+		prec := int(binPrec[code])
+		if prec <= minPrec || (code == lexer.KwIn && p.noIn) {
 			if cat != nil {
 				left = cat.done(p, left)
 			}
 			return left
 		}
+		op := p.tok.Value
 		p.next()
 
 		var right ast.Expr
-		if op == "**" {
+		if code == lexer.TokExp {
 			// Right-associative: recurse at one below its own precedence.
 			right = p.parseExponent(prec)
 		} else {
@@ -301,20 +303,20 @@ func (p *parser) parseBinaryFrom(left ast.Expr, minPrec int) ast.Expr {
 		}
 
 		if cat != nil {
-			if op == "+" && cat.add(right) {
+			if code == lexer.TokPlus && cat.add(right) {
 				continue
 			}
 			left, cat = cat.done(p, left), nil
-		} else if op == "+" && isStrLit(right) {
+		} else if code == lexer.TokPlus && isStrLit(right) {
 			if cat = p.startCat(left, right); cat != nil {
 				continue
 			}
 		}
-		switch op {
-		case "&&", "||", "??":
+		switch code {
+		case lexer.TokLogAnd, lexer.TokLogOr, lexer.TokNullish:
 			// `a ?? b || c` is a syntax error without parentheses, because the
 			// precedence would be surprising.
-			if op == "??" {
+			if code == lexer.TokNullish {
 				p.checkNullishMix(left)
 				p.checkNullishMix(right)
 			} else {
@@ -354,50 +356,31 @@ func (p *parser) checkNullishOperand(e ast.Expr, op string) {
 	}
 }
 
-// peekBinaryOp reports the binary operator at the current token, if any.
-func (p *parser) peekBinaryOp() (op string, prec int, ok bool) {
-	switch p.tok.Kind {
-	case lexer.Punct:
-		prec, ok = binaryPrec(p.tok.Value)
-		return p.tok.Value, prec, ok
-	case lexer.Keyword:
-		switch p.tok.Value {
-		case "instanceof":
-			return "instanceof", relationalPrec, true
-		case "in":
-			if p.noIn {
-				return "", 0, false
-			}
-			return "in", relationalPrec, true
-		}
-	}
-	return "", 0, false
-}
-
 // parseUnary parses a UnaryExpression.
 func (p *parser) parseUnary() ast.Expr {
 	start := p.tok.Pos
 
-	switch {
-	case p.isPunct("!"), p.isPunct("~"), p.isPunct("+"), p.isPunct("-"):
+	switch p.tok.Code {
+	case lexer.TokNot, lexer.TokTilde, lexer.TokPlus, lexer.TokMinus:
 		op := p.tok.Value
 		p.next()
 		operand := p.parseUnaryOperand()
 		// `-2 ** 2` is a syntax error: the grammar refuses to guess whether the
 		// negation or the exponentiation binds tighter.
-		if p.isPunct("**") {
+		if p.tok.Code == lexer.TokExp {
 			p.errorf("unary %q before \"**\" requires parentheses", op)
 		}
 		return p.unaryOf(op, operand, start)
 
-	case p.isKeyword("typeof"), p.isKeyword("void"), p.isKeyword("delete"):
+	case lexer.KwTypeof, lexer.KwVoid, lexer.KwDelete:
+		code := p.tok.Code
 		op := p.tok.Value
 		p.next()
 		operand := p.parseUnaryOperand()
-		if p.isPunct("**") {
+		if p.tok.Code == lexer.TokExp {
 			p.errorf("unary %q before \"**\" requires parentheses", op)
 		}
-		if op == "delete" && p.strict {
+		if code == lexer.KwDelete && p.strict {
 			// Deleting a bare identifier is forbidden in strict mode.
 			if _, isIdent := operand.(*ast.Ident); isIdent {
 				p.errorf("cannot delete a variable in strict mode")
@@ -405,15 +388,16 @@ func (p *parser) parseUnary() ast.Expr {
 		}
 		return p.nodes.unaryOp(op, operand, start)
 
-	case p.isPunct("++"), p.isPunct("--"):
+	case lexer.TokInc, lexer.TokDec:
 		op := p.tok.Value
 		opTok := p.tok
 		p.next()
 		operand := p.parseUnaryOperand()
 		p.checkSimpleAssignTarget(operand, opTok)
 		return p.nodes.updateOp(op, operand, true, start)
+	}
 
-	case p.allowAwait && p.isContextual("await"):
+	if p.allowAwait && p.isContextual("await") {
 		if p.inParams {
 			p.errorf("\"await\" is not allowed in a parameter list")
 		}
@@ -457,7 +441,7 @@ func (p *parser) parsePostfix() ast.Expr {
 	expr := p.parseLeftHandSide()
 	// A newline before a postfix operator triggers ASI, so `a\n++b` is two
 	// statements rather than a postfix increment.
-	if (p.isPunct("++") || p.isPunct("--")) && !p.tok.NewlineBefore {
+	if (p.tok.Code == lexer.TokInc || p.tok.Code == lexer.TokDec) && !p.tok.NewlineBefore {
 		opTok := p.tok
 		p.checkSimpleAssignTarget(expr, opTok)
 		op := p.tok.Value
@@ -471,7 +455,7 @@ func (p *parser) parsePostfix() ast.Expr {
 // call suffixes.
 func (p *parser) parseLeftHandSide() ast.Expr {
 	var expr ast.Expr
-	if p.isKeyword("new") {
+	if p.tok.Code == lexer.KwNew {
 		expr = p.parseNew()
 	} else {
 		expr = p.parsePrimary()
@@ -542,8 +526,8 @@ func (p *parser) parseMemberTail(expr ast.Expr, allowCall bool) ast.Expr {
 // telling a tag it was skipped, so the grammar refuses the combination.
 func (p *parser) parseMemberTailIn(expr ast.Expr, allowCall, inChain bool) ast.Expr {
 	for {
-		switch {
-		case p.isPunct("."):
+		switch p.tok.Code {
+		case lexer.TokDot:
 			p.next()
 			if p.tok.Kind == lexer.PrivateIdent {
 				if _, ok := expr.(*ast.Super); ok {
@@ -553,36 +537,36 @@ func (p *parser) parseMemberTailIn(expr ast.Expr, allowCall, inChain bool) ast.E
 				}
 				name := &ast.PrivateName{Name: p.tok.Value, Start: p.tok.Pos}
 				p.next()
-				expr = &ast.Member{Object: expr, Property: name, Start: int32(expr.Pos())}
+				expr = p.nodes.memberOf(expr, name, false, false)
 				p.grow()
 				continue
 			}
 			prop := p.parseIdentName()
 			expr = p.nodes.memberOf(expr, prop, false, false)
 
-		case p.isPunct("["):
+		case lexer.TokLBracket:
 			p.next()
 			// `in` is always allowed inside brackets, even in a for-in head.
 			saved := p.noIn
 			p.noIn = false
 			prop := p.parseExpr()
 			p.noIn = saved
-			p.expectPunct("]")
+			p.expect(lexer.TokRBracket, "]")
 			expr = p.nodes.memberOf(expr, prop, true, false)
 
-		case p.startsTemplate():
+		default:
+			if !p.startsTemplate() {
+				return expr
+			}
 			if inChain {
 				p.errorf("a tagged template cannot appear in an optional chain")
 			}
 			quasi := p.parseTemplate()
 			expr = &ast.TaggedTemplate{Tag: expr, Quasi: quasi, Start: expr.Pos()}
-
-		default:
-			return expr
 		}
 		// Each link is a level above the chain before it (maxTreeHeight).
 		p.grow()
-		if !allowCall && p.isPunct("(") {
+		if !allowCall && p.tok.Code == lexer.TokLParen {
 			return expr
 		}
 	}
@@ -593,29 +577,37 @@ func (p *parser) parseMemberTailIn(expr ast.Expr, allowCall, inChain bool) ast.E
 func (p *parser) parseCallTail(expr ast.Expr, allowCall bool) ast.Expr {
 	optional := false
 	for {
-		switch {
-		case allowCall && p.isPunct("("):
+		switch p.tok.Code {
+		case lexer.TokLParen:
+			if !allowCall {
+				if optional {
+					p.grow()
+					return &ast.OptionalChain{Base: expr, Start: expr.Pos()}
+				}
+				return expr
+			}
 			open := p.tok.Pos
 			args := p.parseArguments()
 			expr = p.nodes.callOf(expr, args, false, open)
 			p.grow()
 
-		case p.isPunct("?."):
+		case lexer.TokOptChain:
 			optional = true
 			p.next()
-			switch {
-			case p.isPunct("("):
+			switch p.tok.Code {
+			case lexer.TokLParen:
 				open := p.tok.Pos
 				args := p.parseArguments()
 				expr = p.nodes.callOf(expr, args, true, open)
-			case p.isPunct("["):
+			case lexer.TokLBracket:
 				p.next()
 				prop := p.parseExpr()
-				p.expectPunct("]")
+				p.expect(lexer.TokRBracket, "]")
 				expr = p.nodes.memberOf(expr, prop, true, true)
-			case p.startsTemplate():
-				p.errorf("a tagged template cannot appear in an optional chain")
 			default:
+				if p.startsTemplate() {
+					p.errorf("a tagged template cannot appear in an optional chain")
+				}
 				var prop ast.Expr
 				if p.tok.Kind == lexer.PrivateIdent {
 					prop = &ast.PrivateName{Name: p.tok.Value, Start: p.tok.Pos}
@@ -627,11 +619,15 @@ func (p *parser) parseCallTail(expr ast.Expr, allowCall bool) ast.Expr {
 			}
 			p.grow()
 
-		case p.isPunct("."), p.isPunct("["), p.startsTemplate():
+		case lexer.TokDot, lexer.TokLBracket:
 			expr = p.parseMemberTailIn(expr, allowCall, optional)
 			continue
 
 		default:
+			if p.startsTemplate() {
+				expr = p.parseMemberTailIn(expr, allowCall, optional)
+				continue
+			}
 			if optional {
 				p.grow()
 				return &ast.OptionalChain{Base: expr, Start: expr.Pos()}
@@ -643,26 +639,30 @@ func (p *parser) parseCallTail(expr ast.Expr, allowCall bool) ast.Expr {
 
 // parseArguments parses a parenthesized argument list.
 func (p *parser) parseArguments() []ast.Expr {
-	p.expectPunct("(")
+	p.expect(lexer.TokLParen, "(")
+	if p.tok.Code == lexer.TokRParen {
+		p.next()
+		return nil
+	}
 	saved := p.noIn
 	p.noIn = false
-	defer func() { p.noIn = saved }()
 
 	mark := p.nodes.exprs.begin()
-	for !p.isPunct(")") {
-		if p.isPunct("...") {
+	for p.tok.Code != lexer.TokRParen {
+		if p.tok.Code == lexer.TokEllipsis {
 			start := p.tok.Pos
 			p.next()
 			p.nodes.exprs.add(&ast.Spread{Arg: p.parseAssign(), Start: start})
 		} else {
 			p.nodes.exprs.add(p.parseAssign())
 		}
-		if !p.eatPunct(",") {
+		if !p.eat(lexer.TokComma) {
 			break
 		}
 	}
+	p.noIn = saved
 	args := p.nodes.exprs.finish(mark)
-	p.expectPunct(")")
+	p.expect(lexer.TokRParen, ")")
 	return args
 }
 
@@ -711,16 +711,38 @@ func (p *parser) parsePrimary() ast.Expr {
 		return p.nodes.binaryOp("in", name, right)
 
 	case lexer.Ident:
-		// `async function` and `async x =>` start an async function; a bare
-		// `async` is an ordinary identifier. Only a line break after `async`
-		// matters, which tryParseAsyncFunction looks for: one before it, where
-		// an operand is expected, ends nothing (`[a,\nasync function () {}]`).
-		if p.isContextual("async") {
-			if fn := p.tryParseAsyncFunction(); fn != nil {
-				return fn
+		name := p.tok.Value
+		if len(name) == 5 {
+			// `async function` and `async x =>` start an async function; a bare
+			// `async` is an ordinary identifier. Only a line break after `async`
+			// matters, which tryParseAsyncFunction looks for: one before it, where
+			// an operand is expected, ends nothing (`[a,\nasync function () {}]`).
+			if name == "async" && !p.tok.Escaped {
+				if fn := p.tryParseAsyncFunction(); fn != nil {
+					return fn
+				}
+			}
+			// Strict mode reserves `yield`, and module code reserves `await`, even
+			// where they are merely referenced rather than bound.
+			if name == "yield" {
+				if p.strict {
+					p.errorf("\"yield\" is reserved in strict mode")
+				}
+				if p.allowYield {
+					// Inside a generator `yield` is an operator and never a
+					// name, whatever it was spelled with.
+					p.errorf("\"yield\" is reserved inside a generator")
+				}
+			}
+			if (p.module || p.allowAwait || p.noAwaitIdent) && name == "await" {
+				// Reached only where `await` was not consumed as an operator, which
+				// means it was written as a name -- with escapes, most likely,
+				// since the operator form is consumed before this point. There is
+				// no position inside an async function, a module, or a class
+				// static block where that is an identifier.
+				p.errorf("\"await\" is reserved here")
 			}
 		}
-		name := p.tok.Value
 		if p.tok.Escaped && lexer.IsReservedWord(name) {
 			// A reserved word written with an escape lexes as an identifier,
 			// because `\u0069f` is not the keyword `if`. It is still not a
@@ -728,67 +750,51 @@ func (p *parser) parsePrimary() ast.Expr {
 			// not on how it was spelled.
 			p.errorf("%q is a reserved word", name)
 		}
-		// Strict mode reserves `yield`, and module code reserves `await`, even
-		// where they are merely referenced rather than bound.
-		if p.strict && name == "yield" {
-			p.errorf("\"yield\" is reserved in strict mode")
-		}
 		if p.noArguments && name == "arguments" {
 			p.errorf("\"arguments\" is not available here")
-		}
-		if name == "await" && (p.module || p.allowAwait || p.noAwaitIdent) {
-			// Reached only where `await` was not consumed as an operator, which
-			// means it was written as a name -- with escapes, most likely,
-			// since the operator form is consumed before this point. There is
-			// no position inside an async function, a module, or a class
-			// static block where that is an identifier.
-			p.errorf("\"await\" is reserved here")
-		}
-		if name == "yield" && p.allowYield {
-			// Likewise: inside a generator `yield` is an operator and never a
-			// name, whatever it was spelled with.
-			p.errorf("\"yield\" is reserved inside a generator")
 		}
 		p.next()
 		return p.nodes.ident(name, start)
 
 	case lexer.Keyword:
-		switch p.tok.Value {
-		case "this":
+		switch p.tok.Code {
+		case lexer.KwThis:
 			p.next()
 			n := p.nodes.thises.alloc()
 			n.Start = start
 			return n
-		case "true", "false":
-			v := p.tok.Value == "true"
+		case lexer.KwTrue, lexer.KwFalse:
+			v := p.tok.Code == lexer.KwTrue
 			p.next()
 			n := p.nodes.bools.alloc()
 			n.Value, n.Start = v, start
 			return n
-		case "null":
+		case lexer.KwNull:
 			p.next()
-			return &ast.NullLit{Start: start}
-		case "function":
+			n := p.nodes.nulls.alloc()
+			n.Start = start
+			return n
+		case lexer.KwFunction:
 			return p.parseFunction(ast.FuncNormal, false)
-		case "class":
+		case lexer.KwClass:
 			return p.parseClass(false)
-		case "super":
+		case lexer.KwSuper:
 			return p.parseSuper()
-		case "new":
+		case lexer.KwNew:
 			return p.parseNew()
-		case "import":
+		case lexer.KwImport:
 			return p.parseImportExpr()
 		}
 
 	case lexer.Punct:
-		switch p.tok.Value {
-		case "(":
+		switch p.tok.Code {
+		case lexer.TokLParen:
 			return p.parseParenOrArrow()
-		case "[":
+		case lexer.TokLBracket:
 			return p.parseArrayLiteral()
-		case "{":
+		case lexer.TokLBrace:
 			return p.parseObjectLiteral()
-		case "/", "/=":
+		case lexer.TokSlash, lexer.TokSlashEq:
 			// The parser knows an expression may begin here, so this '/' starts
 			// a regular expression rather than a division.
 			tok, err := p.lex.ScanRegExp(p.tok)
@@ -990,35 +996,39 @@ func (p *parser) parseTemplate() *ast.TemplateLit {
 // spreads, and may later be reinterpreted as a destructuring pattern.
 func (p *parser) parseArrayLiteral() ast.Expr {
 	start := p.tok.Pos
-	p.expectPunct("[")
-	saved := p.noIn
-	p.noIn = false
-	defer func() { p.noIn = saved }()
-
+	p.expect(lexer.TokLBracket, "[")
 	lit := p.nodes.arrays.alloc()
 	lit.Start = int32(start)
+	if p.tok.Code == lexer.TokRBracket {
+		p.next()
+		return lit
+	}
+	saved := p.noIn
+	p.noIn = false
+
 	elements := &p.nodes.exprs
 	first := elements.begin()
-	for !p.isPunct("]") {
-		if p.isPunct(",") {
+	for p.tok.Code != lexer.TokRBracket {
+		if p.tok.Code == lexer.TokComma {
 			// An elision leaves a nil element.
 			p.next()
 			elements.add(nil)
 			continue
 		}
-		if p.isPunct("...") {
+		if p.tok.Code == lexer.TokEllipsis {
 			spreadStart := p.tok.Pos
 			p.next()
 			elements.add(&ast.Spread{Arg: p.parseAssign(), Start: spreadStart})
 		} else {
 			elements.add(p.parseAssign())
 		}
-		if !p.isPunct("]") {
-			p.expectPunct(",")
-			lit.TrailingComma = p.isPunct("]")
+		if p.tok.Code != lexer.TokRBracket {
+			p.expect(lexer.TokComma, ",")
+			lit.TrailingComma = p.tok.Code == lexer.TokRBracket
 		}
 	}
-	p.expectPunct("]")
+	p.noIn = saved
+	p.expect(lexer.TokRBracket, "]")
 	lit.Elements = elements.finish(first)
 	return lit
 }
@@ -1027,17 +1037,20 @@ func (p *parser) parseArrayLiteral() ast.Expr {
 // as a destructuring pattern.
 func (p *parser) parseObjectLiteral() ast.Expr {
 	start := p.tok.Pos
-	p.expectPunct("{")
-	saved := p.noIn
-	p.noIn = false
-	defer func() { p.noIn = saved }()
-
+	p.expect(lexer.TokLBrace, "{")
 	lit := p.nodes.objects.alloc()
 	lit.Start = start
+	if p.tok.Code == lexer.TokRBrace {
+		p.next()
+		return lit
+	}
+	saved := p.noIn
+	p.noIn = false
+
 	props := &p.nodes.props
 	first := props.begin()
 	sawProto := false
-	for !p.isPunct("}") {
+	for p.tok.Code != lexer.TokRBrace {
 		prop := p.parseObjectProperty()
 		// Two __proto__ entries are an early error, because each would set the
 		// prototype and the second would silently win. Every other duplicate
@@ -1052,12 +1065,13 @@ func (p *parser) parseObjectLiteral() ast.Expr {
 			sawProto = true
 		}
 		props.add(prop)
-		if !p.isPunct("}") {
-			p.expectPunct(",")
-			lit.TrailingComma = p.isPunct("}")
+		if p.tok.Code != lexer.TokRBrace {
+			p.expect(lexer.TokComma, ",")
+			lit.TrailingComma = p.tok.Code == lexer.TokRBrace
 		}
 	}
-	p.expectPunct("}")
+	p.noIn = saved
+	p.expect(lexer.TokRBrace, "}")
 	lit.Props = props.finish(first)
 	return lit
 }
