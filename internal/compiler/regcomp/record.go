@@ -331,6 +331,20 @@ func NewRecord(idents uint32) *Record {
 		}{r: Record{Completion: -1}}
 		x.r.slots = x.s[:idents]
 		return &x.r
+	case idents <= 24:
+		x := &struct {
+			r Record
+			s [24]identSlot
+		}{r: Record{Completion: -1}}
+		x.r.slots = x.s[:idents]
+		return &x.r
+	case idents <= 32:
+		x := &struct {
+			r Record
+			s [32]identSlot
+		}{r: Record{Completion: -1}}
+		x.r.slots = x.s[:idents]
+		return &x.r
 	default:
 		return &Record{slots: make([]identSlot, idents), Completion: -1}
 	}
@@ -342,13 +356,27 @@ type identSlot struct {
 	read, write slotRes
 }
 
-// slotRes is a Res in a slot, but for its Lit (Record.lits), and whether
-// there is one.
-type slotRes struct {
-	kind  ResKind
-	set   bool
-	index uint32
+// slotRes is a packed Res in a slot, but for its Lit (Record.lits):
+// bit 31 = set, bits 26..30 = kind (ResKind, 0..31), bits 0..25 = index.
+type slotRes uint32
+
+const (
+	slotSetBit  = 1 << 31
+	slotKindSh  = 26
+	slotIdxMask = 1<<slotKindSh - 1
+	_           = uint(31 - ResWith)
+)
+
+func packSlotRes(kind ResKind, index uint32) slotRes {
+	if index > slotIdxMask {
+		panic("regcomp: binding index exceeds 26 bits")
+	}
+	return slotRes(slotSetBit | uint32(kind)<<slotKindSh | index)
 }
+
+func (v slotRes) isSet() bool   { return v&slotSetBit != 0 }
+func (v slotRes) kind() ResKind { return ResKind((v >> slotKindSh) & 0x1f) }
+func (v slotRes) index() uint32 { return uint32(v & slotIdxMask) }
 
 // slot is id's slot, or nil where it has none and add is false.
 func (r *Record) slot(id *ast.Ident, add bool) *identSlot {
@@ -381,8 +409,8 @@ func (r *Record) slot(id *ast.Ident, add bool) *identSlot {
 // res is the Res in v, of identifier id: its read's, with its literal,
 // where read is true.
 func (r *Record) res(id *ast.Ident, v slotRes, read bool) Res {
-	res := Res{Kind: v.kind, Index: v.index}
-	if read && v.kind == ResLiteral && r.lits != nil {
+	res := Res{Kind: v.kind(), Index: v.index()}
+	if read && res.Kind == ResLiteral && r.lits != nil {
 		res.Lit = r.lits[id]
 	}
 	return res
@@ -391,7 +419,7 @@ func (r *Record) res(id *ast.Ident, v slotRes, read bool) Res {
 // put puts res in v, of identifier id, its read's where read is true,
 // whose literal goes to lits: a write has none.
 func (r *Record) put(id *ast.Ident, v *slotRes, res Res, read bool) {
-	*v = slotRes{kind: res.Kind, set: true, index: res.Index}
+	*v = packSlotRes(res.Kind, res.Index)
 	if !read {
 		return
 	}
@@ -408,7 +436,7 @@ func (r *Record) put(id *ast.Ident, v *slotRes, res Res, read bool) {
 
 // ReadOf is the resolution of read id, and whether the record has one.
 func (r *Record) ReadOf(id *ast.Ident) (Res, bool) {
-	if s := r.slot(id, false); s != nil && s.read.set {
+	if s := r.slot(id, false); s != nil && s.read.isSet() {
 		return r.res(id, s.read, true), true
 	}
 	return Res{}, false
@@ -416,7 +444,7 @@ func (r *Record) ReadOf(id *ast.Ident) (Res, bool) {
 
 // WriteOf is the resolution of write id, and whether the record has one.
 func (r *Record) WriteOf(id *ast.Ident) (Res, bool) {
-	if s := r.slot(id, false); s != nil && s.write.set {
+	if s := r.slot(id, false); s != nil && s.write.isSet() {
 		return r.res(id, s.write, false), true
 	}
 	return Res{}, false
@@ -442,7 +470,7 @@ func (r *Record) setRead(id *ast.Ident, res Res, has bool) {
 	case has:
 		r.put(id, &s.read, res, true)
 	case s != nil:
-		s.read = slotRes{}
+		s.read = 0
 	}
 }
 
@@ -454,21 +482,21 @@ func (r *Record) setWrite(id *ast.Ident, res Res, has bool) {
 	case has:
 		r.put(id, &s.write, res, false)
 	case s != nil:
-		s.write = slotRes{}
+		s.write = 0
 	}
 }
 
 // Reads is the resolutions of the reads the record has, in no order.
 func (r *Record) Reads() iter.Seq[Res] {
 	return func(yield func(Res) bool) {
-		r.each(func(s *identSlot) bool { return !s.read.set || yield(r.res(s.id, s.read, true)) })
+		r.each(func(s *identSlot) bool { return !s.read.isSet() || yield(r.res(s.id, s.read, true)) })
 	}
 }
 
 // Writes is the resolutions of the writes the record has, in no order.
 func (r *Record) Writes() iter.Seq[Res] {
 	return func(yield func(Res) bool) {
-		r.each(func(s *identSlot) bool { return !s.write.set || yield(r.res(s.id, s.write, false)) })
+		r.each(func(s *identSlot) bool { return !s.write.isSet() || yield(r.res(s.id, s.write, false)) })
 	}
 }
 
@@ -684,7 +712,7 @@ func (r *Record) NoteRead(id *ast.Ident, res Res) {
 		return
 	}
 	s := r.slot(id, true)
-	if s.read.set && r.res(id, s.read, true) != res {
+	if s.read.isSet() && r.res(id, s.read, true) != res {
 		r.Bail = true
 	}
 	r.put(id, &s.read, res, true)
@@ -696,7 +724,7 @@ func (r *Record) NoteWrite(id *ast.Ident, res Res) {
 		return
 	}
 	s := r.slot(id, true)
-	if s.write.set && r.res(id, s.write, false) != res {
+	if s.write.isSet() && r.res(id, s.write, false) != res {
 		r.Bail = true
 	}
 	r.put(id, &s.write, res, false)

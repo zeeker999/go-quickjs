@@ -82,20 +82,24 @@ func (g *gen) argumentsAliases() *argumentsAliases {
 	// initializer. Stores, escapes and captures retain the ordinary object.
 	ok := true
 	g.rec.each(func(s *identSlot) bool {
-		if s.read.set && (s.read.kind == ResLocal || s.read.kind == ResLocalCheck || s.read.kind == ResLazyArgs) {
-			i := s.read.index
-			if i == a.slot || aliases[i] != nil {
-				if !a.reads[s.id] || aliases[i] != nil && s.id.Start <= aliases[i].Start {
-					ok = false
-					return false
+		if s.read.isSet() {
+			if k := s.read.kind(); k == ResLocal || k == ResLocalCheck || k == ResLazyArgs {
+				i := s.read.index()
+				if i == a.slot || aliases[i] != nil {
+					if !a.reads[s.id] || aliases[i] != nil && s.id.Start <= aliases[i].Start {
+						ok = false
+						return false
+					}
 				}
 			}
 		}
-		if s.write.set && (s.write.kind == ResLocal || s.write.kind == ResLocalCheck || s.write.kind == ResLocalInit) {
-			i := s.write.index
-			if i == a.slot || aliases[i] != nil && !a.inits[s.id] {
-				ok = false
-				return false
+		if s.write.isSet() {
+			if k := s.write.kind(); k == ResLocal || k == ResLocalCheck || k == ResLocalInit {
+				i := s.write.index()
+				if i == a.slot || aliases[i] != nil && !a.inits[s.id] {
+					ok = false
+					return false
+				}
 			}
 		}
 		return true
