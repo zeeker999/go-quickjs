@@ -25,20 +25,22 @@ type scopeChecker struct {
 	// innermost last, and base where the current function's begin: a var
 	// never hoists past a function boundary.
 	scopes []lexScope
-	base   int
+	// names backs every active lexScope in scopes[i] as names[start:end].
+	names []lexName
+	base  int
 }
 
 // lexScope is the set of names one scope binds lexically.
 //
-// A slice rather than a map: a scope binds a handful of names at most, so a
-// linear scan beats hashing, and a scope that binds nothing -- by far the
-// common case -- costs no allocation at all. A scope of more names than a
-// compiler keeps without an index (indexedLocals) is given one at its first
-// lookup, so that each var of a script of thousands of top-level lets is
-// not a scan of them all.
+// A slice range in scopeChecker.names rather than a map: a scope binds a
+// handful of names at most, so a linear scan beats hashing, and a scope that
+// binds nothing -- by far the common case -- costs no allocation at all. A
+// scope of more names than a compiler keeps without an index (indexedLocals)
+// is given one at its first lookup, so that each var of a script of thousands
+// of top-level lets is not a scan of them all.
 type lexScope struct {
-	names []lexName
-	index map[string]struct{}
+	start, end int
+	index      map[string]struct{}
 	// catchParam names a simple catch parameter. Web reality requires
 	// `try {} catch (e) { var e; }` to keep working, so that one collision is
 	// permitted where every other is an error.
@@ -56,22 +58,23 @@ type lexName struct {
 	fromFunc bool
 }
 
-func (s *lexScope) has(name string, looks *uint64) bool {
+func (s *lexScope) has(all []lexName, name string, looks *uint64) bool {
 	*looks++
-	if len(s.names) > indexedLocals {
+	names := all[s.start:s.end]
+	if len(names) > indexedLocals {
 		if s.index == nil {
-			*looks += uint64(len(s.names))
-			s.index = make(map[string]struct{}, len(s.names))
-			for i := range s.names {
-				s.index[s.names[i].name] = struct{}{}
+			*looks += uint64(len(names))
+			s.index = make(map[string]struct{}, len(names))
+			for i := range names {
+				s.index[names[i].name] = struct{}{}
 			}
 		}
 		_, ok := s.index[name]
 		return ok
 	}
-	for i := range s.names {
+	for i := range names {
 		*looks++
-		if s.names[i].name == name {
+		if names[i].name == name {
 			return true
 		}
 	}
@@ -101,15 +104,12 @@ func addKind(names []lexName, name string, pos int, fromFunc bool) []lexName {
 // checkScopes reports the var/lexical collisions in a program.
 func (c *compiler) checkScopes(body []ast.Stmt) {
 	sc := scopeChecker{c: c}
-	sc.blockIn(body, nil, false)
+	sc.blockIn(body, false)
 }
 
 // block walks a statement list as one lexical scope.
-//
-// extra holds names the construct binds outside the list itself: a `for (let
-// x;;)` head, or a catch parameter.
-func (s *scopeChecker) block(body []ast.Stmt, extra []lexName) {
-	s.blockIn(body, extra, true)
+func (s *scopeChecker) block(body []ast.Stmt) {
+	s.blockIn(body, true)
 }
 
 // blockIn walks a statement list, saying whether it is a block rather than the
@@ -118,40 +118,41 @@ func (s *scopeChecker) block(body []ast.Stmt, extra []lexName) {
 // The difference is what an async function or generator declaration binds: a
 // block makes one lexical, so it collides with a var of the same name, while at
 // the top level it is var-scoped like a plain function declaration.
-func (s *scopeChecker) blockIn(body []ast.Stmt, extra []lexName, inBlock bool) {
-	scope := lexScope{names: extra}
+func (s *scopeChecker) blockIn(body []ast.Stmt, inBlock bool) {
+	start := len(s.names)
 	// Every lexical name in the list is in scope throughout it, so they are all
 	// collected before any statement is walked.
 	for _, st := range body {
-		scope.names = lexicalNamesOf(st, scope.names, inBlock)
+		s.names = lexicalNamesOf(st, s.names, inBlock)
 	}
-	s.scopes = append(s.scopes, scope)
+	s.scopes = append(s.scopes, lexScope{start: start, end: len(s.names)})
 	for _, st := range body {
 		s.stmt(st)
 	}
 	s.scopes = s.scopes[:len(s.scopes)-1]
+	s.names = s.names[:start]
 }
 
 // catchBlock walks a catch clause, recording a simple parameter as the one
 // name a var may legally redeclare.
 func (s *scopeChecker) catchBlock(cc *ast.CatchClause) {
-	var extra []lexName
+	start := len(s.names)
 	simple := ""
 	if cc.Param != nil {
-		extra = patternNames(cc.Param, extra)
+		s.names = patternNames(cc.Param, s.names)
 		if id, ok := cc.Param.(*ast.Ident); ok {
 			simple = id.Name
 		}
 	}
-	scope := lexScope{names: extra, catchParam: simple}
 	for _, st := range cc.Body {
-		scope.names = lexicalNamesOf(st, scope.names, true)
+		s.names = lexicalNamesOf(st, s.names, true)
 	}
-	s.scopes = append(s.scopes, scope)
+	s.scopes = append(s.scopes, lexScope{start: start, end: len(s.names), catchParam: simple})
 	for _, st := range cc.Body {
 		s.stmt(st)
 	}
 	s.scopes = s.scopes[:len(s.scopes)-1]
+	s.names = s.names[:start]
 }
 
 // nested walks a single statement that is a scope in its own right, such as the
@@ -161,7 +162,7 @@ func (s *scopeChecker) nested(st ast.Stmt) {
 		return
 	}
 	if b, ok := st.(*ast.BlockStmt); ok {
-		s.block(b.Body, nil)
+		s.block(b.Body)
 		return
 	}
 	s.stmt(st)
@@ -182,7 +183,7 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 		}
 
 	case *ast.BlockStmt:
-		s.block(n.Body, nil)
+		s.block(n.Body)
 
 	case *ast.IfStmt:
 		s.expr(n.Test)
@@ -192,12 +193,15 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 	case *ast.ForStmt:
 		// A `for (let x ...)` head binds x across the head and the body, so
 		// both are walked inside one scope.
-		s.scopes = append(s.scopes, lexScope{names: headNames(n.Init)})
+		start := len(s.names)
+		s.names = appendHeadNames(n.Init, s.names)
+		s.scopes = append(s.scopes, lexScope{start: start, end: len(s.names)})
 		s.stmt(n.Init)
 		s.expr(n.Test)
 		s.expr(n.Update)
 		s.nested(n.Body)
 		s.scopes = s.scopes[:len(s.scopes)-1]
+		s.names = s.names[:start]
 
 	case *ast.ForInStmt:
 		s.forIn(n.Left, n.Right, n.Body)
@@ -216,13 +220,13 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 	case *ast.SwitchStmt:
 		s.expr(n.Disc)
 		// All the clauses of a switch share one block scope.
-		var scope lexScope
+		start := len(s.names)
 		for _, cl := range n.Cases {
 			for _, x := range cl.Body {
-				scope.names = lexicalNamesOf(x, scope.names, true)
+				s.names = lexicalNamesOf(x, s.names, true)
 			}
 		}
-		s.scopes = append(s.scopes, scope)
+		s.scopes = append(s.scopes, lexScope{start: start, end: len(s.names)})
 		for _, cl := range n.Cases {
 			s.expr(cl.Test)
 			for _, x := range cl.Body {
@@ -230,14 +234,15 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 			}
 		}
 		s.scopes = s.scopes[:len(s.scopes)-1]
+		s.names = s.names[:start]
 
 	case *ast.TryStmt:
-		s.block(n.Block, nil)
+		s.block(n.Block)
 		if n.Catch != nil {
 			s.catchBlock(n.Catch)
 		}
 		if n.Finally != nil {
-			s.block(n.Finally, nil)
+			s.block(n.Finally)
 		}
 
 	case *ast.LabeledStmt:
@@ -278,24 +283,24 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 
 // forIn walks the shared shape of for-in and for-of.
 func (s *scopeChecker) forIn(left ast.Node, right ast.Expr, body ast.Stmt) {
-	var extra []lexName
+	s.expr(right)
+	start := len(s.names)
 	if vd, ok := left.(*ast.VarDecl); ok && vd.Kind != ast.DeclVar {
 		for _, d := range vd.Decls {
-			extra = patternNames(d.Target, extra)
+			s.names = patternNames(d.Target, s.names)
 		}
 	}
-	s.expr(right)
-	s.scopes = append(s.scopes, lexScope{names: extra})
+	s.scopes = append(s.scopes, lexScope{start: start, end: len(s.names)})
 	if st, ok := left.(ast.Stmt); ok {
 		s.stmt(st)
 	}
 	s.nested(body)
 	s.scopes = s.scopes[:len(s.scopes)-1]
+	s.names = s.names[:start]
 }
 
-// headNames returns the names a three-clause for head binds lexically.
-func headNames(init ast.Stmt) []lexName {
-	var names []lexName
+// appendHeadNames appends the names a three-clause for head binds lexically.
+func appendHeadNames(init ast.Stmt, names []lexName) []lexName {
 	if vd, ok := init.(*ast.VarDecl); ok && vd.Kind != ast.DeclVar {
 		for _, d := range vd.Decls {
 			names = patternNames(d.Target, names)
@@ -315,7 +320,7 @@ func (s *scopeChecker) checkVarPattern(target ast.Expr) {
 	}
 	walkPatternNames(target, func(name string) {
 		for i := len(s.scopes) - 1; i >= s.base; i-- {
-			if !s.scopes[i].has(name, &s.c.pool.looks) {
+			if !s.scopes[i].has(s.names, name, &s.c.pool.looks) {
 				continue
 			}
 			if s.scopes[i].catchParam == name {
@@ -340,7 +345,7 @@ func (s *scopeChecker) function(fn *ast.FuncLit) {
 	for _, p := range fn.Params {
 		s.expr(paramExpr(p))
 	}
-	s.blockIn(fn.Body, nil, false)
+	s.blockIn(fn.Body, false)
 	s.base = saved
 }
 
@@ -365,7 +370,7 @@ func (s *scopeChecker) class(cl *ast.ClassLit) {
 		blk := sb.Body
 		saved := s.base
 		s.base = len(s.scopes)
-		s.block(blk, nil)
+		s.block(blk)
 		s.base = saved
 	}
 }
