@@ -187,6 +187,9 @@ func (r *Record) NoteFunc(fd *ast.FuncDecl, slot uint32) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
+	if r.Funcs == nil {
+		r.Funcs = map[*ast.FuncDecl]uint32{}
+	}
 	r.Funcs[fd] = slot
 }
 
@@ -307,7 +310,11 @@ func (r *Record) NoteSelf(slot uint32) {
 // NewRecord makes an empty record of a function with idents identifiers
 // (ast.FuncLit.Idents).
 func NewRecord(idents uint32) *Record {
-	return &Record{slots: make([]identSlot, idents), Funcs: map[*ast.FuncDecl]uint32{}, Completion: -1}
+	var slots []identSlot
+	if idents > 0 {
+		slots = make([]identSlot, idents)
+	}
+	return &Record{slots: slots, Completion: -1}
 }
 
 // identSlot is an identifier's resolutions, read and written.
