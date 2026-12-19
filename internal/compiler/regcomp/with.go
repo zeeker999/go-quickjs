@@ -31,7 +31,7 @@ type withRef struct{ base, flag int }
 // probedNames sets aside the static resolution of each name the record
 // says a probe precedes, its resolution ResWith from here (gen.withs).
 func (g *gen) probedNames() {
-	for id, p := range g.rec.Withs {
+	for id, p := range g.rec.withs() {
 		w := &withName{probe: p}
 		if res, ok := g.rec.ReadOf(id); ok {
 			w.read, w.hasRead = res, true

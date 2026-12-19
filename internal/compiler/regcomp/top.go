@@ -40,7 +40,7 @@ func CompileTop(body []ast.Stmt, fn *bytecode.Function, rec *Record) *bytecode.R
 // form makes it.
 func (g *gen) topBody() {
 	g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(g.completion), 0, 0))
-	for _, t := range g.rec.Top {
+	for _, t := range g.rec.topOps() {
 		g.at(int(t.Pos))
 		name := g.name16(t.Name)
 		flag := uint16(t.Flag)

@@ -85,7 +85,7 @@ func (g *gen) template(n *ast.TemplateLit, dst int) int {
 // taggedTemplate compiles tag`...`: a call of the tag, a method's with its
 // receiver, given the site's template object and the substitutions.
 func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
-	idx, ok := g.rec.Templates[n.Quasi]
+	idx, ok := g.rec.templateOf(n.Quasi)
 	if !ok {
 		panic("regcomp: a tagged template the record does not name")
 	}
@@ -129,7 +129,7 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 	}
 	g.args(n.Quasi.Exprs, w+3)
 	g.at(n.Start)
-	if g.rec.Tails[n] {
+	if g.rec.IsTail(n) {
 		op = tailOp(op)
 	}
 	g.emit(bytecode.MakeR(op, uint8(argc), r16(w), r16(d), g.callSite(op)))
@@ -556,7 +556,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 	}
 	g.args(n.Args, w+2)
 	g.at(n.TracePos())
-	if g.rec.Tails[n] {
+	if g.rec.IsTail(n) {
 		op = tailOp(op)
 	}
 	g.emit(bytecode.MakeR(op, uint8(argc), r16(w), r16(d), g.callSite(op)))

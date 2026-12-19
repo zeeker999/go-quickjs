@@ -169,6 +169,7 @@ type scratch struct {
 	plain       []bool
 	backLive    []uint32
 	litElems    []bytecode.LitElem
+	trimFlow    []trimFlow
 	loops       []*loop
 	funcByStart map[int]int
 	// Fixed-size mark and loop storage for the common case; because these are
@@ -512,7 +513,7 @@ func (g *gen) layout() bool {
 	// is made as the function starts. So does a debugger, at any place
 	// the code can stop: it shows the bindings in scope there, and
 	// evaluates code there as a direct eval.
-	evals := len(g.rec.Evals) > 0 || g.fn.Debug != nil
+	evals := g.rec.hasEvals() || g.fn.Debug != nil
 	if evals {
 		for i := range used {
 			used[i] = true
@@ -544,7 +545,7 @@ func (g *gen) layout() bool {
 		used[slot] = true
 		return true
 	}
-	for _, cr := range g.rec.Classes {
+	for _, cr := range g.rec.classes() {
 		ok := mark(cr.Self) && mark(cr.Install)
 		for _, p := range cr.Privates {
 			ok = ok && mark(int32(p.Slot))
@@ -556,7 +557,7 @@ func (g *gen) layout() bool {
 			return false
 		}
 	}
-	for _, res := range g.rec.Privates {
+	for _, res := range g.rec.privates() {
 		if res.Kind == ResLocal && !mark(int32(res.Index)) {
 			return false
 		}
@@ -654,7 +655,7 @@ func (g *gen) farSlots(used, plain []bool, params, lazySlot int, evals bool) []b
 	for _, slot := range g.rec.Funcs {
 		near(int64(slot))
 	}
-	for _, cr := range g.rec.Classes {
+	for _, cr := range g.rec.classes() {
 		near(int64(cr.Self))
 		near(int64(cr.Install))
 		for _, p := range cr.Privates {
@@ -664,10 +665,10 @@ func (g *gen) farSlots(used, plain []bool, params, lazySlot int, evals bool) []b
 			near(int64(k))
 		}
 	}
-	for _, res := range g.rec.Privates {
+	for _, res := range g.rec.privates() {
 		near(int64(res.Index))
 	}
-	for _, slot := range g.rec.Catches {
+	for _, slot := range g.rec.catches() {
 		near(int64(slot))
 	}
 	uses := make([]int, n)
@@ -1603,7 +1604,7 @@ func (g *gen) enterBlockIdent(id *ast.Ident) {
 		// closures of the turns before keep theirs, closed.
 		g.cold(bytecode.RCloseRegs, int(g.slotReg[slot]), 1, 0)
 	}
-	if g.tdz[slot] || g.fn.Locals[slot].Captured && !(g.fn.Debug != nil && g.rec.Unmarked[uint32(slot)]) {
+	if g.tdz[slot] || g.fn.Locals[slot].Captured && !(g.fn.Debug != nil && g.rec.isUnmarked(uint32(slot))) {
 		// A closure may read it before its declaration runs. In a
 		// debugger's code, which captures every binding, a closure
 		// may where the walk says one may (Record.Unmarked).
@@ -2087,7 +2088,7 @@ func (g *gen) discard(e ast.Expr) {
 	case *ast.Logical:
 		// A short circuit around an append whose value nothing uses:
 		// the append stores, and leaves nothing.
-		if a, ok := n.Right.(*ast.Assign); ok && n.Op != "??" && g.rec.Appends[a] != nil {
+		if a, ok := n.Right.(*ast.Assign); ok && n.Op != "??" && g.rec.appendOf(a) != nil {
 			skip := g.newMark()
 			g.cond(n.Left, n.Op == "||", skip)
 			g.discard(a)
@@ -3348,7 +3349,7 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, init bool) int {
 // here may keep what it read. A read the register form makes no value of
 // -- a compare's operand, a step -- keeps nothing and is not frozen.
 func (g *gen) freeze(n *ast.Ident, r int) {
-	if g.rec.Freezes[n] {
+	if g.rec.freezes(n) {
 		g.emit(bytecode.MakeR(bytecode.RStrFreeze, 0, r16(r), 0, 0))
 	}
 }
@@ -3386,7 +3387,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		// is never made.
 		return g.place(g.callTarget(call, int(n.Start)), dst)
 	}
-	if operand := g.rec.Appends[n]; !keep && dst < 0 && operand != nil {
+	if operand := g.rec.appendOf(n); !keep && dst < 0 && operand != nil {
 		if r, ok := g.appendLocal(n, operand); ok {
 			return r
 		}
@@ -3457,7 +3458,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		}
 		old := g.guard(g.readForWrite(t, -1), n.Value)
 		v := g.operate(text, op, nil, n.Value, old, -1, int(n.Start))
-		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.Appends[n] != nil {
+		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.appendOf(n) != nil {
 			// An append to an upvalue the walk found one (Record.Appends):
 			// the add marked, which grows the string the
 			// binding alone holds in place.
@@ -3950,7 +3951,7 @@ func (g *gen) directEval(n *ast.Call, idx uint32, dst int) int {
 	g.at(int(n.Start))
 	at := g.cold(bytecode.RDirectEval, w, d, argc)
 	g.aux(at, idx)
-	if g.rec.Tails[n] {
+	if g.rec.IsTail(n) {
 		g.mark(at, bytecode.RMarkTail)
 	}
 	return d
@@ -3976,7 +3977,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 	if phase, ok := importPhase(n); ok {
 		return g.importCall(n, phase, dst)
 	}
-	if idx, ok := g.rec.Evals[n]; ok {
+	if idx, ok := g.rec.evalOf(n); ok {
 		return g.directEval(n, idx, dst)
 	}
 	if n.Optional || isChainCall(n) {
@@ -4092,7 +4093,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 	}
 	g.at(n.TracePos())
 	dead = dead && (mname == "exec" || mname == "replace")
-	if g.rec.Tails[n] && !argLit {
+	if g.rec.IsTail(n) && !argLit {
 		// A call in tail position, whose frame is given up once the
 		// stack is deep (Record.Tails).
 		op = tailOp(op)
@@ -4489,7 +4490,7 @@ func (g *gen) applyArgs(n *ast.Call, m *ast.Member, dst int) int {
 // stop at pos, where the walk recorded one (Record.Debugs): at each
 // statement, loop test and update, and for-in and for-of head.
 func (g *gen) debugMark(pos int) {
-	m, ok := g.rec.Debugs[int32(pos)]
+	m, ok := g.rec.debugAt(int32(pos))
 	if !ok {
 		return
 	}
@@ -5057,7 +5058,7 @@ func (g *gen) finish() *bytecode.RegCode {
 	}
 	g.s.siteName = g.siteName[:0]
 	g.s.marks, g.s.auxes, g.s.farNames, g.s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
-	trimInits(g.fn, rc)
+	trimInits(g.fn, rc, g.s)
 	leafOf(g.fn, rc)
 	if why := Verify(rc, g.fn); why != "" {
 		Refuse(g.orig, why)
@@ -5151,7 +5152,7 @@ func exactly[T any](s []T) []T {
 // localReg is LocalReg: each local's register, where the code has a
 // call_reuse or a direct_eval, and nil otherwise.
 func (g *gen) localReg() []int32 {
-	if !g.reuses && len(g.rec.Evals) == 0 && g.fn.Debug == nil {
+	if !g.reuses && !g.rec.hasEvals() && g.fn.Debug == nil {
 		return nil
 	}
 	regs := append([]int32(nil), g.slotReg...)
