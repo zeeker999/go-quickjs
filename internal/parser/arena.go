@@ -114,7 +114,15 @@ func (l *lists[T]) finish(mark int) []T {
 	start := len(l.buf)
 	end := start + n
 	l.buf = l.buf[:end]
-	copy(l.buf[start:end], items)
+	switch n {
+	case 1:
+		l.buf[start] = items[0]
+	case 2:
+		l.buf[start] = items[0]
+		l.buf[start+1] = items[1]
+	default:
+		copy(l.buf[start:end], items)
+	}
 	l.scratch = l.scratch[:mark]
 	return l.buf[start:end:end]
 }
