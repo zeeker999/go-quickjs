@@ -53,8 +53,7 @@ var leafOps [elemNativeFirst]leafFunc
 // an error, each of those calls makes the call again with a frame, and a
 // pure body that gives up after it is evaluated again from its start
 // (pureCallAt). A leaf that writes -- a DataView's setter -- therefore
-// fails only before it writes, and pureInvoke applies it only where the
-// body may store (mayStore), as pureElemOp's stores; one that only reads,
+// fails only before it writes, and checks mayStore itself; one that only reads,
 // or whose effects are the same made twice (a RegExp's exec or test,
 // neither global nor sticky: a fresh result, the legacy statics set to the
 // same match, lastIndex read and not written), may be applied anywhere.
@@ -67,6 +66,7 @@ var leafChecks [elemLeafEnd]func(r *Runtime, this Value, args []Value) bool
 var setElemOp func(r *Runtime, o *Object, op uint8)
 
 func init() {
+	initDataViewLeaves()
 	setElemOp = func(r *Runtime, o *Object, op uint8) {
 		fd := o.fn()
 		fd.elemOp = op
