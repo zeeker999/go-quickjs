@@ -5246,7 +5246,10 @@ or the exception to the frame's handlers, never the call made again.
 makes what its site's feedback has it make itself
 (`jitRegFeedback`'s `NativeCalls` for a whole Host, `regWholeSite`): an
 object's spread by the layouts Go has copied (`ssa.CallSite`'s `Copies`)
--- of a source with a record of its index keys of one word too, its names
+-- where the source's slots run from zero in order (`abi.CopyBlock`) and
+the collector is idle, the loop copies whole values in succession, else
+it gathers by slot, each pointer through the barrier while marking --
+of a source with a record of its index keys of one word too, its names
 by the layouts and a copy of its record: the word, and its values in
 values of the pool's room taken from the entry's pool, which Go fills
 (mir's `copyRecord`, the VM's `jitFillRecords`), the room in the object's
