@@ -155,7 +155,7 @@ const (
 	layoutPadNK   = 444
 	layoutPadNGK  = 357
 	layoutPadNMK  = -1
-	layoutPadNVA  = 613
+	layoutPadNVA  = 600
 	layoutPadNGVA = -1
 	layoutPadNMVA = -1
 	layoutPadNO   = 303
@@ -170,7 +170,7 @@ const (
 	layoutPadNR   = 842
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
-	layoutPadNS   = 540
+	layoutPadNS   = 494
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
 	layoutPadNZ   = 396
