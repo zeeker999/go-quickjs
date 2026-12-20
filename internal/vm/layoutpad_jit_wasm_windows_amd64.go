@@ -143,7 +143,7 @@ const (
 	layoutPadNU   = 564
 	layoutPadNGU  = -1
 	layoutPadNMU  = -1
-	layoutPadNY   = 496
+	layoutPadNY   = 546
 	layoutPadNGY  = -1
 	layoutPadNMY  = -1
 	layoutPadNV   = 512
