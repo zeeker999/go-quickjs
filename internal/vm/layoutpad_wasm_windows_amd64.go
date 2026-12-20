@@ -65,7 +65,7 @@ const (
 	layoutPadNCB  = 743
 	layoutPadNGCB = -1
 	layoutPadNMCB = -1
-	layoutPadNC   = 395
+	layoutPadNC   = 248
 	layoutPadNGC  = -1
 	layoutPadNMC  = -1
 	layoutPadND   = 102
