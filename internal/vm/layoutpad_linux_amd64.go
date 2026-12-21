@@ -59,10 +59,10 @@ const (
 	layoutPadNTA  = 338
 	layoutPadNGTA = -1
 	layoutPadNMTA = -1
-	layoutPadNTR  = 232
+	layoutPadNTR  = 150
 	layoutPadNGTR = -1
 	layoutPadNMTR = -1
-	layoutPadNCB  = 744
+	layoutPadNCB  = 731
 	layoutPadNGCB = -1
 	layoutPadNMCB = -1
 	layoutPadNC   = 251
@@ -178,7 +178,7 @@ const (
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 863
 	layoutPadNHJ  = -1
-	layoutPadNH   = 66
+	layoutPadNH   = 74
 	layoutPadNHT  = 148
 	layoutPadNDH  = 0
 	layoutPadNDW  = 0

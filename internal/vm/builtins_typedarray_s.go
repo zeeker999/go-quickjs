@@ -705,7 +705,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		if err != nil {
 			return Undefined, err
 		}
-		if err := items.each(func(i int, v Value) error { return r.setElem(t, i, v) }); err != nil {
+		if err := items.store(t, nil); err != nil {
 			return Undefined, err
 		}
 		return Obj(o), nil
@@ -828,7 +828,11 @@ func (kind elemType) acceptsPrimitives(vals []Value) bool {
 // acceptsPrimitives has checked the list, no conversion can run script
 // and take the buffer away. Choose the conversion once for the list.
 func (t *typedArrayData) storePrimitives(vals []Value) {
-	b := t.storage().bytes[t.byteOffset:]
+	t.storePrimitivesAt(0, vals)
+}
+
+func (t *typedArrayData) storePrimitivesAt(start int, vals []Value) {
+	b := t.storage().bytes[t.byteOffset+(start<<elemShifts[t.kind]):]
 	switch t.kind {
 	case elemInt8, elemUint8:
 		for i, v := range vals {
@@ -1733,17 +1737,15 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 					return Undefined, err
 				}
 			}
-			// A collected list in one slice can use the same element
-			// conversions as a dense array. Keep longer lists in chunks:
-			// joining them would need room for the whole list twice.
-			if !mapped && len(items.chunks) == 0 {
-				return rt.typedArrayFromValues(this, items.last(), typedSnapshot)
-			}
 			res, t, err := rt.typedArrayResultFor(this, items.n)
 			if err != nil {
 				return Undefined, err
 			}
-			if err := items.each(func(i int, el Value) error { return put(t, int64(i), el) }); err != nil {
+			var write func(int, Value) error
+			if mapped {
+				write = func(i int, el Value) error { return put(t, int64(i), el) }
+			}
+			if err := items.store(t, write); err != nil {
 				return Undefined, err
 			}
 			return res, nil
