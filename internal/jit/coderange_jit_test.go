@@ -482,6 +482,9 @@ func TestArenaApartRollback(t *testing.T) {
 			return nil
 		}
 		first := placeRaw(t, a, make([]byte, 100))
+		// Filling a spare calls protect too. Let the first placement's
+		// writer finish before counting the batch's calls alone.
+		waitFill(t, a)
 		a.mem.mu.Lock()
 		open, used, free := a.open, a.open.used, slices.Clone(a.open.free)
 		chunks := len(a.chunks)
