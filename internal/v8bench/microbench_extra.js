@@ -8301,3 +8301,127 @@ function subclass_live2(n)
     global_res = s;
     return n;
 }
+
+/* new.target read: by a function that constructs itself where it is
+   called, by a function that is called, and by a base class no program may
+   construct alone, through super() */
+function extra_nt_plain(x)
+{
+    if (!new.target)
+        return new extra_nt_plain(x);
+    this.a = x;
+    this.b = 1;
+}
+
+function extra_nt_called(x)
+{
+    if (new.target)
+        throw new TypeError("not a constructor");
+    return x + 1;
+}
+
+class extra_nt_abstract {
+    constructor(x) {
+        if (new.target === extra_nt_abstract)
+            throw new TypeError("abstract");
+        this.a = x;
+    }
+}
+
+class extra_nt_sub extends extra_nt_abstract {
+    constructor(x) { super(x); this.b = 1; }
+}
+
+function new_target_plain(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_nt_plain(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function new_target_called(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += extra_nt_called(j);
+    global_res = s;
+    return n;
+}
+
+function new_target_abstract(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_nt_sub(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+/* instances of classes that extend a built-in, each with a property of its
+   own, and a Map a function called makes */
+class extra_error extends Error {
+    constructor(x) { super("m"); this.a = x; }
+}
+
+class extra_array extends Array {
+    constructor(x) { super(); this.a = x; }
+}
+
+class extra_map extends Map {
+    constructor(x) { super(); this.a = x; }
+}
+
+function extra_new_map(x)
+{
+    var m = new Map();
+    m.a = x;
+    return m;
+}
+
+function subclass_error(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += new extra_error(j).a;
+    global_res = s;
+    return n;
+}
+
+function subclass_array(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_array(j);
+        s += o.a + o.length;
+    }
+    global_res = s;
+    return n;
+}
+
+function subclass_map(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_map(j);
+        s += o.a + o.size;
+    }
+    global_res = s;
+    return n;
+}
+
+function new_map_in_call(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = extra_new_map(j);
+        s += o.a + o.size;
+    }
+    global_res = s;
+    return n;
+}
