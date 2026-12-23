@@ -13641,8 +13641,11 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// A field's definition, never the megamorphic cache's, which
 			// says what a store does. What a private one's layouts, or a
 			// megamorphic one's, do not answer Go defines, on a branch of
-			// its own, as a megamorphic store's.
-			if (site.Megamorphic || in.Private) && b.goCalls() {
+			// its own, as a megamorphic store's -- but in a constructor
+			// inlined where its object is made, whose layouts are the
+			// ones of its class: another exits, and the object need not be
+			// made for the branch.
+			if (site.Megamorphic || in.Private && !b.cur.site.Construct) && b.goCalls() {
 				st, recv := v.State, operand(in.Left)
 				v.Type = Bool
 				miss, _ := b.splitOn(blk, v)
