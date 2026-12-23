@@ -555,6 +555,12 @@ func (r *Runtime) startForOf(v Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
+	return r.openIterator(iter)
+}
+
+// openIterator is the cursor of iter, what an iterable's Symbol.iterator
+// returned.
+func (r *Runtime) openIterator(iter Value) (Value, error) {
 	if iter.IsHeapRef() {
 		r.heap.PinValue(iter.HeapValue())
 	}
@@ -1708,9 +1714,26 @@ func (r *Runtime) iterCloseNormal(cursor Value) error {
 		return err
 	}
 	if !obj {
-		return r.throwTypeError("the iterator's return method must return an object")
+		return r.throwReturnResult()
 	}
 	return nil
+}
+
+// throwReturnResult is the TypeError of an iterator's return method that
+// returned no object.
+func (r *Runtime) throwReturnResult() error {
+	return r.throwTypeError("the iterator's return method must return an object")
+}
+
+// closeCursor closes the cursor v, a loop's or a pattern's left before its
+// end (iterCloseNormal), which is then the next cursor's to take.
+func (r *Runtime) closeCursor(v Value) error {
+	cur := r.cursorOf(v)
+	err := r.iterCloseNormal(v)
+	if cur != nil && err == nil {
+		cur.released = true
+	}
+	return err
 }
 
 // iterReturn calls ret, iter's return method, as a close calls it, and
