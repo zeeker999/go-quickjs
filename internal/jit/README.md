@@ -3296,7 +3296,9 @@ guard of the same value and object, dominated by it, goes. The rounds'
 through any of its guards' pointers, and those load elimination made one
 value: a method read again through its prototype is the method read
 before, and the call's identity check before its inlined body is the
-first's.
+first's. So is a guard that a value is a symbol (`OpSameSymbol`): the key
+of a private member, a binding of the class's scope, read where an object
+is made and again where the member is read.
 
 **Values numbered.** An operation whose value, and whether it exits, its
 operands and its own constants decide alone -- the arithmetic,
