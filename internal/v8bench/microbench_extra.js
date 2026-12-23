@@ -8188,3 +8188,116 @@ function class_private_method(n)
     global_res = s;
     return n;
 }
+
+/* constructors made as a program runs -- by a factory, a mixin, a module's
+   function called again -- each constructing 64 objects before the next is
+   made: a function's, a class's, one with fields, one that reads a variable
+   it captured, and a subclass's calling super() */
+function extra_ctor_fn() { return function (x) { this.a = x; this.b = 1; }; }
+function extra_ctor_class() { return class { constructor(x) { this.a = x; this.b = 1; } }; }
+function extra_ctor_fields() { return class { a = 2; b = 1; }; }
+function extra_ctor_captured(k) { return function (x) { this.a = x; this.b = k; }; }
+function extra_ctor_derived() { return class extends ExtraShape { constructor(x) { super(x, 1); this.b = 1; } }; }
+
+function ctor_fresh_fn(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_fn();
+        o = new C(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_class(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_class();
+        o = new C(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_fields(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_fields();
+        o = new C();
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_captured(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_captured(j);
+        o = new C(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_derived(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_derived();
+        o = new C(j);
+        s += o.x + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+/* one site constructing with several constructors of one function's code in
+   turn, all alive: two and eight, and two subclasses made so */
+function extra_ctors(make, n)
+{
+    var Cs = [];
+    while (Cs.length < n)
+        Cs.push(make());
+    return Cs;
+}
+
+function ctor_live2(n)
+{
+    var j, o, s = 0, Cs = extra_ctors(extra_ctor_class, 2);
+    for (j = 0; j < n; j++) {
+        o = new Cs[j & 1](j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_live8(n)
+{
+    var j, o, s = 0, Cs = extra_ctors(extra_ctor_class, 8);
+    for (j = 0; j < n; j++) {
+        o = new Cs[j & 7](j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function subclass_live2(n)
+{
+    var j, o, s = 0, Cs = extra_ctors(extra_ctor_derived, 2);
+    for (j = 0; j < n; j++) {
+        o = new Cs[j & 1](j);
+        s += o.x + o.b;
+    }
+    global_res = s;
+    return n;
+}
