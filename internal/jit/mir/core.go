@@ -9973,8 +9973,8 @@ func (c *core) noteTold(v *ssa.Value) {
 			return
 		}
 	case ssa.OpPropWrite:
-		if add := v.Add(); add != nil && add.Define && len(v.Adds()) == 0 && v.Type != ssa.Bool {
-			// A literal's field: added here, by Go, or not past here.
+		if definesOnly(v) && len(v.Adds()) == 0 && v.Type != ssa.Bool {
+			// A literal's or a class's field: added here, by Go, or not past here.
 			if o := madeRoot(v.Args[0]); !slices.Contains(c.told, o) {
 				c.told = append(c.told, o)
 			}
@@ -9999,3 +9999,14 @@ func (c *core) noteTold(v *ssa.Value) {
 // nothing, as x is no reference (heapNoRef). The code of a heap that checks
 // what is done to it looks at x where it is stored so (checkPlain).
 func (c *core) plainStore(x *ssa.Value) bool { return c.heapNoRef(x) || c.enc.PlainStores }
+
+// definesOnly reports whether property write v only adds its property, a
+// literal's or a class's field, along the transitions it has
+// (ssa.PropertyAdd's Define): an object of any other layout is Go's.
+func definesOnly(v *ssa.Value) bool {
+	a := v.Add()
+	if a == nil && len(v.Adds()) != 0 {
+		a = v.Adds()[0]
+	}
+	return a != nil && a.Define && v.Const.Bits == 0 && len(v.Cases()) == 0
+}

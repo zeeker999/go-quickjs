@@ -3657,8 +3657,22 @@ evaluation's member asked for another's leaves for Go, and the code compiled
 again calls Go for each (`Generic`, `jitRegPrivateSeen`). What is no object
 leaves for Go too, which throws.
 
-Go makes the rest: a member's definition, a key in a local, and a class's or
-an object literal's other members.
+Go makes the rest: a private method's or accessor's installation
+(`install_private_methods`, without the frame: `jitInstallPrivate`), a key in
+a local, and a class's or an object literal's other members.
+
+**Class fields.** A field's definition, `define_field` with a cache site and
+`define_private`, is a `PropertyWrite` marked `Define`: the additions its
+site met, along their transitions, each asking nothing of the prototypes, as
+a literal's field does, and calling no setter (`jitDefineAdds`). It never
+goes to the megamorphic cache, which says what a store does. What a private
+field's layouts, or a megamorphic site's, do not answer Go defines, on a
+branch of its own (`defineByGo`), and native code goes on: without the
+frame where the object is an ordinary one that takes the property and has
+none (`jitPlainDefine`), else as the interpreter does (`siteDefine`),
+compiled again where the site learned a layout. The instance initializer
+that holds the fields is a function the constructor calls by a site of its
+own (docs/register-interpreter.md, "Class fields"), inlined as any other.
 
 **Keyed stores.** `o[k] = v` (`ir.ArrayWrite`) and a computed key's define
 -- `{ [k]: v }`, a class's field, register code's `define_index`, a whole
@@ -6234,7 +6248,7 @@ instructions, learning the layouts' copies -- an object pattern's rest,
 filling the pool of its layout's (`jitRestPooled`), a
 computed key converted or defined, a literal's `__proto__`; a method's home
 object set, a method defined, a literal's or a class's getter or setter
-defined, a class's field initializer given and a function named after its
+defined, private methods installed and a function named after its
 key, of the closure's names -- and a for...in's cursor, a for...of's cursor
 of an array -- the interpreter's last, where its loop or pattern closed it
 (`arrCursor`), which native code's close gives back as `iter_close` does

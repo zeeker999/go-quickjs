@@ -8112,3 +8112,79 @@ function array_write_object(n)
     }
     return n * 10;
 }
+
+/* constructions of classes with fields: literals alone, literals beside a
+   constructor's stores, a value made anew, a subclass's after super(), a
+   private field, a private method */
+class ExtraFields { x = 1; y = 2; next = null; }
+class ExtraFieldsCtor { y = 1; next = null; constructor(x) { this.x = x; } }
+class ExtraFieldsMade { list = []; size = 0; }
+class ExtraFieldsSub extends ExtraShape { w = 2; constructor(x, y) { super(x, y); } }
+class ExtraPrivate { #x = 1; constructor(y) { this.y = y; } get x() { return this.#x; } }
+class ExtraPrivateMethod { #one() { return 1; } constructor(x) { this.x = x; } sum() { return this.x + this.#one(); } }
+
+function class_fields(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFields();
+        s += o.x + o.y;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_fields_ctor(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFieldsCtor(j);
+        s += o.x + o.y;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_fields_made(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFieldsMade();
+        s += o.size + o.list.length;
+    }
+    global_res = s;
+    return n;
+}
+
+function subclass_fields(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFieldsSub(j, 1);
+        s += o.x + o.w;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_private_field(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraPrivate(j);
+        s += o.x + o.y;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_private_method(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraPrivateMethod(j);
+        s += o.sum();
+    }
+    global_res = s;
+    return n;
+}

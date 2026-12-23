@@ -4252,9 +4252,9 @@ type PropertyAdd struct {
 	Flags  uint8
 	Slot   int32 // 1-based slot index of the added property in Next (next.n), 0 if unknown
 	Protos [2]Holder
-	// Define marks a literal's field (ir.FieldDefine), which its
-	// prototypes do not intercept: none is looked at, and an object it is
-	// not added to exits. Key is then the field's, the VM's atom.
+	// Define marks a literal's or a class's field (ir.FieldDefine, a
+	// PropertyWrite's Define), which its prototypes do not intercept: none
+	// is looked at. Key is then the field's, the VM's atom.
 	Define bool
 	Key    uint32
 	// More are the prototypes past Protos', for a chain deeper than the
@@ -13526,6 +13526,17 @@ func (b *builder) instruction(blk *Block, pc int) {
 				cases = nil
 			}
 		}
+		if in.Define && site.Shape == 0 && len(cases) == 0 && site.Add == nil && len(site.Adds) == 0 {
+			// A field no layout of the site's says how to define: Go's.
+			if !b.goCalls() {
+				blk.ExitKind = ir.HostExit
+				blk.State = state()
+				blk.State.addUse()
+				break
+			}
+			b.defineByGo(blk, operand(in.Left), operand(in.Right), site.Key, state())
+			break
+		}
 		if (in.Op == ir.ReferenceRead || in.Op == ir.PropertyRead) && site.Megamorphic && !in.Private && b.goCalls() &&
 			!b.originGoesOn(pc) {
 			// A megamorphic site's read: what neither the receiver's own
@@ -13626,9 +13637,22 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// transition; or, to an object that has it, stores: of any of the
 		// shapes the site met.
 		f.setProperty(v, nil, cases, site.Add, site.Adds)
+		if in.Define {
+			// A field's definition, never the megamorphic cache's, which
+			// says what a store does. What a private one's layouts, or a
+			// megamorphic one's, do not answer Go defines, on a branch of
+			// its own, as a megamorphic store's.
+			if (site.Megamorphic || in.Private) && b.goCalls() {
+				st, recv := v.State, operand(in.Left)
+				v.Type = Bool
+				miss, _ := b.splitOn(blk, v)
+				b.defineByGo(miss, recv, v.Args[1], site.Key, st)
+			}
+			break
+		}
 		if site.Megamorphic {
 			f.cache(v).Mega = true
-			if in.Op == ir.PropertyWrite && !in.Private && (site.Add == nil || !site.Add.Define) && b.goCalls() {
+			if in.Op == ir.PropertyWrite && !in.Private && b.goCalls() {
 				// What neither the receiver's own table nor the megamorphic
 				// cache has -- a property the write adds, an object of a
 				// shape it never met -- Go writes, on a branch of its own
@@ -14614,6 +14638,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 		if in.Suspend && b.cur == b.root {
 			blk.Yield, blk.YieldSlot = true, in.Left.Slot
 		}
+	}
+}
+
+// defineByGo makes in blk the call of Go that defines the class field key of
+// recv as val (a PropertyWrite's Define), at state st.
+func (b *builder) defineByGo(blk *Block, recv, val *Value, key uint32, st *FrameState) {
+	f := b.f
+	call := f.newValue(blk, OpCall, Tagged, recv, val)
+	call.Aux, call.State = int(ir.HostExit), st
+	st.addUse()
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Accessor: AccessorSet, Key: key, Argc: 1, ThisSlot: -1}), f.Keeps
+	f.Keeps++
+	if b.hasCells() {
+		b.reloadAfterCall(blk)
 	}
 }
 

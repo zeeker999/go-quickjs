@@ -502,6 +502,10 @@ type Instruction struct {
 	// is the one the code was compiled for. It marks a HasProperty of a
 	// private member too, #x in o, whose key is its Left.
 	Private bool
+	// Define marks a PropertyWrite that defines a class's field, or adds a
+	// private one: nothing up the receiver's prototypes is asked, no setter
+	// is called, and Go makes what the site's shapes do not answer.
+	Define bool
 	// Suspend marks a Host that is a generator's yield, which code a loop's
 	// step resumed natively makes itself, returning the value to the step
 	// (ssa.Block's Yield), and Go makes otherwise.

@@ -267,6 +267,8 @@ var microWork = []struct {
 	{"spread_call_given", 1048576}, {"spread_call_lengths", 1048576}, {"spread_call_targets", 1048576}, {"spread_call_builtin", 524288},
 	{"spread_call_hole", 131072}, {"spread_call_set", 131072}, {"spread_call_100", 262144}, {"spread_call_iterator", 131072},
 	{"spread_call_or_set", 262144}, {"spread_call_seldom_set", 524288}, {"spread_call_then_set", 262144},
+	{"class_fields", 524288}, {"class_fields_ctor", 524288}, {"class_fields_made", 262144}, {"subclass_fields", 262144},
+	{"class_private_field", 524288}, {"class_private_method", 262144},
 	// The dict_past_cap tests fill the runtime's tree of layouts: the last.
 	{"mega_late", 1048576}, {"dict_past_cap", 4194304}, {"dict_past_cap_inline", 4194304},
 }
