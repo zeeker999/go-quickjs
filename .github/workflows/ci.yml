@@ -1,36 +1,52 @@
 name: Lane probe
 
-# A throwaway probe of the macOS stress lane's time: the VM's tests under
-# the lane's stress, with the JIT cache's counters and a sampler, on one
-# runner. Nothing else runs on this branch.
+# A throwaway probe of the macOS lanes' time: package vm's tests as the
+# stress lane and the native lane run them, at this branch (845ecc248 with
+# the JIT cache's counters) and at a3b5ff3bf, each with a sampler, on one
+# runner type. Nothing else runs on this branch.
 on:
   push:
     branches:
-      - lane-mac-probe-1
+      - lane-mac-probe-2
 
 permissions:
   contents: read
 
 jobs:
   probe:
-    name: Stress lane probe (macos-15)
+    name: ${{ matrix.lane }} lane at ${{ matrix.at }} (macos-15)
     runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [845ecc248, a3b5ff3bf]
+        lane: [stress, native]
     env:
       CGO_ENABLED: "0"
-      QUICKJS_REQUIRE_JIT: "1"
-      QJS_JIT_STRESS: threshold,budget=3,deopt=7
-      QJS_TEST_VIEWCHECKS: "1"
-      QJS_TEST_BROKENCHECKS: "1"
     steps:
-      - name: Check out repository
+      - name: Check out the probe
         uses: actions/checkout@v4
+        with:
+          path: probe
+
+      - name: Check out the code to test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.at == 'a3b5ff3bf' && 'a3b5ff3bffa8f14895d6d112c172ef36ee8492c6' || github.sha }}
+          path: src
+
+      # The sampler alone where the code has no counters.
+      - name: Add the sampler
+        if: matrix.at == 'a3b5ff3bf'
+        run: cp probe/internal/vm/zz_sample.go src/internal/vm/
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.27"
           cache: true
+          cache-dependency-path: src/go.sum
 
       - name: Machine
         run: |
@@ -40,16 +56,27 @@ jobs:
           sysctl vm.swapusage
           memory_pressure | tail -n 3
           df -h "$RUNNER_TEMP"
+          git -C src log --oneline -1
 
       - name: Build the VM's tests
+        working-directory: src
         run: go test -c -tags quickjs_jit -o "$RUNNER_TEMP/vm.test" ./internal/vm
 
       # The system's memory, the compressor and swap, and the test
-      # process's resident size, every 5 s for the rest of the job, each
-      # block timed.
+      # process's resident size: every 5 s to a file for the rest of the
+      # job, and a line every 30 s into the log of the step running.
       - name: Watch the system's memory
         run: |
           mkdir -p "$RUNNER_TEMP/probe"
+          cat > "$RUNNER_TEMP/brief.sh" <<'EOF'
+          while true; do
+            p=$(pgrep -f vm.test | head -n 1)
+            rss=$([ -n "$p" ] && ps -o rss= -p "$p" | tr -d ' ')
+            v=$(vm_stat | awk '/occupied by compressor/{c=$NF} /Pageouts/{o=$NF} /Swapouts/{s=$NF} /Pages free/{f=$NF} END{printf "free %s compressor %s pageouts %s swapouts %s", f, c, o, s}')
+            echo "[$(date +%T)] vm.test rss_kb ${rss:-none} | $v | swap $(sysctl -n vm.swapusage | awk '{print $6}') | $(memory_pressure -Q 2>/dev/null | tail -n 1)"
+            sleep 30
+          done
+          EOF
           nohup bash -c 'while true; do
             echo "== $(date +%T)"
             for p in $(pgrep -f "vm.test" || true); do echo "vm.test pid $p rss_kb $(ps -o rss= -p $p) cpu $(ps -o pcpu= -p $p)"; done
@@ -59,49 +86,65 @@ jobs:
             sleep 5
           done' > "$RUNNER_TEMP/probe/system.log" 2>&1 < /dev/null &
 
-      # The test alone: how much slower the machine is by itself.
+      # The test alone, the stress lane's environment: how much slower the
+      # machine is by itself.
       - name: TestJITBindingCopies/deopt alone
-        working-directory: internal/vm
+        if: matrix.lane == 'stress'
+        timeout-minutes: 11
+        working-directory: src/internal/vm
+        env:
+          QUICKJS_REQUIRE_JIT: "1"
+          QJS_JIT_STRESS: threshold,budget=3,deopt=7
+          QJS_TEST_VIEWCHECKS: "1"
+          QJS_TEST_BROKENCHECKS: "1"
         run: |
           D="$RUNNER_TEMP/probe/alone"
           mkdir -p "$D"
+          bash "$RUNNER_TEMP/brief.sh" & brief=$!
           ZZ_SAMPLE_DIR="$D" ZZ_ROOMLOG="$D/room.log" /usr/bin/time -l "$RUNNER_TEMP/vm.test" \
-            -test.run '^TestJITBindingCopies$/^deopt$' -test.count=1 -test.v -test.timeout 20m > "$D/test.log" 2> "$D/time.log" || echo "exit $?"
+            -test.run '^TestJITBindingCopies$/^deopt$' -test.count=1 -test.v -test.timeout 10m > "$D/test.log" 2> "$D/time.log" || echo "exit $?"
+          kill $brief || true
           grep -E '^(---|    ---|PASS|FAIL|ok)|templates' "$D/test.log" || true
           cat "$D/time.log"
           grep -E '^(MEM|PER)' "$D/room.log" || true
           tail -n 3 "$D/samples.log" || true
 
-      # The whole package as the lane runs it, with the memory limit its
-      # tests set, its parallelism and the tests around this one; each
-      # test's start and end timed (test2json -t) to lay the samples over.
-      - name: The VM's tests under stress
-        working-directory: internal/vm
+      # Package vm as the lane runs it: the stress lane's whole package, or
+      # the native lane's JIT and native tests, with the memory limit the
+      # package sets and its parallelism. Each test's end printed as it
+      # comes, timed (test2json -t), to lay the samples over.
+      - name: The VM's tests, as the ${{ matrix.lane }} lane runs them
+        timeout-minutes: 45
+        working-directory: src/internal/vm
         run: |
           D="$RUNNER_TEMP/probe/lane"
           mkdir -p "$D"
+          if [ "${{ matrix.lane }}" = stress ]; then
+            export QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7 QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1
+            run=.
+          else
+            run='JIT|Native'
+          fi
+          bash "$RUNNER_TEMP/brief.sh" & brief=$!
+          set +e
           ZZ_SAMPLE_DIR="$D" ZZ_ROOMLOG="$D/room.log" /usr/bin/time -l go tool test2json -t -p internal/vm "$RUNNER_TEMP/vm.test" \
-            -test.v=test2json -test.count=1 -test.timeout 40m > "$D/test.json" 2> "$D/time.log" || echo "exit $?"
-          python3 - "$D/test.json" <<'EOF'
+            -test.v=test2json -test.count=1 -test.timeout 44m -test.run "$run" 2> "$D/time.log" | tee "$D/test.json" | python3 -u -c '
           import json, sys
-          slow, fails, out = [], [], []
-          for line in open(sys.argv[1]):
+          for line in sys.stdin:
               try:
                   e = json.loads(line)
               except ValueError:
                   continue
               a, t = e.get("Action"), e.get("Test")
-              if a in ("pass", "fail") and t:
-                  slow.append((e.get("Elapsed", 0), a, t))
-                  if a == "fail":
-                      fails.append(t)
-              if a == "output" and not t:
-                  out.append(e["Output"])
-          print("failed:", fails[:40])
-          for s in sorted(slow, reverse=True)[:30]:
-              print("%8.1f s %s %s" % s)
-          print("".join(out[-40:]))
-          EOF
+              if a in ("pass", "fail") and t and (a == "fail" or e.get("Elapsed", 0) >= 20):
+                  print(e["Time"][11:19], "%7.1f s" % e.get("Elapsed", 0), a, t)
+              elif a == "output" and not t:
+                  print(e["Output"], end="")
+              elif a == "output" and ("panic:" in e["Output"] or "timed out" in e["Output"]):
+                  print(e["Output"], end="")
+          '
+          echo "exit ${PIPESTATUS[0]}"
+          kill $brief || true
           cat "$D/time.log"
           grep -E '^MEM' "$D/room.log" | tail -n 3 || true
           tail -n 5 "$D/samples.log" || true
@@ -109,13 +152,13 @@ jobs:
       - name: Memory over the run
         if: always()
         run: |
-          tail -n 2000 "$RUNNER_TEMP/probe/system.log" || true
+          tail -n 3000 "$RUNNER_TEMP/probe/system.log" || true
           cat "$RUNNER_TEMP/probe/lane/samples.log" || true
 
       - name: Keep the probe's files
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lane-probe
+          name: lane-probe-${{ matrix.lane }}-${{ matrix.at }}
           path: ${{ runner.temp }}/probe
           if-no-files-found: ignore
