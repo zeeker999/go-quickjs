@@ -2764,6 +2764,8 @@ func (s *jitState) makeRoom(need int) bool {
 	if held+need <= s.budget {
 		return true
 	}
+	zzT := time.Now()
+	defer zzRoomTime(s, zzT)
 	now := s.epoch()
 	if s.floorAt == now+1 && s.floor+need > s.budget {
 		// No more could be reclaimed at a look in this epoch, and nothing
@@ -2803,6 +2805,8 @@ func (s *jitState) makeRoom(need int) bool {
 		s.victimPos++
 		s.victimLeft -= x.bytes
 		s.reclaim(x, now)
+		zzRoomReclaimed++
+		zzG.reclaimed.Add(1)
 	}
 	if s.victimPos == len(s.victims) {
 		// Let go, not kept empty: it is listed anew at the next look, and
@@ -2818,12 +2822,30 @@ func (s *jitState) makeRoom(need int) bool {
 // nothing, and the floor is noted.
 func (s *jitState) listVictims(now uint64, need int) bool {
 	s.scans++
+	zzG.scans.Add(1)
 	clear(s.victims)
 	v, reclaimable := s.victims[:0], 0
 	for key, l := range s.lowered {
 		v = append(v, jitVictim{key: jitKey{Pointer: key}, l: l, class: jitVictimLowering, used: l.used, serial: l.made, bytes: l.bytes})
 	}
 	v = s.regVictims(v, now)
+	zzRoomWalked += uint64(len(v))
+	zzG.victims.Add(int64(len(v)))
+	zzG.walked.Add(int64(len(s.lowered) + len(s.regLowered) + len(s.regCache) + len(s.regLearned)))
+	zzRoomScan(s, len(s.lowered)+len(s.regLowered)+len(s.regCache)+len(s.regLearned))
+	zzRoomAll += uint64(len(s.lowered) + len(s.regLowered) + len(s.regCache) + len(s.regLearned))
+	zzU, zzUB := int64(0), int64(0)
+	for _, l := range s.regLearned {
+		if !l.regCounted {
+			zzRoomUncounted++
+			zzU++
+			zzUB += int64(jitEntryFixed + l.learnedBytes())
+		}
+	}
+	if zzU > zzG.uncounted.Load() {
+		zzG.uncounted.Store(zzU)
+		zzG.uncountedBytes.Store(zzUB)
+	}
 	for i := range v {
 		reclaimable += v[i].bytes
 	}

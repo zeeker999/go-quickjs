@@ -1484,6 +1484,9 @@ func (r *Runtime) Interrupted() error { return r.aborted() }
 // Close lets go of what the runtime has left with other agents: its waiters
 // in Atomics.waitAsync. It is safe to call from any goroutine.
 func (r *Runtime) Close() {
+	if zzRoomClose != nil {
+		zzRoomClose(r)
+	}
 	r.asyncWaits.close()
 	if r.debug != nil {
 		r.debug.close()

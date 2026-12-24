@@ -548,6 +548,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		case life.ssaSerial == 0:
 			life.ssaSerial++
 			s.compiled++
+			zzG.compiles.Add(1)
 		default:
 			life.ssaSerial++
 			s.reoptimized++

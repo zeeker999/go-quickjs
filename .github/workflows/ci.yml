@@ -1,653 +1,121 @@
-name: CI
+name: Lane probe
 
-# A change to documentation alone builds and tests nothing: CI runs when
-# anything else changes, with the documentation or without it. A tag runs
-# nothing either: GitHub applies no path filter to a tag, which would test
-# again a commit its branch has tested, so that a push names branches alone.
+# A throwaway probe of the macOS stress lane's time: the VM's tests under
+# the lane's stress, with the JIT cache's counters and a sampler, on one
+# runner. Nothing else runs on this branch.
 on:
   push:
     branches:
-      - "**"
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
-  pull_request:
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
+      - lane-mac-probe-1
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-# The account runs 20 jobs at once, 5 of them on macOS, and queues the rest:
-# a run of more jobs than that has its last ones start minutes late, the
-# long ones among them. So a check short enough is a step of a job of the
-# same Go and runner, not a job of its own -- the formatting, vet, the loop
-# hoists and the fuzzing one job, the race detector with the portability
-# builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
-# spec with the JIT's test262 -- and the run is 21 jobs, the one past
-# 20 starting when the first ends, after some 8 minutes. The job that took
-# longest, the native boundary's, is two but on arm64 Linux: its lanes
-# (below) each a job of its own.
 jobs:
-  # Format, vet, the loop-invariant pointer sums and the JIT's differential
-  # fuzzing: the newest Go's checks of the module, about 15 minutes in all.
-  verify:
-    name: Format, vet, loop hoists and fuzzing (Go 1.27)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  probe:
+    name: Stress lane probe (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CGO_ENABLED: "0"
+      QUICKJS_REQUIRE_JIT: "1"
+      QJS_JIT_STRESS: threshold,budget=3,deopt=7
+      QJS_TEST_VIEWCHECKS: "1"
+      QJS_TEST_BROKENCHECKS: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      # The newest Go: gofmt parses every file, the ones only a newer Go
-      # builds too -- generic methods, behind //go:build go1.27 -- which an
-      # older gofmt cannot.
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.27"
           cache: true
 
-      - name: Check formatting
-        shell: bash
+      - name: Machine
         run: |
-          files=$(gofmt -l .)
-          if [ -n "$files" ]; then
-            echo "The following files need gofmt:"
-            echo "$files"
-            exit 1
-          fi
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          go version
+          vm_stat
+          sysctl vm.swapusage
+          memory_pressure | tail -n 3
+          df -h "$RUNNER_TEMP"
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Build the VM's tests
+        run: go test -c -tags quickjs_jit -o "$RUNNER_TEMP/vm.test" ./internal/vm
 
-      # Go 1.27's loop invariant pass moves unsafe.Add's sums out of the
-      # branch that guards them, which with a nil base leaves nil+32 in a
-      # pointer slot live across calls (jitSortCopy's a.extAt()). hoistcheck
-      # builds the toolchain's compiler with a report of each sum the pass
-      # moves, builds every package and test binary with it, with and
-      # without the JIT and checkptr, and fails for a sum it does not know
-      # to be safe.
-      - name: Check the sums the compiler moves
-        run: go run ./internal/cmd/hoistcheck
-
-      # Generated programs, run in the interpreter, the tree tier and the
-      # JIT under stress, must give the same answer.
-      - name: Fuzz
-        id: fuzz
-        env:
-          CGO_ENABLED: "0"
-          QUICKJS_REQUIRE_JIT: "1"
-        # What native code covers differs from run to run, so nearly every
-        # input looks new to the fuzzer, which by default takes up to a
-        # minute to minimize each and fuzzes nothing meanwhile.
+      # The system's memory, the compressor and swap, and the test
+      # process's resident size, every 5 s for the rest of the job, each
+      # block timed.
+      - name: Watch the system's memory
         run: |
-          go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITDifferential$' -fuzztime=4m -fuzzminimizetime=10x
-          go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITBigInts$' -fuzztime=1m -fuzzminimizetime=10x
+          mkdir -p "$RUNNER_TEMP/probe"
+          nohup bash -c 'while true; do
+            echo "== $(date +%T)"
+            for p in $(pgrep -f "vm.test" || true); do echo "vm.test pid $p rss_kb $(ps -o rss= -p $p) cpu $(ps -o pcpu= -p $p)"; done
+            vm_stat | grep -E "free|active|inactive|speculative|wired|purgeable|compressor|Compressions|Decompressions|Pageins|Pageouts|Swapins|Swapouts"
+            sysctl -n vm.swapusage
+            memory_pressure -Q 2>/dev/null | tail -n 1
+            sleep 5
+          done' > "$RUNNER_TEMP/probe/system.log" 2>&1 < /dev/null &
 
-      # The input that failed, which the log does not show: the fuzzer
-      # starts from the corpus the cache keeps, so a failure it finds in
-      # CI may take hours to find again from the seeds alone.
-      - name: Keep the failing input
-        if: failure() && steps.fuzz.outcome == 'failure'
+      # The test alone: how much slower the machine is by itself.
+      - name: TestJITBindingCopies/deopt alone
+        working-directory: internal/vm
+        run: |
+          D="$RUNNER_TEMP/probe/alone"
+          mkdir -p "$D"
+          ZZ_SAMPLE_DIR="$D" ZZ_ROOMLOG="$D/room.log" /usr/bin/time -l "$RUNNER_TEMP/vm.test" \
+            -test.run '^TestJITBindingCopies$/^deopt$' -test.count=1 -test.v -test.timeout 20m > "$D/test.log" 2> "$D/time.log" || echo "exit $?"
+          grep -E '^(---|    ---|PASS|FAIL|ok)|templates' "$D/test.log" || true
+          cat "$D/time.log"
+          grep -E '^(MEM|PER)' "$D/room.log" || true
+          tail -n 3 "$D/samples.log" || true
+
+      # The whole package as the lane runs it, with the memory limit its
+      # tests set, its parallelism and the tests around this one; each
+      # test's start and end timed (test2json -t) to lay the samples over.
+      - name: The VM's tests under stress
+        working-directory: internal/vm
+        run: |
+          D="$RUNNER_TEMP/probe/lane"
+          mkdir -p "$D"
+          ZZ_SAMPLE_DIR="$D" ZZ_ROOMLOG="$D/room.log" /usr/bin/time -l go tool test2json -t -p internal/vm "$RUNNER_TEMP/vm.test" \
+            -test.v=test2json -test.count=1 -test.timeout 40m > "$D/test.json" 2> "$D/time.log" || echo "exit $?"
+          python3 - "$D/test.json" <<'EOF'
+          import json, sys
+          slow, fails, out = [], [], []
+          for line in open(sys.argv[1]):
+              try:
+                  e = json.loads(line)
+              except ValueError:
+                  continue
+              a, t = e.get("Action"), e.get("Test")
+              if a in ("pass", "fail") and t:
+                  slow.append((e.get("Elapsed", 0), a, t))
+                  if a == "fail":
+                      fails.append(t)
+              if a == "output" and not t:
+                  out.append(e["Output"])
+          print("failed:", fails[:40])
+          for s in sorted(slow, reverse=True)[:30]:
+              print("%8.1f s %s %s" % s)
+          print("".join(out[-40:]))
+          EOF
+          cat "$D/time.log"
+          grep -E '^MEM' "$D/room.log" | tail -n 3 || true
+          tail -n 5 "$D/samples.log" || true
+
+      - name: Memory over the run
+        if: always()
+        run: |
+          tail -n 2000 "$RUNNER_TEMP/probe/system.log" || true
+          cat "$RUNNER_TEMP/probe/lane/samples.log" || true
+
+      - name: Keep the probe's files
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-failure
-          path: |
-            internal/vm/testdata/fuzz/FuzzJITDifferential
-            internal/vm/testdata/fuzz/FuzzJITBigInts
+          name: lane-probe
+          path: ${{ runner.temp }}/probe
           if-no-files-found: ignore
-
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
-          # arm64 on Linux: the interpreter's arm64 build, on runners
-          # that are easier to get than macOS's.
-          - ubuntu-24.04-arm
-    steps:
-      # The machine, as the native boundary's jobs print it: a Windows
-      # runner's wrong answers in the VM's tests, which no other machine
-      # reproduces, are told from a change's by its CPU.
-      - name: Machine
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $p = Get-CimInstance Win32_Processor
-          "CPU: " + $p.Name + " | " + $p.Caption
-          "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
-
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Run tests
-        run: go test -count=1 ./...
-
-      # The VM's tests with the JIT made to compile on the first call and
-      # in the background, each compile installed at the third check after
-      # it was handed over (QJS_JIT_STRESS's background). It runs here
-      # rather than beside the JIT's test262, whose job it made the
-      # longest of the run: the jobs are as many as before, each shorter.
-      # This and every other command of the VM's tests run through
-      # internal/cmd/testslow, which prints their output as go test does
-      # and puts in the step's summary the ten slowest tests and the peak
-      # memory of the command's processes (on Linux and macOS, as
-      # /usr/bin/time gives it), so that where a job's time and memory go
-      # shows without its log read through. macOS's runners differ in
-      # speed by more than half: the step takes 20 to 30 minutes there, and
-      # more on the slowest, which its limit leaves room for.
-      - name: Run the VM's tests, compiling in the background
-        shell: bash
-        env:
-          CGO_ENABLED: "0"
-          QUICKJS_REQUIRE_JIT: "1"
-          QJS_JIT_STRESS: threshold,budget=3,deopt=7,background=3
-        run: go run ./internal/cmd/testslow -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm .
-
-      # The WebAssembly namespace is built only with the quickjs_wasm tag.
-      - name: Run the WebAssembly namespace's tests
-        run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
-
-  newest:
-    # The module builds with the Go go.mod names, which the jobs above test;
-    # this one tests what only a newer Go builds as well.
-    name: Test (Go 1.27)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      - name: Run tests
-        run: go test -count=1 ./...
-
-      # The WebAssembly namespace is built only with the quickjs_wasm tag.
-      - name: Run the WebAssembly namespace's tests
-        run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
-
-      - name: Check out the WebAssembly spec
-        uses: actions/checkout@v4
-        with:
-          repository: WebAssembly/spec
-          ref: f3268fa9dcb7d3a60d09546e743e7281e75cddb0
-          path: wasm-spec
-
-      - name: Check out the threads proposal
-        uses: actions/checkout@v4
-        with:
-          repository: WebAssembly/threads
-          ref: cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0
-          path: wasm-threads
-
-      # The WebAssembly spec and threads suites interpreted on 386, the
-      # other targets' in the JIT's test262 job. The JS API scripts build
-      # modules of a million types, functions and imports, more than a
-      # 32-bit process's address space holds: on 386 the namespace's own
-      # tests run without them.
-      - name: Run the spec scripts on 386
-        shell: bash
-        env:
-          CGO_ENABLED: "0"
-          GOARCH: "386"
-        run: |
-          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-          go test -tags quickjs_wasm ./wasm/wasmjs -count=1
-
-  # Every target builds, plain, with the JIT's tag and with WebAssembly's
-  # beside it, whatever builds it natively: an int is 32 bits on 386 and
-  # arm, where a constant past it fails the build (the spill slots' heaps
-  # had packed a gap and an index into an int), and a length past an int32
-  # is checked on 386. FreeBSD, which no job runs on, lacks constants of
-  # the other systems' calls (MAP_NORESERVE). Then the
-  # race detector's steps, which build with go.mod's Go too.
-  portability:
-    name: Portability builds and race detector
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build every target, plain, with the JIT and with WebAssembly
-        run: |
-          set -e
-          for target in linux/386 linux/arm windows/amd64 windows/arm64 darwin/arm64 linux/arm64 freebsd/amd64; do
-            for tags in "" "quickjs_jit" "quickjs_jit quickjs_wasm"; do
-              echo "== $target ${tags:-plain}"
-              GOOS=${target%/*} GOARCH=${target#*/} go build -tags "$tags" ./...
-            done
-          done
-
-      - name: Test lengths past an int32 on 386
-        run: GOARCH=386 go test . -run TestLengthsPastAnInt32
-
-      # Runtimes that share go-intl's data, and that share one Program.
-      - name: Test runtimes sharing go-intl's data and a program
-        run: go test -race -count=1 -run 'TestIntlConcurrentRuntimes|TestProgramRunsOnManyRuntimes' .
-
-      # The JIT's compiles on the process's workers, which share a compile
-      # with the runtime's goroutine (WithJITBackground): its tests, and the
-      # differential tests that compile in the background among their
-      # settings; and runtimes that run one program at once.
-      - name: Test compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential|ConcurrentRuntimes|ManyRuntimes' ./internal/vm .
-
-      # The WebAssembly JIT's optimizing tier compiling on the process's
-      # workers, its code placed while other code runs; and instances on
-      # goroutines of their own, storing as while the collector marks.
-      - name: Test the WebAssembly JIT compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp|ManyInstances' ./wasm/internal/engine ./internal/jit
-
-      # The WebAssembly namespace, all its tests: runtimes on goroutines of
-      # their own share what the engine and the bridge keep for the process.
-      # The first run is of the test whose runtimes are the process's first:
-      # a write only a first use makes is raced for by no later test.
-      - name: Test the WebAssembly namespace
-        run: |
-          go test -tags quickjs_wasm -race -count=1 -timeout 15m -run InstallInManyRuntimes ./wasm/wasmjs
-          go test -tags quickjs_wasm -race -count=1 -timeout 15m ./wasm/wasmjs
-          go test -tags 'quickjs_jit quickjs_wasm' -race -count=1 -timeout 15m ./wasm/wasmjs
-
-  # On arm64 Linux both lanes (below) run in one job; on amd64 Linux, Windows
-  # and macOS, whose jobs took the longest, each lane is a job of its own:
-  # "native" the native execution lane, the cross-checks, vet and the
-  # encodings, "checkptr" native pointer lifetimes.
-  native-boundary:
-    name: Native boundary (${{ matrix.os }}, ${{ matrix.lanes }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, lanes: native }
-          - { os: ubuntu-latest, lanes: checkptr }
-          - { os: ubuntu-24.04-arm, lanes: both }
-          - { os: windows-latest, lanes: native }
-          - { os: windows-latest, lanes: checkptr }
-          - { os: macos-15, lanes: native }
-          - { os: macos-15, lanes: checkptr }
-    env:
-      CGO_ENABLED: "0"
-      QUICKJS_REQUIRE_JIT: "1"
-      LANES: ${{ matrix.lanes }}
-    steps:
-      # The machine, first, which a failure on a Windows runner needs:
-      # a few of them have met corrupted memory ("found pointer to free
-      # object") in the steps below, in Check encodings and in Exercise
-      # native execution, which no other runner has in a thousand runs.
-      - name: Machine
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $p = Get-CimInstance Win32_Processor
-          "CPU: " + $p.Name + " | " + $p.Caption
-          "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
-
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      - name: Check native code and assembly
-        if: matrix.lanes != 'checkptr'
-        run: go vet -tags quickjs_jit ./internal/jit/... ./internal/vm
-
-      # Native execution; the compiler's cross-checks -- liveness against
-      # its reference, the origins and stores' checks it keeps against
-      # those made afresh -- and native pointer lifetimes, in two lanes at
-      # once, or but for arm64 Linux one lane a job (the matrix's lanes):
-      # native pointer lifetimes (checkptr), the longest, beside
-      # native execution and then the cross-checks, about as long
-      # together. The vm package's tests run mostly one at a time -- its
-      # heavy tests are serial -- so that one command used little more
-      # than one of the runner's CPUs, and the three one after another had
-      # taken slow runners past the job's 30 minutes. The amd64 runners
-      # are now the slowest: on Windows' EPYC 7763 and on Linux the native
-      # execution lane's vm command took up to 1,553 seconds, its
-      # cross-checks up to 875, and checkptr's up to 1,488, where the
-      # arm64 Linux runner took 590 to 873 and macOS 535 to 1,320. So each
-      # vm command has 40 minutes, about half again the most seen, and the
-      # job 60: the native lane, up to about 41 minutes with its setup,
-      # and half of that again. Both lanes in one job on amd64 Linux took 28
-      # to 53 minutes in 13 runs that passed, by the runner, and
-      # then checkptr's vm command ran out of its 40. At 30 and 45 minutes a
-      # run on the 7763 had both Windows jobs cancelled at the job's limit
-      # with every test passed. (Three lanes, the cross-checks a lane of
-      # their own, took each of macOS's three vm commands past 30 minutes
-      # on its three CPUs. Two lanes at once then ran out of the 40 minutes
-      # each on a slow one, twice at one commit, where another took 1,270
-      # and 1,485 seconds: one lane a job there since.) A lane stops at its
-      # first failing command, as bash -e had the step stop; each lane's
-      # output goes to a file, printed in full once both are done, so that
-      # a failure reads as it did. The checkptr lane leaves out the vm
-      # tests whose cost is not native code's pointers -- the native
-      # handlers' generation, the compile's growth with a function's size,
-      # arm64's encoding of long code, the JIT's budget over many runtimes
-      # and realms -- which the native execution lane runs. It runs, by
-      # name, TestMemoryMeterRecordApart too, whose fault (an address past
-      # an object's allocation) only checkptr sees. The
-      # cross-checks leave out the budget's two too: their compiles are
-      # the same few functions' again in each runtime and realm. Of the JIT's
-      # packages the native execution lane runs internal/jit alone: the
-      # compiler's (ssa, mir, lsra and the rest) have no file the JIT's tag
-      # builds and run nothing natively, so that the Test jobs' runs of
-      # them, with go.mod's Go and 1.27, are the same build; ssa's run again
-      # under the cross-checks.
-      - name: Exercise native execution, cross-check the compiler and native pointer lifetimes
-        shell: bash
-        run: |
-          # LANES: both, native or checkptr, the matrix's.
-          native=running lifetimes=running
-          [ "$LANES" = checkptr ] && native=skipped
-          [ "$LANES" = native ] && lifetimes=skipped
-          touch "$RUNNER_TEMP/native.log" "$RUNNER_TEMP/checkptr.log"
-          show() {
-            if [ "$native" != skipped ]; then
-              echo "=== Native execution, then the compiler's cross-checks: exit $native"
-              cat "$RUNNER_TEMP/native.log"
-            fi
-            if [ "$lifetimes" != skipped ]; then
-              echo "=== Native pointer lifetimes: exit $lifetimes"
-              cat "$RUNNER_TEMP/checkptr.log"
-            fi
-          }
-          # Cancelled at the job's timeout, the lanes' output so far.
-          trap 'show; exit 1' INT TERM
-          [ "$lifetimes" = skipped ] || go run ./internal/cmd/testslow -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked' > "$RUNNER_TEMP/checkptr.log" 2>&1 &
-          checkptr=$!
-          if [ "$native" = skipped ]; then :; elif { (go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit && go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native && go run ./internal/cmd/testslow -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native') && go run ./internal/cmd/testslow -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } > "$RUNNER_TEMP/native.log" 2>&1; then native=0; else native=$?; fi
-          if [ "$lifetimes" = skipped ]; then :; elif wait $checkptr; then lifetimes=0; else lifetimes=$?; fi
-          trap - INT TERM
-          show
-          case "$native" in 0|skipped) ;; *) exit 1 ;; esac
-          case "$lifetimes" in 0|skipped) ;; *) exit 1 ;; esac
-
-      # Both emitters' code, for every target, against golang.org/x/arch's
-      # disassemblers: a module of its own, so go-quickjs never depends on it.
-      - name: Check encodings
-        if: matrix.lanes != 'checkptr'
-        working-directory: internal/jit/verify
-        run: go test -tags quickjs_jit -count=1 ./...
-
-  # test262 with the JIT made to compile on the first call, poll Go every
-  # few back edges and finish in the interpreter from wherever it got to
-  # (QJS_JIT_STRESS, internal/vm), the VM's own tests under the same stress,
-  # and the WebAssembly spec and threads suites, interpreted and under the
-  # JIT: one job of the newest Go on each runner. The runner fails a run in
-  # which no test ran native code.
-  jit-conformance:
-    name: JIT test262 under stress, WebAssembly spec (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-15, ubuntu-24.04-arm]
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      # The machine, as the native boundary's jobs print it: a crash on a
-      # Windows runner here is told from a change's by its CPU.
-      - name: Machine
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $p = Get-CimInstance Win32_Processor
-          "CPU: " + $p.Name + " | " + $p.Caption
-          "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
-
-      # test262 counts a source's bytes and line terminators, and the spec
-      # scripts are read as they are: keep their LFs on Windows.
-      - name: Keep line endings
-        run: git config --global core.autocrlf false
-
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Check out test262
-        uses: actions/checkout@v4
-        with:
-          repository: tc39/test262
-          ref: e4fbf57745c6aae3d1f12f181ecef78b1665d812
-          path: test262
-
-      - name: Check out the WebAssembly spec
-        uses: actions/checkout@v4
-        with:
-          repository: WebAssembly/spec
-          ref: f3268fa9dcb7d3a60d09546e743e7281e75cddb0
-          path: wasm-spec
-
-      - name: Check out the threads proposal
-        uses: actions/checkout@v4
-        with:
-          repository: WebAssembly/threads
-          ref: cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0
-          path: wasm-threads
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      # Two lanes at once (.github/lanes.sh). One is the VM's own tests
-      # under the stress: those that count native calls, exits and compiles
-      # take the JIT's own thresholds (jitRuntimeForTest,
-      # jitDefaultsForTest), the rest run stressed, and the same tests
-      # compiling in the background run in the Test job. Beside them,
-      # test262 under the stress, then the spec scripts, interpreted and
-      # with every function compiled at its first call where the wasm JIT
-      # runs (amd64 on Linux and Windows, arm64 on macOS and Linux): as by
-      # default, no body compiled for the interpreter but the refused
-      # functions' (WASM_JIT=on), and the first call of a function with
-      # loops entering its native code at its first back edge (eager);
-      # then every call of a function with loops going on natively from a
-      # loop's head at its first back edge (WASM_JIT=osr); the JIT checked
-      # against the interpreter call by call; and both again with each
-      # module's native code held to 8 KiB, its code dropped and compiles
-      # refused at every turn.
-      #
-      # The vm tests keep about one and a half of the runner's four CPUs
-      # busy through most of their run, and test262 and the spec scripts
-      # all four for a few minutes each: together the lanes take about what
-      # the vm tests and test262 took one after the other, and the spec
-      # scripts' job of its own is gone. The namespace's spec tests, whose
-      # JS API scripts take 8 GB, run after the lanes (the next step), never
-      # beside the vm tests, whose heaviest take up to 10 GB, on runners of
-      # 16 GB. macOS's runners, of 3 CPUs and 7 GB, run the lanes one after
-      # the other. The vm tests keep 45 minutes: on macOS they took 1,256 to
-      # 1,661 seconds before the JIT's abandoned code was released.
-      - name: Run test262, the VM's tests and the spec scripts
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = macOS ]; then export LANES_SERIAL=1; fi
-          export WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads"
-          export TEST262_DIR="$GITHUB_WORKSPACE/test262"
-          stress="QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7"
-          # The VM's tests here check the walk against the contexts too, a
-          # view of the calling level made at every call of Go
-          # (QJS_TEST_VIEWCHECKS): elsewhere they run calls of Go as
-          # production does, the walk checked by the frame records alone.
-          # Their code also asks, after each call it made, whether what it
-          # depends on has broken meanwhile (QJS_TEST_BROKENCHECKS): a run
-          # that then goes on in it fails its test.
-          bash .github/lanes.sh \
-            "the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
-            "test262 under stress, then the spec scripts" "
-          $stress go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
-          go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'
-          WASM_JIT=on go test -tags quickjs_jit ./wasm/internal/spectest -count=1 -v 2>&1 | tee on.log | grep -E 'spec:|jit:|FAIL|^ok'
-          WASM_JIT=eager go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee jit.log | grep -E 'spec:|jit:|FAIL|^ok'
-          WASM_JIT=osr go test -tags quickjs_jit ./wasm/internal/spectest ./wasm/internal/engine -count=1 -v 2>&1 | tee osr.log | grep -E 'spec:|jit:|FAIL|^ok'
-          go test -tags quickjs_jit ./wasm/internal/spectest -run TestJITDifferential -count=1 -v 2>&1 | tee diff.log | grep -E 'modules|FAIL|^ok'
-          WASM_JIT=eager WASM_JIT_MEMLIMIT=8192 WASM_JIT_CLOCK=step go test -tags quickjs_jit ./wasm/internal/spectest -run 'TestSpec$|TestJITDifferential' -count=1 -v 2>&1 | tee mem.log | grep -E 'spec:|dropped|modules|FAIL|^ok'"
-
-      # The namespace's tests with the spec's JS API scripts, plain and with
-      # the JIT.
-      - name: Run the WebAssembly namespace's spec tests
-        shell: bash
-        run: |
-          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_wasm ./wasm/wasmjs -count=1
-          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_jit,quickjs_wasm ./wasm/wasmjs -count=1
-
-  # Code the runners' CPUs would not choose, on runners that would: the
-  # JIT's jumps padded off 32-byte boundaries as on Intel cores with the
-  # JCC erratum, which no runner has (QJS_JIT_PADJCC=1), with the
-  # encodings; amd64 without AVX, SSE4.1, SSE4.2, POPCNT and FMA, whose
-  # roundings and vectors run in Go, the optimizing tiers leaving what
-  # needs them to Go or to the baseline; and arm64 without FEAT_JSCVT,
-  # whose FJCVTZS every arm64 runner has. The tests expect what the CPU
-  # they run on does. A feature is turned off by GODEBUG, which
-  # golang.org/x/sys/cpu reads, given to the test binaries alone (-exec
-  # env): the runtime warns of cpu.jscvt, a feature it does not know, in
-  # every process GODEBUG reaches. Each a job of its own, of the short
-  # tests, some 12 to 15 minutes, beside the run's longer jobs.
-  cpu-variants:
-    name: CPU variants (${{ matrix.variant }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            variant: padded jumps
-            padjcc: "1"
-            godebug: ""
-            packages: ./internal/vm ./internal/jit/...
-          - os: ubuntu-latest
-            variant: no AVX, SSE4.1 or SSE4.2
-            padjcc: ""
-            godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off
-            packages: ./internal/vm ./internal/jit/... ./wasm/...
-          - os: ubuntu-24.04-arm
-            variant: no FJCVTZS
-            padjcc: ""
-            godebug: cpu.jscvt=off
-            packages: ./internal/vm ./internal/jit/... ./wasm/...
-    env:
-      CGO_ENABLED: "0"
-      QUICKJS_REQUIRE_JIT: "1"
-      QJS_JIT_PADJCC: ${{ matrix.padjcc }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      - name: Test the short tests
-        shell: bash
-        run: go run ./internal/cmd/testslow -title "short tests, ${{ matrix.variant }}" -- go test -json -exec "env GODEBUG=${{ matrix.godebug }}" -tags quickjs_jit -short -count=1 -timeout 25m ${{ matrix.packages }}
-
-      - name: Check padded encodings
-        if: matrix.padjcc == '1'
-        working-directory: internal/jit/verify
-        run: go test -tags quickjs_jit -count=1 ./...
-
-  # The JIT's kernels and the tree tier's, on arm64 (macOS and Linux)
-  # and amd64 (Linux). A shared
-  # runner's times are noisy, so the summary compares the tiers within one
-  # run: medians, and the JIT's time over the tree tier's.
-  jit-bench:
-    name: JIT kernels (${{ matrix.os }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/jit-wip'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15, ubuntu-24.04-arm]
-    env:
-      CGO_ENABLED: "0"
-      QUICKJS_REQUIRE_JIT: "1"
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      - name: Run the kernels
-        run: go test -tags quickjs_jit -run '^$' -bench '^BenchmarkJIT(NumericKernels|ArrayKernels|DenseKernels|NumericFields|HostRoundTrip|ScalarCalls)$' -benchtime 300ms -count 5 ./internal/vm | tee bench.txt
-
-      # Each includes compiling, so it shows first use too.
-      - name: Run the promotion benchmarks
-        run: go test -tags quickjs_jit -run '^$' -bench '^BenchmarkJIT(CallPromotion|KernelPromotion)$' -benchtime 200ms -count 3 ./internal/vm | tee promotion.txt
-
-      - name: Summarize
-        shell: python
-        run: |
-          import collections, os, re, statistics
-
-          def medians(path):
-              runs = collections.defaultdict(list)
-              for line in open(path):
-                  m = re.match(r"(Benchmark\S+?)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op", line)
-                  if m:
-                      runs[m.group(1)].append(float(m.group(2)))
-              kernels = collections.defaultdict(dict)
-              for name, times in runs.items():
-                  kernel, mode = name.rsplit("/", 1)
-                  kernels[kernel][mode] = statistics.median(times)
-              return kernels
-
-          rows = []  # name, tree, JIT
-          for kernel, modes in sorted(medians("bench.txt").items()):
-              if "ssa" in modes:
-                  rows.append((kernel, modes.get("existing"), modes["ssa"]))
-          for kernel, modes in sorted(medians("promotion.txt").items()):
-              for mode in ("eager", "automatic"):
-                  if mode in modes:
-                      rows.append((f"{kernel}/{mode}", modes.get("existing"), modes[mode]))
-          out = ["| Kernel | tree tier (us) | JIT (us) | JIT / tree |", "|---|---:|---:|---:|"]
-          us = lambda t: f"{t / 1000:.1f}" if t else "-"
-          for name, tree, jit in rows:
-              ratio = f"{jit / tree:.2f}x" if tree else "-"
-              out.append(f"| {name.removeprefix('BenchmarkJIT')} | {us(tree)} | {us(jit)} | {ratio} |")
-          table = "\n".join(out)
-          print(table)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write(f"### {os.environ['RUNNER_OS']} {os.environ['RUNNER_ARCH']}\n\n{table}\n")
