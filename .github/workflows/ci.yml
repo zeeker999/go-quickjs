@@ -70,7 +70,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/probe"
           cat > "$RUNNER_TEMP/brief.sh" <<'EOF'
           while true; do
-            p=$(pgrep -f vm.test | head -n 1)
+            p=$(pgrep -x vm.test | head -n 1)
             rss=$([ -n "$p" ] && ps -o rss= -p "$p" | tr -d ' ')
             v=$(vm_stat | awk '/occupied by compressor/{c=$NF} /Pageouts/{o=$NF} /Swapouts/{s=$NF} /Pages free/{f=$NF} END{printf "free %s compressor %s pageouts %s swapouts %s", f, c, o, s}')
             echo "[$(date +%T)] vm.test rss_kb ${rss:-none} | $v | swap $(sysctl -n vm.swapusage | awk '{print $6}') | $(memory_pressure -Q 2>/dev/null | tail -n 1)"
@@ -79,7 +79,7 @@ jobs:
           EOF
           nohup bash -c 'while true; do
             echo "== $(date +%T)"
-            for p in $(pgrep -f "vm.test" || true); do echo "vm.test pid $p rss_kb $(ps -o rss= -p $p) cpu $(ps -o pcpu= -p $p)"; done
+            for p in $(pgrep -x vm.test || true); do echo "vm.test pid $p rss_kb $(ps -o rss= -p $p) cpu $(ps -o pcpu= -p $p)"; done
             vm_stat | grep -E "free|active|inactive|speculative|wired|purgeable|compressor|Compressions|Decompressions|Pageins|Pageouts|Swapins|Swapouts"
             sysctl -n vm.swapusage
             memory_pressure -Q 2>/dev/null | tail -n 1
@@ -90,7 +90,7 @@ jobs:
       # machine is by itself.
       - name: TestJITBindingCopies/deopt alone
         if: matrix.lane == 'stress'
-        timeout-minutes: 11
+        timeout-minutes: 7
         working-directory: src/internal/vm
         env:
           QUICKJS_REQUIRE_JIT: "1"
@@ -102,7 +102,7 @@ jobs:
           mkdir -p "$D"
           bash "$RUNNER_TEMP/brief.sh" & brief=$!
           ZZ_SAMPLE_DIR="$D" ZZ_ROOMLOG="$D/room.log" /usr/bin/time -l "$RUNNER_TEMP/vm.test" \
-            -test.run '^TestJITBindingCopies$/^deopt$' -test.count=1 -test.v -test.timeout 10m > "$D/test.log" 2> "$D/time.log" || echo "exit $?"
+            -test.run '^TestJITBindingCopies$/^deopt$' -test.count=1 -test.v -test.timeout 6m > "$D/test.log" 2> "$D/time.log" || echo "exit $?"
           kill $brief || true
           grep -E '^(---|    ---|PASS|FAIL|ok)|templates' "$D/test.log" || true
           cat "$D/time.log"
@@ -114,7 +114,7 @@ jobs:
       # package sets and its parallelism. Each test's end printed as it
       # comes, timed (test2json -t), to lay the samples over.
       - name: The VM's tests, as the ${{ matrix.lane }} lane runs them
-        timeout-minutes: 45
+        timeout-minutes: 46
         working-directory: src/internal/vm
         run: |
           D="$RUNNER_TEMP/probe/lane"
