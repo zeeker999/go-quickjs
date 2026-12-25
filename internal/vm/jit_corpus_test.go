@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +24,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -268,11 +270,25 @@ func jitCodeHash(mc *mir.Code) string {
 		}
 		return uint64(n) | 0xadd<<48
 	}
-	// The instructions, a 64-bit immediate's address (amd64's movabs) by id;
-	// past them the constants they load, of eight bytes each (movImm), the
-	// addresses among them so.
+	// The instructions, a 64-bit immediate's address (amd64's movabs) and a
+	// linked call marker's description by id;
+	// past them, from the next multiple of eight bytes, the constants they
+	// load, of eight bytes each (movImm), the addresses among them so.
 	b := mc.Bytes
 	for i := 0; i < mc.Text; {
+		// A linked call marker's description, the address of the call's
+		// GoCallState just before the marker (abi.CallMarkerLinked).
+		if i+abi.CallLinkSize+abi.CallMarkerSize <= mc.Text {
+			if m := binary.LittleEndian.Uint64(b[i+abi.CallLinkSize:]); abi.CallMarkerHasLink(m) {
+				if _, k := abi.CallMarkerOf(m); int(k) < len(mc.Calls) {
+					if v := binary.LittleEndian.Uint64(b[i:]); v >= 1<<32 && v < 1<<47 {
+						binary.Write(h, binary.LittleEndian, id(v))
+						i += abi.CallLinkSize
+						continue
+					}
+				}
+			}
+		}
 		if i+10 <= mc.Text && b[i]&0xfe == 0x48 && b[i+1] >= 0xb8 && b[i+1] <= 0xbf {
 			if v := binary.LittleEndian.Uint64(b[i+2:]); v >= 1<<32 && v < 1<<47 {
 				h.Write(b[i : i+2])
@@ -284,7 +300,11 @@ func jitCodeHash(mc *mir.Code) string {
 		h.Write(b[i : i+1])
 		i++
 	}
-	for i := mc.Text; i < len(b); i += 8 {
+	// The constants start eight-byte aligned past the text: the bytes
+	// between, as they are.
+	at := min(len(b), (mc.Text+7)&^7)
+	h.Write(b[mc.Text:at])
+	for i := at; i < len(b); i += 8 {
 		if i+8 > len(b) {
 			h.Write(b[i:])
 			break
@@ -462,4 +482,105 @@ func jitOctaneCorpusForTest(t *testing.T, dir string) (*Runtime, []*closure) {
 		return cmp.Or(strings.Compare(a.fn.Script.Name, b.fn.Script.Name), cmp.Compare(a.fn.Start, b.fn.Start))
 	})
 	return r, cls
+}
+
+// TestJITCodeHashSees holds jitCodeHash, which takes the addresses a code
+// holds by the order they first appear in, to what it must not pass over:
+// one function compiled, and the hash of its code changed, one at a time,
+// in a byte of an instruction, in a constant that is a number, and in a
+// call's description, another's put in its place, differs from its own
+// each time. It needs no Octane files.
+func TestJITCodeHashSees(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	r.jitState().unavailable = true
+	src := `
+		function g(o) { return o.a + 1 }
+		function h(o) { return o.b * 3 }
+		var fs = [g, h];
+		function f(o, n) {
+			var s = 0.5;
+			for (var i = 0; i < n; i++) s += fs[i & 1](o) * 1.25 + o.c;
+			return s;
+		}
+		for (var k = 0; k < 60; k++) f({a: k, b: 2, c: 0.75}, 30);
+	`
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	fd := r.global.getOwn(r.atoms.intern("f")).value().Object().fn()
+	if fd == nil || fd.closure == nil {
+		t.Fatal("f is no closure")
+	}
+	cl := fd.closure
+	c := r.regOf(cl)
+	if c == nil {
+		t.Fatal("f has no register code")
+	}
+	var p *ir.Program
+	for _, kind := range []jitLowerKind{jitLowerSSA, jitLowerInline} {
+		if q, err := r.jitRegLower(cl, c.rc, kind); err == nil {
+			p = q
+			break
+		}
+	}
+	if p == nil {
+		t.Fatal("f is lowered for no kind")
+	}
+	w := jit.GetWorkspace()
+	defer jit.PutWorkspace(w)
+	sf, err := jitRegCorpusBuild(w, r, cl, c, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssa.Optimize(sf)
+	mc, err := mir.CompileWith(&w.MIR, sf, r.jit.enc, r.jit.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := jitCodeHash(mc)
+	if again := jitCodeHash(mc); again != own {
+		t.Fatalf("the same code hashed %s and %s", own, again)
+	}
+	changed := func(what string, edit func(m *mir.Code)) {
+		t.Helper()
+		m := *mc
+		m.Bytes = slices.Clone(mc.Bytes)
+		m.Calls = slices.Clone(mc.Calls)
+		m.GoCalls = slices.Clone(mc.GoCalls)
+		m.Exits = slices.Clone(mc.Exits)
+		edit(&m)
+		if jitCodeHash(&m) == own {
+			t.Errorf("%s: the hash is the code's own, %s", what, own)
+		}
+	}
+	// A byte of an instruction: the first, which no address is.
+	changed("an instruction's byte", func(m *mir.Code) { m.Bytes[0] ^= 1 })
+	// A constant that is a number: 1.25, 0.5 or 0.75 where the code loads it.
+	at := -1
+	for i := (mc.Text + 7) &^ 7; i+8 <= len(mc.Bytes); i += 8 {
+		switch math.Float64frombits(binary.LittleEndian.Uint64(mc.Bytes[i:])) {
+		case 1.25, 0.5, 0.75:
+			at = i
+		}
+	}
+	if at < 0 {
+		t.Fatalf("no constant of f's numbers among its %d bytes past the text", len(mc.Bytes)-mc.Text)
+	}
+	changed("a number among the constants", func(m *mir.Code) {
+		binary.LittleEndian.PutUint64(m.Bytes[at:], math.Float64bits(2.5))
+	})
+	// A call's description, another's in its place.
+	switch {
+	case len(mc.Calls) > 1 && mc.Calls[0] != mc.Calls[1]:
+		changed("a native call's description", func(m *mir.Code) { m.Calls[0] = m.Calls[1] })
+	case len(mc.GoCalls) > 1 && mc.GoCalls[0] != mc.GoCalls[1]:
+		changed("a call of Go's description", func(m *mir.Code) { m.GoCalls[0] = m.GoCalls[1] })
+	default:
+		t.Fatalf("f's code has %d native calls and %d calls of Go to swap a description of", len(mc.Calls), len(mc.GoCalls))
+	}
 }
