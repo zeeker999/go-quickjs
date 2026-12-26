@@ -6215,13 +6215,38 @@ makes the rest and fills the pool, so that one call of Go serves up to
 (CloneObjectIC), and makes a rest in a builtin that copies key by key.
 `TestJITRestByLayout`.
 
-For a call with one spread argument, `jitRegSpreadCall` reads the callee,
-receiver and array from the compiled operands when the array has dense
-elements and its ordinary iterator. It uses the interpreter's argument
-snapshot and call routines. Captured operands, nested native frames and
-metered execution use the whole-instruction path. A call that throws or
-invalidates the caller is finished at the exit with its saved result or
-exception, so the callee runs once.
+A call whose arguments are an array's elements, `f(...a)` (`call_spread`,
+`ssa.CallSite`'s `Spread`), is a forwarding call (`Forward`) of the
+functions its code learned: `mir`'s `spreadArgs` checks, before the call
+writes anything, that a is an array of at most `abi.MaxGoArgs` elements
+that iterates as the intrinsics do (`iteratesPlainly`) -- not asked of an
+array the register code made for the call -- and leaves the elements'
+address and count in the context, from which the callee's parameters and
+kept arguments are written (`givenArgs`) as a forwarding call's are from
+the frame's. An array with holes has its elements copied to the context
+first, undefined for each hole (`spreadHoles`, out of line), the code
+depending on the realm's no-elements protector. With `WithNodeQuirks` a
+sloppy function that has an `f.arguments` stays Go's to call (`callSite`):
+Go keeps the arguments, which the instruction does not say, and the array
+may be written before they are asked for.
+Any other array or iterable, and a function native code does not call, is
+Go's from native code, never an exit: `jitRegSpreadCall` iterates and calls
+of the operands the code passed, as the interpreter does of the registers',
+and learns the function where native code could have handed on the array
+(`jitRegForwardSeen`). A call that has once met anything else -- a Set, a
+string, a generator, an array whose iterator was replaced -- is Go's for
+good (`jitRegSpreadIterated`), before it was native or after, when the code
+is compiled again for it, once: a call that meets both would keep its loop
+compiled for the half that is native while the other half pays a call of Go
+on top of the iteration, more than the interpreter takes. What is let go of
+counts as learned (`jitLearned`'s `letGo`), so that the function's code for
+its loops, which learned less, goes with the code it was compiled beside.
+Nothing else is counted: an array native code hands on never comes to Go. A
+call that throws or invalidates the caller is finished at the exit with its
+saved result or exception, so the callee runs once.
+`TestJITSpreadCallNative`, `TestJITSpreadCallWaysOut`,
+`TestJITSpreadCallIterated`, `TestJITSpreadCallIteratedInLoop`,
+`TestJITSpreadCallOtherRealm`, `TestJITSpreadCallRandom`.
 
 **Loops' steps.** A for...of's or a for...in's step (`iter_next`, an
 `ir.IterStep` native code does not make itself) is a call of Go of the

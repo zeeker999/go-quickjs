@@ -2428,6 +2428,16 @@ type CallSite struct {
 	// otherwise, learning there what to call.
 	Forward bool
 	Apply   uintptr
+	// Spread marks, of a Forward call, register code's call_spread,
+	// f(...a): its operands f, the receiver and the array a -- Argc 2 --
+	// it checks a is an array native code reads the elements of as its
+	// iteration would (ArrayIter), of no more than the context has room
+	// for, and calls f with them. Go makes the call of any other, whole.
+	// Apply is 0, no apply being called; ArrayIter is 0 where a is an array
+	// the code made for the call. Protos, where the realm's protector holds,
+	// are the prototypes with no element an array with holes reads through
+	// them; without, Go calls with such an array's elements.
+	Spread bool
 	// FrameArgs says the callee's code reads its call's arguments past its
 	// parameters (ir.Program's FrameArgs): the call writes all Argc of
 	// them, and their count, to its callee's context (abi.Context's Args
@@ -14662,9 +14672,13 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		args[i] = b.read(reads[i], blk)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	f.cache(call).Calls, call.Index = f.siteOf(site), f.Keeps
+	calls := b.spreadSites(pc, n)
+	if calls == nil {
+		calls = f.siteOf(site)
+		b.operatedFrom(pc)
+	}
+	f.cache(call).Calls, call.Index = calls, f.Keeps
 	f.Keeps++
-	b.operatedFrom(pc)
 	if dest >= 0 {
 		cell := f.newValue(blk, OpCallCell, Source, call)
 		r := f.newValue(blk, OpKept, Tagged, cell, call)
@@ -14676,6 +14690,20 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		b.reloadAfterCall(blk)
 	}
 	return true
+}
+
+// spreadSites are the functions the call_spread at pc, of n operands, calls
+// natively (CallSite's Spread), or nil where Go makes it.
+func (b *builder) spreadSites(pc, n int) []*CallSite {
+	sites := b.fb.NativeCalls(pc)
+	if n != 3 || len(sites) == 0 || !sites[0].Spread {
+		return nil
+	}
+	var calls []*CallSite
+	for i := range sites {
+		calls = b.f.appendSite(calls, &sites[i])
+	}
+	return calls
 }
 
 // wholeEqual is the condition of a branch Go compares whole (ir's Whole on

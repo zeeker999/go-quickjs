@@ -9162,12 +9162,45 @@ func goCallWord(site *ssa.CallSite) uint64 {
 	if site.Accessor != ssa.AccessorNone {
 		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Accessor: site.Accessor, Key: site.Key})
 	}
+	if site.Spread {
+		// call_spread's, of f, the receiver and the array, run whole.
+		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: 3, Whole: true})
+	}
 	if site.Forward {
 		// apply_arguments' (GoCallForward), of f, apply and the receiver.
 		return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Forward: true})
 	}
 	return goOpWord(&ssa.CallSite{Go: ssa.GoCall, Argc: site.Argc, Method: site.Method, New: site.Pool != 0})
 }
+
+// forwardThis is which operand of a call of site, a forwarding one or one
+// through Function.prototype.call, is its callee's receiver: x of
+// f.apply(x, arguments) and G.call(x, ...), past the function read off f or
+// G; or the receiver of a call that spreads an array (ssa.CallSite's
+// Spread), f's next.
+func forwardThis(site *ssa.CallSite) int {
+	if site.Spread {
+		return 1
+	}
+	return 2
+}
+
+// Where in the context, among the operands of a call of Go, the call that
+// spreads an array (ssa.CallSite's Spread) keeps the array, and its
+// elements' address and count, from its checks to its callee's window.
+const (
+	spreadArray = int32(unsafe.Offsetof(abi.Context{}.GoArgs) + 2*unsafe.Sizeof(abi.GoArg{}))
+	spreadFrom  = int32(unsafe.Offsetof(abi.Context{}.GoArgs) + 3*unsafe.Sizeof(abi.GoArg{}))
+	spreadCount = spreadFrom + 8
+	// The elements of an array with holes, copied with undefined for each
+	// (spreadHoles): where the copy ends among the source's, and the copy, a
+	// word an element, for abi.MaxGoArgs of which there is room.
+	spreadEnd  = spreadFrom + int32(unsafe.Sizeof(abi.GoArg{}))
+	spreadHeld = spreadEnd + int32(unsafe.Sizeof(abi.GoArg{}))
+)
+
+// The copy has the room it is said to.
+const _ = uint(abi.MaxGoArgs-5)*uint(unsafe.Sizeof(abi.GoArg{})) - abi.MaxGoArgs*8
 
 // jitInOp reports whether op, a call of Go's word (goOpWord), is a call of
 // a function, a plain one or a method's, whose operands the context holds
