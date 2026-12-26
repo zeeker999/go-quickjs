@@ -132,6 +132,19 @@ jobs:
           # that are easier to get than macOS's.
           - ubuntu-24.04-arm
     steps:
+      - name: Sample the memory
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cat > "$RUNNER_TEMP/mem.ps1" <<'EOF'
+          while ($true) { $o = Get-CimInstance Win32_OperatingSystem; "$(Get-Date -Format HH:mm:ss) $([int]($o.FreePhysicalMemory/1024)) free of $([int]($o.TotalVisibleMemorySize/1024)) MB, commit free $([int]($o.FreeVirtualMemory/1024))" | Add-Content "$env:RUNNER_TEMP/mem.txt"; Start-Sleep 10 }
+          EOF
+            pwsh -NoProfile -Command 'Start-Process pwsh -ArgumentList "-NoProfile","-File","$env:RUNNER_TEMP/mem.ps1"'
+          else
+            nohup bash -c 'while :; do echo "$(date +%T) $(memory_pressure -Q | tail -1) $(sysctl -n vm.swapusage)"; sleep 10; done' > "$RUNNER_TEMP/mem.txt" 2>&1 &
+          fi
+
       # The machine, as the native boundary's jobs print it: a Windows
       # runner's wrong answers in the VM's tests, which no other machine
       # reproduces, are told from a change's by its CPU.
@@ -181,6 +194,14 @@ jobs:
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
         run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
+
+      - name: The memory's samples
+        if: always() && runner.os != 'Linux'
+        shell: bash
+        run: |
+          sysctl -n hw.memsize hw.ncpu 2>/dev/null || true
+          if [ "$RUNNER_OS" = Windows ]; then sort -k2 -n "$RUNNER_TEMP/mem.txt" | head -5; else sort -t: -k4 -n "$RUNNER_TEMP/mem.txt" | head -5; fi
+          awk 'NR % 6 == 1' "$RUNNER_TEMP/mem.txt"
 
   newest:
     # The module builds with the Go go.mod names, which the jobs above test;
@@ -333,6 +354,19 @@ jobs:
       CGO_ENABLED: "0"
       QUICKJS_REQUIRE_JIT: "1"
     steps:
+      - name: Sample the memory
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cat > "$RUNNER_TEMP/mem.ps1" <<'EOF'
+          while ($true) { $o = Get-CimInstance Win32_OperatingSystem; "$(Get-Date -Format HH:mm:ss) $([int]($o.FreePhysicalMemory/1024)) free of $([int]($o.TotalVisibleMemorySize/1024)) MB, commit free $([int]($o.FreeVirtualMemory/1024))" | Add-Content "$env:RUNNER_TEMP/mem.txt"; Start-Sleep 10 }
+          EOF
+            pwsh -NoProfile -Command 'Start-Process pwsh -ArgumentList "-NoProfile","-File","$env:RUNNER_TEMP/mem.ps1"'
+          else
+            nohup bash -c 'while :; do echo "$(date +%T) $(memory_pressure -Q | tail -1) $(sysctl -n vm.swapusage)"; sleep 10; done' > "$RUNNER_TEMP/mem.txt" 2>&1 &
+          fi
+
       # The machine, first, which a failure on a Windows runner needs:
       # a few of them have met corrupted memory ("found pointer to free
       # object") in the steps below, in Check encodings and in Exercise
@@ -431,6 +465,14 @@ jobs:
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 
+      - name: The memory's samples
+        if: always() && runner.os != 'Linux'
+        shell: bash
+        run: |
+          sysctl -n hw.memsize hw.ncpu 2>/dev/null || true
+          if [ "$RUNNER_OS" = Windows ]; then sort -k2 -n "$RUNNER_TEMP/mem.txt" | head -5; else sort -t: -k4 -n "$RUNNER_TEMP/mem.txt" | head -5; fi
+          awk 'NR % 6 == 1' "$RUNNER_TEMP/mem.txt"
+
   # test262 with the JIT made to compile on the first call, poll Go every
   # few back edges and finish in the interpreter from wherever it got to
   # (QJS_JIT_STRESS, internal/vm), and the WebAssembly spec and threads
@@ -449,6 +491,19 @@ jobs:
     env:
       CGO_ENABLED: "0"
     steps:
+      - name: Sample the memory
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cat > "$RUNNER_TEMP/mem.ps1" <<'EOF'
+          while ($true) { $o = Get-CimInstance Win32_OperatingSystem; "$(Get-Date -Format HH:mm:ss) $([int]($o.FreePhysicalMemory/1024)) free of $([int]($o.TotalVisibleMemorySize/1024)) MB, commit free $([int]($o.FreeVirtualMemory/1024))" | Add-Content "$env:RUNNER_TEMP/mem.txt"; Start-Sleep 10 }
+          EOF
+            pwsh -NoProfile -Command 'Start-Process pwsh -ArgumentList "-NoProfile","-File","$env:RUNNER_TEMP/mem.ps1"'
+          else
+            nohup bash -c 'while :; do echo "$(date +%T) $(memory_pressure -Q | tail -1) $(sysctl -n vm.swapusage)"; sleep 10; done' > "$RUNNER_TEMP/mem.txt" 2>&1 &
+          fi
+
       # The machine, as the native boundary's jobs print it: a crash on a
       # Windows runner here is told from a change's by its CPU.
       - name: Machine
@@ -542,6 +597,14 @@ jobs:
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_wasm ./wasm/wasmjs -count=1
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_jit,quickjs_wasm ./wasm/wasmjs -count=1
 
+      - name: The memory's samples
+        if: always() && runner.os != 'Linux'
+        shell: bash
+        run: |
+          sysctl -n hw.memsize hw.ncpu 2>/dev/null || true
+          if [ "$RUNNER_OS" = Windows ]; then sort -k2 -n "$RUNNER_TEMP/mem.txt" | head -5; else sort -t: -k4 -n "$RUNNER_TEMP/mem.txt" | head -5; fi
+          awk 'NR % 6 == 1' "$RUNNER_TEMP/mem.txt"
+
   # The VM's own tests under test262's stress, but on macOS (the job above):
   # those that count native calls, exits and compiles take the JIT's own
   # thresholds (jitRuntimeForTest, jitDefaultsForTest), the rest run
@@ -564,6 +627,19 @@ jobs:
     env:
       CGO_ENABLED: "0"
     steps:
+      - name: Sample the memory
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            cat > "$RUNNER_TEMP/mem.ps1" <<'EOF'
+          while ($true) { $o = Get-CimInstance Win32_OperatingSystem; "$(Get-Date -Format HH:mm:ss) $([int]($o.FreePhysicalMemory/1024)) free of $([int]($o.TotalVisibleMemorySize/1024)) MB, commit free $([int]($o.FreeVirtualMemory/1024))" | Add-Content "$env:RUNNER_TEMP/mem.txt"; Start-Sleep 10 }
+          EOF
+            pwsh -NoProfile -Command 'Start-Process pwsh -ArgumentList "-NoProfile","-File","$env:RUNNER_TEMP/mem.ps1"'
+          else
+            nohup bash -c 'while :; do echo "$(date +%T) $(memory_pressure -Q | tail -1) $(sysctl -n vm.swapusage)"; sleep 10; done' > "$RUNNER_TEMP/mem.txt" 2>&1 &
+          fi
+
       # The machine, as the native boundary's jobs print it: a crash on a
       # Windows runner here is told from a change's by its CPU.
       - name: Machine
@@ -606,6 +682,14 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then export QJS_TEST_WORDCHECKS=1; fi
           go run ./internal/cmd/testslow -procs -1 -memory 14 -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm
+
+      - name: The memory's samples
+        if: always() && runner.os != 'Linux'
+        shell: bash
+        run: |
+          sysctl -n hw.memsize hw.ncpu 2>/dev/null || true
+          if [ "$RUNNER_OS" = Windows ]; then sort -k2 -n "$RUNNER_TEMP/mem.txt" | head -5; else sort -t: -k4 -n "$RUNNER_TEMP/mem.txt" | head -5; fi
+          awk 'NR % 6 == 1' "$RUNNER_TEMP/mem.txt"
 
   # Code the runners' CPUs would not choose, on runners that would: the
   # JIT's jumps padded off 32-byte boundaries as on Intel cores with the
