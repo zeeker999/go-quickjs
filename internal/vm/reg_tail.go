@@ -186,7 +186,7 @@ func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, 
 			if (rfd.realm == nil || rfd.realm == r.Realm) && ro != r.callFn {
 				*e = regCallCache{callee: ro, kind: regCallNative | regCallThrough}
 			}
-		case rfd.closure != nil && !r.nodeQuirks:
+		case rfd.closure != nil && !legacyKept(r.nodeQuirks, rfd.closure.fn, rfd.closure.reg):
 			rcl, rrc, kind, this, enter := r.regCallKind(ro, rfd, true, c)
 			if enter && kind != 0 && !regTypedCross(rrc, c) {
 				e.callee, e.cl, e.rc, e.this, e.kind = ro, rcl, rrc, this, kind|regCallThrough
@@ -545,7 +545,7 @@ type regExtra struct {
 //
 //go:noinline
 func (r *Runtime) regDirectLegacy(o Object, cl *closure, c *regCode, base, m int, args []Value) (Value, error) {
-	if cl.fn.Strict || c.args {
+	if !legacyKept(true, cl.fn, c) {
 		// No f.arguments, or the arguments kept in the frame's args.
 		return r.regEnterW(o, cl, c, base, m, args, Undefined)
 	}
@@ -605,6 +605,11 @@ func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
 	c := f.cl.reg
 	if c == nil {
 		return nil, false
+	}
+	if c.args {
+		// It keeps its arguments itself, and has none: it was given none,
+		// whatever the instruction counts.
+		return nil, true
 	}
 	var kept []Value
 	all := false

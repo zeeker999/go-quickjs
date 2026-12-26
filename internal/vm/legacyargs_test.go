@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -106,6 +107,62 @@ var legacyArgsForms = []struct{ name, src, want string }{
 	{"callItself", "outer(3, 1, 2)", "2:2,K2"},
 }
 
+// legacyArgsThroughCall are the forms that call through
+// Function.prototype.call, legacyArgsThroughApply those through apply, and
+// legacyArgsCallbacks a built-in's calls of its callback.
+var legacyArgsThroughCall = []struct{ name, src, want string }{
+	{"via", "two.call(null, 1, 2, 3)", "3:1,B,3"},
+	{"viaAsMany", "two.call(null, 1, 2)", "2:1,B"},
+	{"viaFewer", "two.call(null, 1)", "1:1"},
+	{"viaNone", "two.call(null)", "0:"},
+	{"viaNoThis", "two.call()", "0:"},
+	{"viaCaptured", "captured.call(null, 1, 2, 3)", "3:1,B,3"},
+	{"viaCapturedAsMany", "captured.call(null, 1, 2)", "2:1,B"},
+	{"viaArguments", "uses.call(null, 1, 2, 3)", "3:1,2,3"},
+	{"viaArgumentsNone", "uses.call(null)", "0:"},
+	{"viaDefaults", "defaults.call(null, 1, 2, 3)", "3:1,2,3"},
+	{"viaSpread", "two.call(null, ...arr)", "3:1,B,3"},
+	{"viaBound", "captured.bind(null, 7)(1, 2)", "3:7,B,2"},
+	{"viaBoundCall", "Function.prototype.call.bind(two)(null, 1, 2, 3)", "3:1,B,3"},
+	{"viaAfterLonger", "two(1, 2, 3, 4); two.call(null, 1)", "1:1"},
+	{"viaConstructor", "function K(a) { two.call(this, a) } new K(1)", "1:1"},
+	{"viaDeep", "(function f(n) { if (n) f.call(null, n - 1, 'x', 'y'); else last = show(f.arguments) })(3)", "3:0,x,y"},
+}
+
+var legacyArgsThroughApply = []struct{ name, src, want string }{
+	{"apply", "(function () { two.apply(this, arguments) })(1, 2, 3)", "3:1,B,3"},
+	{"applyFewer", "(function () { two.apply(this, arguments) })(1)", "1:1"},
+	{"applyNone", "(function () { two.apply(this, arguments) })()", "0:"},
+	{"applyAssigned", "(function (a, b) { a = 'Z'; two.apply(this, arguments) })(1, 2, 3)", "3:Z,B,3"},
+	{"applyAssignedStrict", "(function (a, b) { 'use strict'; a = 'Z'; two.apply(this, arguments) })(1, 2, 3)", "3:1,B,3"},
+	{"applyCaptured", "(function (a, b) { captured.apply(this, arguments) })(1, 2, 3)", "3:1,B,3"},
+	{"applyCapturedThere", "(function (a, b) { var g = function () { return b }; b = 'Y'; captured.apply(this, arguments) })(1, 2, 3)", "3:1,B,3"},
+	{"applyTwice", "function q() { two.apply(this, arguments) } (function () { q.apply(this, arguments) })(1, 2, 3)", "3:1,B,3"},
+	{"applyConstructor", "function K() { two.apply(this, arguments) } new K(1, 2, 3)", "3:1,B,3"},
+	{"applyArray", "captured.apply(null, arr)", "3:1,B,3"},
+	{"applyArrayNone", "two.apply(null)", "0:"},
+	{"reflect", "Reflect.apply(two, null, arr)", "3:1,B,3"},
+}
+
+var legacyArgsCallbacks = []struct{ name, src, want string }{
+	{"map", "[5].map(function f(v, i, w) { v = 'V'; last = show(f.arguments) })", "3:V,0,{}"},
+	{"mapFewer", "[5].map(first)", "3:A,0,{}"},
+	{"mapNone", "[5].map(none)", "3:5,0,{}"},
+	{"mapCaptured", "[5].map(captured)", "3:5,B,{}"},
+	{"mapMore", "[5].map(function f(v, i, w, x, y) { x = 'X'; last = show(f.arguments) })", "3:5,0,{}"},
+	{"forEach", "[5].forEach(function f(v, i, w) { i = 'I'; last = show(f.arguments) })", "3:5,I,{}"},
+	{"filter", "[5].filter(function f(v, i, w) { w = 'W'; last = show(f.arguments) })", "3:5,0,W"},
+	{"some", "[5].some(function f(v, i, w) { last = show(f.arguments) })", "3:5,0,{}"},
+	{"findIndex", "[5].findIndex(function f(v, i, w) { last = show(f.arguments) })", "3:5,0,{}"},
+	{"reduce", "[5].reduce(function f(p, v, i, w) { p = 'P'; last = show(f.arguments) }, 0)", "4:P,5,0,{}"},
+	{"reduceFewer", "[5].reduce(two, 0)", "4:0,B,0,{}"},
+	{"sort", "[2, 1].sort(function f(a, b) { a = 'A'; last = show(f.arguments); return 0 })", "2:A,2"},
+	{"replace", "'ab'.replace(/a/, two)", "3:a,B,ab"},
+	{"from", "Array.from([1], two)", "2:1,B"},
+	{"typed", "new Int8Array([5]).forEach(function f(v, i, w) { v = 'V'; last = show(f.arguments) })", "3:V,0,{}"},
+	{"inside", "[5].map(function (v, i, w) { two.call(null, v, i, 3, 4) })", "4:5,B,3,4"},
+}
+
 // legacyArgsForTest runs form src n times in r, each in a function of its own,
 // and returns what its f.arguments was, every other answer it gave after the
 // first.
@@ -135,7 +192,7 @@ func legacyArgsForTest(t *testing.T, r *Runtime, src string, n int) string {
 func TestLegacyArgumentsForms(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{true, false} {
-		for _, c := range legacyArgsForms {
+		for _, c := range slices.Concat(legacyArgsForms, legacyArgsThroughCall, legacyArgsThroughApply, legacyArgsCallbacks) {
 			r := newTestRuntime(t, Config{NodeQuirks: true, test: &testConfig{native: switchOf(native)}})
 			if got := legacyArgsForTest(t, r, c.src, 4); got != c.want {
 				t.Errorf("native %v, %s: %s\ngot  %s\nwant %s", native, c.name, c.src, got, c.want)

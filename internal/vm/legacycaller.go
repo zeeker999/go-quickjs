@@ -250,6 +250,21 @@ func legacyReadsNow(fn *bytecode.Function, k int) bool {
 		(k >= len(fn.Locals) || !fn.Locals[k].Captured)
 }
 
+// legacyKept reports whether a call of a function of fn's code, whose
+// register code is rc -- nil for none made yet -- that the interpreter makes
+// through Function.prototype.call or apply, or a built-in makes, keeps its
+// arguments for f.arguments. quirks is the runtime's WithNodeQuirks. An
+// ordinary call's count is its caller's instruction's (regLegacyCount),
+// which through call counts the receiver too and at an apply is none; so a
+// call through either is callThrough's or callDirect's, which keep every
+// argument (regDirectLegacy), and no handler or call cache enters the
+// function in the caller's window. A strict function's arguments nothing
+// reads, and one that keeps them in its frame (regCode's args) answers from
+// there.
+func legacyKept(quirks bool, fn *bytecode.Function, rc *regCode) bool {
+	return quirks && !fn.Strict && (rc == nil || !rc.args)
+}
+
 // isEvalFn reports whether a function is some realm's %eval%.
 func (r *Runtime) isEvalFn(o Object) bool {
 	if o == 0 {

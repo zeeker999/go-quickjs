@@ -526,9 +526,9 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 				return Undefined, nil, false
 			}
 			*e = regCallCache{callee: o, kind: regCallNative | regCallThrough}
-		case fd.closure == nil || r.nodeQuirks:
-			// With Node's quirks, f.arguments reads the arguments as call
-			// passed them (regDirectLegacy): callThrough's.
+		case fd.closure == nil || legacyKept(r.nodeQuirks, fd.closure.fn, fd.closure.reg):
+			// f.arguments reads the arguments as call passed them
+			// (regDirectLegacy): callThrough's.
 			return Undefined, nil, false
 		default:
 			cl, rc, kind, this, enter := r.regCallKind(o, fd, true, c)
@@ -862,7 +862,9 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 	var v Value
 	var err error
 	if r.nodeQuirks && !fn.Strict && !c.args {
-		// f.arguments reads the arguments as they were passed.
+		// f.arguments reads the arguments as they were passed. This is
+		// legacyKept written out, which the call path's code stays as it
+		// is by; TestLegacyKeptByGo holds the two to one answer.
 		v, err = r.regScopedLegacy(callee, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
 	} else {
 		v, err = r.regEnterScoped(callee, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
