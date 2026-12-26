@@ -79,10 +79,74 @@ func (r *Runtime) hostLeave(depth int) {
 	p := recover()
 	if p == nil {
 		r.unwoundBy("the goroutine exited under a call into the runtime")
-		return
+	} else {
+		r.unwoundBy(p)
 	}
-	r.unwoundBy(p)
-	panic(p)
+	if depth == 0 && r.hostCalls == 0 {
+		r.left = true
+		if r.releaseDue {
+			r.ReleaseClosed()
+		}
+	}
+	if p != nil {
+		panic(p)
+	}
+}
+
+// releaseLeft puts r, closed, whose outermost call ended abnormally
+// (left), in the state a runtime is in that nothing runs in, for
+// ReleaseClosed to let go of what it holds as of any other's: its frames,
+// its stack, the contexts and the code its native code was in. Nothing of
+// them runs again: each function whose frame lay in them has been
+// unwound, its deferred functions run, native code keeps no address on the
+// goroutine's stack, and the runtime runs no more script. The closures
+// that captured variables of the frames close over them, which would hold
+// the stack. The stack is not another runtime's then: a fault of the
+// engine's may have written past what is known to be written.
+func (r *Runtime) releaseLeft() {
+	r.left = false
+	for _, block := range r.frames {
+		for i := range block {
+			closeLeft(block[i].openUpvalues)
+		}
+		clear(block)
+	}
+	r.frameDepth, r.frameHigh = 0, 0
+	r.regExtras, r.argStack = nil, nil
+	clear(r.stack)
+	r.stack, r.stackTop, r.stackHigh = nil, 0, 0
+	r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
+	r.leaveJIT()
+}
+
+// leaveFailed tells a test's runtime of p, a panic of leaveJIT's, on whose
+// stack it is called.
+func (r *Runtime) leaveFailed(p any) {
+	if t := r.test; t != nil && t.leaveFailed != nil {
+		t.leaveFailed(p, debug.Stack())
+	}
+}
+
+// FailLeft has r panic, with the panic and its stack, where the release of
+// its JIT panics once a panic has unwound it, in place of passing over it
+// (leaveJIT): for the tests of the module's other packages (hostaccess's
+// JITCrashesFail).
+func (r *Runtime) FailLeft() {
+	if r.test == nil {
+		r.test = new(testConfig)
+	}
+	r.test.leaveFailed = func(p any, stack []byte) {
+		panic(fmt.Sprintf("vm: the release of an unwound runtime's JIT panicked: %v\n%s", p, stack))
+	}
+}
+
+// closeLeft closes the upvalues open in a frame that was left.
+func closeLeft(open []*upvalue) {
+	for _, u := range open {
+		if u != nil {
+			u.close()
+		}
+	}
 }
 
 // FrameDepth is r's frame depth, for LeftSince.

@@ -623,11 +623,11 @@ func jitNoViewKey() string {
 // place that asks for one in turn, each in a runtime of its own: the host's
 // call ends there with a panic -- which the embedding interface returns as
 // its internal error -- with nothing of the script run after, no catch or
-// finally of its among it, and the runtime then closes with no look at its
-// levels. So it does where the call is one a Go function under the script
-// made, which recovers the panic and returns to the script: the script does
-// not go on. It runs in the build with the checks, which alone asks where no
-// context is missing.
+// finally of its among it, and the runtime then lets go of its frames and
+// its levels as it closes, asking for no view of one. So it does where the
+// call is one a Go function under the script made, which recovers the panic
+// and returns to the script: the script does not go on. It runs in the build
+// with the checks, which alone asks where no context is missing.
 func TestJITNoViewEndsTheCall(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -729,13 +729,14 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 					if failed != 1 || len(looked) != 0 {
 						t.Errorf("after it: asked %d times more, the script ran %v", failed-1, looked)
 					}
-					// The frames the panic left count as running still, so
-					// closing lets go of nothing they hold and reads no level.
+					// The frames the panic left count as running until the
+					// runtime closes, which lets go of all they hold and reads
+					// no level for it.
 					depth := r.frameDepth
 					r.Close()
 					r.ReleaseClosed()
-					if depth == 0 || r.frameDepth != depth || r.stack == nil || failed != 1 {
-						t.Errorf("closed after it: %d frames, then %d, stack let go %v, asked %d times more", depth, r.frameDepth, r.stack == nil, failed-1)
+					if depth == 0 || r.frameDepth != 0 || r.stack != nil || r.jit != nil || failed != 1 {
+						t.Errorf("closed after it: %d frames, then %d, stack let go %v, the JIT's state %v, asked %d times more", depth, r.frameDepth, r.stack == nil, r.jit == nil, failed-1)
 					}
 				})
 			}

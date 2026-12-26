@@ -482,6 +482,10 @@ type runtimeTail struct {
 	// native handlers read.
 	unwound   *Unwound
 	OnUnwound func()
+	// left says the outermost call into the runtime ended abnormally
+	// (hostLeave): what its frames were in runs no more, though the depths
+	// say otherwise. releaseDue says ReleaseClosed was called before then.
+	left, releaseDue bool
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1635,8 +1639,18 @@ func (r *Runtime) regEnterRefused(base, argc int, err error) error {
 // below its own frames' tops for its script's memory, and holds it. A
 // script that runs after this, from a function the host kept, finds no
 // room on the stack and throws a RangeError.
+//
+// A runtime whose script a panic or its goroutine's exit unwound (Unwound)
+// counts as running for good, its frames left; once the call that ran it
+// has ended, nothing of them runs, and they are let go of (releaseLeft).
+// Called before that, by a Go function's deferred Close under the call,
+// it does its work as that call ends (hostLeave).
 func (r *Runtime) ReleaseClosed() {
+	if r.left {
+		r.releaseLeft()
+	}
 	if r.frameDepth > 0 || r.hostCalls > 0 {
+		r.releaseDue = true
 		return
 	}
 	r.releaseAllWeakMaps()

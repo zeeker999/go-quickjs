@@ -8779,7 +8779,13 @@ regular expression's compile, a back edge's flush.
 - `ReleaseClosed` releases code once native frames have unwound; code a
   suspended run still uses stays until the run leaves it, and a level Go
   runs beside native callees pins its code (see [Native
-  calls](#native-calls)).
+  calls](#native-calls)). Where a panic or a goroutine's exit unwound the
+  runtime's calls, their runs, levels and pins stay counted; once the
+  outermost call into the runtime has ended, none of them goes on, native
+  code having left no address on the goroutine's stack, and the release
+  clears them first (`leaveJIT`, `TestJITUnwoundCodeReleased`). A state so
+  broken that its release panics is dropped whole; a runtime of the tests
+  fails then, and where the release kept the state (`leaveFailed`).
 - A failed release keeps ownership for a retry.
 - A cleanup (`runtime.AddCleanup`) on each `SSACode` and `RawCode`
   releases the code of a runtime the host dropped without `Close`, once

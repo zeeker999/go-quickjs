@@ -4,6 +4,7 @@ package vm
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -3417,6 +3418,59 @@ func jitArmEpoch() {
 		jitGCEpoch.Add(1)
 		jitArmEpoch()
 	})
+}
+
+// leaveJIT releases r's compiled code (releaseJIT) once a panic has
+// unwound every run of it (releaseLeft): it counts as run by nothing first,
+// nor do the contexts it ran in. Where the panic was a fault of the
+// engine's that left this state broken, which the release meets, the state
+// is dropped whole and goes, its code with it, as the collector finds it
+// unused: a Close does not panic for it, but a test's runtime is told
+// (leaveFailed). A release that keeps the state, for code that counts as run
+// still, is such a fault.
+func (r *Runtime) leaveJIT() {
+	s := r.jit
+	if s == nil {
+		return
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			r.jit = nil
+			r.leaveFailed(p)
+		}
+	}()
+	// What a native callee's closures captured of its locals: they are
+	// cleared by now, and nothing reads them.
+	for _, open := range s.calleeOpen {
+		closeLeft(open)
+	}
+	r.jitLazyTop, s.lazy, s.calleeOpen = 0, nil, nil
+	s.ctxTop, s.regRunAt, s.bridged = 0, 0, 0
+	s.goRuns, s.goPinned = nil, nil
+	unused := func(e *jitRegEntry) {
+		e.runs, e.busy, e.levels, e.pins = 0, 0, 0, 0
+		if e.life != nil {
+			for _, o := range e.life.osr {
+				o.runs, o.busy, o.levels, o.pins = 0, 0, 0, 0
+			}
+		}
+	}
+	for _, e := range s.regCache {
+		unused(e)
+	}
+	for _, e := range s.regParked {
+		unused(e)
+	}
+	s.abandonJobs()
+	for n := len(s.regRetired); n != 0; n = len(s.regRetired) {
+		e := s.regRetired[n-1]
+		unused(e)
+		s.regCloseUnused(e)
+	}
+	r.releaseJIT()
+	if r.jit != nil {
+		panic(fmt.Sprintf("vm: the JIT's state is not released: %d functions' code, %d let go of, context %d", len(s.regCache), len(s.regRetired), s.ctxTop))
+	}
 }
 
 // releaseJIT releases a closed runtime's compiled code, and reports whether

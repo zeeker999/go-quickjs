@@ -120,6 +120,11 @@ type testConfig struct {
 	// releasing, if set, is called as the runtime releases its JIT, before
 	// its compiles in the background are let go.
 	releasing func(*Runtime)
+	// leaveFailed, if set, is given what the release of the JIT of a
+	// runtime a panic unwound itself panicked with, and the stack of it,
+	// which the release otherwise passes over (leaveJIT): a fault of the
+	// engine's.
+	leaveFailed func(p any, stack []byte)
 }
 
 // testSwitch is a switch of testConfig: the process's default, or on or

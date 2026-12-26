@@ -82,7 +82,10 @@ who writes past the stack's top and leaves without the callee's entry
 raises the high water first (`TestJITWindowLeftIsCleared`). A closed
 runtime's stack goes to the next one clear whole, what lies past the high
 water looked at too (`ReleaseClosed`,
-`TestClosedRuntimeLeavesNothing`).
+`TestClosedRuntimeLeavesNothing`). One whose script a panic or a
+goroutine's exit unwound keeps its frames and its depth as they were left
+until it is closed and the outermost call has ended, and its stack goes to
+no other (`releaseLeft`, `TestUnwoundRuntimeGivesItsMemoryBack`).
 A sweep of the stale slots while frames run -- at an interpreted back
 edge's check or a native poll -- leaves the high water where it is: a
 caller's registers past its callee's frame are written again once the

@@ -50,7 +50,11 @@ var (
 // JITCrashesAtEnd): a compile a panic ended in is a refusal outside a test,
 // which a test that passed had passed by. A test of the module's that
 // closes such a runtime fails on it.
+//
+// It has the runtime panic, too, where the release of its JIT meets a fault
+// after a panic unwound it (vm.Runtime's FailLeft).
 func JITCrashesFail(rt any) {
+	VM(rt).FailLeft()
 	if n, list := VM(rt).JITCrashesAtEnd(); n != 0 {
 		panic(JITCrashesError(n, list))
 	}

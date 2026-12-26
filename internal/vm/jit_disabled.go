@@ -209,6 +209,7 @@ func (*Runtime) JITBaselineEnabled() bool { return false }
 
 func (*Runtime) initJIT(bool, int64, bool) {}
 func (*Runtime) releaseJIT() bool          { return false }
+func (*Runtime) leaveJIT()                 {}
 
 // jitMeterValues visits nothing: no native code holds values.
 func (*Runtime) jitMeterValues(func(Value)) {}
