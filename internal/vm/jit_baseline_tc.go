@@ -17,6 +17,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/bignum"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -455,17 +456,19 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 // registers its block holds: R[A] = R[B] op R[C] as the slow paths make
 // it, the marks theirs where the runtime reads them (regBigOf). It
 // reports 1 where it made it; 0, anything else -- an operand that is no
-// BigInt, an operator that throws -- leaves the instruction to its
-// handler, nothing done: an operator of BigInts runs no code, and what it
-// makes before it throws is only allocated.
+// BigInt, an operator that may throw or that the host may stop
+// (blBigShift) -- leaves the instruction to its handler, nothing done. It
+// throws nothing and runs no code: Go has made no frame for it, and an
+// error's trace would read frames that are not made.
 //
 //go:nocheckptr
 func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
 	a, b := regs[w.B()], regs[w.C()]
-	if !a.IsBigInt() || !b.IsBigInt() {
+	if !a.IsBigInt() || !b.IsBigInt() || blBigLong(a, b) {
 		return 0
 	}
 	var op bytecode.Op
+	bits := false
 	switch w.Op() {
 	case bytecode.RAdd:
 		op = bytecode.OpAdd
@@ -474,18 +477,22 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	case bytecode.RMul:
 		op = bytecode.OpMul
 	case bytecode.RBitAnd:
-		op = bytecode.OpBitAnd
+		op, bits = bytecode.OpBitAnd, true
 	case bytecode.RBitOr:
-		op = bytecode.OpBitOr
+		op, bits = bytecode.OpBitOr, true
 	case bytecode.RBitXor:
-		op = bytecode.OpBitXor
-	case bytecode.RShl:
-		op = bytecode.OpShl
-	case bytecode.RShr:
-		op = bytecode.OpShr
+		op, bits = bytecode.OpBitXor, true
+	case bytecode.RShl, bytecode.RShr:
+		if blBigShiftLeft(b) {
+			return 0
+		}
+		op, bits = bytecode.OpShl, true
+		if w.Op() == bytecode.RShr {
+			op = bytecode.OpShr
+		}
 	case bytecode.RBin:
 		op = bytecode.Op(w.X())
-		if op != bytecode.OpDiv && op != bytecode.OpMod {
+		if op != bytecode.OpDiv && op != bytecode.OpMod || blBigZero(b) {
 			return 0
 		}
 	default:
@@ -494,13 +501,10 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	r := ctx.st.r
 	var v Value
 	var err error
-	switch op {
-	case bytecode.OpAdd:
-		v, err = r.add(a, b)
-	case bytecode.OpSub, bytecode.OpMul, bytecode.OpDiv, bytecode.OpMod:
-		v, err = r.arith(op, a, b)
-	default:
-		v, err = r.regBinary(op, a, b)
+	if bits {
+		v, err = r.bigBits(op, a, b)
+	} else {
+		v, err = r.bigOp(op, a, b)
 	}
 	if err != nil {
 		return 0
@@ -521,6 +525,33 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	}
 	regs[w.A()] = v
 	return 1
+}
+
+// What nativeBLBig leaves to the handler: operands of bignum.Long words or
+// more together (blBigLong), a division by zero (blBigZero), and a shift by
+// blBigShift or more or by less than -blBigShift (blBigShiftLeft). What it
+// makes has a result of fewer than 1<<16 bits, so it is within a BigInt's
+// size, reserves no memory (reserveBigInt) and never asks whether the host
+// has stopped it (bigCheck): it cannot throw.
+const blBigShift = 1 << 15
+
+func blBigLong(a, b Value) bool { return blBigWords(a)+blBigWords(b) >= bignum.Long }
+
+// blBigZero reports whether the BigInt b is zero, which only one held in its
+// Value is.
+func blBigZero(b Value) bool { return b.isInt64Big() && b.int64Big() == 0 }
+
+func blBigShiftLeft(b Value) bool {
+	return !b.isInt64Big() || uint64(b.int64Big())+blBigShift >= 2*blBigShift
+}
+
+// blBigWords is how many words the BigInt v's magnitude takes, one for one
+// held in its Value.
+func blBigWords(v Value) uint {
+	if v.isShortBig() {
+		return 1
+	}
+	return (*BigInt)(v.ref).hdr & bigLenMask
 }
 
 // blSlotExit is the baseline table's slot of the exit stub, nativegen's

@@ -94,6 +94,9 @@ func (r *Runtime) stackTraceLimit() (int, bool) {
 // and that one too, when until is set; a function that is not on the stack
 // leaves no frames at all.
 func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
+	if r.test != nil {
+		r.checkFramesMade()
+	}
 	limit, ok := r.stackTraceLimit()
 	if !ok {
 		return stackTrace{set: true, done: true, value: Undefined}
@@ -195,6 +198,18 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 		st.frames = append(st.frames, fr)
 	}
 	return st
+}
+
+// checkFramesMade panics, in a test's runtime, where a trace is asked for
+// while native code runs frames Go has not made (nativeCtx's framed): each
+// is as the frame before it at its depth left it. What native code calls
+// without making them (nativeMake) must make no error.
+func (r *Runtime) checkFramesMade() {
+	for _, n := range r.nativeCtxs {
+		if n.st != nil && n.st.f != nil && n.framed < n.depth {
+			panic("vm: a stack trace over frames Go has not made")
+		}
+	}
 }
 
 // superSkips reports whether f, the frame at depth i of a derived class's
