@@ -862,9 +862,9 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 	var v Value
 	var err error
 	if r.nodeQuirks && !fn.Strict && !c.args {
-		// f.arguments reads the arguments as they were passed. This is
-		// legacyKept written out, which the call path's code stays as it
-		// is by; TestLegacyKeptByGo holds the two to one answer.
+		// f.arguments may read the arguments as they were passed: kept
+		// where legacyKept says so, which regScopedLegacy asks. The test
+		// here is as it is for the call path's code to stay as it is.
 		v, err = r.regScopedLegacy(callee, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
 	} else {
 		v, err = r.regEnterScoped(callee, cl, c, base, m, args, newTarget, thisRef, with, evalVars)

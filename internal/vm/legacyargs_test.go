@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,5 +277,66 @@ func TestLegacyArgumentsTailCalled(t *testing.T) {
 				t.Errorf("%s: has a call in tail position %v, is given a frame %v; want both %v", f.src, cl.fn.HasTailCall, cl.reg.tailTo, f.strict)
 			}
 		}
+	}
+}
+
+// legacyManyArgs calls functions with n arguments, 0 to n-1, each way that
+// can pass so many, and gives the answers that are wrong.
+const legacyManyArgs = `
+	function strict(p) { 'use strict'; var l = 1, m = 2; for (var i = 0; i < 1; i++) l += m; return p + ':' + l }
+	function strictUses(p) { 'use strict'; var l = 3; p = 'P'; return arguments.length + ':' + arguments[0] + ',' + arguments[arguments.length - 1] + p + l }
+	function uses(p) { p = 'P'; return arguments.length + ':' + arguments[0] + ',' + arguments[arguments.length - 1] }
+	function sloppy(p) { var l = 3; p = 'P'; if (!quirks) return 'n'; var a = sloppy.arguments; return a.length + ':' + a[0] + ',' + a[a.length - 1] + l }
+	function captured(p, q) { var c = () => q; if (!quirks) return 'n'; var a = captured.arguments; return a.length + ':' + a[1] + ',' + a[a.length - 1] + c() }
+	var arrow = p => { var l = 1, m = 2; for (var i = 0; i < 1; i++) l += m; return p + ':' + l }
+	var box = { m(p) { var l = 3; return p + ':' + l } }
+	function S(p) { 'use strict'; this.r = arguments.length + ':' + arguments[arguments.length - 1] }
+	class K { constructor(p, ...r) { this.r = p + ':' + r.length + ',' + r[r.length - 1] } }
+	class D extends K {}
+	function many(n) {
+		var a = [], wrong = ''
+		for (var i = 0; i < n; i++) a.push(i)
+		var last = n - 1
+		for (var x of [[strict, '0:3'], [strictUses, n + ':0,' + last + 'P3'], [uses, n + ':P,' + last], [sloppy, quirks ? n + ':P,' + last + '3' : 'n'],
+			[captured, quirks ? n + ':1,' + last + '1' : 'n'], [arrow, '0:3'], [box.m, '0:3']]) {
+			let f = x[0]
+			let forwards = function () { return f.apply(this, arguments) }, forwardsStrict = function () { 'use strict'; return f.apply(null, arguments) }
+			var got = [f(...a), f.apply(null, a), f.call(null, ...a), Reflect.apply(f, null, a), forwards(...a), forwardsStrict(...a)]
+			for (var i = 0; i < got.length; i++) if (got[i] !== x[1]) wrong += n + ' ' + f.name + ' way ' + i + ': ' + got[i] + ', want ' + x[1] + ';'
+		}
+		for (var y of [[S, n + ':' + last], [K, '0:' + (n - 1) + ',' + last], [D, '0:' + (n - 1) + ',' + last]]) {
+			var made = [new y[0](...a).r, Reflect.construct(y[0], a).r]
+			for (var i = 0; i < 2; i++) if (made[i] !== y[1]) wrong += n + ' new ' + y[0].name + ' way ' + i + ': ' + made[i] + ', want ' + y[1] + ';'
+		}
+		return wrong
+	}`
+
+// legacyManyArgsForTest runs legacyManyArgs in r with counts of arguments
+// about the greatest a regCode's keep holds, and past it.
+func legacyManyArgsForTest(t *testing.T, r *Runtime) {
+	t.Helper()
+	if _, err := r.Run(compileForTest(t, fmt.Sprintf("var quirks = %v\n%s", r.nodeQuirks, legacyManyArgs))); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{math.MaxUint16 - 1, math.MaxUint16, math.MaxUint16 + 1, 70000} {
+		for range 3 {
+			v, err := r.Run(compileForTest(t, fmt.Sprintf("many(%d)", n)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := r.strGo(v.String()); s != "" {
+				t.Errorf("quirks %v: %s", r.nodeQuirks, s)
+			}
+		}
+	}
+}
+
+// TestManyArgumentsPastKeep holds that a call has its arguments however many
+// it passes: at the count regCode's keep has for a function whose surplus
+// arguments no f.arguments reads, below it and above.
+func TestManyArgumentsPastKeep(t *testing.T) {
+	t.Parallel()
+	for _, quirks := range []bool{false, true} {
+		legacyManyArgsForTest(t, newTestRuntime(t, Config{NodeQuirks: quirks}))
 	}
 }

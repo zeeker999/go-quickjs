@@ -567,6 +567,9 @@ func (r *Runtime) regDirectLegacy(o Object, cl *closure, c *regCode, base, m int
 // regScopedLegacy is regDirectLegacy for a frame regRunFD enters: every
 // argument kept for f.arguments (regLegacyArgs) while the frame runs.
 func (r *Runtime) regScopedLegacy(o Object, cl *closure, c *regCode, base, m int, args []Value, newTarget Value, thisRef *thisBinding, with []Object, evalVars Object) (Value, error) {
+	if !legacyKept(true, cl.fn, c) {
+		return r.regEnterScoped(o, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
+	}
 	d := r.frameDepth
 	for len(r.regExtras) <= d {
 		r.regExtras = append(r.regExtras, regExtra{})

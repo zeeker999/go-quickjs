@@ -168,44 +168,112 @@ func TestJITLegacyCallsNative(t *testing.T) {
 		for _, f := range []string{"return g.call(o, a, b) + 1", "return g.apply(this, arguments) + 1", "nums.forEach(cb); return a + 2"} {
 			t.Run(fmt.Sprintf("%s/%s", g.name, f), func(t *testing.T) {
 				t.Parallel()
-				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: g.quirks})
-				jitDefaultsForTest(r)
-				if _, err := r.Run(compileForTest(t, `
-					var o = {}, nums = [1, 2, 3]
-					function cb(p, q, s) { o.t = big(p) }
-					function big(x) { 'use strict'; try { if (x < 0) throw x } finally { x++ } return x }
-					`+g.src+`
-					function f(a, b) { try { `+f+` } finally { o.n = a } }
-					function loop(n) { let s = 0; for (let i = 0; i < n; i++) s += f(i, 2); return s }
-				`)); err != nil {
-					t.Fatal(err)
-				}
-				for range 40 {
-					if _, err := r.Run(compileForTest(t, "loop(200)")); err != nil {
-						t.Fatal(err)
-					}
-				}
-				calls := func() (n int) {
-					for _, e := range r.jit.regCache {
-						if e != nil && e.life != nil {
-							n += int(e.life.ssaStats.goCalls)
-						}
-					}
-					return n
-				}
-				before := calls()
-				v, err := r.Run(compileForTest(t, "''+loop(1000)"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got, want := r.strGo(v.String()), fmt.Sprint(1000*999/2+2000); got != want {
-					t.Fatalf("loop(1000) = %s, want %s", got, want)
-				}
-				// QJS_JIT_STRESS's break adds calls of Go that are the switch's.
-				if n := calls() - before; n != 0 && r.jitTest.breaks == nil {
+				src := g.src + `
+					var nums = [1, 2, 3]
+					function cb(p, q, s) { o.t = big(p) }`
+				if n := jitGoCallsForTest(t, g.quirks, src, f); n != 0 {
 					t.Errorf("%d calls of Go for loop(1000), want 0", n)
 				}
 			})
 		}
 	}
+}
+
+// TestJITSurplusArgumentsNative holds that native code calls a function
+// itself with more arguments than it has parameters, WithNodeQuirks as
+// without it, where no f.arguments reads them: a strict function, an arrow, a
+// method, one whose frame keeps its arguments -- as the callbacks of an array
+// loop are, given three.
+func TestJITSurplusArgumentsNative(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+		var nums = [1, 2, 3], box = { m(p) { return big(p) } }
+		var arrow = p => big(p)
+		function strict(p) { 'use strict'; return big(p) }
+		function captures(p, q) { 'use strict'; var c = () => q; return big(p) + c() - q }
+		function uses(p) { return big(arguments[0]) }`
+	for _, f := range []string{
+		"return arrow(a, b) + 1",
+		"return arrow.call(o, a, b) + 1",
+		"return arrow.apply(this, arguments) + 1",
+		"return strict(a, b) + 1",
+		"return captures(a, b, a) + 1",
+		"return box.m(a, b) + 1",
+		"return uses(a, b) + 1",
+		"nums.map(p => p * 2); return a + 2",
+		"nums.forEach(p => { o.t = big(p) }); return a + 2",
+		"nums.forEach(strict); return a + 2",
+		"nums.forEach(uses); return a + 2",
+		"nums.reduce((p, q) => p + q, 0); return a + 2",
+	} {
+		for _, quirks := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/quirks=%v", f, quirks), func(t *testing.T) {
+				t.Parallel()
+				if n := jitGoCallsForTest(t, quirks, src, f); n != 0 {
+					t.Errorf("%d calls of Go for loop(1000), want 0", n)
+				}
+			})
+		}
+	}
+}
+
+// TestJITManyArgumentsPastKeep is TestManyArgumentsPastKeep for native code.
+func TestJITManyArgumentsPastKeep(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, quirks := range []bool{false, true} {
+		r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: quirks})
+		r.jitStress = jitStressConfig{threshold: true}
+		legacyManyArgsForTest(t, r)
+	}
+}
+
+// jitGoCallsForTest is how many calls of Go native code makes in 1,000 calls
+// of a function f(a, b), its body f, that gives a + 2, once the code has
+// settled: src's functions beside it, big, a callee of x that is no leaf and
+// gives x + 1, and o, an object. Under QJS_JIT_STRESS's break, which adds
+// calls of Go of its own, it is 0.
+func jitGoCallsForTest(t *testing.T, quirks bool, src, f string) int {
+	t.Helper()
+	r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: quirks})
+	jitDefaultsForTest(r)
+	if _, err := r.Run(compileForTest(t, `
+		var o = {}
+		function big(x) { 'use strict'; try { if (x < 0) throw x } finally { x++ } return x }
+		`+src+`
+		function f(a, b) { try { `+f+` } finally { o.n = a } }
+		function loop(n) { let s = 0; for (let i = 0; i < n; i++) s += f(i, 2); return s }
+	`)); err != nil {
+		t.Fatal(err)
+	}
+	for range 40 {
+		if _, err := r.Run(compileForTest(t, "loop(200)")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := func() (n int) {
+		for _, e := range r.jit.regCache {
+			if e != nil && e.life != nil {
+				n += int(e.life.ssaStats.goCalls)
+			}
+		}
+		return n
+	}
+	before := calls()
+	v, err := r.Run(compileForTest(t, "''+loop(1000)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := r.strGo(v.String()), fmt.Sprint(1000*999/2+2000); got != want {
+		t.Fatalf("loop(1000) = %s, want %s", got, want)
+	}
+	if r.jitTest.breaks != nil {
+		return 0
+	}
+	return calls() - before
 }

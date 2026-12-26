@@ -116,7 +116,7 @@ func TestLegacyArgumentsOfCalls(t *testing.T) {
 
 // TestLegacyKeptByGo holds that a function Go calls through regRunFD has its
 // arguments kept for f.arguments, while it runs, exactly where legacyKept
-// says so: regRunFD asks the same of the function in code of its own. The
+// says so (regScopedLegacy). The
 // kinds of function are those the call's other ways are tested with, and
 // ones only regRunFD's frames serve.
 func TestLegacyKeptByGo(t *testing.T) {
@@ -136,9 +136,9 @@ func TestLegacyKeptByGo(t *testing.T) {
 		{"argumentsLength", "function g(p) { probe(g); return arguments.length } g", false},
 		{"strict", "function g(p) { 'use strict'; probe(g) } g", false},
 		{"strictArguments", "function g(p) { 'use strict'; probe(g); return arguments[0] } g", false},
-		{"arrow", "var g = (p, q) => { probe(g) }; g", true},
+		{"arrow", "var g = (p, q) => { probe(g) }; g", false},
 		{"strictArrow", "'use strict'; var g = p => { probe(g) }; g", false},
-		{"method", "var o = { g(p) { probe(o.g) } }; o.g", true},
+		{"method", "var o = { g(p) { probe(o.g) } }; o.g", false},
 		{"with", "var g; with ({ w: 1 }) { g = function (p) { probe(g); return w } } g", true},
 		{"class", "class C { static g(p) { probe(C.g) } } C.g", false},
 	}

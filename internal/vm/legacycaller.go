@@ -27,7 +27,12 @@ func isLegacyFunc(fd *funcData) bool {
 	if fd == nil || fd.closure == nil || fd.bound || fd.arrow {
 		return false
 	}
-	fn := fd.closure.fn
+	return legacyCode(fd.closure.fn)
+}
+
+// legacyCode reports whether functions of fn's code answer caller and
+// arguments (isLegacyFunc).
+func legacyCode(fn *bytecode.Function) bool {
 	return fn.Kind == bytecode.KindNormal && !fn.Strict && !fn.Generator && !fn.Async
 }
 
@@ -258,11 +263,11 @@ func legacyReadsNow(fn *bytecode.Function, k int) bool {
 // which through call counts the receiver too and at an apply is none; so a
 // call through either is callThrough's or callDirect's, which keep every
 // argument (regDirectLegacy), and no handler or call cache enters the
-// function in the caller's window. A strict function's arguments nothing
-// reads, and one that keeps them in its frame (regCode's args) answers from
-// there.
+// function in the caller's window. The arguments of a function that has no
+// f.arguments (legacyCode) nothing reads, and one that keeps them in its frame
+// (regCode's args) answers from there.
 func legacyKept(quirks bool, fn *bytecode.Function, rc *regCode) bool {
-	return quirks && !fn.Strict && (rc == nil || !rc.args)
+	return quirks && legacyCode(fn) && (rc == nil || !rc.args)
 }
 
 // isEvalFn reports whether a function is some realm's %eval%.

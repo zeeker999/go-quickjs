@@ -389,6 +389,10 @@ call pays for the count, so both are found when they are asked for.
   the parameters. From the first captured parameter on (`regCode`'s `keep`)
   the window may be written before anything asks, so a call with more
   arguments than `keep` is Go's, which keeps the rest (`regKeepWindow`).
+  A function no `f.arguments` reads so -- a strict one, an arrow, a method
+  (`legacyCode`), or one whose frame has its arguments -- has the greatest
+  `keep`, 65,535: only a call with more arguments than that is Go's for
+  their count.
 
 ## Exits during calls
 
