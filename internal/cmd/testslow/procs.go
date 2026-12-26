@@ -276,9 +276,10 @@ type binary struct {
 	path, dir string // the binary, and the package's directory, where it runs
 	pkg       string // the package's import path
 	test2json string
-	stopped   *atomic.Bool // the command is interrupted
-	memory    uint64       // what the processes share, 0 where nothing says
-	each      bool         // -each: a line for what each test of its own process took
+	stopped   *atomic.Bool       // the command is interrupted
+	memory    uint64             // what the processes share, 0 where nothing says
+	spent     map[string]float64 // the CPU seconds of each test that had a process of its own
+	each      bool               // -each: a line for what each test of its own process took
 }
 
 // limit is the memory limit, GOMEMLIMIT, of a process of kind beside
@@ -300,7 +301,7 @@ func buildTests(g goTest, tmp string, stopped *atomic.Bool) (*binary, error) {
 	if runtime.GOOS == "windows" {
 		exe = ".exe"
 	}
-	b := &binary{g: g, path: filepath.Join(tmp, "p.test"+exe), test2json: filepath.Join(tmp, "test2json"+exe), stopped: stopped}
+	b := &binary{g: g, path: filepath.Join(tmp, "p.test"+exe), test2json: filepath.Join(tmp, "test2json"+exe), stopped: stopped, spent: map[string]float64{}}
 	command := func(args ...string) *exec.Cmd {
 		cmd := exec.Command(g.goCmd[0], append(slices.Clone(g.goCmd[1:]), args...)...)
 		cmd.Stderr = os.Stderr
@@ -458,12 +459,15 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 			return
 		}
 		u.add(ps)
+		if len(t.names) == 1 {
+			b.spent[t.names[0]] = (ps.UserTime() + ps.SystemTime()).Seconds()
+		}
 		if b.each && len(t.names) == 1 {
 			peak := ""
 			if m, ok := peakRSS(ps); ok {
 				peak = fmt.Sprintf(", %d MB", m>>20)
 			}
-			fmt.Fprintf(w, "%s: %.1f s of CPU%s\n", t.names[0], (ps.UserTime() + ps.SystemTime()).Seconds(), peak)
+			fmt.Fprintf(w, "%s: %.1f s of CPU%s\n", t.names[0], b.spent[t.names[0]], peak)
 		}
 		if ps.ExitCode() != 0 {
 			code = 1
@@ -505,11 +509,12 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // procsOptions is what the flags beside -procs ask for.
 type procsOptions struct {
-	which    string // -shard
-	times    string // -times
-	plan     bool   // -plan
-	switched bool   // -switched
-	memory   uint64 // -memory, in bytes
+	which    string  // -shard
+	times    string  // -times
+	plan     bool    // -plan
+	switched bool    // -switched
+	memory   uint64  // -memory, in bytes
+	budget   float64 // -budget, in CPU seconds
 }
 
 // runTests is run for a go test command args run in procs processes, or of
@@ -584,13 +589,16 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	err = errors.Join(rerr, <-done)
 	r.wall, r.cpu, r.procs = time.Since(start), u.cpu, procs
 	verdict := "ok  "
-	missing := notRun(names, results)
-	if code != 0 || err != nil || missing != nil {
+	wrong := notRun(names, results)
+	if o.budget != 0 && code == 0 && err == nil && wrong == nil {
+		wrong = overBudget(times, b.spent, results, u.cpu.Seconds(), o.budget, o.times)
+	}
+	if code != 0 || err != nil || wrong != nil {
 		verdict = "FAIL"
 	}
 	fmt.Fprintf(stdout, "%s\t%s\t%.3fs, %.0fs of CPU\n", verdict, b.pkg, r.wall.Seconds(), u.cpu.Seconds())
 	if e := r.write(results, u.peak); e != nil {
 		err = errors.Join(err, e)
 	}
-	return code, errors.Join(err, missing)
+	return code, errors.Join(err, wrong)
 }

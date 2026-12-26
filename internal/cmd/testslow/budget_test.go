@@ -1,0 +1,59 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// A run is over its budget where a test of the file, one that is not in it or
+// all together take far more than they may, in the seconds of the file's
+// machine; a slower machine's, where every test takes longer, is not.
+func TestOverBudget(t *testing.T) {
+	t.Parallel()
+	var times []timed
+	for i := range 12 {
+		times = append(times, timed{fmt.Sprintf("Test%d", i), 10, ""})
+	}
+	for _, c := range []struct {
+		name  string
+		each  float64            // what the file's tests take
+		more  map[string]float64 // what others do, or a test of the file
+		total float64
+		want  []string
+	}{
+		{"as recorded", 10, nil, 120, nil},
+		{"within the slack", 10, map[string]float64{"Test3": 44, "TestNew": 29}, 190, nil},
+		{"a test grown", 10, map[string]float64{"Test3": 46}, 156, []string{"Test3 took 46 s, and F has it at 10"}},
+		{"a new test", 10, map[string]float64{"TestNew": 31}, 151, []string{"TestNew took 31 s, and is not in F"}},
+		{"all together", 10, nil, 201, []string{"-budget gives them 200"}},
+		{"a slow machine", 40, map[string]float64{"Test3": 170, "TestNew": 110}, 790, nil},
+		{"a test grown on a slow machine", 40, map[string]float64{"Test3": 200}, 640, []string{"takes 4.0 for one", "Test3 took 50 s"}},
+		{"a fast machine", 2, map[string]float64{"Test3": 46}, 70, []string{"Test3 took 46 s"}},
+	} {
+		took := map[string]float64{}
+		for _, x := range times {
+			took[x.name] = c.each
+		}
+		for name, s := range c.more {
+			took[name] = s
+		}
+		spent := map[string]float64{}
+		var results []result
+		for name, s := range took {
+			results = append(results, result{test: name, action: "pass", elapsed: s})
+			if strings.TrimLeft(name, "Test0123456789") == "" {
+				spent[name] = s
+			}
+		}
+		err := overBudget(times, spent, results, c.total, 200, "F")
+		if (err != nil) != (c.want != nil) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		for _, want := range c.want {
+			if err != nil && !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v, want %q", c.name, err, want)
+			}
+		}
+	}
+}

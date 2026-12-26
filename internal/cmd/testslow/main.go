@@ -56,6 +56,11 @@
 // memory limit each, their shares of so many GB. The run fails unless every
 // test the binary lists, and -run and -skip pick, has ended; a process that
 // fails is followed by the command that repeats it.
+//
+// With -budget S the run fails, too, where the tests have grown: one past
+// three times its seconds in the times' file, one not in the file past half a
+// minute, or all together past S seconds of CPU (budget.go). The message names
+// each, with the number to put in its place where the growth is worth it.
 package main
 
 import (
@@ -106,8 +111,9 @@ func main() {
 	procs := flag.Int("procs", 0, "run the package's tests in this many processes at once, their binary built once; -1 for one a CPU")
 	switched := flag.Bool("switched", false, "with -procs, leave out the tests of the source alone (the times' file's source), which no switch of the run changes")
 	memory := flag.Float64("memory", 0, "with -procs, the GB of memory the processes share: a memory limit for each, half of it a big test's")
+	budget := flag.Float64("budget", 0, "with -procs and -times, the CPU seconds the tests may take together, of the machine the times are of; a test far over its own time fails then too")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-switched] [-memory GB]] [-times FILE] -- go test -json ...")
+		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-switched] [-memory GB] [-budget S]] [-times FILE] -- go test -json ...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -130,7 +136,7 @@ func main() {
 		if *procs < 0 {
 			*procs = runtime.NumCPU()
 		}
-		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, switched: *switched, memory: uint64(*memory * (1 << 30))}, r, os.Stdout, &stopped)
+		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, switched: *switched, memory: uint64(*memory * (1 << 30)), budget: *budget}, r, os.Stdout, &stopped)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "testslow:", err)
 			code = max(code, 1)
