@@ -36,6 +36,26 @@
 // test of the shard ran. A name in -times that is no test of the build is said
 // and left out; TestTimesAreTests fails for one that is no test of any. With
 // -plan it says what each shard has, and runs nothing.
+//
+// With -procs N it builds the package's test binary once and runs its tests,
+// or the shard's, in N processes at once, -1 for one a CPU:
+//
+//	go run ./internal/cmd/testslow -procs -1 -times .github/vm-stress-times.txt -- go test -json -tags quickjs_jit ./internal/vm
+//
+// What a serial test must have to itself is most often the process's -- the
+// collector's percent, a hook, a count -- so that tests serial for that run
+// beside each other so, and each process holds a part of what the tests leave
+// on the heap, which each of its collections marks. A test of the times' file
+// has a process of its own, begun the longest first; the others are shared
+// out in small lots as processes end. The file's third word is a test's kind:
+// "big", one of gigabytes, no two of which run at once; "alone", one that
+// reads time against a deadline or sets GOMAXPROCS, which run one after
+// another once every other test has ended (TestClockTestsRunAlone fails for
+// one internal/vm has and the file does not); "source", one of the source and
+// the toolchain, which -switched leaves out. -memory gives the processes a
+// memory limit each, their shares of so many GB. The run fails unless every
+// test the binary lists, and -run and -skip pick, has ended; a process that
+// fails is followed by the command that repeats it.
 package main
 
 import (
@@ -48,8 +68,11 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // event is a test2json event, the fields testslow reads.
@@ -61,8 +84,12 @@ type event struct {
 	Output  string
 }
 
+// unended is the action of a test that began and has no end: its process
+// ended in it, or beside it.
+const unended = "not ended"
+
 // result is a top-level test's end: its package, name, seconds and how it
-// ended (pass, fail or skip).
+// ended (pass, fail or skip, or unended).
 type result struct {
 	pkg, test, action string
 	elapsed           float64
@@ -76,8 +103,11 @@ func main() {
 	which := flag.String("shard", "", "run one part of the package's tests alone: 1/2 the first of two")
 	times := flag.String("times", "", "with -shard, a file of the longest tests and their seconds")
 	plan := flag.Bool("plan", false, "with -shard, say what each shard has and run nothing")
+	procs := flag.Int("procs", 0, "run the package's tests in this many processes at once, their binary built once; -1 for one a CPU")
+	switched := flag.Bool("switched", false, "with -procs, leave out the tests of the source alone (the times' file's source), which no switch of the run changes")
+	memory := flag.Float64("memory", 0, "with -procs, the GB of memory the processes share: a memory limit for each, half of it a big test's")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-times FILE] [-plan]] -- go test -json ...")
+		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-switched] [-memory GB]] [-times FILE] -- go test -json ...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -87,8 +117,26 @@ func main() {
 	}
 	// Caught, not ignored, which the command would inherit: the interrupt is
 	// the command's to end at, and its output's end testslow's.
-	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	var stopped atomic.Bool
+	go func() {
+		<-interrupts
+		stopped.Store(true)
+	}()
 	args := flag.Args()
+	r := report{n: *n, title: *title, verbose: *verbose, each: *each, path: os.Getenv("GITHUB_STEP_SUMMARY")}
+	if *procs != 0 {
+		if *procs < 0 {
+			*procs = runtime.NumCPU()
+		}
+		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, switched: *switched, memory: uint64(*memory * (1 << 30))}, r, os.Stdout, &stopped)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "testslow:", err)
+			code = max(code, 1)
+		}
+		os.Exit(code)
+	}
 	var want []string
 	if *which != "" {
 		var err error
@@ -100,7 +148,7 @@ func main() {
 	if *plan {
 		return
 	}
-	code, err := run(exec.Command(args[0], args[1:]...), want, *n, *title, *verbose, *each, os.Stdout, os.Getenv("GITHUB_STEP_SUMMARY"))
+	code, err := run(exec.Command(args[0], args[1:]...), want, r, os.Stdout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testslow:", err)
 		os.Exit(1)
@@ -108,12 +156,49 @@ func main() {
 	os.Exit(code)
 }
 
-// run runs cmd, its output relayed to stdout (relay's verbose and each) and
-// its n slowest tests and peak memory summarised under title, in the file
-// summaryPath, appended to, or on the standard error where it is "". It
-// returns the command's exit code, and an error where that is 0 and a test of
-// want did not run.
-func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, stdout io.Writer, summaryPath string) (int, error) {
+// report is what testslow says of a run: how the tests' output is relayed
+// (relay's verbose and each), and the summary of its n slowest tests under
+// title, in the file path, appended to, or on the standard error where it is
+// "".
+type report struct {
+	n             int
+	title         string
+	verbose, each bool
+	path          string
+
+	// What the run took: its processes at once, 0 where the go command ran
+	// them, its time and the CPU's.
+	procs     int
+	wall, cpu time.Duration
+}
+
+// write writes the summary of results, whose largest process took peak
+// bytes, or none is known where it is negative.
+func (r report) write(results []result, peak int64) error {
+	var w io.Writer = os.Stderr
+	if r.path != "" {
+		f, err := os.OpenFile(r.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w = f
+	}
+	if err := summary(w, r.title, slowest(results, r.n), peak); err != nil {
+		return err
+	}
+	if r.procs == 0 {
+		return nil
+	}
+	_, err := fmt.Fprintf(w, "%d processes at once took %.0f s, and %.0f s of CPU: %.1f of %d CPUs busy\n\n",
+		r.procs, r.wall.Seconds(), r.cpu.Seconds(), r.cpu.Seconds()/max(r.wall.Seconds(), 0.001), runtime.NumCPU())
+	return err
+}
+
+// run runs cmd, its output relayed to stdout and its summary written as r
+// says. It returns the command's exit code, and an error where that is 0 and
+// a test of want did not run.
+func run(cmd *exec.Cmd, want []string, r report, stdout io.Writer) (int, error) {
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -122,7 +207,7 @@ func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, 
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
-	results, rerr := relay(out, stdout, verbose, each)
+	results, rerr := relay(out, stdout, r.verbose, r.each)
 	if rerr != nil {
 		io.Copy(stdout, out)
 	}
@@ -139,16 +224,7 @@ func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, 
 	if !ok {
 		peak = -1
 	}
-	var w io.Writer = os.Stderr
-	if summaryPath != "" {
-		f, err := os.OpenFile(summaryPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			return 0, err
-		}
-		defer f.Close()
-		w = f
-	}
-	if err := summary(w, title, slowest(results, n), peak); err != nil {
+	if err := r.write(results, peak); err != nil {
 		return 0, err
 	}
 	if rerr == nil && code == 0 {
@@ -160,7 +236,8 @@ func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, 
 // relay copies the tests' output in r to w, as go test without -json
 // prints it -- verbose, as go test -v does: every test's; else a test's
 // only where it fails or never ends, a panic's or a timeout's, each kept
-// apart until then -- and returns how each top-level test ended. With each,
+// apart until then -- and returns how each top-level test ended, of one that
+// did not, unended. With each,
 // a top-level test that passes or is skipped is a line too, as one that fails
 // is, and what is written is not kept back for more.
 func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
@@ -213,9 +290,18 @@ func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
 			}
 		}
 	}
+	ended := map[[2]string]bool{}
+	for _, r := range results {
+		ended[[2]string{r.pkg, r.test}] = true
+	}
 	for _, k := range order {
 		if b := held[k]; b != nil {
 			bw.WriteString(b.String())
+			k[1], _, _ = strings.Cut(k[1], "/")
+			if !ended[k] {
+				ended[k] = true
+				results = append(results, result{pkg: k[0], test: k[1], action: unended})
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {

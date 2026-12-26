@@ -763,6 +763,28 @@ runtimes' clocks itself (`jitTestSwitch`'s `epochNow`, `flushNow`) or
 lets a runtime's run (`jitRunClocksForTest`). `QUICKJS_TEST_FAST_CLOCKS=1`
 runs the clocks it lets run fast.
 
+### Running them as CI does: testslow
+
+CI runs internal/vm's tests through `internal/cmd/testslow`, which builds
+the test binary once and runs its tests in several processes:
+
+```sh
+go run ./internal/cmd/testslow -each -procs -1 -memory 14 -times .github/vm-stress-times.txt -- \
+  go test -json -tags quickjs_jit -count=1 ./internal/vm
+```
+
+Most of these tests are serial, for something that is the process's: the
+collector's percent, a hook, a count. In one process they leave most of a
+machine's CPUs idle; in processes of their own they run at once. A test
+that takes long has a line in `.github/vm-stress-times.txt`, its seconds,
+which gives it a process, begun early. Two kinds of tests must have one,
+with a third word: `alone`, for a test that reads time against a deadline
+or sets `GOMAXPROCS` (`TestClockTestsRunAlone` finds one that is missing),
+and `big`, for one of gigabytes: it has half of `-memory`, where another's
+smaller share would start the collector though the test holds it off. A
+process that fails is followed by the command that repeats it. The package
+comment has the rest.
+
 ### The variables tests read
 
 A test that needs what the repository does not hold, or that takes too long

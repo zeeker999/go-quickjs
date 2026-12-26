@@ -1,86 +1,180 @@
-# The tests of internal/vm that take most of its run under the JIT's stress, by
-# which internal/cmd/testslow's -shard splits that run in CI:
-# each that takes 2 seconds or more of a run on 4 CPUs, a parallel test's
-# seconds a quarter of what it and its subtests take, since four run at once.
-# A test that is not here is in a shard all the same, by its name. The times
-# need no upkeep but where the shards' jobs no longer take about as long.
-TestJITGeneratorRecursionDepth 36.4
-TestJITCompileLinear 35.9
-TestJITLazyAnswersOfCalls 26.1
-TestJITPushKeepsElementsRead 24.5
-TestJITConversionsBreakCode 18.6
-TestJITFrameRoomAtLoopStart 17.7
-TestRegNativeGenerated 17.6
-TestStrAppendRandom 15.5
-TestJITCallsKeepOperands 14.9
-TestJITBreakingUses 14.0
-TestJITGivenClosuresAllocate 13.2
-TestJITArgumentsOutRandom 13.0
-TestJITIdleBurstsCompile 11.5
-TestJITSameWorkWhileMarking 10.8
-TestJITAnswerUnderAView 10.6
-TestJITRehomeAtPolls 10.3
-TestJITBreakingFirstCalls 9.4
-TestJITArrowThisAllocate 9.1
-TestJITRegStressAgrees 9.1
-TestJITEscapeRandom 8.9
-TestEdgeClockFallsByEdgesRun 8.6
-TestIntendedInlining 8.2
-TestJITRegRealmsWithinTheBudgetClocked 8.1
-TestBaselineRoutinesGenerated 8.0
-TestRegLoopIsSmall 7.6
-TestStringCutsUnderALimit 6.9
-TestJITSuperRetry 6.8
-TestJITDifferentialRandom 6.6
-TestJITParkedPoolsOfInlinedCallees 6.6
-TestJITStrAppend 6.3
-TestJITLiteralsUpvalueAddsPushes 6.1
-TestJITTailGiveKeepsOperands 6.1
-TestJITLongCode 5.7
-TestJITSSAGoCalls 5.6
-TestBridgeStackClosureHeld 5.3
-TestJITSpillMore 5.2
-TestJITLongCodeCompilesARM64 4.6
-TestStringRoutinesGenerated 4.6
-TestTypedArrayFromEndlessIterable 4.5
-TestRegExpRoutinesGenerated 4.4
-TestJITMixedConstructors 4.3
-TestAsmJITInlinedExits 4.2
-TestBaselineDifferential 4.2
-TestJITOperators 4.1
-TestSharedArrayLiteralMetered 4.1
-TestJITCapturedBindingsFoundAgain 4.0
-TestJITKeptArgumentsKinds 4.0
-TestJITViewArgumentsUnderCollection 4.0
-TestJITLoweringsOnlyInRoom 3.8
-TestArrayRoomRandom 3.7
-TestJITSpillMoreCompiles 3.5
-TestShapeReruns 3.5
-TestJITArrayRoomRandom 3.4
-TestJITC2CountsExactly 3.2
-TestJITPrototypeElementUnderNumberLoop 3.2
-TestJITShapeReruns 3.2
-TestJITLoopCallbackOwnName 3.1
-TestJITMeterCountsNativeValues 3.1
-TestJITCallStateLiveInSets 3.0
-TestJITCompileWork 3.0
-TestJITCompareNumbersAfterOtherKinds 2.9
-TestJITDifferentialCallbacksRandom 2.9
-TestProgramRerunsMakingUpKeys 2.9
-TestJITArrowGetterAgrees 2.8
-TestJITFinallyScope 2.8
-TestJITNumberElemsTurnUnderLoop 2.8
-TestJITCellsBack 2.7
-TestJITExoticSites 2.7
-TestJITCallThroughAndDirect 2.6
-TestStringCutLoopStaysLinear 2.6
-TestNumberFormattingMatchesExactDigits 2.5
-TestJITShownFrameClosures 2.3
-TestBridgeTailKeptArguments 2.2
-TestGCYieldAutoBacksOff 2.2
-TestJITOperatorSweep 2.2
-TestJITCompareKeepsOperands 2.1
-TestJITDifferentialKeptRandom 2.1
-TestJITProtoElementsMidLoop 2.1
-TestShapeAfterReruns 2.1
-TestShapeTreeNeverFull 2.1
+# The tests of internal/vm that take most of its run under the JIT, by which
+# internal/cmd/testslow shares that run out in CI, between jobs (-shard) and
+# between a job's processes (-procs): each that takes 4 seconds or more, with
+# the seconds of CPU it takes in the lane where it takes most, and those of a
+# kind, the third word (testslow's documentation): "big", of gigabytes;
+# "alone", which reads time against a deadline or sets GOMAXPROCS; "source",
+# of the source and the toolchain. A test that is not here runs all the same.
+# The times need no upkeep but where the shards' jobs no longer take about as
+# long.
+TestJITRegStressAgrees 152
+TestJITConversionsBreakCode 142
+TestJITC2CountsExactly 137
+TestJITOperators 100
+TestJITCompileLinear 86 big
+TestStrAppendRandom 79 big
+TestBaselineRoutinesGenerated 77 source
+TestJITStrAppend 67
+TestJITTailGiveKeepsOperands 60
+TestJITArgumentsOutRandom 59
+TestJITAnswerUnderAView 56
+TestJITCallsKeepOperands 55
+TestJITLazyAnswersOfCalls 54
+TestJITEscapeRandom 52
+TestJITArrowThisAllocate 51
+TestJITMeterCountsNativeValues 47
+TestJITMixedConstructors 47
+TestJITBreakingFirstCalls 46
+TestJITRegRealmsWithinTheBudgetClocked 44
+TestJITCallStateLiveInSets 43
+TestJITPushKeepsElementsRead 42
+TestJITKeptArgumentsKinds 41
+TestEdgeClockFallsByEdgesRun 40
+TestJITSameWorkWhileMarking 39 big
+TestJITBreakingUses 38
+TestJITGeneratorRecursionDepth 35
+TestJITLoopCallbackOwnName 35
+TestJITGivenClosuresAllocate 33
+TestJITShownFrameClosures 33
+TestJITProtoElementsMidLoop 31
+TestRegNativeGenerated 31 source
+TestJITTruncatedIntArithmetic 30
+TestIntendedInlining 26 source
+TestJITCompareNumbersAfterOtherKinds 26
+TestJITLoweringsOnlyInRoom 25
+TestJITGenLevelReadsGeneratorLevelsAlone 24
+TestJITPrototypeElementUnderNumberLoop 24
+TestJITParkedPoolsOfInlinedCallees 23
+TestBaselineTieredStress 21
+TestBridgeStackClosureHeld 21
+TestJITFrameRoomAtLoopStart 21
+TestJITIdleBurstsCompile 21
+TestJITRehomeAtPolls 21
+TestJITRegCallRoom 20
+TestJITSuperRetry 20
+TestJITArrayRoomRandom 19
+TestJITFrameGivenBetweenLikes 19
+TestJITNumberElemsTurnUnderLoop 19
+TestAsmJITInlinedExits 18
+TestJITCellsBack 18
+TestJITFinallyScope 18
+TestJITMeterLimitAtPoll 18
+TestJITRegLongFrameApart 18
+TestJITArgumentsElementWrites 17
+TestRegNativeLinked 17
+TestTypedArrayFromEndlessIterable 17 big
+TestArrayRoomRandom 16
+TestJITCallThroughAndDirect 16
+TestJITCapturedBindingsFoundAgain 16
+TestJITCapturedOfDroppedCallee 16
+TestJITLiteralsUpvalueAddsPushes 16
+TestJITArrowGetterAgrees 15
+TestJITCallStatesPastRecords 15
+TestJITExoticSites 15
+TestJITCompileInARunGoesOnApart 14
+TestJITDifferentialRandom 14 alone
+TestJITRealmsHaveTheirOwnCode 14
+TestNumberFormattingMatchesExactDigits 14
+TestJITEndedLevelIsNoView 13
+TestJITOperatorSweep 13
+TestJITTailGivesBridged 13
+TestBridgeTailKeptArguments 12
+TestJITLongCodeCompilesARM64 12 big
+TestJITSpillMoreCompiles 11
+TestBaselineDifferential 10
+TestJITCompareKeepsOperands 10
+TestJITRegSortRestarts 10
+TestJITSortRestarts 10
+TestJITSpillMore 10
+TestJITCallStatesBigInts 9
+TestJITDeepTailCalls 9
+TestJITEntryNumbers 9
+TestJITFramesLeave 9
+TestJITLongCode 9 big
+TestJITOSRDeoptimizes 9
+TestJITRegArrowsOfArrowsThis 9
+TestJITRegGoCallDepth 9
+TestBridgeStackClosureHeldTail 8
+TestJITCallStatesShared 8
+TestJITEntryChecksInlinedRoom 8
+TestStringCutLoopStaysLinear 8
+TestStringCutsUnderALimit 8
+TestJITCompileWork 7 big
+TestJITGoEnteredRunsAreLoopFrames 7
+TestJITInt32Phis 7
+TestJITLiteralHoldsWhatItReplaces 7
+TestBaselinePieceRoom 6
+TestJITBigLeaf 6
+TestJITCompareStubs 6
+TestJITDifferentialCallbacksRandom 6 alone
+TestJITEscapeCollector 6
+TestJITFusedBranches 6
+TestJITKeepCellsLetGo 6
+TestJITRegArgumentsInlined 6
+TestJITRegCalledClosures 6
+TestJITRegCapturedAppendInlined 6
+TestJITScopeEndKeepsCaptured 6
+TestJITStrAppendRandom 6
+TestJITUnwoundLevelRecordCollected 6
+TestJITViewArgumentsUnderCollection 6
+TestGCYieldAutoBacksOff 5 alone
+TestJITArgumentsMadeReads 5
+TestJITBuiltinFramePutOff 5
+TestJITCalledClosuresAllocate 5
+TestJITCaptureByValue 5
+TestJITDensify 5 big
+TestJITEvictionKeepsRunningCode 5
+TestJITInLeavesBrokenCode 5
+TestJITKeptArgumentsRandom 5
+TestJITKeyedStubs 5
+TestJITPeelsWhereAGuardLeaves 5
+TestJITRealmsWithinTheBudget 5
+TestJITRegSortNative 5
+TestJITRegSpreads 5
+TestJITSortNative 5
+TestJITTypedLayout 5
+TestRegExpDeadExecComplexity 5
+TestRegExpExecDirectFrameless 5
+TestJITArraySearches 4
+TestJITCallsEnterAtTheStart 4
+TestJITCutsUnderALimit 4
+TestJITDifferentialKeptRandom 4 alone
+TestJITHoleWordIsNoNumbersWord 4
+TestJITIdleLongRunCompiles 4
+TestJITRegCellsWhole 4
+TestJITRegGoOnJudgedAsRun 4
+TestJITRetiredLooks 4
+TestRegJumpsAtTheLimit 4
+TestStringCutChains 4
+TestGCYieldEndsUnderBackToBackCollections 2 alone
+TestRegLoopIsSmall 2 source
+TestBigIntStringLimit 1 big
+TestBridgeStackInterrupted 1 alone
+TestCompilerApart 1 source
+TestGCYieldAutoBackoffCarries 1 alone
+TestGCYieldAutoCleanVerdictResets 1 alone
+TestGCYieldAutoCoarseClock 1 alone
+TestGCYieldAutoWaits 1 alone
+TestGCYieldAutoWaitsThePhaseOut 1 alone
+TestGCYieldExplicitIgnoresBackoff 1 alone
+TestGCYieldNotAtTwoP 1 alone
+TestGCYieldOff 1 alone
+TestGCYieldOnlyWhileMarking 1 alone
+TestGCYieldReadsGOMAXPROCS 1 alone
+TestGCYieldWaitsWhileMarking 1 alone
+TestGCYieldWithJIT 1 alone
+TestGCYieldWithTheCollector 1 alone
+TestHotCodeIsPlain 1 source
+TestJITClosedArena 1 alone
+TestJITPoolObjectsTreeFull 1 alone
+TestJITRunWatchSaysWhere 1 alone
+TestJITRunWithinSaysWhy 1 alone
+TestLayoutLock 1 source
+TestProgramRerunsLetGo 1 alone
+TestRegExpRoutinesGenerated 1 source
+TestRegTypedLoopIsSmall 1 source
+TestShapeBudgetRealms 1 alone
+TestShapeSweepPause 1 alone
+TestSnapshotGenerated 1 source
+TestStrAppend 1 big
+TestStringRoutinesGenerated 1 source
