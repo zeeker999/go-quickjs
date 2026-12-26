@@ -2,7 +2,10 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -54,6 +57,31 @@ func TestOverBudget(t *testing.T) {
 			if err != nil && !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: %v, want %q", c.name, err, want)
 			}
+		}
+	}
+}
+
+// A run whose tests pass and are over -budget's seconds fails, and says so.
+func TestProcsBudget(t *testing.T) {
+	t.Parallel()
+	times := filepath.Join(t.TempDir(), "times.txt")
+	if err := os.WriteFile(times, []byte("TestLong 5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := procsModule(t, "")
+	for _, c := range []struct {
+		budget float64
+		want   string
+	}{{-1, "of CPU, and -budget gives them -1"}, {1000, ""}} {
+		var out strings.Builder
+		r := report{n: 1, path: filepath.Join(t.TempDir(), "summary")}
+		_, err := runTests(args, 2, procsOptions{times: times, budget: c.budget}, r, &out, new(atomic.Bool))
+		verdict := "ok  \tp\t"
+		if c.want != "" {
+			verdict = "FAIL\tp\t"
+		}
+		if (err != nil) != (c.want != "") || !strings.Contains(fmt.Sprint(err), c.want) || !strings.Contains(out.String(), verdict) {
+			t.Errorf("-budget %g: %v\n%s", c.budget, err, out.String())
 		}
 	}
 }
