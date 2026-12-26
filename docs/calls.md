@@ -18,6 +18,7 @@ document is the design of the calls they share.
 - [What a returned call leaves](#what-a-returned-call-leaves)
 - [The plain call handlers](#the-plain-call-handlers)
 - [Go's frames from the records](#gos-frames-from-the-records)
+- [What `f.arguments` reads](#what-farguments-reads)
 - [Exits during calls](#exits-during-calls)
 - [Calls baseline code makes](#calls-baseline-code-makes)
 - [The entry word](#the-entry-word)
@@ -356,6 +357,27 @@ loop or a resumption entered in the middle, and no call's target
 (`internal/jit/README.md`, "Refusals"). In the verifier's build each
 function object made is checked to have scopes exactly where its code says
 it needs them (`checkScopes`).
+
+## What `f.arguments` reads
+
+Under `WithNodeQuirks` a sloppy function's `f.arguments` is its innermost
+call's arguments, as many as the call passed (`legacyArguments`). A frame
+keeps no list of them unless its code needs one (`regCode`'s `args`), and no
+call pays for the count, so both are found when they are asked for.
+
+- **How many** the caller's instruction says, the one before the caller's
+  `pc` (`regLegacyCount`): a call's or a construction's own count; for a
+  derived class's constructor that passes its arguments on, theirs; for a
+  setter native code calls, one. A call Go makes for a built-in, or through
+  `call`, `apply` or a bound function, has no such instruction and keeps every
+  argument at its depth while it runs (`regDirectLegacy`, `regScopedLegacy`).
+- **Each value**: a parameter only the function's frame keeps is read from the
+  window, as it is now. One a closure captures, and every one of a function
+  whose parameter list is not simple or that has `arguments` or a direct
+  eval, is as the call passed it (`legacyReadsNow`). So is an argument past
+  the parameters. From the first captured parameter on (`regCode`'s `keep`)
+  the window may be written before anything asks, so a call with more
+  arguments than `keep` is Go's, which keeps the rest (`regKeepWindow`).
 
 ## Exits during calls
 

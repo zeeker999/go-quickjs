@@ -594,59 +594,78 @@ func (r *Runtime) regExtrasLetGo() {
 }
 
 // regLegacyArgs is the arguments f.arguments reads of register frame f, at
-// depth i, made by regCallW or regEnterW, which keep no slice of them: the
-// count from its caller's call instruction -- the one call of the caller's
-// register code its pc is past, which is where a call sets it -- the parameters from the window, as they are now,
-// and the arguments past them from what regKeepWindow kept. A frame
-// regDirectLegacy entered has every argument kept, its parameters read
-// from the window as well. It reports false where the caller runs no
-// register code or names no one call: a construct.
+// depth i, made by regCallW or regEnterW, which keep no slice of them, or a
+// construction's: the count from its caller's instruction (regLegacyCount),
+// the parameters from the window, and the arguments past those the window
+// keeps (regCode.keep) from what regKeepWindow kept. A frame
+// regDirectLegacy entered has every argument kept. Of either, a parameter
+// kept in the frame alone is read as it is now (legacyReadsNow). It reports
+// false where neither says how many there were.
 func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
-	if i < len(r.regExtras) && f.cl.reg != nil {
-		if e := &r.regExtras[i]; e.all && e.base == f.base && e.callee == f.callee {
-			args := append([]Value(nil), e.vals...)
-			for k := 0; k < len(args) && k < int(f.cl.reg.keep); k++ {
-				args[k] = r.stack[f.base+2+k]
-			}
-			return args, true
-		}
-	}
-	if i == 0 {
+	c := f.cl.reg
+	if c == nil {
 		return nil, false
 	}
-	caller := r.frameAt(i - 1)
-	if caller.cl == nil || caller.cl.reg == nil || caller.pc == 0 || f.cl.reg == nil {
-		return nil, false
-	}
-	cc := caller.cl.reg
-	argc := -1
-	if pc := int(caller.pc - 1); pc < len(cc.rc.Code) {
-		switch w := regAt(cc.code, pc); w.Op() {
-		case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
-			argc = int(w.X())
+	var kept []Value
+	all := false
+	if i < len(r.regExtras) {
+		if e := &r.regExtras[i]; e.base == f.base && e.callee == f.callee {
+			kept, all = e.vals, e.all
 		}
 	}
-	if argc < 0 {
-		return nil, false
-	}
-	params := int(f.cl.reg.keep)
-	args := make([]Value, argc)
-	for k := 0; k < argc && k < params; k++ {
-		args[k] = r.stack[f.base+2+k]
-	}
-	if argc > params {
-		var extra []Value
-		if i < len(r.regExtras) {
-			if e := &r.regExtras[i]; e.base == f.base && e.callee == f.callee {
-				extra = e.vals
-			}
+	var args []Value
+	if all {
+		args = append(args, kept...)
+	} else {
+		argc := r.regLegacyCount(i)
+		if argc < 0 {
+			return nil, false
 		}
-		for k := params; k < argc; k++ {
+		args = make([]Value, argc)
+		in := min(argc, int(c.keep))
+		copy(args, r.stack[f.base+2:f.base+2+in])
+		n := copy(args[in:], kept)
+		for k := in + n; k < argc; k++ {
 			args[k] = Undefined
-			if k-params < len(extra) {
-				args[k] = extra[k-params]
-			}
+		}
+	}
+	for k := 0; k < len(args) && k < int(c.params); k++ {
+		if legacyReadsNow(f.cl.fn, k) {
+			args[k] = r.stack[f.base+2+k]
 		}
 	}
 	return args, true
+}
+
+// regLegacyCount is how many arguments the caller of the frame at depth i
+// passed it, by the one instruction of the caller's register code its pc is
+// past, which is where a call sets it: a call's or a construction's own
+// count, for a derived class's constructor that passes its arguments on
+// theirs, and a setter's one. It is -1 where the caller runs no register
+// code or the instruction is none of these.
+func (r *Runtime) regLegacyCount(i int) int {
+	if i == 0 {
+		return -1
+	}
+	caller := r.frameAt(i - 1)
+	if caller.cl == nil || caller.cl.reg == nil || caller.pc == 0 {
+		return -1
+	}
+	c := caller.cl.reg
+	pc := int(caller.pc - 1)
+	if pc >= len(c.rc.Code) {
+		return -1
+	}
+	switch w := regAt(c.code, pc); w.Op() {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW:
+		return int(w.X())
+	case bytecode.RSuperCall:
+		return int(w.B())
+	case bytecode.RSuperForward:
+		return len(caller.args)
+	case bytecode.RSetProp:
+		// A setter's, native code's call: Go's keeps them.
+		return 1
+	}
+	return -1
 }

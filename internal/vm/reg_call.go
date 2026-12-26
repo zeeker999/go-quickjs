@@ -1313,6 +1313,10 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		}
 	}
 	r.stack[base+1] = this
+	if argc > int(rc.keep) && !rc.args {
+		// As regCallSlow keeps a call's.
+		r.regKeepWindow(base, int(rc.keep), argc)
+	}
 	res, err := r.regEnterW(o, cl, rc, base, argc, args, Obj(o))
 	if err != nil {
 		return Undefined, err

@@ -211,8 +211,7 @@ func (r *Runtime) legacyCaller(o Object) Value {
 // innermost activation, or null. It is a copy, which nothing written to it
 // or to the parameters afterwards reaches, with the arguments as the call
 // passed them -- but for a parameter kept in the frame alone, which V8 reads
-// as it is now: one of a plain parameter list, in a function that uses
-// neither arguments nor a direct eval, and that no closure captures.
+// as it is now (legacyReadsNow).
 func (r *Runtime) legacyArguments(o Object) Value {
 	i := r.activationOf(o)
 	if i < 0 {
@@ -227,12 +226,11 @@ func (r *Runtime) legacyArguments(o Object) Value {
 		if a, ok := r.regLegacyArgs(i, f); ok {
 			args = a
 		}
-	} else if fn.HasSimpleParams && !fn.UsesArguments && !fn.HasDirectEval {
+	} else {
 		for k := 0; k < fn.ParamCount && k < len(args) && k < len(f.locals); k++ {
-			if k < len(fn.Locals) && fn.Locals[k].Captured {
-				continue
+			if legacyReadsNow(fn, k) {
+				args[k] = f.locals[k]
 			}
-			args[k] = f.locals[k]
 		}
 	}
 	a := r.newObj(r.proto.object, ClassArguments)
@@ -241,6 +239,15 @@ func (r *Runtime) legacyArguments(o Object) Value {
 	r.objSetOwnRaw(a, atomCallee, Obj(o), propWritable|propConfigurable)
 	r.objSetOwnRaw(a, r.atoms.internSymbol(r.wellKnown.iterator), Obj(r.arrayValuesFn), propWritable|propConfigurable)
 	return Obj(a)
+}
+
+// legacyReadsNow reports whether f.arguments reads parameter k of fn as it is
+// now, not as the call passed it: one kept in the frame alone, of a plain
+// parameter list, in a function that uses neither arguments nor a direct
+// eval, and that no closure captures.
+func legacyReadsNow(fn *bytecode.Function, k int) bool {
+	return fn.HasSimpleParams && !fn.UsesArguments && !fn.HasDirectEval &&
+		(k >= len(fn.Locals) || !fn.Locals[k].Captured)
 }
 
 // isEvalFn reports whether a function is some realm's %eval%.
