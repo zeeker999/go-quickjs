@@ -2,6 +2,7 @@ package vm
 
 import (
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"unsafe"
 
@@ -678,13 +679,37 @@ func (r *Runtime) regLegacyCaller(i int) (*regCode, int) {
 	return caller.cl.reg, int(caller.pc - 1)
 }
 
+// regConverts reports whether op is an operator or a comparison that converts
+// its operands to primitives, which native code may have its routine make
+// (compile's Operate, and a branch's comparison): one whose instruction does
+// nothing else that calls a function.
+func regConverts(op bytecode.ROp) bool {
+	switch op {
+	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAppend,
+		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr,
+		bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
+		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI,
+		bytecode.RAddI32, bytecode.RSubI32, bytecode.RAddII32,
+		bytecode.RUnary, bytecode.RInc, bytecode.RDec, bytecode.RPostInc, bytecode.RPostDec,
+		bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe,
+		bytecode.RJLtI, bytecode.RJNLtI, bytecode.RJLeI, bytecode.RJNLeI, bytecode.RJGtI, bytecode.RJNGtI, bytecode.RJGeI, bytecode.RJNGeI,
+		bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU,
+		bytecode.RJEq, bytecode.RJNe, bytecode.RJEqI, bytecode.RJNeI,
+		bytecode.RStepJLt, bytecode.RStepJLe, bytecode.RStepJLtI, bytecode.RStepJGtI, bytecode.RStepJGeI, bytecode.RStepJLeU:
+		return true
+	}
+	return false
+}
+
 // regLegacyCount is how many arguments the caller of the frame at depth i
 // passed it, by the one instruction of the caller's register code its pc is
 // past: a call's or a construction's own count, for a derived class's
-// constructor that passes its arguments on theirs, and a setter's one. A
-// built-in whose callback has no arguments kept is one native code makes a
-// loop of, which passes as many as it is said to (jitLoopPasses). It is -1
-// where the caller is neither or the instruction is none of these.
+// constructor that passes its arguments on theirs, a setter's one, and a
+// getter's and a conversion's (regConverts) none. A built-in whose callback
+// has no arguments kept is one native code makes a loop of, which passes as
+// many as it is said to (jitLoopPasses). It is -1 where the caller is
+// neither or the instruction is none of these: every other call has its
+// arguments kept, or the verifier's build panics.
 //
 // A frame called through Function.prototype.call (regFrameThrough) was
 // given one less than the instruction counts, which is call's receiver.
@@ -716,9 +741,23 @@ func (r *Runtime) regLegacyCount(i int, f *frame) int {
 		return int(w.B())
 	case bytecode.RSuperForward:
 		return len(r.frameAt(i - 1).args)
-	case bytecode.RSetProp:
-		// A setter's, native code's call: Go's keeps them.
+	case bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
+		// A setter's, native code's call (jitRegFeedback's accessorAt):
+		// Go's keeps them. An addition's read it leaves to Go.
 		return 1
+	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RGetIndex:
+		// A getter's, native code's call.
+		return 0
+	default:
+		if regConverts(w.Op()) {
+			// An operand's valueOf or toString, the comparison's routine's
+			// call (nativegen's jitCompare). Symbol.toPrimitive, which is
+			// given a hint, it leaves to Go (jitCmpFindWay).
+			return 0
+		}
+		if verifyWindows {
+			panic(fmt.Sprintf("vm: the call of a function at %v kept no arguments for f.arguments", w.Op()))
+		}
+		return -1
 	}
-	return -1
 }

@@ -368,10 +368,16 @@ call pays for the count, so both are found when they are asked for.
 - **How many** the caller's instruction says, the one before the caller's
   `pc` (`regLegacyCount`): a call's or a construction's own count; for a
   derived class's constructor that passes its arguments on, theirs; for a
-  setter native code calls, one. A call Go makes for a built-in, or through
-  `call`, `apply` or a bound function, has no such instruction and keeps every
-  argument at its depth while it runs (`regDirectLegacy`, `regScopedLegacy`);
-  the call handlers leave a sloppy function called so to Go (`legacyKept`).
+  setter native code calls, one; for a getter, and for an operand's `valueOf`
+  or `toString` an operator or a comparison converts by (`regConverts`),
+  none. `Symbol.toPrimitive` is given a hint no instruction says, so under
+  `WithNodeQuirks` native code leaves an operator that converts by it to Go
+  (`jitCmpFindWay`). A call at any other instruction has its arguments
+  kept: the verifier's build panics where one has not. A call Go makes for a
+  built-in, or through `call`, `apply` or a bound function, has no such
+  instruction and keeps every argument at its depth while it runs
+  (`regDirectLegacy`, `regScopedLegacy`); the call handlers leave a sloppy
+  function called so to Go (`legacyKept`).
   Native code calls it itself, and through `call` the instruction counts the
   receiver too: the call's state says so (`abi.CallState`'s `Through`), and the
   frame Go makes of the level is marked with it, by its kind
