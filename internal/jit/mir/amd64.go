@@ -1178,7 +1178,7 @@ func (c *compiler) slotAddr(slot int, scratch amd64.Reg) (amd64.Reg, int32) {
 	// An operand's, or, below Locals, a register program's scratch slot
 	// (ssa.Func's Scratch): the context's Stack is past those, which are
 	// past the window.
-	return regStack, int32(slot-c.f.Locals)*c.enc.ValueSize + off
+	return regStack, int32(c.f.SlotAt(slot)-c.f.Locals)*c.enc.ValueSize + off
 }
 
 // slotSource puts in dst a slot's source (ssa's origin.go): the address
@@ -4892,16 +4892,17 @@ func (c *compiler) nextCtx(r amd64.Reg) {
 	c.a.MovRR(r, regCtx)
 }
 
-// callWords locates a slot's 8-byte Value word in the call's records or the
-// frame.
+// callWords locates a slot's 8-byte Value word in the call's records, which
+// name it by its place, or the frame.
 func (c *compiler) callWords(st *abi.CallState, slot int) (amd64.Reg, int32) {
+	place := c.f.SlotAt(slot)
 	for i := range st.Records {
-		if rec := &st.Records[i]; int(rec.Slot) == slot {
+		if rec := &st.Records[i]; int(rec.Slot) == place {
 			at := c.recordSpill(rec)
 			return c.kvr(), c.spillDisp(at)
 		}
 	}
-	if st.SharesSlot(slot) {
+	if st.SharesSlot(place) {
 		panic(fmt.Errorf("%w: a call's operand it wrote no word of", ErrLayout))
 	}
 	return c.slotAddr(slot, scratchC)
@@ -11550,6 +11551,10 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		}
 	}
 	c.noUnmadeAt(s)
+	if then != nil && s.Inline != nil {
+		// What it goes on at reads the function's own slots alone.
+		panic(fmt.Errorf("%w: an exit inside an inlined callee that goes on natively", ErrLayout))
+	}
 	if then == nil {
 		// The level's frame registers, where Go reads the exit's level
 		// from (the context is every level's).
