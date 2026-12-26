@@ -70,8 +70,8 @@ func TestJITTypeofNative(t *testing.T) {
 			jitDefaultsForTest(r)
 			for _, rt := range []*Runtime{want, r} {
 				dda := rt.NewObject()
-				dda.MarkHTMLDDA()
-				rt.global.setOwnRaw(rt.atoms.intern("dda"), Obj(dda), propDefault)
+				rt.MarkHTMLDDA(dda)
+				rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
 				if _, err := rt.Run(compileForTest(t, jitTypeofSrc)); err != nil {
 					t.Fatal(err)
 				}
@@ -89,7 +89,7 @@ func TestJITTypeofNative(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("%s: got %q, interpreter %q", call, got, want)
 				}
 			}

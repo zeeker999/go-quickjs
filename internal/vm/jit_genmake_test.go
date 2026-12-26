@@ -27,13 +27,13 @@ func TestJITGenMakeCallsNoGo(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 8 {
-				if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || v.String().Go() != "5050" {
+				if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || r.strGo(v.String()) != "5050" {
 					t.Fatalf("f(100) = %v, %v", v, err)
 				}
 			}
 			in := jitGenInForTest(r, "pair")
 			v, calls := jitCountGoCalls(t, r, "''+f(10000)")
-			if v.String().Go() != "50005000" {
+			if r.strGo(v.String()) != "50005000" {
 				t.Fatalf("f(10000) = %v", v)
 			}
 			if calls > 10000/50 {
@@ -67,12 +67,12 @@ func TestJITGenMakeByMethodInBackground(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 12 {
-		if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || v.String().Go() != "5050" {
+		if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || r.strGo(v.String()) != "5050" {
 			t.Fatalf("f(100) = %v, %v", v, err)
 		}
 	}
 	v, calls := jitCountGoCalls(t, r, "''+f(10000)")
-	if v.String().Go() != "50005000" {
+	if r.strGo(v.String()) != "50005000" {
 		t.Fatalf("f(10000) = %v", v)
 	}
 	if calls > 20000/50 {

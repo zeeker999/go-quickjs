@@ -1,7 +1,5 @@
 package vm
 
-import "math"
-
 // JSON.stringify's writing of an object by its layout's jsonLayout:
 // writeLayout, with lacksToJSON before it. The file is the layout lock's
 // position JW (docs/optimizing.md), which holds writeLayout where the
@@ -11,8 +9,8 @@ import "math"
 
 // lacksToJSON reports whether o is known to have no toJSON, without looking
 // one up, which walks its prototypes.
-func (r *Runtime) lacksToJSON(o *Object) bool {
-	if o.class != ClassObject && o.class != ClassArray {
+func (r *Runtime) lacksToJSON(o Object) bool {
+	if r.objClass(o) != ClassObject && r.objClass(o) != ClassArray {
 		return false
 	}
 	l := r.jsonLayoutOf(o)
@@ -20,13 +18,13 @@ func (r *Runtime) lacksToJSON(o *Object) bool {
 		return false
 	}
 	if c := l.cell; c == nil || !c.valid {
-		r.lookForToJSON(l, o.shape)
+		r.lookForToJSON(l, r.objShape(o))
 	}
 	return !l.asks
 }
 
 // writeLayout is writeKeys for an object of a layout with a jsonLayout.
-func (e *jsonEncoder) writeLayout(buf []byte, v Value, o *Object, l *jsonLayout) ([]byte, error) {
+func (e *jsonEncoder) writeLayout(buf []byte, v Value, o Object, l *jsonLayout) ([]byte, error) {
 	if !l.ascii {
 		e.rescan = true
 	}
@@ -34,12 +32,12 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o *Object, l *jsonLayout)
 	if e.indent != "" {
 		inner = e.margin(e.depth)
 	}
-	s := o.shape
+	s := e.rt.objShape(o)
 	start := len(buf)
 	buf = append(buf, '{')
 	buf = append(buf, inner...)
 	written := false
-	if o.flags&objElemRecord != 0 {
+	if e.rt.objFlags(o)&objElemRecord != 0 {
 		var err error
 		// A call of few arguments, out of line, so that the frame of
 		// the loop below stays as it is.
@@ -62,8 +60,8 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o *Object, l *jsonLayout)
 		}
 		var val Value
 		var err error
-		if k.data && o.shape == s {
-			val = o.valAt(int(k.slot))
+		if k.data && e.rt.objShape(o) == s {
+			val = e.rt.objValAt(o, int(k.slot))
 		} else if val, err = e.rt.getProp(o, k.atom, v); err != nil {
 			return buf, err
 		}
@@ -112,18 +110,15 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o *Object, l *jsonLayout)
 // call passes six words where writeRecord's passes eleven.
 //
 //go:noinline
-func (e *jsonEncoder) writeLayoutRecord(buf []byte, o *Object, l *jsonLayout) ([]byte, bool, error) {
+func (e *jsonEncoder) writeLayoutRecord(buf []byte, o Object, l *jsonLayout) ([]byte, bool, error) {
 	v := Obj(o)
 	var inner []byte
 	if e.indent != "" {
 		inner = e.margin(e.depth)
 	}
-	if rs := o.shape.recSlot; rs > 0 && inner == nil {
-		// The record's place as its layout knows it: a record of one
-		// word written from the layout's text at once.
-		rv := &o.vals()[rs-1]
-		if b := math.Float64bits(rv.num); b>>63 == 0 {
-			return e.writeWordRecord(buf, v, o, b, rv.ref, l)
+	if rs := e.rt.objShape(o).recSlot; rs > 0 && inner == nil {
+		if ref, idx := e.rt.recordRefOf(o); idx >= 0 && e.rt.isRecordWordRef(ref) {
+			return e.writeWordRecord(buf, v, o, e.rt.heap.RecordWordHeader(ref).Mask, ref, l)
 		}
 	}
 	return e.writeRecord(buf, v, o, inner, l)

@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"strings"
 	"testing"
 
@@ -18,7 +17,7 @@ func init() {
 		if wb < bytecode.RFrameRecRegs || r.jit == nil {
 			return
 		}
-		ret := uintptr(math.Float64bits(r.stack[wb-bytecode.RFrameRecRegs].num))
+		ret := uintptr(r.stack[wb-bytecode.RFrameRecRegs])
 		if ret == 0 {
 			return
 		}
@@ -50,7 +49,7 @@ func TestRecordCheckFindsOptimizedRecords(t *testing.T) {
 	const wb = 16
 	saved := r.stack[wb-bytecode.RFrameRecRegs]
 	defer func() { r.stack[wb-bytecode.RFrameRecRegs] = saved }()
-	r.stack[wb-bytecode.RFrameRecRegs].num = math.Float64frombits(uint64(e.code.CallEntry()))
+	r.stack[wb-bytecode.RFrameRecRegs] = Value(uint64(e.code.CallEntry()))
 	defer func() {
 		p := recover()
 		if s, _ := p.(string); !strings.Contains(s, "an optimized call wrote") {

@@ -220,7 +220,11 @@ func blCalleeARM64(a *Asm, skip Label) {
 func blCallerARM64(a *Asm, skip Label) {
 	a.Load(r8, rCtx, ncDepth)
 	a.Cbz(r8, skip, true)
-	a.Load(r8, rRegs, recClos)
+	a.Load(r9, rCtx, ncRC)
+	a.LoadS32(rD, r9, offRCLocals)
+	a.AddLsl(r8, rRegs, rD, 3)
+	a.Load(r8, r8, recClos)
+	a.Cbz(r8, skip, true)
 	a.Load(r8, r8, offClCode)
 	a.Load(rD, rCtx, ncCCBase)
 	a.Op(Add, r8, r8, rD, true)
@@ -371,7 +375,7 @@ func feedbackBigARM64(a *Asm, v *variant, op bytecode.ROp, ab bool, x *latticeEx
 	}
 	for i, lsb := range lsbs {
 		a.Ubfx(rS, rW, lsb, 16)
-		a.AddLsl(rS, rRegs, rS, 4)
+		a.AddLsl(rS, rRegs, rS, 3)
 		a.Load(words[i], rS, 0)
 	}
 	if x != nil {

@@ -67,7 +67,7 @@ func jitForInChecked(t *testing.T) {
 	r := jitAgreesForTest(t, forInSetup, forInRounds()...)
 	before := r.jit.goCalls
 	v, err := r.Run(compileForTest(t, `''+own(1000)`))
-	if err != nil || v.String().Go() != "3000" {
+	if err != nil || r.strGo(v.String()) != "3000" {
 		t.Fatalf("own(1000) = %v, %v", v, err)
 	}
 	// A thousand loops of three keys each: their cursors Go makes without

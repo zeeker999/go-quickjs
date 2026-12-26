@@ -24,13 +24,8 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 	ldF := func(dst XReg, r uint16) { a.LoadSD(dst, R12, slotOff(r)) }
 	stI := func(src Reg) { a.Store(R12, slotOff(A), src) }
 	stF := func(src XReg) { a.StoreSD(R12, slotOff(A), src) }
-	// box stores the number in x to Value A, where it holds no pointer.
-	box := func(x XReg) {
-		miss := c.miss(pc, w)
-		a.CmpMemImm8(R12, slotOff(A)+8, 0)
-		a.Jcc(CondNE, miss)
-		stF(x)
-	}
+	// box stores the 8-byte NaN-boxed float64 in x to Value A (no pointer word).
+	box := func(x XReg) { stF(x) }
 	intOp := func(alu ALU, imm bool) {
 		ldI(R9, B)
 		if imm {
@@ -447,11 +442,9 @@ func (c *Compiler) typedOp(pc int, w bytecode.RInstr) bool {
 		c.toInt32(R8, 0)
 		stI(R8)
 	case bytecode.TGSetI, bytecode.TGSetF:
-		// A cell that holds no pointer, its number word written.
+		// A module variable's cell: float64 has no heap ref, so no write barrier.
 		miss := c.miss(pc, w)
 		cell(miss)
-		a.CmpMemImm8(RSI, 8, 0)
-		a.Jcc(CondNE, miss)
 		if op == bytecode.TGSetI {
 			ldI(R9, A)
 			a.Cvtsi2sd(0, R9, false)

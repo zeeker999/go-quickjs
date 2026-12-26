@@ -4,7 +4,6 @@ package vm
 
 import (
 	"slices"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -94,7 +93,7 @@ type jitCallFeed struct {
 // for both live feedback and background snapshots.
 type jitFeedEntry struct {
 	_      [0]func()
-	o      *Object
+	o      Object
 	cl     *closure
 	byCode bool
 	via    bool
@@ -126,7 +125,7 @@ func (s *jitCallFeed) view() jitCallFeedView {
 			continue
 		}
 		o := t.obj.get()
-		if o == nil && !t.byCode {
+		if o == 0 && !t.byCode {
 			continue
 		}
 		v.entries[v.n] = jitFeedEntry{o: o, cl: cl, byCode: t.byCode, via: t.via}
@@ -137,11 +136,10 @@ func (s *jitCallFeed) view() jitCallFeedView {
 
 // addTarget records (o, cl) in s's targets, promoting a second closure of
 // the same template to byCode and marking jitFeedMega past jitCallTargets.
-func (s *jitCallFeed) addTarget(caller *closure, o *Object, cl *closure, via bool) {
-	if s.flags&jitFeedMega != 0 || o == nil || cl == nil {
+func (s *jitCallFeed) addTarget(caller *closure, o Object, cl *closure, via bool) {
+	if s.flags&jitFeedMega != 0 || o == 0 || cl == nil {
 		return
 	}
-	at := uintptr(unsafe.Pointer(o))
 	for i := range s.targets {
 		t := &s.targets[i]
 		if t.via != via {
@@ -153,7 +151,7 @@ func (s *jitCallFeed) addTarget(caller *closure, o *Object, cl *closure, via boo
 			}
 			return
 		}
-		if t.obj.at == at && t.obj.is(o) {
+		if t.obj.is(o) {
 			return
 		}
 		if !via && t.cl.sameCode(cl) && jitRegOwnTemplate(caller, cl) {
@@ -229,7 +227,7 @@ func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
 	if !r.jitEnabled || caller == nil || c == nil || c.typed || int(site) >= c.rc.CallSites {
 		return
 	}
-	if uint(site) < uint(len(caller.regCalls)) && caller.regCalls[site].callee != nil {
+	if uint(site) < uint(len(caller.regCalls)) && caller.regCalls[site].callee != 0 {
 		return
 	}
 	cc := caller.closureCode
@@ -275,18 +273,18 @@ func jitRegTailCallAt(c *regCode, pc int) bool {
 // jitNoteCallFeed records a callee met by a call's miss (jitNoteCallMet,
 // jitNoteCallKind, jitNoteCallThrough) at call site site of caller's register
 // code c, before prev (if non-nil), the site's cache, is overwritten.
-func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *regCallCache, o *Object, cl *closure, via, generic bool) {
+func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *regCallCache, o Object, cl *closure, via, generic bool) {
 	if !r.jitEnabled || caller == nil || c == nil || c.typed || site < 0 || site >= c.rc.CallSites {
 		return
 	}
 	cc := caller.closureCode
 	// Fast path: monomorphic first fill with nothing in jitCallFB.
-	prevObj := (*Object)(nil)
+	var prevObj Object
 	if prev != nil {
 		prevObj = prev.callee
 	}
 	if cc.jitCallFB == nil {
-		if prevObj == nil || prevObj == o {
+		if prevObj == 0 || prevObj == o {
 			if !generic || prev != nil {
 				return
 			}
@@ -299,7 +297,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 	slot := &cc.jitCallFB[site]
 	// Seed from the cache entry about to be overwritten when the slot has
 	// recorded nothing yet.
-	if len(slot.targets) == 0 && slot.flags&^(jitFeedNew|jitFeedDeep) == 0 && prev != nil && prev.callee != nil && prev.callee != o {
+	if len(slot.targets) == 0 && slot.flags&^(jitFeedNew|jitFeedDeep) == 0 && prev != nil && prev.callee != 0 && prev.callee != o {
 		switch {
 		case jitRegCallKind(prev):
 			slot.addTarget(caller, prev.callee, prev.cl, false)
@@ -325,7 +323,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 // so that the interpreter's call path, which the JIT built in must leave
 // as it is without it, carries none of the JIT's notes. A call through
 // Function.prototype.call is jitNoteCallThrough's to note.
-func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int, e *regCallCache, o *Object) {
+func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int, e *regCallCache, o Object) {
 	if o == r.callFn || c.typed {
 		return
 	}
@@ -335,7 +333,7 @@ func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int
 			return
 		}
 	}
-	if fd := o.fn(); fd != nil && (fd.native != nil || fd.bound || fd.closure == nil) {
+	if fd := r.objFn(o); fd != nil && (fd.native != nil || fd.bound || fd.closure == nil) {
 		r.jitNoteCallFeed(f.cl, c, int(w.C()), e, o, nil, false, true)
 	}
 }
@@ -350,7 +348,7 @@ func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int
 func (r *Runtime) jitNoteCallThrough(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState, e *regCallCache) int {
 	f, c, prev := st.f, st.c, *e
 	next := regTable[w.Op()](regs, w, pc, st)
-	if e.callee != nil && e.callee != prev.callee && e.kind&regCallThrough != 0 {
+	if e.callee != 0 && e.callee != prev.callee && e.kind&regCallThrough != 0 {
 		if e.kind&regCallNative != 0 {
 			r.jitNoteCallFeed(f.cl, c, int(w.C()), &prev, e.callee, nil, true, true)
 		} else if e.cl != nil {
@@ -365,11 +363,11 @@ func (r *Runtime) jitNoteCallThrough(regs *[1 << 16]Value, w bytecode.RInstr, pc
 // (regCallKind): a target where the call enters it (kind), as the cache
 // takes it, there or in Go's call; generic for a generator or an async
 // function of this realm, whose object the call makes (regCallGen).
-func (r *Runtime) jitNoteCallKind(caller *closure, c *regCode, site int, e *regCallCache, o *Object, cl *closure, kind uint8, enter bool) {
+func (r *Runtime) jitNoteCallKind(caller *closure, c *regCode, site int, e *regCallCache, o Object, cl *closure, kind uint8, enter bool) {
 	switch {
 	case kind != 0:
 		r.jitNoteCallFeed(caller, c, site, e, o, cl, false, false)
-	case !enter && cl.fn.Generator != cl.fn.Async && o.fn().extra == nil && cl.realm == r.Realm:
+	case !enter && cl.fn.Generator != cl.fn.Async && r.objFn(o).extra == nil && cl.realm == r.Realm:
 		r.jitNoteCallFeed(caller, c, site, e, o, nil, false, true)
 	}
 }
@@ -413,11 +411,11 @@ func jitCallsDied(cl *closure) bool {
 // (regCallsRestored): the site ran (jitFeedRan).
 func jitCallDied(cl *closure, site int) bool {
 	seen := cl.regSeenOf().regSeen
-	if site < 0 || site >= len(seen) || site >= len(cl.regCalls) || cl.regCalls[site].callee != nil {
+	if site < 0 || site >= len(seen) || site >= len(cl.regCalls) || cl.regCalls[site].callee != 0 {
 		return false
 	}
 	x := &seen[site]
-	return x.kind&regSeenDied != 0 || x.kind != 0 && x.callee.Value() == nil
+	return x.kind&regSeenDied != 0 || x.kind != 0 && x.callee == 0
 }
 
 // jitCallFeedOf returns site's resolved call feedback view on cl, or zero

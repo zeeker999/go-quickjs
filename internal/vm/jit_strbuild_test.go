@@ -96,7 +96,7 @@ out.join("\n");
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "" {
+			if got := r.strGo(v.String()); got != "" {
 				t.Error(got)
 			}
 			if c.jit && r.JITStats().SSAEntries == 0 {

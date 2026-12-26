@@ -42,10 +42,10 @@ func (f *jitRegFeedback) CreatePool(pc int, fn uintptr) uintptr {
 		return 0
 	}
 	callee, cl, ok := f.callTarget(pc)
-	if !ok || cl != nil || callee == nil || uintptr(unsafe.Pointer(callee)) != fn {
+	if !ok || cl != nil || callee == 0 || uintptr(callee) != fn {
 		return 0
 	}
-	if fd := callee.fn(); fd == nil || fd.elemOp != elemObjCreate || fd.realm != nil && fd.realm != fb.r.Realm {
+	if fd := fb.r.objFn(callee); fd == nil || fd.elemOp != elemObjCreate || fd.realm != nil && fd.realm != fb.r.Realm {
 		return 0
 	}
 	pool := jitCreatePool[struct{}](fb.e, int(f.p.Origin[pc]))
@@ -95,8 +95,8 @@ func jitCreateForm[_ any](form *jitLeafForm, pool *abi.ObjectPool) {
 				pool.Retargets = 0
 			case createRetargeted:
 				if pool.Retargets++; pool.Retargets == maxCacheFills {
-					clear(pool.Objects[:pool.Count])
-					pool.Count, pool.Proto, pool.Size = 0, nil, 0
+					clear(pool.Refs[:pool.Count])
+					pool.Count, pool.Proto, pool.ProtoRef, pool.Size = 0, nil, 0, 0
 					form.native = native
 				}
 			}
@@ -127,13 +127,13 @@ func jitCreateFill[_ any](r *Runtime, pool *abi.ObjectPool, proto Value) int {
 		return createKept
 	}
 	p := proto.Object()
-	if unsafe.Pointer(p) != pool.Proto {
+	if uint32(p) != pool.ProtoRef {
 		did := createKept
 		if pool.Size <= abi.PoolSize/2 {
 			did = createRetargeted
 		}
-		clear(pool.Objects[:pool.Count])
-		pool.Count, pool.Proto, pool.Size = 0, unsafe.Pointer(p), 0
+		clear(pool.Refs[:pool.Count])
+		pool.Count, pool.Proto, pool.ProtoRef, pool.Size = 0, nil, uint32(p), 0
 		return did
 	}
 	if pool.Count != 0 {
@@ -148,9 +148,15 @@ func jitCreateFill[_ any](r *Runtime, pool *abi.ObjectPool, proto Value) int {
 		return createKept
 	}
 	pool.Size = min(2*pool.Size, abi.PoolCapacity)
-	for i := range int(pool.Size) {
-		pool.Objects[i] = unsafe.Pointer(newCreated(p))
+	pool.Count = 0
+	if r.jit != nil {
+		prev := r.jit.fillingPool
+		r.jit.fillingPool = pool
+		defer func() { r.jit.fillingPool = prev }()
 	}
-	pool.Count = pool.Size
+	for i := range int(pool.Size) {
+		pool.Refs[i] = uint32(r.newCreated(p))
+		pool.Count = uint64(i + 1)
+	}
 	return createFilled
 }

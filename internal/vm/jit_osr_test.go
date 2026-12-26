@@ -436,7 +436,7 @@ func TestJITGoOnPastCalleePoll(t *testing.T) {
 			}
 			for range 3 {
 				v, err := r.Run(compileForTest(t, "'' + calls(4000)"))
-				if err != nil || v.String().Go() != want.String().Go() {
+				if err != nil || r.strGo(v.String()) != ref.strGo(want.String()) {
 					t.Fatalf("calls(4000) = %v, %v; want %v", v, err, want)
 				}
 			}

@@ -278,13 +278,13 @@ type Layout struct {
 	// there are none; OwnedCont its blCont routine, which a return into a
 	// caller's code finishes the caller's state by, back at R14; CtxBLRet
 	// and CtxBLNext the context's words the code gives the handler its
-	// continuation and its code past the call in; CtxV0 and CtxV1 the
-	// scratch words a return leaves its value in; BLTable the baseline
+	// continuation and its code past the call in; CtxV0 the
+	// scratch word a return leaves its 8-byte value in; BLTable the baseline
 	// table's address, R13 once the code has it back.
 	Owned               [5]uint64
 	OwnedCont           uint64
 	CtxBLRet, CtxBLNext int32
-	CtxV0, CtxV1        int32
+	CtxV0               int32
 	BLTable             uint64
 	// A BigInt held in its Value: from ShortIntBase up, one of the int64
 	// range, its low ShortBigLowBits bits in its number word and its high
@@ -312,6 +312,34 @@ type Layout struct {
 	// (BuildRoutines), by their numbers, all 0 where a compile lays its
 	// own.
 	Routines [NumRoutines]uint64
+	// Engine-heap fields: cage base, externTable slice header, StickyImmix
+	// write-barrier trampolines (rememberObj, elemBarrier), uninitialized
+	// binding word, symbol and HeapBigInt tag words.
+	CtxCageBase, CtxExternSlots, CtxRememberObj, CtxElemBarrier, CtxUninit int32
+	CtxSymBits, CtxHeapBigBits                                             int32
+	// ShapeRecordID is shape.recordID (uint32, matching ObjectHeader.Aux32)
+	// and RtShapeTable is Runtime.shapeTable (past rtBase).
+	ShapeRecordID, RtShapeTable int32
+	// Engine-heap object/array/function/cell header offsets: Header.Flags,
+	// ArrayHeader.Elems and Length, ValueArrayHeader size/AllocCap/InitLen,
+	// FunctionHeader.Extern, and CellHeader.Aux32 (value slot Ref).
+	ObjHdrFlags, ArrElems, ArrLen, VAHdrSize, VAAllocCap, VAInitLen, FuncExtern, CellSlot int32
+	// ExternSlot layout: size, Data interface word offset, and InUse flag.
+	ESSize, ESData, ESInUse int32
+	// StickyImmix header flags and HeapRefPrefix (v >> 48 == HeapRefPrefix).
+	HeapRefPrefix                                    uint32
+	HeapColorMask, HeapFlagLogged, HeapFlagHasExtern uint8
+	HeapFlagCarded                                   uint8
+	// Engine-heap string kinds and byte/UTF-8 data offsets.
+	KindFlatASCII, KindFlatUTF8 uint8
+	StrByteLen, StrUTF8Data     int32
+	// ClassFunction and ClassProxy identify callable/proxy objects in typeof.
+	ClassFunction, ClassProxy uint8
+	// High 32 bits of 8-byte NaN-boxed Value tags for fast tag checks.
+	TagInt32Hi, TagBoolHi, TagObjHi, TagStrHi, TagSymHi, TagHeapBigHi, ShortBigHi uint32
+	// IterType is the interface type word of *iterObject (for iter_next),
+	// and UninitWord the 8-byte TagUninitialized sentinel.
+	IterType, UninitWord uint64
 }
 
 // Template is what one compile is of: a template's register code and the
@@ -503,9 +531,8 @@ type Compiler struct {
 	// pool holds the compile's snapshots of the cache's entries.
 	pool []centry
 	// loadDone is the loaders' last jump, loadFail their way into the
-	// handler, and clear the clearing of a pointer word, -1 until asked
-	// for.
-	loadDone, loadFail, clear, slotStore, set, typed, zero16, typedStore, appendR, fillR, wide32, mega, megaW, setAdd, prim, strEq, epochs Label
+	// handler, and the shared routine labels, -1 until asked for.
+	loadDone, loadFail, set, typed, typedStore, appendR, fillR, wide32, mega, megaW, setAdd, prim, strEq, epochs Label
 	// dict and dictW are the read and the write of a site's entry for
 	// dictionary objects (dictRoutine, dictWriteRoutine), -1 until asked
 	// for.
@@ -530,10 +557,11 @@ type Compiler struct {
 	wbLaid bool
 	// learns are the shared learnings of a number's kind, by register.
 	learns [len(cacheRegs)]Label
-	// barrier and proto are the compile's shared routines of a pointer's
-	// store while the collector marks and of a prototype's or a
-	// polymorphic entry's lookup, -1 until asked for.
-	barrier, proto Label
+	// objBarrier, propBarrier and elemBarrier are the compile's shared
+	// StickyImmix write-barrier routines (rObjBarrier, rPropBarrier,
+	// rElemBarrier), and proto is the prototype/polymorphic lookup
+	// routine, -1 until asked for.
+	objBarrier, propBarrier, elemBarrier, proto Label
 	// heads are the heads of the loops of one block, by pc: the slots
 	// their prologue loads, which the loop's back edge keeps in the same
 	// registers and jumps past it with.
@@ -897,7 +925,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		// Last, once every descriptor is known.
 		c.layWB()
 	}
-	if c.barrier >= 0 && !c.shared() {
+	if (c.objBarrier >= 0 || c.propBarrier >= 0 || c.elemBarrier >= 0) && !c.shared() {
 		// Last, once every register the cache uses is known.
 		c.ensure()
 		c.layBarrier()
@@ -973,9 +1001,9 @@ func (c *Compiler) reset(n int) {
 	a.NewLabels(2 * n)
 	c.nCode = n
 	c.loaders.reset(&c.tz)
-	c.barrier, c.proto, c.clear, c.loadDone, c.loadFail, c.slotStore, c.set = -1, -1, -1, -1, -1, -1, -1
+	c.objBarrier, c.propBarrier, c.elemBarrier, c.proto, c.loadDone, c.loadFail, c.set = -1, -1, -1, -1, -1, -1, -1
 	c.dict, c.dictW, c.dictMiss, c.dictWMiss = -1, -1, -1, -1
-	c.typed, c.zero16, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq, c.epochs = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+	c.typed, c.typedStore, c.appendR, c.fillR, c.wide32, c.mega, c.megaW, c.prim, c.strEq, c.epochs = -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 	c.maxX = cacheRegs[0]
 	c.wb, c.spill, c.wbRegs, c.wbLaid = -1, [2]Label{-1, -1}, 0, false
 	for i := range c.learns {
@@ -995,16 +1023,16 @@ func (c *Compiler) reset(n int) {
 
 // The most code, labels and fixups the compiler makes between two of its
 // checks of the assembler's room (ensure): of one instruction's own path,
-// of a piece of its cold code, a stub or a routine -- the micro suite's
-// most are 359 bytes (amd64), 31 labels and 19 fixups, in each mode, and
-// the largest routine's, the read or the write of a site's entry for
-// dictionary objects, 1,189 bytes (amd64), 41 labels and 53 fixups. The
-// compile's reservation has room for one past its instructions'
-// (reserve), so that a function's first check grows nothing.
+// of a piece of its cold code, a stub or a routine -- the largest
+// routine's, the megamorphic/dictionary lookup routines under the 8-byte
+// engine heap, up to ~2.1 KB and ~98 fixups on amd64 and ~1.8 KB on
+// arm64. The compile's reservation has room for one past its
+// instructions' (reserve), so that a function's first check grows
+// nothing.
 const (
-	pieceBytes  = 2048
-	pieceLabels = 64
-	pieceFixups = 64
+	pieceBytes  = 3072
+	pieceLabels = 96
+	pieceFixups = 128
 )
 
 // ensure has the assembler's buffers room for the code the compiler makes
@@ -1430,7 +1458,6 @@ const (
 	ckNaNWord
 	ckOwnedCont
 	ckPrimMethod
-	ckRecvStore
 	ckRoutine2
 	ckSpent
 	ckToHandler
@@ -1439,9 +1466,6 @@ const (
 	ckMissLate
 	ckGoPropMiss
 	ckBigGeneric
-	ckBigWordsWide
-	ckBigStoreWide
-	ckClearRoutine
 	ckToExit
 	ckSpillOf
 	ckSpillRoutine
@@ -1454,13 +1478,11 @@ const (
 	ckCharCodeWide
 	ckStepEnd
 	ckLearnRoutine
-	ckSlotStoreRoutine
 	ckSetRoutine
 	ckStrEqRoutine
 	ckAppendRoutine
 	ckTypedStoreRoutine
 	ckTypedRoutine
-	ckZeroWords
 	ckMegaRoutine
 	ckMegaWriteRoutine
 	ckProtoRoutine
@@ -1570,8 +1592,6 @@ func (c *Compiler) layCold() {
 			c.layRoutine2(k)
 		case ckOwnedCont:
 			c.layOwnedCont(k)
-		case ckRecvStore:
-			c.layRecvStore(k)
 		case ckPrimMethod:
 			c.layPrimMethod(k)
 		case ckSetPropOther:
@@ -1810,15 +1830,8 @@ func (s *stub) stubOff() int32  { return int32(s.imm) }
 const (
 	// stubNaN makes x the canonical NaN and goes back.
 	stubNaN = iota
-	// stubLea puts R12+off in RAX and goes to the routine to, on at back.
-	stubLea
 	// stubLink goes to the routine to, on at back.
 	stubLink
-	// stubImm puts imm in RAX and goes to the routine to, on at back.
-	stubImm
-	// stubStoreAt stores R8 at [RAX+8], a pointer word, where it differs,
-	// by the barrier's routine to, on at back.
-	stubStoreAt
 	// stubMiss counts the miss of op where a tool counts them (and as a
 	// miss to a megamorphic step where imm says one, megaMiss), puts imm
 	// in RCX and goes to the spill routine to.
@@ -1937,13 +1950,10 @@ const descCount = int32(2 * len(cacheRegs))
 
 // wbRoutine is the compile's shared write-back of the slots the
 // descriptor at RDX names (spillForDirty), on at R14 after it: each register's
-// number to its slot, a NaN made the canonical one, then each slot's
-// pointer word cleared, by the barrier's routine while the collector
-// marks (layWB).
+// number to its 8-byte NaN-boxed slot, a NaN made the canonical one (layWB).
 func (c *Compiler) wbRoutine() Label {
 	if c.wb < 0 && !c.sharedRoutine(&c.wb, rWB) {
 		c.wb = c.a.NewLabel()
-		c.barrierRoutine()
 	}
 	return c.wb
 }
@@ -1984,8 +1994,8 @@ func descHash(w0, w1, w2 uint64) uint32 {
 	return hash64(h)
 }
 
-// slotOff is the window's offset of register r's number word.
-func slotOff(r uint16) int32 { return int32(r) * 16 }
+// slotOff is the window's offset of register r's 8-byte Value slot.
+func slotOff(r uint16) int32 { return int32(r) * 8 }
 
 // PanicOnRefusal has a compile's refusal by a failed check panic, as the
 // check did, rather than be an error: a test's switch, for the tests that

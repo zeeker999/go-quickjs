@@ -83,7 +83,7 @@ func TestJITRetention(t *testing.T) {
 			var m1 runtime.MemStats
 			runtime.ReadMemStats(&m1)
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("run"))
-			if cl := fn.Object().fn().closure; !r.jitRegHas(cl) {
+			if cl := r.objFn(fn.Object()).closure; !r.jitRegHas(cl) {
 				t.Fatal("run has no native code: its site's objects were not native code's")
 			}
 			made := retentionNumber(t, r, "made")
@@ -180,7 +180,7 @@ func TestJITRetentionRemade(t *testing.T) {
 		live[i] = float64(m.HeapAlloc) / (1 << 20)
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("use"))
-	if cl := fn.Object().fn().closure; !r.jitRegHas(cl) {
+	if cl := r.objFn(fn.Object()).closure; !r.jitRegHas(cl) {
 		t.Fatal("use has no native code: its calls were not native code's")
 	}
 	made := retentionNumber(t, r, "made")

@@ -92,17 +92,27 @@ func (v Value) SetCloneBrand(b CloneBrand) bool {
 	if v.rt == nil || v.closed() || b < CloneHost || b > CloneTransferOnly {
 		return false
 	}
-	return v.rt.SetCloneBrand(v.v, vm.CloneBrand(b))
+	g, _, ok := v.enterHost(false)
+	if !ok {
+		return false
+	}
+	defer g.Exit()
+	res := v.rt.SetCloneBrand(v.v, vm.CloneBrand(b))
+	g.Complete()
+	return res
 }
 
 // Serialize clones v out of the runtime, transferring what opts lists. A
 // value that cannot be cloned is a *DataCloneError, and nothing has been
 // transferred; an exception a getter throws is the *Error it is.
 func (r *Runtime) Serialize(v Value, opts *CloneOptions) (*Serialized, error) {
-	if r.closed || r.rt == nil {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return nil, ErrClosed
 	}
+	defer g.Exit()
 	if v.foreign(r.rt) {
+		g.Complete()
 		return nil, ErrForeignValue
 	}
 	var transfer []vm.Value
@@ -111,6 +121,7 @@ func (r *Runtime) Serialize(v Value, opts *CloneOptions) (*Serialized, error) {
 		transfer = make([]vm.Value, len(opts.Transfer))
 		for i, t := range opts.Transfer {
 			if t.foreign(r.rt) {
+				g.Complete()
 				return nil, ErrForeignValue
 			}
 			transfer[i] = r.vmValue(t)
@@ -119,8 +130,10 @@ func (r *Runtime) Serialize(v Value, opts *CloneOptions) (*Serialized, error) {
 	}
 	s, err := r.rt.Serialize(r.vmValue(v), transfer, r.vmCodec(codec))
 	if err != nil {
+		g.Complete()
 		return nil, r.cloneError(err)
 	}
+	g.Complete()
 	return &Serialized{s: s}, nil
 }
 
@@ -128,20 +141,26 @@ func (r *Runtime) Serialize(v Value, opts *CloneOptions) (*Serialized, error) {
 // host's objects. A Serialized is deserialized once; another time is
 // ErrDeserialized.
 func (r *Runtime) Deserialize(s *Serialized, codec *CloneCodec) (Value, error) {
-	if r.closed || r.rt == nil {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}, ErrClosed
 	}
+	defer g.Exit()
 	if s == nil || s.s == nil {
+		g.Complete()
 		return Value{}, errors.New("quickjs: not a serialized value")
 	}
 	if !s.used.CompareAndSwap(false, true) {
+		g.Complete()
 		return Value{}, ErrDeserialized
 	}
 	v, err := r.rt.Deserialize(s.s, r.vmCodec(codec))
 	if err != nil {
+		g.Complete()
 		return Value{}, r.cloneError(err)
 	}
-	return Value{v: v, rt: r.rt}, nil
+	g.Complete()
+	return wrapValue(r.rt, v), nil
 }
 
 // vmValue is the engine's value for a Value, or undefined for one that is
@@ -162,7 +181,7 @@ func (r *Runtime) vmCodec(c *CloneCodec) *vm.Codec {
 		if f == nil {
 			return nil
 		}
-		return func(v vm.Value) (any, bool, error) { return f(Value{v: v, rt: r.rt}) }
+		return func(v vm.Value) (any, bool, error) { return f(wrapValue(r.rt, v)) }
 	}
 	out := &vm.Codec{Serialize: wrap(c.Serialize), Transfer: wrap(c.Transfer)}
 	if c.Revive != nil {

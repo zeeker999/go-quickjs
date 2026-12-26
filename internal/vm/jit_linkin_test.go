@@ -65,7 +65,7 @@ func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, l
 		if err != nil {
 			got = "throws " + err.Error()
 		} else {
-			got = v.String().Go()
+			got = r.strGo(v.String())
 		}
 	}
 	ins, tails, ends = r.JITLinkCounts()
@@ -211,7 +211,7 @@ func TestJITLinkInHalted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := wv.String().Go()
+	want := wr.strGo(wv.String())
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
 			t.Parallel()
@@ -253,7 +253,7 @@ func TestJITLinkInHalted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("run %d after the stop: %v", k, err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("run %d after the stop: got %s, want %s", k, got, want)
 				}
 			}

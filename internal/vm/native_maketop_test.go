@@ -18,13 +18,13 @@ func TestNativeMakeTopClearsFrame(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	const wb = 8
-	callee := newObject(r.proto.function, ClassFunction)
+	callee := r.newObj(r.proto.function, ClassFunction)
 	r.stack[wb] = Obj(callee)
 	f := &frame{
 		regKind:    regFrameCall,
 		thisRef:    &thisBinding{},
-		evalVars:   &Object{},
-		withScopes: []*Object{{}},
+		evalVars:   callee,
+		withScopes: []Object{callee},
 		native:     "left",
 		base:       -1,
 	}
@@ -34,7 +34,7 @@ func TestNativeMakeTopClearsFrame(t *testing.T) {
 	ctx.cl = uintptr(unsafe.Pointer(cl))
 	ctx.regs = uintptr(unsafe.Pointer(&r.stack[wb]))
 	r.nativeMakeTop(ctx)
-	if f.thisRef != nil || f.evalVars != nil || len(f.withScopes) != 0 || f.native != "" {
+	if f.thisRef != nil || f.evalVars != 0 || len(f.withScopes) != 0 || f.native != "" {
 		t.Errorf("nativeMakeTop left thisRef %v, evalVars %v, with scopes %d, native %q", f.thisRef, f.evalVars, len(f.withScopes), f.native)
 	}
 	if f.base != wb || f.cl != cl || f.callee != callee || ctx.framed != 1 {

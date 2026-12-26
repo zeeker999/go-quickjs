@@ -118,20 +118,21 @@ func TestCallStateMetadata(t *testing.T) {
 		t.Fatalf("callShadow accepted mutable OpPropCell phi: %+v", sh)
 	}
 
-	// goArgOf maps ExitKeepAddr to GoRefKeep.
+	// Under the 8-byte engine heap, values are self-contained and need no
+	// separate shadow/keep reference source (GoRefNone).
 	c.hasLoc[k2.ID] = true
 	c.locs[k2.ID] = loc{reg: 3, spill: -1}
-	// Its number word in register 3, which a call of Go's snapshot holds.
+	// Its 8-byte value word is in register 3, which a call of Go's snapshot holds.
 	c.gprs, c.used[0] = []int{3}, 1<<3
 	arg, ok := c.goArgOf(k2)
-	if !ok || arg.Ref != abi.GoRefKeep || arg.From != int32(c.keepSlot(1)) {
-		t.Fatalf("goArgOf(OpKept/OpKeep) = %+v, %v; want GoRefKeep(1)", arg, ok)
+	if !ok || arg.Kind != abi.GoArgWord || arg.Ref != abi.GoRefNone {
+		t.Fatalf("goArgOf(OpKept/OpKeep) = %+v, %v; want GoArgWord with GoRefNone", arg, ok)
 	}
 }
 
-// A spilled constant cell can supply its address to an exit. A Go call
-// that has no argument description for that address writes its argument,
-// including its reference, at the call site.
+// A spilled constant cell can supply its address to an exit. Under the 8-byte
+// engine heap, a Go call reads the self-contained 8-byte value directly from
+// its spill slot with GoRefNone.
 func TestRematerializedCellSource(t *testing.T) {
 	t.Parallel()
 	cell := &ssa.Value{ID: 0, Op: ssa.OpConstCell, Type: ssa.Source}
@@ -144,8 +145,8 @@ func TestRematerializedCellSource(t *testing.T) {
 	if !c.isLazy(cell) || !ok || source.Kind != abi.ExitConst || c.exitFrame.Words[source.N] != cell.Const.Bits {
 		t.Fatalf("constant cell source = %+v, lazy %t", source, c.isLazy(cell))
 	}
-	if _, ok := c.goArgOf(x); ok {
-		t.Fatal("Go call describes the constant cell as a primitive's absent source")
+	if arg, ok := c.goArgOf(x); !ok || arg.Kind != abi.GoArgWord || arg.Ref != abi.GoRefNone {
+		t.Fatalf("goArgOf(x) = %+v, %v; want GoArgWord with GoRefNone", arg, ok)
 	}
 	cell.Op, cell.Index = ssa.OpLocalCell, 2
 	if src, ok := c.exitSource(cell); !ok || src != (abi.ExitLoc{Kind: abi.ExitSlotAddr, N: 2}) {
@@ -175,7 +176,7 @@ func TestLazyCallCellNotDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	ssa.Optimize(f)
-	enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+	enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 	c, err := prepare(nil, f, enc, Settings(), amd64Regs)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)

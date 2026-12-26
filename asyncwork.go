@@ -181,7 +181,7 @@ func (r *Runtime) AsyncContext() Value {
 	if r.closed || r.rt == nil {
 		return Value{}
 	}
-	return Value{v: r.rt.AsyncContext(), rt: r.rt}
+	return wrapValue(r.rt, r.rt.AsyncContext())
 }
 
 // SetAsyncContext makes v the async context and returns the one before, for
@@ -192,7 +192,7 @@ func (r *Runtime) SetAsyncContext(v Value) (prev Value) {
 		return Value{}
 	}
 	p := r.rt.SetAsyncContext(r.vmValue(v))
-	return Value{v: p, rt: r.rt}
+	return wrapValue(r.rt, p)
 }
 
 // Go runs fn on a goroutine of its own and returns a promise for its result,
@@ -283,7 +283,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 			if rejected {
 				return Value{}, host.wrapError(host.rt.ThrowValue(res))
 			}
-			return Value{v: res, rt: host.rt}, nil
+			return wrapValue(host.rt, res), nil
 		}
 		if !host.Busy() {
 			return Value{}, ErrNeverSettles

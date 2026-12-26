@@ -187,7 +187,7 @@ func TestJITBigIntGivenBack(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if g := got.String().Go(); g != p.want {
+				if g := r.strGo(got.String()); g != p.want {
 					t.Fatalf("stress %v, program %d, round %d: %s, Node's %s", stress, i, round, g, p.want)
 				}
 			}
@@ -248,7 +248,7 @@ func TestJITBigIntGivenBackAllocs(t *testing.T) {
 	// Nor anything else allocated, where nothing does that checkptr's
 	// instrumentation does not make allocate (-d=checkptr: a Value's
 	// methods escape it).
-	probe := heapBig(newBigWords(2, false))
+	probe := r.bigOf(false, []uint{0, 1})
 	if testing.AllocsPerRun(10, func() { _ = probe.isHeapBig() }) == 0 {
 		if n := after.Mallocs - before.Mallocs; n > 200 {
 			t.Fatalf("arith(1000) allocated %d times", n)
@@ -312,7 +312,7 @@ r.join(',')`, ""})
 			if err != nil {
 				t.Fatal(err)
 			}
-			p.want = v.String().Go()
+			p.want = want.strGo(v.String())
 		}
 		r := regBigRuntime(t)
 		regStressForTest(r, regStressConfigs[0])
@@ -322,7 +322,7 @@ r.join(',')`, ""})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g := got.String().Go(); g != p.want {
+			if g := r.strGo(got.String()); g != p.want {
 				t.Fatalf("program %d, round %d: %s, want %s", i, round, g, p.want)
 			}
 		}

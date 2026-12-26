@@ -147,7 +147,7 @@ func TestJITKeyedReadLeavesMegaAlone(t *testing.T) {
 			}
 		}
 		key, _ := r.atoms.lookup("missing")
-		for _, v := range globalObject(r, "objects").elemsOf() {
+		for _, v := range r.objElems(globalObject(r, "objects")) {
 			if r.jit.megaAnswers(v.Object(), key) {
 				missing++
 			}

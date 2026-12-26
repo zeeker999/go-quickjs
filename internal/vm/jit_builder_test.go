@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -36,7 +37,7 @@ func builderDifferential(t *testing.T, src string) {
 		if err != nil {
 			return "uncaught: " + err.Error()
 		}
-		return s.Go()
+		return r.strGo(s)
 	}
 	want := run(false, 0)
 	for _, threshold := range []uint16{1, 10} {
@@ -364,10 +365,10 @@ func TestJITPeeledStringBuilderFlat(t *testing.T) {
 							t.Fatal(err)
 						}
 						s := v.String()
-						if got := s.left == nil; got != c.flat {
+						if got := r.heap.StringKind(heap.Ref(s)) != heap.KindConsString; got != c.flat {
 							t.Errorf("%s: flat %v, want %v", call, got, c.flat)
 						}
-						if got, want := s.Go(), wv.String().Go(); got != want {
+						if got, want := r.strGo(s), want.strGo(wv.String()); got != want {
 							t.Fatalf("%s = %q, interpreter's %q", call, got, want)
 						}
 					}
@@ -455,7 +456,7 @@ func TestJITPeeledStringBuilderStart(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if got, want := v.String().Go(), wv.String().Go(); got != want {
+						if got, want := r.strGo(v.String()), want.strGo(wv.String()); got != want {
 							t.Fatalf("%s = %q, interpreter's %q", call, got, want)
 						}
 					}
@@ -531,7 +532,7 @@ func TestJITStringBuilderFromEmpty(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got, want := v.String().Go(), wv.String().Go(); got != want {
+					if got, want := r.strGo(v.String()), want.strGo(wv.String()); got != want {
 						t.Fatalf("%s = %q, interpreter's %q", call, got, want)
 					}
 				}
@@ -587,7 +588,7 @@ func TestJITAppendStub(t *testing.T) {
 				call := compileForTest(t, fmt.Sprintf("build(1000, %q)", piece))
 				calls, appends := r.jit.goStub, r.jit.appended
 				v, err := r.Run(call)
-				if err != nil || v.String().Go() != strings.Repeat(piece, 1000) {
+				if err != nil || r.strGo(v.String()) != strings.Repeat(piece, 1000) {
 					t.Fatalf("unexpected builder result for %q: %v", piece, err)
 				}
 				if grew, crossed := r.jit.appended-appends, r.jit.goStub-calls; grew < 990 || crossed > 32 {

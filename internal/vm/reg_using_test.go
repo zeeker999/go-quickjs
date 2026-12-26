@@ -23,7 +23,7 @@ func TestUsingScopeReleasesResources(t *testing.T) {
 		if err := r.regNewDispose(bytecode.MakeR(bytecode.RNewDispose, 0, 0, 0, 0), regs, async); err != nil {
 			t.Fatal(err)
 		}
-		scope := regs[0].Object().dataOf().(*usingScope)
+		scope := r.objData(regs[0].Object()).(*usingScope)
 		regs[1] = resource
 		if async {
 			for range 2 {
@@ -46,7 +46,7 @@ func TestUsingScopeReleasesResources(t *testing.T) {
 				t.Fatalf("dispose: %v", err)
 			}
 		}
-		if scope.cap.stack != nil || scope.step != nil || scope.first[0].value.ref != nil || scope.first[0].method.ref != nil {
+		if scope.cap.stack != nil || scope.step != nil || scope.first[0].value.IsHeapRef() || scope.first[0].method.IsHeapRef() {
 			t.Fatalf("async %v: scope kept a resource", async)
 		}
 	}
@@ -62,7 +62,7 @@ func TestUsingScopeReuse(t *testing.T) {
 		run := func(src, want string) {
 			t.Helper()
 			v, err := r.Run(compileForTest(t, src))
-			if err != nil || v.String().Go() != want {
+			if err != nil || r.strGo(v.String()) != want {
 				t.Fatalf("jit %v: got %v, %v, want %q", jit, v, err, want)
 			}
 		}
@@ -83,7 +83,7 @@ func TestUsingScopeReuse(t *testing.T) {
 			t.Fatal("no spare scope after disposal")
 		}
 		run(`var it = hold(); it.next(); use("y"); log`, "xy")
-		if r.usingFree != spare || spare.cap.stack != nil || spare.first[0].value.ref != nil {
+		if r.usingFree != spare || spare.cap.stack != nil || spare.first[0].value.IsHeapRef() {
 			t.Fatal("suspension took the spare scope or reuse kept a resource")
 		}
 		run(`

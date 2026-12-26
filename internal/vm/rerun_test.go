@@ -189,17 +189,17 @@ func TestShapeAfterReruns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "7" {
+			if got := r.strGo(v.String()); got != "7" {
 				t.Fatalf("got %s, want 7", got)
 			}
 			for _, pair := range [][2]string{{"q1", "q2"}, {"l1", "l2"}} {
 				a, b := globalObject(r, pair[0]), globalObject(r, pair[1])
-				if a.shape != b.shape || a.shape.unique || a.shape.loose {
-					t.Errorf("%s and %s: shapes %p and %p, unique %v; want one shared layout", pair[0], pair[1], a.shape, b.shape, a.shape.unique)
+				if r.objShape(a) != r.objShape(b) || r.objShape(a).unique || r.objShape(a).loose {
+					t.Errorf("%s and %s: shapes %p and %p, unique %v; want one shared layout", pair[0], pair[1], r.objShape(a), r.objShape(b), r.objShape(a).unique)
 				}
 			}
-			if o := globalObject(r, "o"); o.shape.unique || o.shape.loose {
-				t.Errorf("the program's literal: unique %v, loose %v; want a shared layout", o.shape.unique, o.shape.loose)
+			if o := globalObject(r, "o"); r.objShape(o).unique || r.objShape(o).loose {
+				t.Errorf("the program's literal: unique %v, loose %v; want a shared layout", r.objShape(o).unique, r.objShape(o).loose)
 			}
 		})
 	}
@@ -207,7 +207,7 @@ func TestShapeAfterReruns(t *testing.T) {
 
 // programsForTest is the programs the current realm keeps.
 func programsForTest(r *Runtime) *programTable {
-	return r.proto.object.shape.side.programs
+	return r.objShape(r.proto.object).side.programs
 }
 
 // runProgramForTest runs fn as a Program and drains the jobs it left.
@@ -240,8 +240,8 @@ func TestProgramRerunsMakeNoShapes(t *testing.T) {
 			count := r.shapes.count
 			shapes := map[string]*shape{}
 			for _, name := range []string{"o", "a", "b"} {
-				if p := r.global.getOwn(r.atoms.intern(name)); p.ok() && p.value().IsObject() {
-					shapes[name] = p.value().Object().shape
+				if p := r.objGetOwn(r.global, r.atoms.intern(name)); p.ok() && p.value().IsObject() {
+					shapes[name] = r.objShape(p.value().Object())
 				}
 			}
 			for run := 2; run <= 50; run++ {
@@ -251,7 +251,7 @@ func TestProgramRerunsMakeNoShapes(t *testing.T) {
 					t.Fatalf("run %d: the tree counts %d shapes, %d after the first", run, r.shapes.count, count)
 				}
 				for name, sh := range shapes {
-					if o := globalObject(r, name); o.shape != sh {
+					if o := globalObject(r, name); r.objShape(o) != sh {
 						t.Fatalf("run %d: %s has a layout the first run's had not", run, name)
 					}
 				}
@@ -267,12 +267,12 @@ func TestProgramRerunsKeepRoom(t *testing.T) {
 	defer r.Close()
 	fn := compileForTest(t, `var o = {a: 1}; o.b = 2; o.c = 3; o.d = 4; o.e = 5`)
 	runProgramForTest(t, r, fn)
-	first := globalObject(r, "o").shape.root()
+	first := r.objShape(globalObject(r, "o")).root()
 	if first.slack == 0 {
 		t.Fatal("the literal's objects learned no room")
 	}
 	runProgramForTest(t, r, fn)
-	if root := globalObject(r, "o").shape.root(); root != first {
+	if root := r.objShape(globalObject(r, "o")).root(); root != first {
 		t.Errorf("the second run's object grew from root %p, the first's from %p", root, first)
 	}
 }
@@ -297,7 +297,7 @@ func TestProgramRerunsAnswers(t *testing.T) {
 		JSON.stringify([Object.keys(o), o.p, o.b.c, Object.keys(m), m.twice, kept.list.length, Object.getPrototypeOf({}) === Object.prototype])`)
 	for run := 0; run < 6; run++ {
 		want := fmt.Sprintf(`[["b","d"],1,%d,["i","twice","k%d"],%d,%d,true]`, run*2, run&1, run*2, run+1)
-		if got := runProgramForTest(t, r, fn).String().Go(); got != want {
+		if got := r.strGo(runProgramForTest(t, r, fn).String()); got != want {
 			t.Fatalf("run %d: got %s, want %s", run, got, want)
 		}
 	}
@@ -310,9 +310,9 @@ func TestProgramRerunsRealmsApart(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	fn := compileForTest(t, `var o = {a: 1}; o instanceof Object && Object.getPrototypeOf(o) === Object.prototype`)
-	inRealm := func(re *Realm) *Object {
+	inRealm := func(re *Realm) Object {
 		t.Helper()
-		var o *Object
+		var o Object
 		r.InRealm(re, func() {
 			if v := runProgramForTest(t, r, fn); !v.Truthy() {
 				t.Fatal("an object of another realm's prototype")
@@ -322,12 +322,17 @@ func TestProgramRerunsRealmsApart(t *testing.T) {
 		return o
 	}
 	a, b := r.NewRealm(), r.NewRealm()
+	aRoot, bRoot := r.NewRealmRoot(a), r.NewRealmRoot(b)
+	defer func() {
+		r.heap.ReleaseHostRoot(aRoot)
+		r.heap.ReleaseHostRoot(bRoot)
+	}()
 	for range 3 {
 		x, y := inRealm(a), inRealm(b)
-		if x.shape == y.shape || x.shape.root() == y.shape.root() {
+		if r.objShape(x) == r.objShape(y) || r.objShape(x).root() == r.objShape(y).root() {
 			t.Fatal("two realms share a literal's layout")
 		}
-		if x.shape.proto != a.proto.object || y.shape.proto != b.proto.object {
+		if r.objShape(x).proto != a.proto.object || r.objShape(y).proto != b.proto.object {
 			t.Fatal("a literal's layout is of another realm's prototype")
 		}
 	}
@@ -372,6 +377,7 @@ func TestProgramRerunsLetGo(t *testing.T) {
 				runtime.GC()
 			}
 		}
+		r.heap.CollectMajor()
 		runtime.GC()
 		runtime.GC()
 		if last.Value() != nil {
@@ -458,7 +464,7 @@ func TestShapeOfAThousandKeys(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := v.Object().shape
+			s := r.objShape(v.Object())
 			if !c.shared {
 				if s == nil || !s.unique || s.n != 1000 {
 					t.Fatalf("a literal of a thousand keys: unique %v, %d keys; want a layout of its own of 1000", s != nil && s.unique, s.n)

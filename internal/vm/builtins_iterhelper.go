@@ -39,7 +39,8 @@ const (
 
 // iterHelperData is a lazy helper's state.
 type iterHelperData struct {
-	kind helperKind
+	owner Object
+	kind  helperKind
 	// iter and next are the iterator record this helper draws from.
 	iter Value
 	next Value
@@ -113,21 +114,13 @@ func (r *Runtime) stepIterator(iter, next Value) (Value, bool, error) {
 	return r.stepIter(iter, next)
 }
 
-// newHelper makes a helper's object, the object and its state in one
-// allocation, with h as the state.
-func (r *Runtime) newHelper(h iterHelperData) *Object {
-	ho := &helperObject{h: h}
-	ho.Object = Object{shape: rootFor(ClassIteratorHelper, r.helperProto), class: ClassIteratorHelper, flags: objExtensible}
-	ho.embedExt(&ho.side)
-	ho.side.data = &ho.h
-	return &ho.Object
-}
-
-// helperObject is a helper's object and its state, made together.
-type helperObject struct {
-	Object
-	side objectExt
-	h    iterHelperData
+// newHelper makes a helper's object with h as its state.
+func (r *Runtime) newHelper(h iterHelperData) Object {
+	o := r.newObj(r.helperProto, ClassIteratorHelper)
+	hp := new(iterHelperData)
+	*hp = h
+	r.objSetData(o, hp)
+	return o
 }
 
 func (r *Runtime) initIteratorHelpers() {
@@ -146,13 +139,13 @@ func (r *Runtime) initIteratorHelpers() {
 		if err != nil {
 			return Undefined, err
 		}
-		return Obj(newObject(proto, ClassObject)), nil
+		return Obj(rt.newObj(proto, ClassObject)), nil
 	})
 	r.iteratorCtor = ctor
 
-	r.helperProto = newObject(p, ClassObject)
+	r.helperProto = r.newObj(p, ClassObject)
 	r.initHelperPrototype()
-	r.wrapProto = newObject(p, ClassObject)
+	r.wrapProto = r.newObj(p, ClassObject)
 	r.initWrapPrototype()
 
 	r.defMethod(ctor, "from", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -173,7 +166,7 @@ func (r *Runtime) initIteratorHelpers() {
 			if err != nil {
 				return Undefined, err
 			}
-			if !isCallable(method) {
+			if !rt.isCallable(method) {
 				return Undefined, rt.throwTypeError("%s is not iterable", rt.describe(item))
 			}
 			items = append(items, concatItem{method: method, iterable: item})
@@ -215,7 +208,7 @@ func (r *Runtime) initIteratorHelpers() {
 				h.limit = math.Trunc(n)
 			default:
 				fn := arg(args, 0)
-				if !isCallable(fn) {
+				if !rt.isCallable(fn) {
 					rt.closeIterator(this)
 					return Undefined, rt.throwTypeError("Iterator.prototype.%s requires a function", name)
 				}
@@ -248,9 +241,9 @@ func (r *Runtime) initIteratorHelpers() {
 			switch {
 			case u.IsUndefined():
 				return false, nil
-			case u.IsString() && u.String().Go() == "only-full":
+			case u.IsString() && rt.strGo(u.String()) == "only-full":
 				return false, nil
-			case u.IsString() && u.String().Go() == "allow-partial":
+			case u.IsString() && rt.strGo(u.String()) == "allow-partial":
 				return true, nil
 			}
 			rt.closeIterator(this)
@@ -264,7 +257,7 @@ func (r *Runtime) initIteratorHelpers() {
 	// that assigning to them through an instance defines an own property
 	// instead of failing silently or writing through to the shared prototype.
 	r.defProtoAccessor(p, r.atoms.intern("constructor"), Obj(ctor))
-	r.defProtoAccessor(p, r.atoms.internSymbol(r.wellKnown.toStringTag), Str(NewString("Iterator")))
+	r.defProtoAccessor(p, r.atoms.internSymbol(r.wellKnown.toStringTag), Str(r.newString("Iterator")))
 
 	r.genIterFn = r.defSymbolMethod(p, r.wellKnown.iterator, "[Symbol.iterator]", 0,
 		func(rt *Runtime, this Value, args []Value) (Value, error) { return this, nil })
@@ -277,20 +270,27 @@ func (r *Runtime) initIteratorHelpers() {
 // prototype itself -- otherwise one script could change what every iterator in
 // the realm reports -- and otherwise creates an own property on the receiver,
 // which is what an ordinary assignment through an instance should do.
-func (r *Runtime) defProtoAccessor(proto *Object, key Atom, val Value) {
-	get := r.newNativeFunc("get", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return val, nil
-	})
-	set := r.newNativeFunc("set", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if !this.IsObject() {
-			return Undefined, rt.throwTypeError("cannot set a property of a non-object")
-		}
-		if this.Object() == proto {
-			return Undefined, rt.throwTypeError("cannot assign to a property of Iterator.prototype")
-		}
-		this.Object().setOwnRaw(key, arg(args, 0), propDefault)
-		return Undefined, nil
-	})
+func protoAccessorGetFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	return rt.objFn(rt.currentCallee()).capture(0), nil
+}
+
+func protoAccessorSetFn(rt *Runtime, this Value, args []Value) (Value, error) {
+	fd := rt.objFn(rt.currentCallee())
+	proto := fd.capture(0).Object()
+	key := Atom(fd.capture(1).Number())
+	if !this.IsObject() {
+		return Undefined, rt.throwTypeError("cannot set a property of a non-object")
+	}
+	if this.Object() == proto {
+		return Undefined, rt.throwTypeError("cannot assign to a property of Iterator.prototype")
+	}
+	rt.objSetOwnRaw(this.Object(), key, arg(args, 0), propDefault)
+	return Undefined, nil
+}
+
+func (r *Runtime) defProtoAccessor(proto Object, key Atom, val Value) {
+	get := r.newNativeFuncWith("get", 0, protoAccessorGetFn, val)
+	set := r.newNativeFuncWith("set", 1, protoAccessorSetFn, Obj(proto), Float(float64(key)))
 	r.defineAccessor(proto, key, get, set, propConfigurable)
 }
 
@@ -309,7 +309,7 @@ func (r *Runtime) initHelperPrototype() {
 		}
 		return Obj(rt.iterResult(v, !ok)), nil
 	})
-	next.fn().iterNext = iterNextHelper
+	r.objFn(next).iterNext = iterNextHelper
 
 	r.defMethod(p, "return", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		h, err := rt.helperOf(this, "Iterator Helper.prototype.return")
@@ -336,7 +336,7 @@ func (r *Runtime) initHelperPrototype() {
 	})
 
 	r.defProtoAccessor(p, r.atoms.internSymbol(r.wellKnown.toStringTag),
-		Str(NewString("Iterator Helper")))
+		Str(r.newString("Iterator Helper")))
 }
 
 // closeHelper closes everything beneath a helper that is being returned from,
@@ -366,10 +366,10 @@ func (r *Runtime) closeHelper(h *iterHelperData) error {
 }
 
 func (r *Runtime) helperOf(this Value, name string) (*iterHelperData, error) {
-	if !this.IsObject() || this.Object().class != ClassIteratorHelper {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassIteratorHelper {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	h, ok := this.Object().dataOf().(*iterHelperData)
+	h, ok := r.objData(this.Object()).(*iterHelperData)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized iterator helper", name)
 	}
@@ -426,7 +426,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 			if err != nil {
 				return Undefined, false, r.abandon(h, err)
 			}
-			if keep.Truthy() {
+			if r.Truthy(keep) {
 				return v, true, nil
 			}
 		}
@@ -658,7 +658,7 @@ func (r *Runtime) flattenable(v Value) (Value, Value, error) {
 		// present but not callable is a mistake, not an absence.
 		return r.getIteratorDirect(v)
 	}
-	if !isCallable(method) {
+	if !r.isCallable(method) {
 		return Undefined, Undefined, r.throwTypeError("Symbol.iterator is not a function")
 	}
 	iter, err := r.call(method, v, nil)
@@ -672,7 +672,7 @@ func (r *Runtime) flattenable(v Value) (Value, Value, error) {
 }
 
 // initIteratorTerminals defines the helpers that drain an iterator.
-func (r *Runtime) initIteratorTerminals(p *Object) {
+func (r *Runtime) initIteratorTerminals(p Object) {
 	// each walks an iterator, handing every value to visit until it says stop
 	// or the iterator is exhausted. An error or an early stop closes the
 	// iterator, which is the part every one of these has to get right.
@@ -713,7 +713,7 @@ func (r *Runtime) initIteratorTerminals(p *Object) {
 		return nil
 	}
 	requireCallback := func(rt *Runtime, this Value, fn Value, name string) error {
-		if !isCallable(fn) {
+		if !rt.isCallable(fn) {
 			rt.closeIterator(this)
 			return rt.throwTypeError("Iterator.prototype.%s requires a function", name)
 		}
@@ -810,7 +810,7 @@ func (r *Runtime) initIteratorTerminals(p *Object) {
 				if err != nil {
 					return false, err
 				}
-				if out.Truthy() == stopOn {
+				if rt.Truthy(out) == stopOn {
 					found, stopped = v, true
 					return false, nil
 				}
@@ -848,7 +848,7 @@ func (r *Runtime) initIteratorTerminals(p *Object) {
 			if i < toSkip {
 				return true, nil
 			}
-			found = v.SameValueZero(target)
+			found = rt.SameValueZero(v, target)
 			return !found, nil
 		})
 		if err != nil {
@@ -870,7 +870,7 @@ func (r *Runtime) initIteratorTerminals(p *Object) {
 				rt.closeIterator(this)
 				return Undefined, err
 			}
-			sep = ss.Go()
+			sep = rt.strGo(ss)
 		}
 		// As with Array.prototype.join, the pieces are joined rather than
 		// appended, and null and undefined contribute nothing.
@@ -886,7 +886,7 @@ func (r *Runtime) initIteratorTerminals(p *Object) {
 			if err != nil {
 				return false, err
 			}
-			sb.WriteString(s.Go())
+			sb.WriteString(rt.strGo(s))
 			if err := sb.check(); err != nil {
 				return false, err
 			}
@@ -936,7 +936,7 @@ func (r *Runtime) iteratorFrom(v Value) (Value, error) {
 			return Undefined, err
 		}
 		switch {
-		case isCallable(method):
+		case r.isCallable(method):
 			it, err := r.call(method, v, nil)
 			if err != nil {
 				return Undefined, err
@@ -965,19 +965,19 @@ func (r *Runtime) iteratorFrom(v Value) (Value, error) {
 	if r.inheritsFrom(iter, r.proto.iterator) {
 		return iter, nil
 	}
-	o := newObject(r.wrapProto, ClassIteratorWrap)
-	o.setData(&wrapData{iter: iter, next: next})
+	o := r.newObj(r.wrapProto, ClassIteratorWrap)
+	r.objSetData(o, &wrapData{iter: iter, next: next})
 	return Obj(o), nil
 }
 
 // inheritsFrom reports whether a value's prototype chain reaches an object.
-func (r *Runtime) inheritsFrom(v Value, target *Object) bool {
+func (r *Runtime) inheritsFrom(v Value, target Object) bool {
 	if !v.IsObject() {
 		return false
 	}
 	// One call of proto in the loop, not two, keeps this inlined.
 	for p := v.Object(); ; {
-		if p = p.proto(); p == nil {
+		if p = r.objProto(p); p == 0 {
 			return false
 		}
 		if p == target {
@@ -992,10 +992,10 @@ func (r *Runtime) initWrapPrototype() {
 	p := r.wrapProto
 
 	wrapOf := func(rt *Runtime, this Value, name string) (*wrapData, error) {
-		if !this.IsObject() || this.Object().class != ClassIteratorWrap {
+		if !this.IsObject() || rt.objClass(this.Object()) != ClassIteratorWrap {
 			return nil, rt.throwTypeError("%s called on an incompatible receiver", name)
 		}
-		w, ok := this.Object().dataOf().(*wrapData)
+		w, ok := rt.objData(this.Object()).(*wrapData)
 		if !ok {
 			return nil, rt.throwTypeError("%s called on an uninitialized wrapper", name)
 		}
@@ -1019,7 +1019,7 @@ func (r *Runtime) initWrapPrototype() {
 		if err != nil {
 			return Undefined, err
 		}
-		if !isCallable(ret) {
+		if !rt.isCallable(ret) {
 			// An iterator with no return method is simply abandoned.
 			return Obj(rt.iterResult(Undefined, true)), nil
 		}

@@ -23,7 +23,6 @@ func (c *Compiler) bigToHandler(pc int, w bytecode.RInstr) {
 		c.bigOperand(w.A(), R9, R8, true, handler)
 		c.upvalAddr(uint32(w.B()), handler)
 		a.Load(RAX, RSI, 0)
-		a.Load(RDX, RSI, 8)
 		c.bigWords(RAX, RBX, true, handler)
 		hiSame, done := a.NewLabel(), a.NewLabel()
 		a.Op(Cmp, RBX, R8, true)

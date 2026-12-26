@@ -317,8 +317,8 @@ func runGeneratorCases(t *testing.T, mk func() *Runtime, rounds int) {
 			}
 			s, err := r.ToString(v)
 			var got string
-			if s != nil {
-				got = s.Go()
+			if s != 0 {
+				got = r.strGo(s)
 			}
 			if err != nil || got != tt.want {
 				t.Errorf("%s round %d: got %q, %v; want %q", tt.name, round, got, err, tt.want)
@@ -441,8 +441,8 @@ func TestGeneratorReturnClosesCaptures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ups := v.Object().fn().closure.upvalues
-	if len(ups) != 1 || ups[0].slot != &ups[0].closed {
+	ups := r.objFn(v.Object()).closure.upvalues
+	if len(ups) != 1 || r.upvalIsOpen(ups[0]) {
 		t.Fatalf("the capture is not closed: %+v", ups)
 	}
 	if got, err := r.call(v, Undefined, nil); err != nil || !got.SameValue(Int(1)) {

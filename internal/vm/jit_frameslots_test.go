@@ -204,7 +204,7 @@ func TestJITFrameSlotsWhole(t *testing.T) {
 				for _, noBaseline := range []bool{false, true} {
 					r := callStateRuntime(t, Config{JIT: true, JITNoBaseline: noBaseline, MemoryLimit: 1 << 30})
 					walks, looks := 0, 0
-					r.global.setOwnRaw(r.atoms.intern("look"), r.NewFunction("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+					r.objSetOwnRaw(r.global, r.atoms.intern("look"), r.NewFunction("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 						// One look in 23, each of a function's looks in
 						// turn: a walk reads the runtime's every object.
 						if looks++; looks%23 == 0 {
@@ -213,7 +213,7 @@ func TestJITFrameSlotsWhole(t *testing.T) {
 						}
 						return Undefined, nil
 					}), propDefault)
-					r.global.setOwnRaw(r.atoms.intern("fill"), r.NewFunction("fill", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+					r.objSetOwnRaw(r.global, r.atoms.intern("fill"), r.NewFunction("fill", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
 						// The object in every slot of the free stack.
 						end := min(len(r.stack), r.stackTop+400)
 						for i := r.stackTop; i < end; i++ {
@@ -229,7 +229,7 @@ func TestJITFrameSlotsWhole(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != x.want {
+					if got := r.strGo(v.String()); got != x.want {
 						t.Errorf("baseline tier %v, inlining %v: %s, want %s", !noBaseline, !noInline, got, x.want)
 					}
 					if r.JITStats().SSAEntries == 0 || walks == 0 {
@@ -326,7 +326,7 @@ func TestJITFrameSlotsUnderALimit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != x.want {
+				if got := r.strGo(v.String()); got != x.want {
 					t.Errorf("%s, want %s", got, x.want)
 				}
 				if r.JITStats().SSAEntries == 0 {

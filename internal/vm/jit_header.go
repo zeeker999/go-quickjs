@@ -125,7 +125,7 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 		if jitHeaderReadHook != nil {
 			jitHeaderReadHook(c, f, w, true)
 		}
-		if w.Ref() {
+		if w.GoRef() {
 			return (*uint64)(unsafe.Pointer(&k.Refs[w]))
 		}
 		return &k.Nums[w]
@@ -141,11 +141,7 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 	if !ok {
 		return nil
 	}
-	off := uintptr(f.Enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(f.Enc.RefOffset)
-	}
-	return r.jitStackWord(si+int(slot), off)
+	return r.jitStackWord(si+int(slot), uintptr(f.Enc.NumOffset))
 }
 
 // jitStackAt is jitStackIndex of p, -1 where p is none of the VM stack's
@@ -188,11 +184,7 @@ func jitStackHeaderAt(r *Runtime, i int, f *abi.ExitFrame, w abi.LevelWord) *uin
 	if slot < 0 || i < 0 {
 		return nil
 	}
-	off := uintptr(f.Enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(f.Enc.RefOffset)
-	}
-	return r.jitStackWord(i+int(slot), off)
+	return r.jitStackWord(i+int(slot), uintptr(f.Enc.NumOffset))
 }
 
 // jitExpanded reports whether the level in context c reads its header
@@ -233,7 +225,7 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 		for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
 			switch p := jitStackHeader((*Runtime)(c.Host), jitLevelOf(c).Stack(), f, w); {
 			case p == nil:
-			case w.Ref():
+			case w.GoRef():
 				*(*unsafe.Pointer)(unsafe.Pointer(p)) = k.Refs[w]
 			default:
 				*p = k.Nums[w]
@@ -250,6 +242,7 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 // enters it again.
 func jitHeaderGone(c *abi.Context) {
 	jitLevelOf(c).SetCode(jitLevelOf(c).Code() &^ abi.CodeKept)
+	c.LevelCellsKeep = nil
 	if c.In != 0 && c.Ins().Kept.Valid != 0 {
 		c.Ins().Kept = abi.HeaderKept{}
 	}
@@ -263,7 +256,7 @@ func jitHeaderGone(c *abi.Context) {
 // (abi.CoreAt), its caller's below its window. Go puts it there wherever
 // it has the code go on.
 func (r *Runtime) jitLevelTop(c *abi.Context, e *jitRegEntry) int {
-	at := (uintptr(jitLevelOf(c).Stack()) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / unsafe.Sizeof(Value{})
+	at := (uintptr(jitLevelOf(c).Stack()) - uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))) / unsafe.Sizeof(Value(0))
 	return int(at) + e.frameEnd()
 }
 
@@ -293,6 +286,9 @@ func (r *Runtime) jitSetHeader(c *abi.Context, w abi.LevelWord, v uint64) {
 // header, where its code keeps one, as a pointer: with the write barrier,
 // the frame being the VM's stack, which the collector scans.
 func (r *Runtime) jitSetHeaderRef(c *abi.Context, w abi.LevelWord, v unsafe.Pointer) {
+	if w == abi.LevelCells {
+		c.LevelCellsKeep = v
+	}
 	if p := r.jitHeader(c, w); p != nil {
 		*(*unsafe.Pointer)(unsafe.Pointer(p)) = v
 	}
@@ -312,25 +308,20 @@ func (r *Runtime) jitHeaderRef(c *abi.Context, w abi.LevelWord) unsafe.Pointer {
 // instance: abi.LevelThis, LevelInstance), and whether its code keeps
 // them.
 func (r *Runtime) jitHeaderValue(c *abi.Context, num, ref abi.LevelWord) (Value, bool) {
-	n, p := r.jitHeader(c, num), r.jitHeader(c, ref)
-	if n == nil || p == nil {
-		return Value{}, false
+	n := r.jitHeader(c, num)
+	if n == nil {
+		return 0, false
 	}
-	s := abi.Slot{Num: *n, Ref: *(*unsafe.Pointer)(unsafe.Pointer(p))}
-	return *(*Value)(unsafe.Pointer(&s)), true
+	return Value(*n), true
 }
 
 // jitSetHeaderValue writes v as the header words num and ref of the level
 // in context c, where its code keeps them: its pointer with the write
 // barrier, the frame being the VM's stack.
 func (r *Runtime) jitSetHeaderValue(c *abi.Context, num, ref abi.LevelWord, v Value) {
-	n, p := r.jitHeader(c, num), r.jitHeader(c, ref)
-	if n == nil || p == nil {
-		return
+	if n := r.jitHeader(c, num); n != nil {
+		*n = uint64(v)
 	}
-	s := *(*abi.Slot)(unsafe.Pointer(&v))
-	*n = s.Num
-	*(*unsafe.Pointer)(unsafe.Pointer(p)) = s.Ref
 }
 
 // jitCtxClosure is the closure of the level in context c: its header's,
@@ -341,10 +332,10 @@ func (r *Runtime) jitCtxClosure(c *abi.Context) *closure {
 		return (*closure)(p)
 	}
 	if jitLevelOf(c).Live() == abi.LiveCall && jitLevelOf(c).Code() == 0 && c.EnterCallee != 0 {
-		// The word read as the pointer it is: the caller's code keeps the
-		// object alive.
-		if o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&c.EnterCallee))); o != nil {
-			if fd := o.fn(); fd != nil {
+		// The word read as the engine-heap Ref it is: the caller's code keeps
+		// the object alive.
+		if o := Object(c.EnterCallee); o != 0 {
+			if fd := r.objFn(o); fd != nil {
 				return fd.closure
 			}
 		}

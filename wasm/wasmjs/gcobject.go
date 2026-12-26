@@ -25,9 +25,9 @@ const msgOpaque = "WebAssembly objects are opaque"
 func (a *api) makeOpaqueHandler() {
 	r := a.rt
 	// JSON.stringify leaves the proxies out, as it leaves out a function.
-	h := vm.HostObject(nil, vm.HostOpaque{})
+	h := vm.HostObject(r, 0, vm.HostOpaque{})
 	trap := func(name string, length int, fn vm.NativeFunc) {
-		vm.HostDefineOwn(h, r.Intern(name), vm.Obj(r.NewFunc(name, length, fn)), false, false, false)
+		vm.HostDefineOwn(r, h, r.Intern(name), vm.Obj(r.NewFunc(name, length, fn)), false, false, false)
 	}
 	refuse := func(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
 		return vm.Undefined, rt.ThrowTypeError(msgOpaque)
@@ -53,13 +53,13 @@ func (a *api) makeOpaqueHandler() {
 
 // gcObject returns the opaque object standing for struct or array r, made
 // the first time it is asked for.
-func (a *api) gcObject(r engine.Ref) *vm.Object {
+func (a *api) gcObject(r engine.Ref) vm.Object {
 	p := r.Pointer()
-	if o := a.wrappers.get(p); o != nil {
+	if o := a.wrappers.get(p); o != 0 {
 		return o
 	}
-	target := vm.HostObject(nil, nil)
-	vm.HostPreventExtensions(target)
+	target := vm.HostObject(a.rt, 0, nil)
+	vm.HostPreventExtensions(a.rt, target)
 	v, err := a.rt.Construct(a.proxy, []vm.Value{vm.Obj(target), vm.Obj(a.opaque)})
 	if err != nil || !v.IsObject() {
 		// The Proxy constructor taken at Install cannot fail with these

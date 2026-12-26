@@ -73,8 +73,8 @@ func TestJITForwardPastItsTargets(t *testing.T) {
 				if werr != nil || gerr != nil {
 					t.Fatalf("round %d: error %v, interpreter's %v", i, gerr, werr)
 				}
-				if gv.String().Go() != wv.String().Go() {
-					t.Fatalf("round %d: got %s, interpreter %s", i, gv.String().Go(), wv.String().Go())
+				if r.strGo(gv.String()) != want.strGo(wv.String()) {
+					t.Fatalf("round %d: got %s, interpreter %s", i, r.strGo(gv.String()), want.strGo(wv.String()))
 				}
 			}
 			if n := forwards() - warm; n != 0 {
@@ -155,8 +155,8 @@ func jitGenericArgsRun(t *testing.T, callee string, native bool) {
 					if werr != nil || gerr != nil {
 						t.Fatalf("round %d, %s: error %v, interpreter's %v", i, src, gerr, werr)
 					}
-					if gv.String().Go() != wv.String().Go() {
-						t.Fatalf("round %d, %s: got %s, interpreter %s", i, src, gv.String().Go(), wv.String().Go())
+					if r.strGo(gv.String()) != want.strGo(wv.String()) {
+						t.Fatalf("round %d, %s: got %s, interpreter %s", i, src, r.strGo(gv.String()), want.strGo(wv.String()))
 					}
 				}
 			}
@@ -242,7 +242,7 @@ func TestJITGenericCallWritesArguments(t *testing.T) {
 			}
 			for i, src := range []string{"''+callee(1)", "''+callee(1,2)", "''+callee(1,2,3)"} {
 				v, err := want.Run(compileForTest(t, src))
-				if err != nil || v.String().Go() != c.answers[i] {
+				if err != nil || want.strGo(v.String()) != c.answers[i] {
 					t.Fatalf("%s: %v, %v; want %s", src, v, err, c.answers[i])
 				}
 			}

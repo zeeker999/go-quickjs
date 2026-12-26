@@ -129,7 +129,7 @@ func TestRehomeDescribed(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		var w Workspace
 		w.init()
-		enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+		enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 		var code *Code
 		if arch == "amd64" {
 			code, err = compileAMD64(&w, f, enc, Settings())
@@ -184,7 +184,7 @@ func TestRehomePinsEntryCopies(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		var w Workspace
 		w.init()
-		enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
+		enc := abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}
 		var code *Code
 		if arch == "amd64" {
 			code, err = compileAMD64(&w, f, enc, Settings())

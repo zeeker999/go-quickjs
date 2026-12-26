@@ -66,14 +66,16 @@ func newGCSentinel() {
 // stack: TestJITManySlots' 40-argument call left six arguments so. Only
 // endTurn, where nothing runs, lowers it.
 func (r *Runtime) sweepStaleSlots(sp int) {
-	// The WeakMaps the collector has found gone are reported a little after
-	// it has run, and are released as soon as they are.
-	r.releaseDeadWeakMaps()
 	e := gcEpoch.Load()
-	if e == r.sweptEpoch {
+	he := uint64(0)
+	if r.heap != nil {
+		he = r.heap.GCCycles()
+	}
+	if e == r.sweptEpoch && he == r.sweptHeapEpoch {
 		return
 	}
 	r.sweptEpoch = e
+	r.sweptHeapEpoch = he
 	// The call caches and the realms' go once a cycle too
 	// (releaseRegCallsAtCycle).
 	r.releaseRegCallsAtCycle()
@@ -84,10 +86,14 @@ func (r *Runtime) sweepStaleSlots(sp int) {
 		r.jitSweepNote(sp)
 	}
 	if sp < r.stackTop {
-		clear(r.stack[sp:r.stackTop])
+		for i := sp; i < r.stackTop; i++ {
+			r.stack[i] = Undefined
+		}
 	}
 	if r.stackHigh > r.stackTop {
-		clear(r.stack[r.stackTop:r.stackHigh])
+		for i := r.stackTop; i < r.stackHigh; i++ {
+			r.stack[i] = Undefined
+		}
 	}
 	r.clearReturnedFrames()
 	// A frame that runs has its record from calls that have returned, and
@@ -141,11 +147,11 @@ var jitReturnedToHost func(r *Runtime)
 func (r *Runtime) clearReturnedFrames() {
 	for i := r.frameDepth; i < r.frameHigh; i++ {
 		f := r.frameAt(i)
-		f.cl, f.locals, f.args, f.callee, f.thisRef = nil, nil, nil, nil, nil
-		f.this, f.newTarget = Value{}, Value{}
+		f.cl, f.locals, f.args, f.callee, f.thisRef = nil, nil, nil, 0, nil
+		f.this, f.newTarget = Undefined, Undefined
 		f.regKind = 0
-		f.evalVars, f.withScopes = nil, nil
-		f.scope[0] = nil
+		f.evalVars, f.withScopes = 0, nil
+		f.scope[0] = 0
 		clear(f.openUpvalues[:cap(f.openUpvalues)])
 		f.openUpvalues = f.openUpvalues[:0]
 	}

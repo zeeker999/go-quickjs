@@ -100,7 +100,7 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s = target(s, i) | 0
 		t.Fatalf("with the JIT %q, without %q", a, b)
 	}
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("caller"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	e := cl.closureCode.jitReg
 	if e == nil {
 		t.Fatalf("caller not compiled")
@@ -213,7 +213,7 @@ function g(n) { return f(n) }
 	r.jitStress = jitStressConfig{}
 	r.jitBackground = jitInWorkers
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	c := cl.reg
 	if c == nil {
 		c = r.regOf(cl)
@@ -267,7 +267,7 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 				t.Fatalf("sum(10) = %q", regNativeShow(r, v, err))
 			}
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		c := cl.reg
 		bl := c.rc.BackLive
 		if len(bl) != 2 {
@@ -332,7 +332,7 @@ function grid(n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < 
 			t.Fatalf("grid(3) = %q", regNativeShow(r, v, err))
 		}
 	}
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	c := cl.reg
 	bl := c.rc.BackLive
 	if len(bl) != 4 {

@@ -12,7 +12,6 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
-	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
 )
 
 // The fixed registers. RSP, RBP and R14 (Go's g) are never touched.
@@ -119,12 +118,9 @@ type compiler struct {
 	// have room for (lengthGuards).
 	allocDone amd64.Label
 	// tail is where exits that filled records go (recordsTail), if any
-	// does; recorded marks the exit being emitted as one. tailMarked is
-	// where the tail goes while the collector marks, laid out past every
-	// other routine (recordsTailMarked), and tailRet where it returns.
-	tail                amd64.Label
-	tailMarked, tailRet amd64.Label
-	tailUsed, recorded  bool
+	// does; recorded marks the exit being emitted as one.
+	tail               amd64.Label
+	tailUsed, recorded bool
 	// table is where an exit that leaves its frame to Go goes (tableExit),
 	// if any does; exits are those exits' descriptions.
 	table     amd64.Label
@@ -199,10 +195,14 @@ type compiler struct {
 	// callers), if any makes one.
 	stubSaving     amd64.Label
 	stubSavingUsed bool
-	// refStoring is the routine of the stores of pointer words storeRef
-	// makes (refStore).
+	// refStoring is the routine of the stores of Go-heap pointer words
+	// storeRef makes (refStore).
 	refStoring     amd64.Label
 	refStoringUsed bool
+	// rememberObj and elemBarrier are the routines invoking the StickyImmix
+	// engine-heap write barriers (ctx.RememberObj and ctx.ElemBarrier).
+	rememberObj, elemBarrier         amd64.Label
+	rememberObjUsed, elemBarrierUsed bool
 	// appending is the routine the element writes Go makes share where a
 	// number at an array's length may be appended natively (appendingCall),
 	// which goes on to saving for the rest.
@@ -270,9 +270,8 @@ type compiler struct {
 	// is laid out: a tail call's entry goes on there too (tailEntry).
 	enteredAt    amd64.Label
 	enteredAtSet bool
-	// bodyAt is past enteredAt's clearSpillRefs, where a self-tail-call
-	// (tailDeep) resumes in the same frame whose refless header and spill
-	// slots were already cleared on entry.
+	// bodyAt is past enteredAt, where a self-tail-call (tailDeep) resumes
+	// in the same frame.
 	bodyAt    amd64.Label
 	bodyAtSet bool
 	// genDone is where a generator's code a loop's step resumed natively
@@ -306,10 +305,7 @@ type amd64ColdKind uint8
 const (
 	amd64ColdBudgetFlush amd64ColdKind = iota
 	amd64ColdBudgetStub
-	amd64ColdKeep
-	amd64ColdValueStore
 	amd64ColdPropMissBool
-	amd64ColdAddAlongMarking
 	amd64ColdTypedStaleArray
 	amd64ColdTypedReadGeneric
 	amd64ColdTypedWriteGeneric
@@ -328,7 +324,6 @@ const (
 	amd64ColdEdgePollBudget
 	amd64ColdEdgePoll
 	amd64ColdLeafFail
-	amd64ColdMarkingTake
 	amd64ColdPoolRefill
 	amd64ColdToInt32
 	amd64ColdCallGo
@@ -339,30 +334,24 @@ const (
 	amd64ColdLengthArgs
 	amd64ColdEqGo
 	amd64ColdEqStringUnits
-	amd64ColdEqNotString
 	amd64ColdEqLoose
 	amd64ColdTruthOther
 	amd64ColdPushGrow
-	amd64ColdCallKeepMarked
 	amd64ColdLengthStale
-	amd64ColdThreeByteUnit
 	amd64ColdStringUnitGo
-	amd64ColdPopMarked
+	amd64ColdStringUTF8
+	amd64ColdThreeByteUnit
 	amd64ColdPopEmpty
 	amd64ColdPropNone
 	amd64ColdPropPrim
 	amd64ColdBranchEdge
 	amd64ColdMegaProbe
-	amd64ColdStoreByFlag
-	amd64ColdPoolShade
 	amd64ColdLinkTo
-	amd64ColdFrameRecord
 	amd64ColdStrictRope
 	amd64ColdPropScan
 	amd64ColdTailSelf
 	amd64ColdTailGoBuiltin
 	amd64ColdTailPoll
-	amd64ColdTailShade
 	amd64ColdTailLink
 	amd64ColdTailWindowRoot
 	amd64ColdTailGenericViaFail
@@ -372,10 +361,6 @@ const (
 	amd64ColdAddNumbers
 	amd64ColdRefClear
 	amd64ColdNumberSite
-	amd64ColdPushMarked
-	amd64ColdCellsTakeMarking
-	amd64ColdCellsCloseMarking
-	amd64ColdClosureTakeMarking
 	amd64ColdGoLiveFail
 	amd64ColdNumberRoutine
 	amd64ColdKeyFill
@@ -509,8 +494,10 @@ type amd64Cold struct {
 	kind               amd64ColdKind
 	r                  amd64.Reg
 	flags              uint8
+	safeAtBlock        bool
 	l0, l1, l2, l3, l4 amd64.Label
 	i0, i1             int32
+	safePos            int32
 	op                 uint64
 	v                  *ssa.Value
 	add                *ssa.PropertyAdd
@@ -540,16 +527,6 @@ type catchStub struct {
 type stub struct {
 	key   stubKey
 	label amd64.Label
-}
-
-// amd64ExitScalarClear is a slot whose pointer word exitScalars clears out
-// of line.
-type amd64ExitScalarClear struct {
-	_           [0]func()
-	clear, done amd64.Label
-	slot        int
-	word        amd64.Reg
-	own         bool
 }
 
 // CompileAMD64 compiles f for amd64, given the VM's value encoding.
@@ -625,7 +602,6 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	*c = compiler{core: k, consts: enc.ConstWords(), budget: -1, c2St: -1, coldFrom: -1}
 	k.c2Off = c2Off
-	c.computeEntryClear(true)
 	if opts.Annotate {
 		c.ann = &annotation{}
 	}
@@ -740,7 +716,6 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			c.mark("call entry")
 			c.callEntry()
 			c.a.Bind(start)
-			c.clearSpillRefs(false)
 			if c.hdrTailsSelf {
 				// As startsLoop does for block loops: align the self-tail-call
 				// target to a 64-byte op-cache line.
@@ -759,9 +734,6 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 				callAt = c.a.Len()
 				c.mark("call entry")
 				c.callEntry()
-				if b.PC >= 0 {
-					c.clearSpillRefs(false)
-				}
 			}
 			if c.startsLoop(emit, i) {
 				// A loop's code starts a 64-byte line, the op cache's: so
@@ -786,7 +758,6 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 						entries[e.PC] = c.a.Len()
 					}
 				}
-				c.clearSpillRefs(true)
 			}
 		}
 		var next *ssa.Block
@@ -937,6 +908,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Bind(c.calling)
 		c.mark("routine calling")
 		c.a.Store(regCtx, abi.OffGoState, scratchC)
+		c.a.Store(regCtx, abi.OffFrameMap, scratchC)
 		c.a.Store(regCtx, abi.OffGoSite, scratchA)
 	}
 	if c.savingUsed {
@@ -949,12 +921,15 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.mark("routine stubSaving")
 		c.savingCall(true)
 	}
-	if c.tailUsed {
-		// Past every routine the code runs while the collector does not
-		// mark, which it would otherwise move.
-		c.a.Bind(c.tailMarked)
-		c.mark("routine tail marking")
-		c.recordsTailMarked()
+	if c.rememberObjUsed {
+		c.a.Bind(c.rememberObj)
+		c.mark("routine rememberObj")
+		c.rememberObjRoutine()
+	}
+	if c.elemBarrierUsed {
+		c.a.Bind(c.elemBarrier)
+		c.mark("routine elemBarrier")
+		c.elemBarrierRoutine()
 	}
 	if c.refStoringUsed && !refStoring {
 		// Its stores' routine, where nothing before it stored so.
@@ -1024,9 +999,8 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	if t := c.opts.Timing; t != nil {
 		t.Compiles++
 	}
-	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -1200,9 +1174,6 @@ func (c *compiler) ownDisp(w abi.LevelWord, off int32) int32 {
 // A captured binding's value is found through its cell, into scratch.
 func (c *compiler) slotAddr(slot int, ref bool, scratch amd64.Reg) (amd64.Reg, int32) {
 	off := c.enc.NumOffset
-	if ref {
-		off = c.enc.RefOffset
-	}
 	if h, ok := c.regHome(slot); ok {
 		// A register's home, past the frame's values (layRegHomes).
 		return regStack, int32(h)*c.enc.ValueSize + off
@@ -1212,16 +1183,14 @@ func (c *compiler) slotAddr(slot int, ref bool, scratch amd64.Reg) (amd64.Reg, i
 		return regLocals, int32(slot)*c.enc.ValueSize + off
 	case slot == c.f.ThisSlot:
 		// A derived constructor's this binding, its header's.
-		w := abi.LevelThisNum
-		if ref {
-			w = abi.LevelThis
-		}
-		return c.ownBase(w), c.ownDisp(w, abi.OffThis+off)
+		return c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+off)
 	case slot < c.f.Locals-c.f.Scratch:
 		c.a.Load(scratch, c.kvr(), c.hvo(abi.LevelUpvalues))
-		c.a.Load(scratch, scratch, int32(slot-c.f.FrameLocals)*8)
-		c.a.Load(scratch, scratch, c.enc.UpvalueSlot)
-		return scratch, off
+		c.a.LoadU32(scratch, scratch, int32(slot-c.f.FrameLocals)*4)
+		c.refToPtr(scratch, scratch)
+		c.a.LoadU32(scratch, scratch, c.enc.HeaderAux32)
+		c.refToPtr(scratch, scratch)
+		return scratch, 0
 	}
 	// An operand's, or, below Locals, a register program's scratch slot
 	// (ssa.Func's Scratch): the context's Stack is past those, which are
@@ -1276,6 +1245,10 @@ func (c *compiler) gpr(v *ssa.Value, scratch amd64.Reg) amd64.Reg {
 	}
 	if l.reg >= 0 {
 		return amd64.Reg(l.reg)
+	}
+	if isWideInt(v) {
+		c.spillLoadWide(scratch, l.spill)
+		return scratch
 	}
 	c.spillLoad(scratch, l.spill)
 	return scratch
@@ -1333,6 +1306,10 @@ func (c *compiler) gprInto(v *ssa.Value, dst amd64.Reg) {
 		}
 		return
 	}
+	if isWideInt(v) {
+		c.spillLoadWide(dst, c.locAt(v).spill)
+		return
+	}
 	c.spillLoad(dst, c.locAt(v).spill)
 }
 
@@ -1347,6 +1324,10 @@ func (c *compiler) setG(v *ssa.Value, src amd64.Reg) {
 	}
 	if c.isLazy(v) {
 		return // the guard ran, but its pointer is in its entry slot
+	}
+	if isWideInt(v) {
+		c.spillStoreWide(l.spill, src)
+		return
 	}
 	c.spillStore(l.spill, src)
 }
@@ -1380,13 +1361,30 @@ func (c *compiler) spillLoad(dst amd64.Reg, slot int) {
 	c.a.Load(dst, c.spillBase(), c.spillDisp(slot))
 }
 
-// spillStore stores src to spill slot, its number word, clearing its pointer
-// word as well where clearSpillRefs did not clear the slot at entry.
+// spillStore stores src to spill slot.
 func (c *compiler) spillStore(slot int, src amd64.Reg) {
 	c.a.Store(c.spillBase(), c.spillDisp(slot), src)
-	if !c.spillEntryClear(slot) {
-		c.a.StoreImm(c.spillBase(), c.spillRefDisp(slot), 0)
-	}
+}
+
+// spillLoadWide reconstructs a raw 64-bit integer spilled across two
+// consecutive zero-extended 32-bit half slots [slot, slot+1] into dst
+// without clobbering any other register.
+func (c *compiler) spillLoadWide(dst amd64.Reg, slot int) {
+	c.a.LoadU32(dst, c.spillBase(), c.spillDisp(slot+1))
+	c.a.ShiftImm(amd64.Shl, dst, 32, true)
+	c.a.OpMem(amd64.Or, dst, c.spillBase(), c.spillDisp(slot), true)
+}
+
+// spillStoreWide stores a raw 64-bit integer src across two consecutive
+// zero-extended 32-bit half slots [slot, slot+1] so neither slot can decode
+// as a 0xFFF9 heap reference, preserving src and clobbering no other register.
+func (c *compiler) spillStoreWide(slot int, src amd64.Reg) {
+	c.a.Store32(c.spillBase(), c.spillDisp(slot), src)
+	c.a.StoreImm32(c.spillBase(), c.spillDisp(slot)+4, 0)
+	c.a.ShiftImm(amd64.Ror, src, 32, true)
+	c.a.Store32(c.spillBase(), c.spillDisp(slot+1), src)
+	c.a.StoreImm32(c.spillBase(), c.spillDisp(slot+1)+4, 0)
+	c.a.ShiftImm(amd64.Ror, src, 32, true)
 }
 
 // spillLoadSD loads spill slot's double into dst.
@@ -1394,94 +1392,9 @@ func (c *compiler) spillLoadSD(dst amd64.XReg, slot int) {
 	c.a.LoadSD(dst, c.spillBase(), c.spillDisp(slot))
 }
 
-// spillStoreSD stores src's double to spill slot, its number word, clearing
-// its pointer word as well where clearSpillRefs did not clear it at entry.
+// spillStoreSD stores src's double to spill slot.
 func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
 	c.a.StoreSD(c.spillBase(), c.spillDisp(slot), src)
-	if !c.spillEntryClear(slot) {
-		c.a.StoreImm(c.spillBase(), c.spillRefDisp(slot), 0)
-	}
-}
-
-// clearSpillRefs clears, at an entry of the code -- its native callers',
-// Go's, a tail call's -- the pointer words of the frame's entry-cleared
-// spill slots (computeEntryClear), which no store of those slots writes,
-// and of its header's slots that hold no pointer (layHeader), a long
-// contiguous run of them by a loop (spillRefRun): past the operands' first,
-// the operands' register's, or, where fromCtx, the context's (abi.Context's
-// Stack) -- Go's entries alone, whose block loads the register after.
-func (c *compiler) clearSpillRefs(fromCtx bool) {
-	nClear := c.entryClearCount()
-	var reflessBuf [abi.NumLevelWords]int32
-	refless := c.headerReflessInto(&reflessBuf)
-	if nClear == 0 && len(refless) == 0 {
-		return
-	}
-	base := regStack
-	if fromCtx {
-		c.a.Load(scratchA, regCtx, abi.OffStack)
-		base = scratchA
-	}
-	zeroReg := len(refless)+nClear >= 2
-	if zeroReg {
-		c.a.Op(amd64.Xor, scratchC, scratchC, false)
-	}
-	for _, slot := range refless {
-		disp := slot*c.enc.ValueSize + c.enc.RefOffset
-		if zeroReg {
-			c.a.Store(base, disp, scratchC)
-		} else {
-			c.a.StoreImm(base, disp, 0)
-		}
-	}
-	if nClear == 0 {
-		return
-	}
-	vs := c.enc.ValueSize
-	clobberedA := false
-	for i := 0; i < c.spills; {
-		if !c.spillEntryClear(i) {
-			i++
-			continue
-		}
-		lo := i
-		for i < c.spills && c.spillEntryClear(i) {
-			i++
-		}
-		hi := i
-		if clobberedA && fromCtx {
-			c.a.Load(scratchA, regCtx, abi.OffStack)
-			clobberedA = false
-		}
-		run := hi - lo
-		if run <= spillRefRun {
-			for s := lo; s < hi; s++ {
-				if zeroReg {
-					c.a.Store(base, c.spillRefDisp(s), scratchC)
-				} else {
-					c.a.StoreImm(base, c.spillRefDisp(s), 0)
-				}
-			}
-			continue
-		}
-		rem := run & 3
-		main := lo + run - rem
-		loop := c.a.NewLabel()
-		c.a.Lea(scratchB, base, c.spillRefDisp(main))
-		c.a.Lea(scratchA, base, c.spillRefDisp(lo))
-		clobberedA = true
-		c.a.Bind(loop)
-		c.a.Store(scratchA, 0, scratchC)
-		c.a.Store(scratchA, vs, scratchC)
-		c.a.Store(scratchA, 2*vs, scratchC)
-		c.a.Store(scratchA, 3*vs, scratchC)
-		c.a.OpImm(amd64.Add, scratchA, 4*vs, true)
-		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-		c.a.Jcc(amd64.CondB, loop)
-		for s := main; s < hi; s++ {
-			c.a.Store(scratchA, int32(s-main)*vs, scratchC)
-		}
-	}
 }
 
 // materialize computes a lazy value's word into dst.
@@ -1493,7 +1406,9 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 			c.a.MovRR(dst, scratchA)
 		}
 	case ssa.OpBoxObject:
-		c.movImm(dst, c.enc.Object)
+		r := c.gpr(v.Args[1], dst)
+		c.a.MovRR32(dst, r)
+		c.a.OpMem(amd64.Or, dst, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
 	case ssa.OpConst:
 		c.movImm(dst, c.constWord(v.Const))
 	case ssa.OpConstSource:
@@ -1504,7 +1419,7 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 		}
 	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf:
 		base, off := c.slotAddr(v.Args[0].Aux, true, dst)
-		c.a.Load(dst, base, off)
+		c.a.LoadU32(dst, base, off)
 	case ssa.OpConstCell:
 		c.movImm(dst, v.Const.Bits)
 	case ssa.OpLocalCell:
@@ -1714,7 +1629,7 @@ func (c *compiler) countColdGoStates() int {
 	n := 0
 	for i := range c.coldItems {
 		switch c.coldItems[i].kind {
-		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdC2Poll, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdElemCellSlow, amd64ColdTypedStaleArray, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdPushGrow, amd64ColdStrictRope, amd64ColdTailPoll, amd64ColdStringAddSite, amd64ColdKeyFill, amd64ColdModGo, amd64ColdRandomFill, amd64ColdPowGo, amd64ColdStringAbsent, amd64ColdNumberGo, amd64ColdIterClose:
+		case amd64ColdEntryPoll, amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdC2Poll, amd64ColdAddRoom, amd64ColdPoolRefill, amd64ColdElemStoreSlow, amd64ColdElemWriteSlow, amd64ColdElemCellSlow, amd64ColdTypedStaleArray, amd64ColdCallGo, amd64ColdEqGo, amd64ColdLengthStale, amd64ColdStringUnitGo, amd64ColdPushGrow, amd64ColdStrictRope, amd64ColdTailPoll, amd64ColdStringAddSite, amd64ColdKeyFill, amd64ColdModGo, amd64ColdRandomFill, amd64ColdPowGo, amd64ColdStringAbsent, amd64ColdNumberGo, amd64ColdIterClose:
 			n++
 		case amd64ColdTailSelf:
 			if c.coldItems[i].v.Key&ssa.TailWindow != 0 {
@@ -1735,6 +1650,8 @@ func (c *compiler) countColdGoStates() int {
 // place among the closures (and its budget, setBudget), and the item in
 // coldItems.
 func (c *compiler) addCold(item amd64Cold) {
+	item.safePos = int32(c.safePos)
+	item.safeAtBlock = c.safeAtBlock
 	c.cold = append(c.cold, nil)
 	c.appendColdItem(item)
 }
@@ -1756,6 +1673,24 @@ func (c *compiler) runCold(i int) {
 	}
 	it := c.coldItems[c.coldNext]
 	c.coldNext++
+	prevPos, prevBlock := c.safePos, c.safeAtBlock
+	defer func() { c.safePos, c.safeAtBlock = prevPos, prevBlock }()
+	switch it.kind {
+	case amd64ColdEntryPoll:
+		c.safePos, c.safeAtBlock = -1, false
+	case amd64ColdEdgePoll, amd64ColdEdgePollBudget, amd64ColdC2Poll:
+		if it.b != nil && it.b.ID < len(c.bstart) {
+			c.safePos, c.safeAtBlock = c.bstart[it.b.ID], true
+		} else {
+			c.safePos, c.safeAtBlock = -1, false
+		}
+	default:
+		if it.v != nil && it.v.ID < len(c.vpos) && c.vpos[it.v.ID] >= 0 {
+			c.safePos, c.safeAtBlock = c.vpos[it.v.ID], false
+		} else {
+			c.safePos, c.safeAtBlock = int(it.safePos), it.safeAtBlock
+		}
+	}
 	switch it.kind {
 	case amd64ColdBudgetFlush:
 		c.a.Bind(it.l0)
@@ -1766,33 +1701,16 @@ func (c *compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		c.budgetFlush(it.r)
 		c.a.Jmp(it.l1)
-	case amd64ColdKeep:
-		c.a.Bind(it.l0)
-		for _, k := range c.coldKeeps[it.i0 : it.i0+it.i1] {
-			c.keepStore(k, true)
-		}
-		c.a.Jmp(it.l1)
-	case amd64ColdValueStore:
-		c.a.Bind(it.l0)
-		c.valueStore(it.i0)
-		c.a.Jmp(it.l1)
 	case amd64ColdPropMissBool:
 		c.a.Bind(it.l0)
 		c.movImm(scratchA, 1)
 		c.setG(it.v, scratchA)
 		c.a.Jmp(it.l1)
-	case amd64ColdAddAlongMarking:
-		c.a.Bind(it.l0)
-		c.addAlongMarking(it.v, it.add, it.l1)
-	case amd64ColdAddRoom:
-		c.a.Bind(it.l0)
-		c.addRoom(it.v, it.add, it.l2)
-		c.a.Jmp(it.l1)
 	case amd64ColdTypedStaleArray:
 		saved := c.budget
 		c.setCtx(int(it.i0))
 		c.a.Bind(it.l0)
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(it.v, scratchC))
+		c.storeGoArgObj(0, c.gpr(it.v, scratchC), scratchA)
 		if it.flags != 0 {
 			to := it.l2
 			c.goSaving(uint64(ssa.GoTypedView), &to)
@@ -1831,10 +1749,10 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(it.l1)
 	case amd64ColdElemCellSlow:
 		c.a.Bind(it.l0)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(it.v.Args[0], scratchC))
+		c.storeGoArgObj(0, c.gpr(it.v.Args[0], scratchC), scratchA)
 		c.keyBits(it.v.Args[1])
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 		stub := it.l2
 		c.goSaving(uint64(ssa.GoElemCell), &stub)
 		c.movImm(scratchA, c.enc.UndefinedCell)
@@ -1843,17 +1761,18 @@ func (c *compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		stub := it.l2
 		c.storageFree(it.v.Args[0], it.v.Args[3:], stub)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(it.v.Args[0], scratchC))
+		c.storeGoArgObj(0, c.gpr(it.v.Args[0], scratchC), scratchA)
 		c.keyBits(it.v.Args[1])
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 		c.a.MovQFromX(scratchA, c.xmm(it.v.Args[2], xScratch0))
-		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+2*goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+2*goArgSize+goArgRef, 0)
 		// The site's cell, or 0, which Go learns in that the number went
 		// over what is none (abi.TypedCellOver).
 		c.movImm(scratchA, uint64(ssa.TypedCellOf(it.v)))
-		c.a.Store(regCtx, abi.OffGoArgs+3*size+c.enc.RefOffset, scratchA)
-		if it.v.Index != ssa.StoreFresh && c.f.ArrayProtos[0].Object != 0 && c.enc.ValueSize == 16 {
+		c.a.Store(regCtx, abi.OffGoArgs+3*goArgSize+goArgRef, scratchA)
+		if it.v.Index != ssa.StoreFresh && c.f.ArrayProtos[0].Object != 0 {
 			c.goAppending(&stub)
 		} else {
 			c.goSaving(uint64(ssa.GoElemWrite)|uint64(it.v.Index&ssa.StoreFresh)<<abi.GoOpIndexShift, &stub)
@@ -1863,7 +1782,8 @@ func (c *compiler) runCold(i int) {
 		fail := guardLabel(c, it.l2)
 		c.a.Bind(it.l0)
 		c.indexBounded(it.v.Args[1], fail)
-		c.a.TestMem8(c.gpr(it.v.Args[0], scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
+		c.refToPtr(scratchC, c.gpr(it.v.Args[0], scratchC))
+		c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagShared)
 		fail.jump(amd64.CondNE)
 		c.element(it.v.Args[0], fail)
 		c.boxF64(c.xmm(it.v.Args[2], xScratch0), scratchB)
@@ -1900,10 +1820,10 @@ func (c *compiler) runCold(i int) {
 		stub := it.l2
 		c.a.Bind(it.l0)
 		c.storageFree(v.Args[0], v.Args[3:], stub)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
+		c.storeGoArgObj(0, c.gpr(v.Args[0], scratchC), scratchA)
 		c.keyBits(v.Args[1])
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 		var w amd64.Reg
 		if remat(x) {
 			c.materialize(x, scratchA)
@@ -1911,22 +1831,12 @@ func (c *compiler) runCold(i int) {
 		} else {
 			w = c.gpr(x, scratchA)
 		}
-		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, w)
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		if x.Shadow != nil || c.origin.At(x) >= 0 {
-			c.cmpWord(w, abi.NumberLimit)
-			c.a.Jcc(amd64.CondB, number)
-		}
-		c.pointerWord(x, w)
-		c.a.Jmp(have)
-		c.a.Bind(number)
-		c.movImm(scratchB, 0)
-		c.a.Bind(have)
-		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.RefOffset, scratchB)
+		c.a.Store(regCtx, abi.OffGoArgs+2*goArgSize+goArgNum, w)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+2*goArgSize+goArgRef, 0)
 		// The site's cell, or 0, which Go sets the bit of a BigInt typed
 		// array's element type in (ssa.GoElemStore).
 		c.movImm(scratchA, uint64(ssa.TypedCellOf(v)))
-		c.a.Store(regCtx, abi.OffGoArgs+3*size+c.enc.RefOffset, scratchA)
+		c.storeGoArgPtr(3, scratchA)
 		c.goSaving(uint64(ssa.GoElemStore)|uint64(v.Index&ssa.StoreFresh)<<abi.GoOpIndexShift, &stub)
 		c.a.Jmp(it.l1)
 	case amd64ColdStoreCellEnd:
@@ -1934,39 +1844,48 @@ func (c *compiler) runCold(i int) {
 		fail := guardLabel(c, it.l2)
 		c.a.Bind(it.l0)
 		fail.jump(amd64.CondNE)
-		c.a.Load(scratchB, c.gpr(array, scratchC), c.enc.ObjectElems+16)
-		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+		c.refToPtr(scratchC, c.gpr(array, scratchC))
+		c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
+		c.a.Jcc(amd64.CondE, it.l2)
+		c.refToPtr(scratchB, scratchB)
+		c.a.CmpMem(scratchA, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
 		fail.jump(amd64.CondAE)
-		c.a.MovQToX(xScratch0, scratchA)
+		c.a.MovQToX(xScratch1, scratchA)
 		c.arrayGuards(c.gpr(array, scratchC), c.f.ArrayProtos, fail)
-		c.a.MovQFromX(scratchA, xScratch0)
-		p := c.gpr(array, scratchC)
+		c.a.MovQFromX(scratchA, xScratch1)
+		c.refToPtr(scratchC, c.gpr(array, scratchC))
+		c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
+		c.refToPtr(scratchB, scratchB)
 		if len(checks) != 0 {
 			// The cell first, which the checks compare, the index kept in
-			// xScratch0.
-			c.a.Load(scratchB, p, c.enc.ObjectElems)
-			c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-			c.a.Op(amd64.Add, scratchA, scratchB, true)
+			// xScratch1.
+			c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
 			c.cellChecks(checks, it.l3)
-			c.a.MovQFromX(scratchB, xScratch0)
-			c.a.OpImm(amd64.Add, scratchB, 1, true)
-			c.a.Store(c.gpr(array, scratchC), c.enc.ObjectElems+8, scratchB)
+			c.a.MovQFromX(scratchB, xScratch1)
+			c.a.OpImm(amd64.Add, scratchB, 1, false)
+			c.refToPtr(scratchC, c.gpr(array, scratchC))
+			c.a.Store32(scratchC, c.enc.ArrLen, scratchB)
+			c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchB)
+			c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+			c.refToPtr(scratchC, scratchC)
+			c.a.Store32(scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchB)
 			c.a.Jmp(it.l1)
 			return
 		}
-		c.a.MovRR(scratchB, scratchA)
-		c.a.OpImm(amd64.Add, scratchB, 1, true)
-		c.a.Store(p, c.enc.ObjectElems+8, scratchB)
-		c.a.Load(scratchB, p, c.enc.ObjectElems)
-		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-		c.a.Op(amd64.Add, scratchA, scratchB, true)
+		c.a.Lea32(scratchC, scratchA, 1)
+		c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
+		c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
+		c.refToPtr(scratchB, c.gpr(array, scratchB))
+		c.a.Store32(scratchB, c.enc.ArrLen, scratchC)
+		c.a.Store32(scratchB, c.enc.ArrArrayLen, scratchC)
 		c.a.Jmp(it.l1)
 	case amd64ColdStoreCellHole:
 		fail := guardLabel(c, it.l2)
 		c.a.Bind(it.l0)
-		c.a.MovQToX(xScratch0, scratchA)
+		c.a.MovQToX(xScratch1, scratchA)
 		c.arrayGuards(c.gpr(it.v.Args[0], scratchC), c.f.ArrayProtos, fail)
-		c.a.MovQFromX(scratchA, xScratch0)
+		c.a.MovQFromX(scratchA, xScratch1)
 		c.a.Jmp(it.l1)
 	case amd64ColdWindowHighWater:
 		// A generic call's window past its callee's parameters
@@ -1976,7 +1895,7 @@ func (c *compiler) runCold(i int) {
 		c.a.Load(t, regCtx, abi.OffStackBase)
 		c.a.MovRR(scratchA, locals)
 		c.a.Op(amd64.Sub, scratchA, t, true)
-		c.a.ShiftImm(amd64.Shr, scratchA, 4, true)
+		c.a.ShiftImm(amd64.Shr, scratchA, c.valueShift(), true)
 		c.a.OpImm(amd64.Add, scratchA, it.i0, true)
 		kept := c.a.NewLabel()
 		c.a.Load(t, regCtx, abi.OffStackHigh)
@@ -2056,16 +1975,9 @@ func (c *compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		c.leafRestore(it.v, true)
 		c.a.Jmp(it.l1)
-	case amd64ColdMarkingTake:
-		c.a.Bind(it.l0)
-		if it.site.Literal && it.site.Argc != 0 || it.site.Alloc && it.site.Argc >= 2 {
-			c.arrayElements(it.v, it.site, true)
-		}
-		c.poolTakeMarking(it.v, it.site)
-		c.a.Jmp(it.l1)
 	case amd64ColdPoolRefill:
 		c.a.Bind(it.l0)
-		c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, it.op, scratchA)
+		c.storeImm(regCtx, abi.OffGoArgs+goArgRef, it.op, scratchA)
 		c.callGo(it.v, uint64(ssa.GoRefill), 0)
 		c.a.Load(scratchB, regCtx, abi.OffGoStatus)
 		c.a.Op(amd64.Test, scratchB, scratchB, true)
@@ -2122,6 +2034,10 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(it.l1)
 	case amd64ColdC2Poll:
 		c.c2Cold(&it)
+	case amd64ColdAddRoom:
+		c.a.Bind(it.l0)
+		c.addRoom(it.v, it.add, it.l2)
+		c.a.Jmp(it.l1)
 	case amd64ColdHolderMega:
 		guard := c.decodeGuard(it.v, it.l2, it.flags)
 		c.a.Bind(it.l0)
@@ -2153,7 +2069,7 @@ func (c *compiler) runCold(i int) {
 		}
 		retry, stale := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Bind(retry)
-		c.a.Load(scratchB, scratchC, c.enc.ObjectExt+c.enc.ObjectData+8)
+		c.heapExoticData(scratchB, scratchC, scratchA)
 		c.typedView(scratchB, scratchA, stale, guard)
 		// Where the copy's is no length to give -- a view detached or out
 		// of its buffer, one another agent may grow -- Go's.
@@ -2171,7 +2087,7 @@ func (c *compiler) runCold(i int) {
 		saved := c.budget
 		c.setCtx(int(it.i0))
 		c.a.Bind(it.l0)
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
+		c.storeGoArgObj(0, scratchC, scratchA)
 		guard := c.decodeGuard(it.v, it.l2, it.flags)
 		if to, ok := guard.label(); ok {
 			c.goSaving(uint64(ssa.GoTypedView), &to)
@@ -2179,44 +2095,94 @@ func (c *compiler) runCold(i int) {
 			c.goSaving(uint64(ssa.GoTypedView), nil)
 		}
 		// The typed array again, which Go leaves where it was.
-		c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
+		c.loadGoArgObj(scratchC, 0)
 		c.a.Jmp(it.l1)
 		c.setCtx(saved)
-	case amd64ColdThreeByteUnit:
-		c.a.Bind(it.l0)
-		stringunit.AMD64(c.a, scratchC, scratchA, scratchB, c.enc.StringData, c.enc.StringLength, it.l2)
-		c.a.Jmp(it.l1)
 	case amd64ColdStringUnitGo:
 		saved := c.budget
 		c.setCtx(int(it.i0))
 		c.a.Bind(it.l0)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		if stub := c.enc.GoStubs[abi.GoStubCharCode]; stub != 0 && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) <= 2*(abi.MaxGoArgs-1) {
-			slot := abi.OffGoArgs + int32(abi.MaxGoArgs-1)*size
-			c.a.Store(regCtx, slot+c.enc.RefOffset, scratchC)
-			c.a.Store(regCtx, slot+c.enc.NumOffset, scratchA)
+		if stub := c.enc.GoStubs[abi.GoStubCharCode]; stub != 0 && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) <= 2*(abi.MaxGoArgs-2) {
+			strSlot := abi.OffGoArgs + int32(abi.MaxGoArgs-2)*goArgSize
+			idxSlot := abi.OffGoArgs + int32(abi.MaxGoArgs-1)*goArgSize
+			c.storeGoArgStr(abi.MaxGoArgs-2, scratchC, scratchB)
+			c.a.Store(regCtx, idxSlot+goArgNum, scratchA)
+			c.a.StoreImm(regCtx, idxSlot+goArgRef, 0)
 			c.mathStubSaving(stub)
-			c.a.Load(scratchA, regCtx, slot+c.enc.NumOffset)
+			c.a.StoreImm(regCtx, strSlot+goArgNum, 0)
+			c.a.Load(scratchA, regCtx, idxSlot+goArgNum)
 		} else {
-			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
-			c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+			c.storeGoArgStr(0, scratchC, scratchB)
+			c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+			c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 			c.goSaving(uint64(ssa.GoCharCode), nil)
-			c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+			c.a.Load(scratchA, regCtx, abi.OffGoArgs+goArgNum)
 		}
 		c.a.Jmp(it.l1)
 		c.setCtx(saved)
-	case amd64ColdPopMarked:
+	case amd64ColdStringUTF8:
+		// Out-of-line FlatUTF8String unit read (cached Units16 or fixed 3-byte WTF-8).
+		// Entry: scratchB = string cage ptr, scratchC = Kind, scratchA = index (< Length),
+		// xScratch0 = string Ref.
+		// On miss, jumps to guard/slow with scratchC = string Ref and scratchA = index.
+		miss := c.decodeGuard(it.v, it.l2, it.flags)
 		c.a.Bind(it.l0)
-		c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
-		c.movImm(scratchC, 0)
-		c.refStore()
-		c.a.Load(scratchB, c.kvr(), c.keepDisp(int(it.i0))+c.enc.NumOffset)
+		c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.KindFlatASCII+1), false) // heap.KindFlatUTF8String
+		c.a.MovQFromX(scratchC, xScratch0)                                  // restore sRef (preserves flags)
+		miss.jump(amd64.CondNE)
+		threeByte := c.a.NewLabel()
+		c.a.LoadU32(scratchC, scratchB, c.enc.StringHdrSize) // Units16 Ref
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		c.a.Jcc(amd64.CondE, threeByte)
+		c.refToPtr(scratchB, scratchC)
+		c.a.LeaIdx(scratchB, scratchB, scratchA, 2, c.enc.ValueArrayHdrSize) // RawArrayHdrSize == 16
+		c.a.LoadU16(scratchA, scratchB, 0)
+		c.a.Jmp(it.l1)
+		c.a.Bind(threeByte)
+		// Fixed-width 3-byte WTF-8: ByteLen == 3 * Length rules out 1/2/4-byte units.
+		c.a.LoadU32(scratchC, scratchB, c.enc.StrLength)
+		c.a.LeaIdx(scratchC, scratchC, scratchC, 2, 0) // 3 * Length
+		c.a.CmpMem(scratchC, scratchB, c.enc.StrByteLen, false)
+		c.a.MovQFromX(scratchC, xScratch0) // restore sRef (preserves flags)
+		miss.jump(amd64.CondNE)
+		c.a.LeaIdx(scratchC, scratchA, scratchA, 2, c.enc.StringHdrSize+8) // FlatUTF8DataOffset + 3*idx
+		c.a.Op(amd64.Add, scratchB, scratchC, true)
+		c.a.LoadU8(scratchA, scratchB, 0)
+		c.a.OpImm(amd64.And, scratchA, 15, false)
+		c.a.LoadU8(scratchC, scratchB, 1)
+		c.a.OpImm(amd64.And, scratchC, 63, false)
+		c.a.ShiftImm(amd64.Shl, scratchA, 6, false)
+		c.a.Op(amd64.Or, scratchA, scratchC, false)
+		c.a.LoadU8(scratchC, scratchB, 2)
+		c.a.OpImm(amd64.And, scratchC, 63, false)
+		c.a.ShiftImm(amd64.Shl, scratchA, 6, false)
+		c.a.Op(amd64.Or, scratchA, scratchC, false)
+		c.a.Jmp(it.l1)
+	case amd64ColdThreeByteUnit:
+		// Fixed-width 3-byte WTF-8 unit read for stringKeyUnit (codePointAt):
+		// Entry: scratchC = FlatUTF8String cage ptr, scratchA = index (< Length).
+		c.a.Bind(it.l0)
+		c.a.LoadU32(scratchB, scratchC, c.enc.StrLength)
+		c.a.LeaIdx(scratchB, scratchB, scratchB, 2, 0) // 3 * Length
+		c.a.CmpMem(scratchB, scratchC, c.enc.StrByteLen, false)
+		c.a.Jcc(amd64.CondNE, it.l2)
+		c.a.LeaIdx(scratchB, scratchA, scratchA, 2, c.enc.StringHdrSize+8) // FlatUTF8DataOffset + 3*idx
+		c.a.Op(amd64.Add, scratchB, scratchC, true)
+		c.a.LoadU8(scratchA, scratchB, 0)
+		c.a.OpImm(amd64.And, scratchA, 15, false)
+		c.a.LoadU8(scratchC, scratchB, 1)
+		c.a.OpImm(amd64.And, scratchC, 63, false)
+		c.a.ShiftImm(amd64.Shl, scratchA, 6, false)
+		c.a.Op(amd64.Or, scratchA, scratchC, false)
+		c.a.LoadU8(scratchC, scratchB, 2)
+		c.a.OpImm(amd64.And, scratchC, 63, false)
+		c.a.ShiftImm(amd64.Shl, scratchA, 6, false)
+		c.a.Op(amd64.Or, scratchA, scratchC, false)
 		c.a.Jmp(it.l1)
 	case amd64ColdPopEmpty:
 		// An empty array's pop: undefined, its length 0 as it was.
 		c.a.Bind(it.l0)
 		at := c.keepDisp(int(it.i0))
-		c.storeImm(c.kvr(), at+c.enc.RefOffset, 0, scratchC)
 		c.movImm(scratchB, c.enc.Undefined)
 		c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchB)
 		c.a.Jmp(it.l1)
@@ -2228,36 +2194,28 @@ func (c *compiler) runCold(i int) {
 		v := it.v
 		stub := it.l1
 		c.a.Bind(it.l0)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
 		c.goArg(v, abi.OffGoArgs, v.Args[0])
-		c.goArg(v, abi.OffGoArgs+size, v.Args[1])
+		c.goArg(v, abi.OffGoArgs+goArgSize, v.Args[1])
 		c.goSaving(uint64(ssa.GoEqual)|uint64(v.Index&1)<<abi.GoOpIndexShift, &stub)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+goArgNum)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		c.a.Jcc(amd64.CondNE, it.l2)
 		c.a.Jmp(it.l3)
 	case amd64ColdEqStringUnits:
 		c.a.Bind(it.l0)
-		c.a.Load(scratchA, scratchA, c.enc.StringLength)
-		c.a.Load(scratchB, scratchC, c.enc.StringLength)
-		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+		wx, wy := c.gpr(it.v.Args[0], scratchA), c.gpr(it.v.Args[1], scratchB)
+		c.refToPtr(scratchA, wx)
+		c.a.MovQToX(xScratch1, scratchA)
+		c.refToPtr(scratchC, wy)
+		c.a.LoadU32(scratchA, scratchA, c.enc.StrLength)
+		c.a.LoadU32(scratchB, scratchC, c.enc.StrLength)
+		c.a.Op(amd64.Cmp, scratchA, scratchB, false)
 		c.a.Jcc(amd64.CondNE, it.l3)
 		c.stringBytes(it.l1, it.l2, it.l3)
-	case amd64ColdEqNotString:
-		c.a.Bind(it.l0)
-		wx := c.gpr(it.v.Args[0], scratchA)
-		// A loop's step's answer compared with the uninitialized value, a
-		// cursor done (ssa's iterStep), is one word too.
-		for _, w := range [3]uint64{c.enc.True, c.enc.False, c.enc.Uninitialized} {
-			c.cmpWord(wx, w)
-			c.a.Jcc(amd64.CondE, it.l2)
-		}
-		c.a.Jmp(it.l1)
 	case amd64ColdEqLoose:
 		v := it.v
 		x, y := v.Args[0], v.Args[1]
-		exit, yes, no := it.l1, it.l2, it.l3
-		guard := c.decodeGuard(v, it.l4, it.flags)
+		exit, yes, no, units := it.l1, it.l2, it.l3, it.l4
 		c.a.Bind(it.l0)
 		wx, wy := c.gpr(x, scratchA), c.gpr(y, scratchB)
 		xNullish, yNullish := c.a.NewLabel(), c.a.NewLabel()
@@ -2273,6 +2231,26 @@ func (c *compiler) runCold(i int) {
 			c.cmpWord(wx, w)
 			c.a.Jcc(amd64.CondE, xBool)
 		}
+		// Two distinct-Ref values of the same tag: objects and symbols are
+		// loosely unequal; strings compare inline via units.
+		notObj := c.a.NewLabel()
+		c.heapCmpTag(wx, scratchC, c.enc.TagObject)
+		c.a.Jcc(amd64.CondNE, notObj)
+		c.heapCmpTag(wy, scratchC, c.enc.TagObject)
+		c.a.Jcc(amd64.CondE, no)
+		c.a.Jmp(exit)
+		c.a.Bind(notObj)
+		notSym := c.a.NewLabel()
+		c.heapCmpTag(wx, scratchC, c.enc.TagSymbol)
+		c.a.Jcc(amd64.CondNE, notSym)
+		c.heapCmpTag(wy, scratchC, c.enc.TagSymbol)
+		c.a.Jcc(amd64.CondE, no)
+		c.a.Jmp(exit)
+		c.a.Bind(notSym)
+		c.heapCmpTag(wx, scratchC, c.enc.TagString)
+		c.a.Jcc(amd64.CondNE, exit)
+		c.heapCmpTag(wy, scratchC, c.enc.TagString)
+		c.a.Jcc(amd64.CondE, units)
 		c.a.Jmp(exit)
 		// x a boolean, and y the other boolean -- the words differ --
 		// or what converts.
@@ -2284,52 +2262,29 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(exit)
 		// One is null or undefined, the other of another word.
 		for _, k := range [2]struct {
-			at    amd64.Label
-			other *ssa.Value
-			w     amd64.Reg
-		}{{xNullish, y, wy}, {yNullish, x, wx}} {
+			at amd64.Label
+			w  amd64.Reg
+		}{{xNullish, wy}, {yNullish, wx}} {
 			c.a.Bind(k.at)
 			for _, w := range [2]uint64{c.enc.Null, c.enc.Undefined} {
 				c.cmpWord(k.w, w)
 				c.a.Jcc(amd64.CondE, yes)
 			}
-			c.cmpWord(k.w, c.enc.Object)
+			c.heapCmpTag(k.w, scratchC, c.enc.TagObject)
 			c.a.Jcc(amd64.CondNE, no)
-			if c.knownReference(v, k.other, guard) {
-				c.a.LoadU8(scratchC, scratchC, c.enc.ObjectFlags)
-				c.a.OpImm(amd64.And, scratchC, int32(c.enc.FlagHTMLDDA), false)
-				c.a.Jcc(amd64.CondNE, yes)
-			}
+			c.refToPtr(scratchC, k.w)
+			c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
+			c.a.Jcc(amd64.CondNE, yes)
 			c.a.Jmp(no)
 		}
 	case amd64ColdPushGrow:
 		c.a.Bind(it.l0)
 		c.pushGrow(it.v, it.site)
 		c.a.Jmp(it.l1)
-	case amd64ColdCallKeepMarked:
-		// The number word first, read back after: refStore keeps no
-		// scratch register.
-		at := c.keepDisp(int(it.i0))
-		c.a.Bind(it.l0)
-		c.a.Store(c.kvr(), at+c.enc.NumOffset, retNum)
-		c.a.Lea(scratchA, c.kvr(), at+c.enc.RefOffset)
-		c.refStore()
-		if it.flags != 0 {
-			c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
-			c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), scratchA)
-			c.a.Load(scratchC, c.kvr(), at+c.enc.RefOffset)
-			c.a.Lea(scratchA, c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset))
-			c.refStore()
-		}
-		c.a.Load(retNum, c.kvr(), at+c.enc.NumOffset)
-		c.a.Jmp(it.l1)
 	case amd64ColdTruthOther:
-		// Undefined; a BigInt, true unless it is zero, which is held in its
-		// value, in the int64 range's encoding, its high bits' word
-		// ShortBigHigh, as a loop's bit test, if (e & 1n), meets it; and a
-		// string, true unless it is empty; and a symbol, true, which had
-		// deoptimized at every test. The uninitialized marker is not
-		// decided here.
+		// Undefined; a BigInt, true unless it is zero (ShortBigBase); a
+		// symbol, always true; and a string, true unless empty. The
+		// uninitialized marker is not decided here.
 		v := it.v
 		yes, no := it.l1, it.l2
 		guard := c.decodeGuard(v, it.l3, it.flags)
@@ -2337,34 +2292,23 @@ func (c *compiler) runCold(i int) {
 		r := c.gpr(v.Args[0], scratchB)
 		c.cmpWord(r, c.enc.Undefined)
 		c.a.Jcc(amd64.CondE, no)
-		if c.enc.HeapBigTag != 0 {
-			notBig := c.a.NewLabel()
-			c.cmpWord(r, c.enc.HeapBigTag)
-			c.a.Jcc(amd64.CondE, yes)
-			c.movImm(scratchA, c.enc.ShortBigWideTag)
-			c.a.Op(amd64.Cmp, r, scratchA, true)
-			c.a.Jcc(amd64.CondB, notBig)
-			c.cmpWord(r, c.enc.ShortBigTag)
-			c.a.Jcc(amd64.CondNE, yes)
-			if c.knownReference(v, v.Args[0], guard) {
-				c.cmpWord(scratchC, c.enc.ShortBigHigh)
-				c.a.Jcc(amd64.CondE, no)
-				c.a.Jmp(yes)
-			}
-			c.a.Bind(notBig)
-		}
-		if c.enc.Symbol != 0 {
-			c.cmpWord(r, c.enc.Symbol)
-			c.a.Jcc(amd64.CondE, yes)
-		}
-		c.cmpWord(r, c.enc.String)
+		// ShortBigInt (>= ShortBigBase): 0n is exact ShortBigBase, any other is truthy.
+		c.cmpWord(r, c.enc.ShortBigBase)
+		c.a.Jcc(amd64.CondE, no)
+		c.a.Jcc(amd64.CondA, yes)
+		// HeapBigInt and Symbol are always truthy.
+		c.heapCmpTag(r, scratchA, c.enc.TagHeapBigInt)
+		c.a.Jcc(amd64.CondE, yes)
+		c.heapCmpTag(r, scratchA, c.enc.TagSymbol)
+		c.a.Jcc(amd64.CondE, yes)
+		// String: truthy iff StrLength != 0.
+		c.heapCmpTag(r, scratchA, c.enc.TagString)
 		guard.jump(amd64.CondNE)
-		if c.knownReference(v, v.Args[0], guard) {
-			c.a.Load(scratchA, scratchC, c.enc.StringLength)
-			c.a.Op(amd64.Test, scratchA, scratchA, true)
-			c.a.Jcc(amd64.CondNE, yes)
-			c.a.Jmp(no)
-		}
+		c.refToPtr(scratchA, r)
+		c.a.LoadU32(scratchA, scratchA, c.enc.StrLength)
+		c.a.Op(amd64.Test, scratchA, scratchA, false)
+		c.a.Jcc(amd64.CondNE, yes)
+		c.a.Jmp(no)
 	case amd64ColdPropNone:
 		c.a.Bind(it.l0)
 		c.movImm(scratchA, 0)
@@ -2374,20 +2318,21 @@ func (c *compiler) runCold(i int) {
 		v := it.v
 		w := c.gpr(v.Args[1], scratchB)
 		got, notStr, notNum, isBool := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-		if v.Key != c.enc.LengthKey {
-			c.cmpWord(w, c.enc.String)
-			c.a.Jcc(amd64.CondNE, notStr)
+		loadRealmProto := func(off int32) {
 			c.a.Load(scratchA, regCtx, abi.OffHost)
 			c.a.Load(scratchA, scratchA, c.enc.HostRealm)
-			c.a.Load(scratchA, scratchA, c.enc.RealmProtoStr)
+			c.a.LoadU32(scratchA, scratchA, off)
+		}
+		if v.Key != c.enc.LengthKey {
+			c.heapCmpTag(w, scratchA, c.enc.TagString)
+			c.a.Jcc(amd64.CondNE, notStr)
+			loadRealmProto(c.enc.RealmProtoStr)
 			c.a.Jmp(got)
 			c.a.Bind(notStr)
 		}
 		c.cmpWord(w, abi.NumberLimit)
 		c.a.Jcc(amd64.CondAE, notNum)
-		c.a.Load(scratchA, regCtx, abi.OffHost)
-		c.a.Load(scratchA, scratchA, c.enc.HostRealm)
-		c.a.Load(scratchA, scratchA, c.enc.RealmProtoNum)
+		loadRealmProto(c.enc.RealmProtoNum)
 		c.a.Jmp(got)
 		c.a.Bind(notNum)
 		c.cmpWord(w, c.enc.True)
@@ -2395,9 +2340,7 @@ func (c *compiler) runCold(i int) {
 		c.cmpWord(w, c.enc.False)
 		c.a.Jcc(amd64.CondNE, it.l2)
 		c.a.Bind(isBool)
-		c.a.Load(scratchA, regCtx, abi.OffHost)
-		c.a.Load(scratchA, scratchA, c.enc.HostRealm)
-		c.a.Load(scratchA, scratchA, c.enc.RealmProtoBool)
+		loadRealmProto(c.enc.RealmProtoBool)
 		c.a.Bind(got)
 		back := c.a.NewLabel()
 		c.a.StoreImm(regCtx, abi.OffProbeKey, int32(v.Key))
@@ -2418,24 +2361,6 @@ func (c *compiler) runCold(i int) {
 		c.a.Align(64)
 		c.a.Bind(c.probe[it.i0])
 		c.megaProbe(it.i0 == 1)
-	case amd64ColdStoreByFlag:
-		c.a.Bind(it.l0)
-		c.ptrStore(true)
-		c.a.Jmp(it.l1)
-	case amd64ColdPoolShade:
-		c.a.Bind(it.l0)
-		empty := c.a.NewLabel()
-		c.movImm(scratchA, it.op)
-		c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondE, empty)
-		c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-		c.a.Op(amd64.Add, scratchA, scratchB, true)
-		c.a.Lea(scratchA, scratchA, abi.OffPoolObjects-8)
-		c.a.Load(scratchC, scratchA, 0)
-		c.refStore()
-		c.a.Bind(empty)
-		c.a.Jmp(it.l1)
 	case amd64ColdLinkTo:
 		c.a.Bind(it.l0)
 		c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
@@ -2443,12 +2368,12 @@ func (c *compiler) runCold(i int) {
 		if it.flags != 0 {
 			c.a.MovQFromX(scratchC, xScratch2)
 			if it.site == nil || it.site.ByCode != 0 {
-				c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+				c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
 			} else {
 				c.movImm(scratchA, uint64(it.site.Callee))
 			}
-			c.a.Store(scratchC, c.enc.RefOffset, scratchA)
-			c.storeImm(scratchC, c.enc.NumOffset, c.enc.Object, scratchA)
+			c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+			c.a.Store(scratchC, 0, scratchA)
 		}
 		c.frameOut()
 		c.a.Load(scratchB, regCtx, abi.OffIn)
@@ -2458,22 +2383,15 @@ func (c *compiler) runCold(i int) {
 		c.movImm(scratchC, it.op)
 		c.movImm(scratchB, c.enc.LinkInRoutine)
 		c.a.JmpReg(scratchB)
-	case amd64ColdFrameRecord:
-		c.a.Bind(it.l0)
-		c.a.Lea(scratchA, it.r, it.i0)
-		c.a.MovRR(scratchC, amd64.Reg(it.flags))
-		c.refStore()
-		c.a.Jmp(it.l1)
 	case amd64ColdStrictRope:
 		c.a.Bind(it.l0)
 		if c.enc.CallGo != 0 && exitKind(it.v.Aux) == abi.ExitHost {
 			// Go compares them (ssa.GoEqual), strictly.
-			size := int32(unsafe.Sizeof(abi.GoArg{}))
 			c.goArg(it.v, abi.OffGoArgs, it.v.Args[0])
-			c.goArg(it.v, abi.OffGoArgs+size, it.v.Args[1])
+			c.goArg(it.v, abi.OffGoArgs+goArgSize, it.v.Args[1])
 			exit := it.l1
 			c.goSaving(uint64(ssa.GoEqual)|1<<abi.GoOpIndexShift, &exit)
-			c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+			c.a.Load(scratchA, regCtx, abi.OffGoArgs+goArgNum)
 			c.a.Op(amd64.Test, scratchA, scratchA, true)
 			c.a.Jcc(amd64.CondNE, it.l2)
 			c.a.Jmp(it.l3)
@@ -2502,10 +2420,6 @@ func (c *compiler) runCold(i int) {
 			return
 		}
 		c.exitTo(state, abi.ExitPoll)
-	case amd64ColdTailShade:
-		c.a.Bind(it.l0)
-		c.tailShade(int(it.i0), it.flags&1 != 0, it.flags&2 != 0)
-		c.a.Jmp(it.l1)
 	case amd64ColdTailLink:
 		fn, this := it.flags&1 != 0, it.flags&2 != 0
 		kind := uint64(abi.GoCallMethod)
@@ -2521,9 +2435,8 @@ func (c *compiler) runCold(i int) {
 		if fn {
 			// The callee, staged as the call's first operand: the header's
 			// CallCallee holds it.
-			c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
-			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.storeGoArgObj(0, scratchA, scratchB)
 		}
 		c.frameOut()
 		c.a.Load(scratchB, regCtx, abi.OffIn)
@@ -2545,28 +2458,16 @@ func (c *compiler) runCold(i int) {
 		if via {
 			c.goArgsShift(n, -1)
 		} else if fn {
-			// The callee for Go, in an operand the collector sees: the
-			// context's CallCallee is a word it does not.
-			c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
-			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-			c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+			// The callee for Go, in an operand the engine-heap tracer sees.
+			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.storeGoArgObj(0, scratchA, scratchB)
 		}
 		c.goCalling(st, &stub)
-		marked, shaded := c.a.NewLabel(), c.a.NewLabel()
-		c.movImm(scratchB, c.enc.WriteBarrier)
-		c.a.TestMem8(scratchB, 0, 0xFF)
-		c.a.Jcc(amd64.CondNE, marked)
-		c.a.Bind(shaded)
 		if via {
-			c.addCold(amd64Cold{kind: amd64ColdTailShade, l0: marked, l1: shaded, i0: int32(n - 1)})
 			c.goArgsShift(n, 1)
-		} else {
-			c.addCold(amd64Cold{kind: amd64ColdTailShade, l0: marked, l1: shaded, i0: int32(n), flags: (it.flags >> 2 & 1) << 1})
-			if writeFn {
-				c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
-				c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-				c.a.Store(regLocals, c.enc.RefOffset, scratchA)
-			}
+		} else if writeFn {
+			c.a.Load(scratchA, regCtx, abi.OffGoArgs+goArgNum)
+			c.a.Store(regLocals, 0, scratchA)
 		}
 		c.a.Load(regDepth, regCtx, abi.OffSpillTemp)
 		c.a.Jmp(it.l2)
@@ -2579,19 +2480,10 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdTailGenericRoot:
 		prevBudget := c.budget
 		c.setCtx(int(int64(it.op)))
-		n := int(it.i0)
 		st := c.goCalls[it.i1]
 		stub := it.l1
 		c.a.Bind(it.l0)
 		c.goCalling(st, &stub)
-		// The collector may have begun to mark while Go ran: the
-		// operands shaded as the frame is written with them.
-		marked, shaded := c.a.NewLabel(), c.a.NewLabel()
-		c.movImm(scratchB, c.enc.WriteBarrier)
-		c.a.TestMem8(scratchB, 0, 0xFF)
-		c.a.Jcc(amd64.CondNE, marked)
-		c.a.Bind(shaded)
-		c.addCold(amd64Cold{kind: amd64ColdTailShade, l0: marked, l1: shaded, i0: int32(n), flags: (it.flags & 1) << 1})
 		// The callee's closure and link, which Go found as the checks
 		// did (the VM's jitRegTailTo).
 		c.a.Load(scratchB, regCtx, abi.OffCallClosure)
@@ -2614,28 +2506,6 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdNumberSite:
 		c.a.Bind(it.l0)
 		c.numberSite(it.v, it.site, int(it.i0), it.flags != 0, it.l1, it.l2)
-	case amd64ColdPushMarked:
-		c.a.Bind(it.l0)
-		c.a.MovQFromX(scratchA, xScratch2)
-		c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
-		c.a.MovQFromX(scratchC, xScratch1)
-		c.refStore()
-		if it.flags != 0 {
-			c.a.Load(scratchA, c.kvr(), c.keepDisp(it.v.Index)+c.enc.NumOffset)
-		}
-		c.a.Jmp(it.l1)
-	case amd64ColdCellsTakeMarking:
-		c.a.Bind(it.l0)
-		c.cellsTakeMarking(it.site, it.l2, it.l3)
-		c.a.Jmp(it.l1)
-	case amd64ColdCellsCloseMarking:
-		c.a.Bind(it.l0)
-		c.cellsCloseMarking(it.site, it.l2)
-		c.a.Jmp(it.l1)
-	case amd64ColdClosureTakeMarking:
-		c.a.Bind(it.l0)
-		c.closureTakeMarking(it.v, it.site, it.l2)
-		c.a.Jmp(it.l1)
 	case amd64ColdGoLiveFail:
 		c.refused()
 		c.a.Bind(it.l0)
@@ -2649,12 +2519,12 @@ func (c *compiler) runCold(i int) {
 		saved := c.budget
 		c.setCtx(int(it.i0))
 		c.a.Bind(it.l0)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
 		c.goArg(it.v, abi.OffGoArgs, it.v.Args[0])
 		c.movImm(scratchA, uint64(uint32(it.v.Const.Bits)))
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 		c.goSaving(uint64(ssa.GoKeyFill)|uint64(it.v.Index&ssa.KeyIsAny)<<abi.GoOpIndexShift, nil)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+goArgNum)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		c.a.Jcc(amd64.CondNE, it.l1)
 		c.a.Jmp(it.l2)
@@ -2665,40 +2535,40 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(it.l1)
 	case amd64ColdModGo:
 		c.a.Bind(it.l0)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
 		c.a.MovQFromX(scratchA, xScratch0)
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgRef, 0)
 		c.a.MovQFromX(scratchA, xScratch1)
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 		stub := it.l2
 		c.goSaving(uint64(ssa.GoMod), &stub)
-		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+goArgNum)
 		c.a.Jmp(it.l1)
 	case amd64ColdRandomFill:
 		c.a.Bind(it.l0)
 		c.goSaving(uint64(ssa.GoRandom), nil)
-		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+goArgNum)
 		c.a.Jmp(it.l1)
 	case amd64ColdPowStub:
 		c.a.Bind(it.l0)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-		c.a.LoadSD(xScratch1, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+goArgNum)
+		c.a.LoadSD(xScratch1, regCtx, abi.OffGoArgs+goArgSize+goArgNum)
 		c.mathStubSaving(it.op)
 		c.a.Jmp(it.l1)
 	case amd64ColdPowGo:
 		c.a.Bind(it.l0)
 		stub := it.l2
 		c.goSaving(uint64(ssa.GoPow), &stub)
-		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+goArgNum)
 		c.a.Jmp(it.l1)
 	case amd64ColdStringAbsent:
 		c.a.Bind(it.l0)
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchC)
+		c.storeGoArgStr(0, scratchC, scratchB)
 		c.a.Cvtsi2sd(xScratch0, scratchA, true)
 		c.a.MovQFromX(scratchA, xScratch0)
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 		stub := it.l2
 		c.goSaving(uint64(ssa.GoStringAbsent), &stub)
 		c.movImm(scratchA, c.enc.UndefinedCell)
@@ -2771,11 +2641,10 @@ func (c *compiler) giveCold() {
 	c.coldFrom = len(c.cold)
 }
 
-// returnNative returns, the result in the context's Ret and RetFrom: to a
-// native caller, if one called (call), with the result's words in retNum
-// and retRef -- its pointer word from where RetFrom says the reference is
-// -- its frame gone (returnTail); otherwise to Go. The code's first return
-// makes it; the others jump there.
+// returnNative returns, the result in the context's Ret: to a native
+// caller, if one called (call), with the result's 8-byte NaN-boxed word in
+// retNum -- its frame gone (returnTail); otherwise to Go. The code's first
+// return makes it; the others jump there.
 func (c *compiler) returnNative() {
 	if c.retUsed {
 		c.a.Jmp(c.ret)
@@ -2783,14 +2652,10 @@ func (c *compiler) returnNative() {
 	}
 	c.ret, c.retUsed = c.a.NewLabel(), true
 	c.a.Bind(c.ret)
-	toGo, word := c.a.NewLabel(), c.a.NewLabel()
+	toGo := c.a.NewLabel()
 	c.nativeCaller(toGo)
 	c.a.Load(retNum, regCtx, abi.OffRet)
-	c.a.Load(retRef, regCtx, abi.OffRetFrom)
-	c.a.Op(amd64.Test, retRef, retRef, true)
-	c.a.Jcc(amd64.CondE, word)
-	c.a.Load(retRef, retRef, c.enc.RefOffset)
-	c.a.Bind(word)
+	c.a.Op(amd64.Xor, retRef, retRef, false)
 	c.returnTail()
 	c.a.Bind(toGo)
 	// To Go, which reads the level that left in the context: its own.
@@ -2799,15 +2664,15 @@ func (c *compiler) returnNative() {
 }
 
 // returnFast returns directly to a native caller. On the path to Go it
-// reports whether the result words are already in the context: a property
-// returned straight from its table supplies them here.
+// reports whether the result word is already in the context: a property
+// returned straight from its table supplies it here.
 func (c *compiler) returnFast(x *ssa.Value) bool {
 	toGo := c.a.NewLabel()
-	// The words first: making them may use callLink, scratchB.
+	// The word first: making it may use callLink, scratchB.
 	paired := x.Op == ssa.OpLoadCell && c.isLazy(x)
 	var off int32
 	if paired {
-		// The shape guard left the table in A. Both paths need the tag.
+		// The shape guard left the table in A. Both paths need the value.
 		off = int32(x.Shadow.Index) * c.enc.ValueSize
 		c.a.MovRR(retRef, scratchA)
 		c.a.Load(retNum, retRef, off+c.enc.NumOffset)
@@ -2818,17 +2683,9 @@ func (c *compiler) returnFast(x *ssa.Value) bool {
 		}
 	} else {
 		c.gprInto(x, retNum)
-		if c.scalar(x) {
-			c.movImm(retRef, 0)
-		} else {
-			c.pointerWord(x, retNum)
-			c.a.MovRR(retRef, scratchB)
-		}
+		c.a.Op(amd64.Xor, retRef, retRef, false)
 	}
 	c.nativeCaller(toGo)
-	if paired {
-		c.a.Load(retRef, retRef, off+c.enc.RefOffset)
-	}
 	if !c.retTailUsed {
 		c.retTail, c.retTailUsed = c.a.NewLabel(), true
 		c.a.Bind(c.retTail)
@@ -2841,125 +2698,65 @@ func (c *compiler) returnFast(x *ssa.Value) bool {
 	}
 	c.a.Bind(toGo)
 	if paired {
-		// Go reads the reference through RetFrom at its ABI boundary.
-		if off != 0 {
-			c.a.Lea(retRef, retRef, off)
-		}
 		c.a.Store(regCtx, abi.OffRet, retNum)
-		c.a.Store(regCtx, abi.OffRetFrom, retRef)
+		c.a.StoreImm(regCtx, abi.OffRetFrom, 0)
 	}
 	return paired
 }
 
-// cellsBack gives the cells a native call's frame took (ssa.Func's
-// CellsBack), its context's, back to their pool as it returns natively,
-// where the pool has room: each cell its block's again, holding undefined,
-// its slot pointing there, as Go makes them (the VM's jitFillCells), and
-// the block the pool's next -- while the collector marks, with Go's write
-// barrier (cellsBackMarking). Nothing else holds them: no closure took
-// them. It keeps retNum, retRef and callLink, using the allocatable
-// registers, none live at a return.
+// cellsBack returns a native callee's unused cell block to its pool on return,
+// clearing each cell's value to Undefined and clearing LevelCells and
+// LevelCellsKeep (using the Go write barrier while Go's GC marks). Preserves
+// retNum across refStore via ctx.GoArgs[0].
 func (c *compiler) cellsBack() {
-	const block, pool, count, cell, word, at = amd64.R8, amd64.R9, amd64.R10, amd64.R12, amd64.R13, amd64.R15
-	skip, marking := c.a.NewLabel(), c.a.NewLabel()
+	skip := c.a.NewLabel()
 	if c.f.CellsKept {
-		// Not where something may hold them (abi.Context's CellsKept).
-		c.a.Load(block, c.kvr(), c.hvo(abi.LevelCellsKept))
-		c.a.Op(amd64.Test, block, block, true)
+		c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelCellsKept))
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
 		c.a.Jcc(amd64.CondNE, skip)
 	}
-	c.a.Load(block, c.kvr(), c.hvo(abi.LevelCells))
-	c.a.Op(amd64.Test, block, block, true)
+	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCells))
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, skip)
-	c.movImm(pool, uint64(c.f.CellsPool))
-	c.a.Load(count, pool, abi.OffPoolCount)
-	c.a.OpImm(amd64.Cmp, count, abi.PoolCapacity, true)
+	c.movImm(scratchB, uint64(c.f.CellsPool))
+	c.a.Load(scratchB, scratchB, abi.OffPoolCount)
+	c.a.OpImm(amd64.Cmp, scratchB, abi.PoolCapacity, true)
 	c.a.Jcc(amd64.CondAE, skip)
-	c.movImm(word, c.enc.WriteBarrier)
-	c.a.TestMem8(word, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marking)
-	c.movImm(word, c.enc.Undefined)
-	n := int32(c.f.CellsCount)
-	for k := range n {
-		c.a.Lea(cell, block, 8*n+k*c.enc.UpvalueSize)
-		c.a.Store(block, k*8, cell)
-		c.a.Lea(at, cell, c.enc.UpvalueClosed)
-		c.a.Store(cell, c.enc.UpvalueSlot, at)
-		c.a.Store(cell, c.enc.UpvalueClosed+c.enc.NumOffset, word)
-		c.a.StoreImm(cell, c.enc.UpvalueClosed+c.enc.RefOffset, 0)
+	// Save return value in ctx.GoArgs[0].Num and block pointer in xScratch0.
+	c.a.Store(regCtx, abi.OffGoArgs+goArgNum, retNum)
+	c.a.MovQToX(xScratch0, scratchC)
+	// Reset each engine-heap cell's closed value to Undefined (non-pointer, no barrier).
+	for k := range int32(c.f.CellsCount) {
+		c.a.MovQFromX(scratchB, xScratch0)
+		c.a.LoadU32(scratchA, scratchB, k*4)
+		c.refToPtr(scratchA, scratchA)
+		c.storeImm(scratchA, c.enc.CellValue, c.enc.Undefined, scratchB)
 	}
-	c.a.MovRR(at, count)
-	c.a.ShiftImm(amd64.Shl, at, 3, true)
-	c.a.Op(amd64.Add, at, pool, true)
-	c.a.Store(at, abi.OffPoolObjects, block)
-	c.a.OpImm(amd64.Add, count, 1, true)
-	c.a.Store(pool, abi.OffPoolCount, count)
-	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelCells), 0)
-	c.a.Jmp(skip)
-	c.a.Bind(marking)
-	c.cellsBackMarking()
+	// Publish block into pool.Objects[count] with Go write barrier, then increment count.
+	c.movImm(scratchA, uint64(c.f.CellsPool))
+	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
+	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.OpImm(amd64.Add, scratchA, abi.OffPoolObjects, true)
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.storeByFlag()
+	c.movImm(scratchA, uint64(c.f.CellsPool))
+	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	c.a.OpImm(amd64.Add, scratchB, 1, true)
+	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
+	// Clear LevelCells in the mmap frame and LevelCellsKeep in the Go-heap Context.
+	c.storeImm(c.kvr(), c.hvo(abi.LevelCells), 0, scratchB)
+	c.a.Lea(scratchA, regCtx, abi.OffLevelCellsKeep)
+	c.movImm(scratchC, 0)
+	c.storeByFlag()
+	c.a.Load(retNum, regCtx, abi.OffGoArgs+goArgNum)
 	c.a.Bind(skip)
 }
 
-// cellsBackMarking is cellsBack while the collector marks, the pool known
-// to have room: each pointer word written -- the block's cells, each
-// cell's slot and the pointer word of what it holds, the pool's next --
-// with Go's write barrier (refStore), which uses the scratch registers
-// retNum, retRef and callLink are: those are kept in the context's GoArgs
-// while it runs, and the block is read again from the context's Cells
-// after each store.
-func (c *compiler) cellsBackMarking() {
-	ret, link := abi.OffGoArgs, abi.OffGoArgs+c.enc.ValueSize
-	c.a.Store(regCtx, ret+c.enc.NumOffset, retNum)
-	c.a.Store(regCtx, ret+c.enc.RefOffset, retRef)
-	c.a.Store(regCtx, link+c.enc.NumOffset, callLink)
-	n := int32(c.f.CellsCount)
-	for k := range n {
-		cell := 8*n + k*c.enc.UpvalueSize
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
-		c.a.Lea(scratchC, scratchA, cell)
-		c.a.Lea(scratchA, scratchA, k*8)
-		c.refStore()
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
-		c.a.Lea(scratchC, scratchA, cell+c.enc.UpvalueClosed)
-		c.a.Lea(scratchA, scratchA, cell+c.enc.UpvalueSlot)
-		c.refStore()
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
-		c.movImm(scratchC, c.enc.Undefined)
-		c.a.Store(scratchA, cell+c.enc.UpvalueClosed+c.enc.NumOffset, scratchC)
-		c.a.Lea(scratchA, scratchA, cell+c.enc.UpvalueClosed+c.enc.RefOffset)
-		c.movImm(scratchC, 0)
-		c.refStore()
-	}
-	c.movImm(scratchB, uint64(c.f.CellsPool))
-	c.a.Load(scratchA, scratchB, abi.OffPoolCount)
-	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.OpImm(amd64.Add, scratchA, abi.OffPoolObjects, true)
-	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCells))
-	c.refStore()
-	c.movImm(scratchB, uint64(c.f.CellsPool))
-	c.a.Load(scratchA, scratchB, abi.OffPoolCount)
-	c.a.OpImm(amd64.Add, scratchA, 1, true)
-	c.a.Store(scratchB, abi.OffPoolCount, scratchA)
-	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelCells), 0)
-	c.a.Load(retNum, regCtx, ret+c.enc.NumOffset)
-	c.a.Load(retRef, regCtx, ret+c.enc.RefOffset)
-	c.a.Load(callLink, regCtx, link+c.enc.NumOffset)
-	c.a.StoreImm(regCtx, ret+c.enc.RefOffset, 0)
-}
-
 // returnTail ends a native call, from the callee's context, the result in
-// retNum and retRef, as its caller's code goes on: the VM's stack's top
-// back where the callee's frame began, the context no call's, the caller's
-// context and frame's registers; then to where the call returns, in
-// callLink. The caller stores the result's pointer -- in its keep cell,
-// and, a super()'s, its This -- with no write barrier, the collector
-// marking or not, for the callee may have called Go and the collector
-// begun marking meanwhile, or Go have finished the callee (resumeCall):
-// the result is a source's, or Go's, written with its barrier (RetValue),
-// and the cell's old value one nothing native reads again -- a value live
-// across the call is copied out of its cell first (ssa's keep.go).
+// retNum, as its caller's code goes on: the VM's stack's top back where the
+// callee's frame began, the context no call's, the caller's context and
+// frame's registers; then to where the call returns, in callLink.
 func (c *compiler) returnTail() {
 	vs := c.enc.ValueSize
 	if c.f.GenEntry {
@@ -2974,22 +2771,22 @@ func (c *compiler) returnTail() {
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
 	c.a.MovRR(callLink, amd64.R8)
 	c.a.OpMem(amd64.Sub, callLink, regCtx, abi.OffStackBase, true)
-	c.a.ShiftImm(amd64.Shr, callLink, 4, true)
+	c.a.ShiftImm(amd64.Shr, callLink, c.valueShift(), true)
 	c.a.Store(regStack, 0, callLink)
 	// Every return's registers, the handlers' retPop's too: R8 the window
 	// that ended, the caller's window in the window's register, the value
-	// in retNum and retRef, and R9 the context of the level that ended
-	// (the handlers' 0), which a continuation of the handlers' finds the
-	// native context that entered it by (its Native); and an optimized
-	// caller's context, the same: native calls take none of their own. A
-	// continuation that needs the record's call reads it below R8 itself.
-	c.a.Load(callLink, amd64.R8, -2*vs+c.enc.NumOffset)
-	c.a.Load(regLocals, amd64.R8, -vs+c.enc.RefOffset)
+	// in retNum, and R9 the context of the level that ended (the handlers'
+	// 0), which a continuation of the handlers' finds the native context
+	// that entered it by (its Native); and an optimized caller's context,
+	// the same: native calls take none of their own. A continuation that
+	// needs the record's call reads it below R8 itself.
+	c.a.Load(callLink, amd64.R8, -32)
+	c.a.Load(regLocals, amd64.R8, -8)
 	c.a.MovRR(amd64.R9, regCtx)
 	// The caller's operands' first, its record's call word (callWord): an
 	// optimized caller's, which its continuation goes on with; the
 	// handlers' continuations set their own.
-	c.a.Load(regStack, amd64.R8, -vs+c.enc.NumOffset)
+	c.a.Load(regStack, amd64.R8, -16)
 	c.a.JmpReg(callLink)
 }
 
@@ -3000,11 +2797,11 @@ func (c *compiler) returnTailTo() {
 	// Go's transit words in the context (W8.G): where the ended frame
 	// began (Base), and the caller's window and operands' first (Locals,
 	// Stack). Leave the ended window in R8 as returnTail and retPop do,
-	// so base constructors' continuations read the instance from [R8+16+8].
+	// so base constructors' continuations read the instance from [R8+8].
 	c.a.Load(regStack, regCtx, abi.OffStackTop)
 	c.a.Load(amd64.R8, regCtx, abi.OffResumeBase)
 	c.a.Store(regStack, 0, amd64.R8)
-	c.a.ShiftImm(amd64.Shl, amd64.R8, 4, true)
+	c.a.ShiftImm(amd64.Shl, amd64.R8, c.valueShift(), true)
 	c.a.OpMem(amd64.Add, amd64.R8, regCtx, abi.OffStackBase, true)
 	c.a.StoreImm(regCtx, abi.OffReturnTo, 0)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
@@ -3036,7 +2833,6 @@ func (c *compiler) testNativeCaller() amd64.Cond {
 func (c *compiler) resumeCall() {
 	c.a.Load(callLink, regCtx, abi.OffReturnTo)
 	c.a.Load(retNum, regCtx, abi.OffRetValue+c.enc.NumOffset)
-	c.a.Load(retRef, regCtx, abi.OffRetValue+c.enc.RefOffset)
 	c.returnTailTo()
 }
 
@@ -3120,6 +2916,7 @@ func (c *compiler) bindCont(back amd64.Label) {
 		}
 	}
 	c.a.Bind(back)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.returned()
 }
 
@@ -3160,13 +2957,13 @@ type amd64Cont struct {
 // abi.ExitLazy, or abi.ExitJoinLeft for a deep call's path's check that
 // fails (joinCheck), which comes here as such a return would.
 func (c *compiler) lazyExit(kind uint64) {
-	// callLink, the return's own address, is free; retNum and retRef are
-	// scratchA and scratchC. The level's frame registers where Go reads
-	// them (the context is every level's), and the address the return
-	// went to -- the call's lazy prefix, or, from a deep call's path's
-	// check (joinCheck), its continuation -- by which Go finds the call's
-	// state (jit's SSACode.CallAt) in the context's ExitSite: a call's
-	// callees write the context's CallState over its own.
+	// callLink, the return's own address, is free; retNum is scratchA. The
+	// level's frame registers where Go reads them (the context is every
+	// level's), and the address the return went to -- the call's lazy
+	// prefix, or, from a deep call's path's check (joinCheck), its
+	// continuation -- by which Go finds the call's state (jit's
+	// SSACode.CallAt) in the context's ExitSite: a call's callees write the
+	// context's CallState over its own.
 	c.frameOut()
 	c.a.Store(regCtx, abi.OffExitSite, callLink)
 	// The window that ended, which every return leaves in R8: a
@@ -3174,33 +2971,48 @@ func (c *compiler) lazyExit(kind uint64) {
 	c.a.Store(regCtx, abi.OffResumeBase, amd64.R8)
 	c.a.MovRR(callLink, regCtx)
 	c.a.Store(callLink, abi.OffRetValue+c.enc.NumOffset, retNum)
-	c.a.Store(callLink, abi.OffRetValue+c.enc.RefOffset, retRef)
 	c.storeImm(regCtx, abi.OffExitKind, kind, callLink)
 	c.a.Ret()
 }
 
 // joinCheck is a deep call's path's check past its call (ssa's
-// OpJoinCheck): each copy's pointer word, in its keep cell, against the
+// OpJoinCheck): each copy's 8-byte Value, in its keep cell, against the
 // one its value's origin holds now. All the same, the path goes on. One
 // that differs leaves as the call would have returned to the lazy exit:
-// the answer's words in retNum and retRef, its number word the call's and
-// its pointer word in the call's keep cell, in the level's context, which
-// the callee returned to -- then the lazy exit's routine, with abi.ExitJoinLeft (joinLeft). The path is laid
-// out after the function's others (ssa.Block's Deferred): none of it is
-// where the stack is shallow.
+// the answer's Value in retNum, in the level's context, which the callee
+// returned to -- then the lazy exit's routine, with abi.ExitJoinLeft
+// (joinLeft). The path is laid out after the function's others
+// (ssa.Block's Deferred): none of it is where the stack is shallow.
 func (c *compiler) joinCheck(v *ssa.Value) {
 	left, joined := c.a.NewLabel(), c.a.NewLabel()
 	for i := 1; i+1 < len(v.Args); i += 2 {
 		k, x := v.Args[i], v.Args[i+1]
-		c.pointerWord(x, c.gpr(x, scratchA))
-		c.a.CmpMem(scratchB, c.kvr(), c.keepDisp(k.Index)+c.enc.RefOffset, true)
+		if ks, ok := keepCellIndex(x.Shadow); ok {
+			c.a.Load(scratchB, c.kvr(), c.keepDisp(ks))
+		} else if x.Shadow != nil && cellSource(x.Shadow) {
+			base, off := c.cellWord(x.Shadow, 0, scratchA)
+			c.a.Load(scratchB, base, off)
+		} else if x.Shadow != nil {
+			done := c.a.NewLabel()
+			c.movImm(scratchB, 0)
+			r := c.gpr(x.Shadow, scratchA)
+			c.a.Op(amd64.Test, r, r, true)
+			c.a.Jcc(amd64.CondE, done)
+			c.a.Load(scratchB, r, 0)
+			c.a.Bind(done)
+		} else if o, static := c.origin.Of(x); static && o >= 0 {
+			base, disp := c.slotAddr(o, false, scratchA)
+			c.a.Load(scratchB, base, disp)
+		} else {
+			c.a.MovRR(scratchB, c.gpr(x, scratchA))
+		}
+		c.a.CmpMem(scratchB, c.kvr(), c.keepDisp(k.Index), true)
 		c.a.Jcc(amd64.CondNE, left)
 	}
 	c.a.Jmp(joined)
 	c.a.Bind(left)
 	call := v.Args[0]
 	c.gprInto(call, retNum)
-	c.a.Load(retRef, c.kvr(), c.keepDisp(call.Index)+c.enc.RefOffset)
 	// The call's continuation in callLink, as a return's, by which Go
 	// finds the call's state (lazyExit).
 	c.a.MovImm(callLink, 0)
@@ -3260,16 +3072,16 @@ func (c *compiler) callEntry() {
 	c.a.Jcc(amd64.CondA, raise)
 	c.addCold(amd64Cold{kind: amd64ColdCallEntryRaise, l0: raise, l1: same})
 	c.a.Bind(same)
-	c.a.ShiftImm(amd64.Shl, base, 4, true)
+	c.a.ShiftImm(amd64.Shl, base, c.valueShift(), true)
 	c.a.AddMem(base, regCtx, abi.OffStackBase)
 	// A register program's scratch slots between its window's registers
 	// -- its parameters alone (callRegs) -- and its operands (ssa.Func's
 	// Scratch).
 	c.a.Lea(regStack, base, int32(c.callRegs()+c.f.Scratch)*vs)
 	if c.f.FrameArgs {
-		// Clamped argument count from scratchA -> top (as byte offset, reused by argsEntry).
-		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+		// Clamped argument count from scratchA -> top, reused by argsEntry.
 		c.a.MovRR(top, scratchA)
+		c.a.ShiftImm(amd64.Shl, scratchA, c.valueShift(), true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
 	c.headerEntry(callClosure)
@@ -3280,91 +3092,27 @@ func (c *compiler) callEntry() {
 	}
 	if !c.f.ParamsOnly && !c.f.StartOnly && c.f.Params < c.f.InitLocals() {
 		c.movImm(scratchA, c.enc.Undefined)
-		c.movImm(scratchB, 0)
 		for i := c.f.Params; i < c.f.InitLocals(); i++ {
 			c.a.Store(base, int32(i)*vs+c.enc.NumOffset, scratchA)
-			c.a.Store(base, int32(i)*vs+c.enc.RefOffset, scratchB)
 		}
 	}
-	// Last, once the frame's registers are in the context, which the
-	// barrier's routine reads again: its record (frameRecord), the call's
-	// word in recCall, which every caller sets.
+	// Last, once the frame's registers are set: its record (frameRecord),
+	// the call's word in recCall, which every caller sets.
 	c.frameRecord(base, recRet, recCall, recWin, false, nil)
-	if c.f.FrameArgs {
-		// The arguments' pointers through the barrier while the collector
-		// marks, past the record, nothing kept in a register but the
-		// window.
-		c.argsShade(false)
-	}
 }
 
-// frameRecord writes the frame record of a level the code's call entry
-// (callEntry), or Go's call of a callee with no entry (enterExit), makes
-// below its window, w -- in its caller's frame's last two slots, dead
-// across the call, or two the caller keeps apart (recordRoomOf) -- in the
-// shape the handlers' records have, as V8's prologue writes its frame's
-// linkage: the continuation, where the call returns to (ret), in the
-// first slot's number word; the call (call) in the second's, for an
-// optimized caller its operands' first (callWord), its call being the
-// state its continuation names; and
-// the caller's window (win) in its pointer word. The first slot's pointer
-// word, the handlers' caller's closure, is left as it was: an optimized
-// level's closure is its context's. Every slot a native frame writes reads
-// as a valid Value to what walks the stack -- the memory meter, the
-// collector's scan, stack traces: the second slot is a number with a
-// pointer into the stack. The window is a pointer word the collector
-// reads, written as the marking rule says: not at all where it is the
-// word there already (a recursion's calls from one depth), else with Go's
-// write barrier while the collector marks (refStore), which uses the
-// scratch registers. The bridge, which enters a level from the handlers
-// with their record written, gives the entry the words that record holds
-// (the VM's bridgeIn), which the writes leave as they are. The store while
-// the collector marks is a cold path, or, in a routine laid past the cold
-// paths (enterExit), inline. That store keeps only the registers the code
-// allocates; reload, where not nil, reads again past it what the entry
-// goes on with.
+// frameRecord writes the 32-byte frame record of a level the code's call
+// entry (callEntry), or Go's call of a callee with no entry (enterExit),
+// makes below its window, w -- in the shape the handlers' records have, as
+// V8's prologue writes its frame's linkage: the continuation (ret) at -32,
+// the call word (call) at -16, and the caller's window (win) at -8. The
+// bridge, which enters a level from the handlers with their record written,
+// gives the entry the words that record holds (the VM's bridgeIn), which
+// the writes leave as they are.
 func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool, reload func()) {
-	vs := c.enc.ValueSize
-	c.a.Store(w, -2*vs+c.enc.NumOffset, ret)
-	c.a.Store(w, -vs+c.enc.NumOffset, call)
-	at := -vs + c.enc.RefOffset
-	done, marking := c.a.NewLabel(), c.a.NewLabel()
-	c.a.CmpMem(win, w, at, true)
-	c.a.Jcc(amd64.CondE, done)
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marking)
-	c.a.Store(w, at, win)
-	if inline {
-		c.a.Jmp(done)
-		c.a.Bind(marking)
-		c.a.Lea(scratchA, w, at)
-		c.a.MovRR(scratchC, win)
-		c.refStore()
-		if reload != nil {
-			reload()
-		}
-		c.a.Jmp(done)
-	} else if reload == nil {
-		c.addCold(amd64Cold{
-			kind:  amd64ColdFrameRecord,
-			l0:    marking,
-			l1:    done,
-			r:     w,
-			flags: uint8(win),
-			i0:    at,
-		})
-	} else {
-		c.cold = append(c.cold, func() {
-			c.a.Bind(marking)
-			c.a.Lea(scratchA, w, at)
-			c.a.MovRR(scratchC, win)
-			c.refStore()
-			reload()
-			c.a.Jmp(done)
-		})
-	}
-	c.a.Bind(done)
+	c.a.Store(w, -32, ret)
+	c.a.Store(w, -16, call)
+	c.a.Store(w, -8, win)
 }
 
 // genReturn sends a return of a generator a loop's step resumed natively
@@ -3399,13 +3147,8 @@ func (c *compiler) genFinish() {
 	c.returnTail()
 	c.a.Bind(call)
 	c.a.StoreImm(c.lvr(), c.lvo(abi.OffGenObject), 0)
-	word := c.a.NewLabel()
 	c.a.Load(retNum, regCtx, abi.OffRet)
-	c.a.Load(retRef, regCtx, abi.OffRetFrom)
-	c.a.Op(amd64.Test, retRef, retRef, true)
-	c.a.Jcc(amd64.CondE, word)
-	c.a.Load(retRef, retRef, c.enc.RefOffset)
-	c.a.Bind(word)
+	c.a.Op(amd64.Xor, retRef, retRef, false)
 	c.returnTail()
 }
 
@@ -3491,7 +3234,7 @@ func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.Jcc(amd64.CondBE, same)
 	c.a.Store(u, 0, scratchA)
 	c.a.Bind(same)
-	c.a.ShiftImm(amd64.Shl, t, 4, true)
+	c.a.ShiftImm(amd64.Shl, t, c.valueShift(), true)
 	c.a.AddMem(t, regCtx, abi.OffStackBase)
 	c.a.Lea(scratchA, t, int32(c.f.FrameLocals+c.f.Scratch)*vs)
 	// The operands' first, where the entry at blk reads it (as the
@@ -3503,14 +3246,7 @@ func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.Store(scratchA, c.hvo(abi.LevelGenObject), g)
 	c.a.Load(u, next, abi.OffGenCursor)
 	c.a.Store(scratchA, c.hvo(abi.LevelGenCursor), u)
-	// The record, in the step's context still, whose registers a store
-	// while the collector marks reads again (refStore); the next context
-	// and the generator read again past such a store, which keeps no
-	// other register. Inline: genEntry is laid past the cold paths.
-	c.frameRecord(t, ret, regStack, regLocals, true, func() {
-		c.a.MovRR(next, regCtx)
-		c.a.Load(g, next, abi.OffGenObject)
-	})
+	c.frameRecord(t, ret, regStack, regLocals, true, nil)
 	// Its registers, the generator's values.
 	c.a.Load(u, g, c.enc.GenVals)
 	c.a.Store(next, abi.OffLocals, u)
@@ -3518,43 +3254,24 @@ func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.Store8(g, c.enc.GenState, scratchA)
 	c.a.MovRR(regCtx, next)
 	if gr.Sent >= 0 {
-		// The value sent in, which the step or the call wrote to the
-		// context (abi.Context's GenSent), the yield's result: its
-		// pointer word, stored in the generator, with Go's write barrier
-		// while the collector marks (refStore), which keeps the context's
-		// register alone -- the generator's values read again from it.
+		// The 8-byte engine-heap Value sent in (abi.Context's GenSent),
+		// stored directly in g.vals.
 		at := int32(gr.Sent) * vs
-		c.a.Load(scratchA, regCtx, abi.OffGenSent+c.enc.NumOffset)
-		c.a.Store(u, at+c.enc.NumOffset, scratchA)
-		marked, stored := c.a.NewLabel(), c.a.NewLabel()
-		c.movImm(scratchC, c.enc.WriteBarrier)
-		c.a.TestMem8(scratchC, 0, 0xFF)
-		c.a.Jcc(amd64.CondNE, marked)
-		c.a.Load(scratchA, regCtx, abi.OffGenSent+c.enc.RefOffset)
-		c.a.Store(u, at+c.enc.RefOffset, scratchA)
-		c.a.Jmp(stored)
-		c.a.Bind(marked)
-		c.a.Load(scratchA, regCtx, abi.OffLocals)
-		c.a.Lea(scratchA, scratchA, at+c.enc.RefOffset)
-		c.a.Load(scratchC, regCtx, abi.OffGenSent+c.enc.RefOffset)
-		c.refStore()
-		c.a.Bind(stored)
+		c.a.Load(scratchA, regCtx, abi.OffGenSent+goArgNum)
+		c.a.Store(u, at, scratchA)
 	}
 	c.a.Jmp(c.labels[blk.ID])
 }
 
-// copyValues copies n values, both words of each, from src+soff to
-// dst+doff: one by one for a few, by a loop over R9, R10 and R15 past
-// them. It uses scratchA, and moves neither src nor dst.
+// copyValues copies n 8-byte Values from src+soff to dst+doff: one by one
+// for a few, by a loop over R9, R10 and R15 past them. It uses scratchA,
+// and moves neither src nor dst.
 func (c *compiler) copyValues(dst amd64.Reg, doff int32, src amd64.Reg, soff int32, n int32) {
 	vs := int32(c.enc.ValueSize)
-	words := [2]int32{c.enc.NumOffset, c.enc.RefOffset}
 	if n <= 16 {
 		for i := range n {
-			for _, w := range words {
-				c.a.Load(scratchA, src, soff+i*vs+w)
-				c.a.Store(dst, doff+i*vs+w, scratchA)
-			}
+			c.a.Load(scratchA, src, soff+i*vs)
+			c.a.Store(dst, doff+i*vs, scratchA)
 		}
 		return
 	}
@@ -3564,10 +3281,8 @@ func (c *compiler) copyValues(dst amd64.Reg, doff int32, src amd64.Reg, soff int
 	c.a.Lea(end, from, n*vs)
 	loop := c.a.NewLabel()
 	c.a.Bind(loop)
-	for _, w := range words {
-		c.a.Load(scratchA, from, w)
-		c.a.Store(to, w, scratchA)
-	}
+	c.a.Load(scratchA, from, 0)
+	c.a.Store(to, 0, scratchA)
 	c.a.OpImm(amd64.Add, from, vs, true)
 	c.a.OpImm(amd64.Add, to, vs, true)
 	c.a.Op(amd64.Cmp, from, end, true)
@@ -3576,15 +3291,14 @@ func (c *compiler) copyValues(dst amd64.Reg, doff int32, src amd64.Reg, soff int
 
 // yieldExit is the exit of b, a generator's yield (ssa.Block's
 // Yield): in code a loop's step or a call of next resumed natively, the
-// frame written, as an exit writes it -- into the generator's values, which are
-// its registers (genFrame), or, where Go made a window of them when
+// frame written, as an exit writes it -- into the generator's values, which
+// are its registers (genFrame), or, where Go made a window of them when
 // the code left native code, into the window, which is written back to
-// them, their pointer words with Go's write barrier while the collector
-// marks -- and the generator suspended
-// past the yield, as regGenRun suspends it; and the value, in the yield's
-// register (ssa.Block's YieldSlot), returned to the step. The code's
-// handlers are by register pc: nothing of them is saved. Where Go entered
-// the code, it is the exit, Go suspending the generator.
+// them -- and the generator suspended past the yield, as regGenRun suspends
+// it; and the value, in the yield's register (ssa.Block's YieldSlot),
+// returned to the step. The code's handlers are by register pc: nothing of
+// them is saved. Where Go entered the code, it is the exit, Go suspending
+// the generator.
 func (c *compiler) yieldExit(b *ssa.Block) {
 	s := b.State
 	vs := int32(c.enc.ValueSize)
@@ -3615,55 +3329,35 @@ func (c *compiler) yieldExit(b *ssa.Block) {
 	c.a.Store8(scratchB, c.enc.GenState, scratchA)
 	c.a.MovImm(scratchA, 1)
 	c.a.Store8(scratchB, c.enc.GenStarted, scratchA)
+	// Ensure an old generator that wrote young engine-heap values into g.vals
+	// while executing natively is logged before suspending.
+	genLogged := c.a.NewLabel()
+	c.a.LoadU32(scratchC, scratchB, 0)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, genLogged)
+	c.refToPtr(scratchA, scratchC)
+	c.a.TestMem8(scratchA, c.enc.HeaderFlags, uint8(c.enc.FlagLogged))
+	c.a.Jcc(amd64.CondNE, genLogged)
+	c.heapRememberObj()
+	c.a.Bind(genLogged)
 	slot := int32(b.YieldSlot)
-	c.a.Load(retNum, regLocals, slot*vs+c.enc.NumOffset)
-	c.a.Load(retRef, regLocals, slot*vs+c.enc.RefOffset)
+	c.a.Load(retNum, regLocals, slot*vs)
+	c.a.Op(amd64.Xor, retRef, retRef, false)
 	c.returnTail()
 }
 
-// windowWriteBack writes the window's n registers from from back to the
-// generator's values, for yieldExit, where Go made the window of
-// them: their pointer words with Go's write barrier while the collector
-// marks.
+// windowWriteBack copies the window's n 8-byte Values from from back to the
+// generator's Go-slice values, for yieldExit, where Go made the window of
+// them.
 func (c *compiler) windowWriteBack(from, n int32) {
 	vs := int32(c.enc.ValueSize)
-	marked, copied := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchC, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
 	c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelGenObject))
 	c.a.Load(scratchB, scratchB, c.enc.GenVals)
 	c.copyValues(scratchB, 0, regLocals, from*vs, n)
-	c.a.Bind(copied)
-	c.cold = append(c.cold, func() {
-		// Each pointer word through storeRef, which keeps no scratch
-		// register: the offset the copy is at kept in the context
-		// (RecordAt), the generator's values read again from it at each.
-		c.a.Bind(marked)
-		loop := c.a.NewLabel()
-		c.storeImm(regCtx, abi.OffRecordAt, 0, scratchA)
-		c.a.Bind(loop)
-		c.a.Load(scratchB, regCtx, abi.OffRecordAt)
-		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelGenObject))
-		c.a.Load(scratchC, scratchC, c.enc.GenVals)
-		c.a.Op(amd64.Add, scratchC, scratchB, true)
-		c.a.Op(amd64.Add, scratchB, regLocals, true)
-		c.a.Load(scratchA, scratchB, from*vs+c.enc.NumOffset)
-		c.a.Store(scratchC, c.enc.NumOffset, scratchA)
-		c.a.Lea(scratchA, scratchC, c.enc.RefOffset)
-		c.a.Load(scratchC, scratchB, from*vs+c.enc.RefOffset)
-		c.refStore()
-		c.a.Load(scratchB, regCtx, abi.OffRecordAt)
-		c.a.OpImm(amd64.Add, scratchB, vs, true)
-		c.a.Store(regCtx, abi.OffRecordAt, scratchB)
-		c.a.OpImm(amd64.Cmp, scratchB, n*vs, true)
-		c.a.Jcc(amd64.CondB, loop)
-		c.a.Jmp(copied)
-	})
 }
 
 // callRecords writes a native call's records, recs, as callState
-// described them: the words of each slot's value the code keeps nowhere
+// described them: the 8-byte Value of each slot the code keeps nowhere
 // else.
 func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 	was := c.exitView
@@ -3671,38 +3365,26 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 	wroteC := false
 	for _, r := range recs {
 		if r.big {
-			// A BigInt's box's words, made of the BigInt.
-			c.bigBoxWords(r.x.Args[1])
+			// Box unboxed BigInt into its keep cell and record the tagged Value
+			// without writing back to r.x.Args[1]'s register, which may have
+			// been reused by a live call operand.
+			c.heapBigBoxAt(r.x.Args[1], false, false)
+			c.a.Load(scratchA, c.kvr(), c.keepDisp(r.x.Args[1].Index))
 			c.a.Store(c.kvr(), c.spillDisp(r.at), scratchA)
-			c.a.Store(c.kvr(), c.spillRefDisp(r.at), scratchC)
 			wroteC = true
+			continue
+		}
+		if !r.num {
 			continue
 		}
 		w := scratchA
 		switch {
-		case !r.num:
-			// Nothing to write: the description finds both words.
 		case remat(r.x) && !c.held(r.x, v):
 			c.materialize(r.x, scratchA)
 		default:
 			w = c.gpr(r.x, scratchA)
 		}
-		// The record's slot of the frame (abi.CallRecord's At), the
-		// call's alone: a ref record's one no spill takes, its pointer
-		// word stored with no barrier, as the call's operands are, its
-		// source lasting the call (README, "Native calls").
-		if r.num {
-			c.a.Store(c.kvr(), c.spillDisp(r.at), w)
-			if !r.ref && !c.spillEntryClear(r.at) {
-				c.a.StoreImm(c.kvr(), c.spillRefDisp(r.at), 0)
-			}
-		}
-		if r.ref {
-			if c.pointerWord(r.x, w) {
-				wroteC = true
-			}
-			c.a.Store(c.kvr(), c.spillRefDisp(r.at), scratchB)
-		}
+		c.a.Store(c.kvr(), c.spillDisp(r.at), w)
 	}
 	c.exitView = was
 	return wroteC
@@ -3762,12 +3444,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	if site.Literal {
 		// An object literal's object: its pool's next, as a built-in's
-		// construction takes it (Alloc) -- its pool's cell cleared with Go's
-		// write barrier while the collector marks (markingTake).
+		// construction takes it (Alloc).
 		c.movImm(scratchA, uint64(site.Pool))
 		c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 		c.refillOnEmpty(site.Pool, guard)
-		defer c.a.Bind(c.markingTake(v, site))
 		if site.Argc == 0 {
 			c.poolTakeLoaded(v, site)
 			return
@@ -3808,14 +3488,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		return goCold
 	}
 	if !site.Alloc && !site.Receiver {
-		// Natively, the collector marking or not: what the call writes --
-		// the records, the callee's context and frame -- outlives none of
-		// what it is written from, and overwrites what nothing reads again;
-		// the result, which outlives the callee's frame it comes from, is
-		// stored with Go's barrier while the collector marks (below), as is
-		// what a push or a pop moves (push, pop). A receiver taken from a
-		// pool is shaded first (poolShade). A call that does not make it
-		// natively Go makes, where the code may call Go (join).
 		if c.enc.CallGo != 0 && (len(v.Args) <= abi.MaxGoArgs || windowGoCall(v, site)) {
 			join, generic = c.a.NewLabel(), true
 		}
@@ -3823,7 +3495,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// Its misses exit (goCall's).
 			goCold, goColdUsed = c.stubLabel(s, exitKind(v.Aux)), true
 		}
-		c.poolShade(sites)
 		if generic {
 			defer c.a.Bind(join)
 		}
@@ -3866,13 +3537,14 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	if callee == nil {
 		c.movImm(scratchC, uint64(site.Callee))
 	} else {
-		if callee.Shadow == nil && c.origin.At(callee) < 0 || site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
+		if site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
 			c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
 			return
 		}
-		c.cmpWord(c.gpr(callee, scratchA), c.enc.Object)
+		w := c.gpr(callee, scratchA)
+		c.heapCmpTag(w, scratchB, c.enc.TagObject)
 		guard.jump(amd64.CondNE)
-		c.sourceRef(callee, guard)
+		c.a.MovRR32(scratchC, w)
 	}
 	checked := c.a.NewLabel()
 	var grow amd64.Label
@@ -3886,7 +3558,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// left at each function past them. A forwarding call's too, register
 	// code's (genWindowForward).
 	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
-		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
+		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
 		c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
@@ -4016,7 +3688,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			if t.Via != 0 || t.Forward {
 				recv = v.Args[2]
 			}
-			c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+			c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 			if forwardGo || win && generic && c.callSkip == 0 && leftOut == nil {
 				// Go coerces it, making the call from native code: register
 				// code's -- a sloppy G.call(null, ...) -- had left native
@@ -4122,6 +3794,10 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.Bind(pushed)
 			c.addCold(amd64Cold{kind: amd64ColdPushGrow, v: v, site: site, l0: grow, l1: pushed})
 		}
+		if !c.resultDropped(v) {
+			c.a.Load(scratchA, c.kvr(), c.keepDisp(v.Index))
+			c.setG(v, scratchA)
+		}
 		return
 	}
 	if site.Pop {
@@ -4129,15 +3805,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		return
 	}
 	if site.Alloc || site.Receiver {
-		// Its checks made, nothing written: while the collector marks, its
-		// pool's cell cleared with Go's write barrier.
-		join := c.markingTake(v, site)
 		if site.Alloc && site.Argc >= 2 {
 			c.arrayLiteral(v, site, false)
 		} else {
 			c.poolTake(v, site)
 		}
-		c.a.Bind(join)
 		if site.Alloc && site.Argc == 1 {
 			c.allocLength(v, v.Args[len(v.Args)-1])
 		}
@@ -4214,7 +3886,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.Load(scratchC, regCtx, abi.OffStackTop)
 			c.a.Load(scratchC, scratchC, 0)
 		}
-		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+		c.a.ShiftImm(amd64.Shl, scratchC, c.valueShift(), true)
 		c.a.AddMem(scratchC, regCtx, abi.OffStackBase)
 		c.a.MovQToX(xScratch2, scratchC)
 		frameInX = true
@@ -4287,7 +3959,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.Load(scratchC, regCtx, abi.OffStackTop)
 			c.a.Load(scratchC, scratchC, 0)
 		}
-		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+		c.a.ShiftImm(amd64.Shl, scratchC, c.valueShift(), true)
 		c.a.AddMem(scratchC, regCtx, abi.OffStackBase)
 		if frameInX {
 			c.a.MovQToX(xScratch2, scratchC)
@@ -4307,11 +3979,14 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// What is live across the call, in registers, is saved -- but what the
 	// frame holds throughout (frameResident); nothing else is in a register
 	// from here on but what the call makes.
+	st.Safepoint = c.safepointForSaves(v)
 	for _, sv := range c.savesOf(v) {
 		switch {
 		case sv.frame != 0:
 		case sv.float:
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
+		case sv.wide:
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
 		default:
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
@@ -4456,14 +4131,14 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			})
 		}
 	}
-	// The callee returned (returnNative), its result's words in retNum and
-	// retRef: v, its pointer word kept (OpCallCell).
+	// The callee returned (returnNative), its result's 8-byte NaN-boxed Value
+	// in retNum: v, kept (OpCallCell).
 	c.bindCont(back)
 	at := c.keepDisp(v.Index)
 	if c.resultDropped(v) && !site.Super {
 		// A result nothing uses, its keep cell's or the code's: stored
-		// nowhere, nor tested for the collector's marking. The receiver a
-		// construction would give for it is its frame's.
+		// nowhere. The receiver a construction would give for it is its
+		// frame's.
 		c.restoreSaves(v)
 		return
 	}
@@ -4475,44 +4150,25 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// leaves the ended window in R8. A derived constructor's result
 		// is its own (derived_ret natively, Go's jitDerivedResult).
 		object := c.a.NewLabel()
-		c.movImm(scratchB, c.enc.Object)
-		c.a.Op(amd64.Cmp, retNum, scratchB, true)
+		c.heapCmpTag(retNum, scratchB, c.enc.TagObject)
 		c.a.Jcc(amd64.CondE, object)
-		c.a.MovRR(retNum, scratchB)
-		c.a.Load(retRef, amd64.R8, c.enc.ValueSize+c.enc.RefOffset)
+		c.a.Load(retNum, amd64.R8, c.enc.ValueSize)
 		c.a.Bind(object)
 	}
 	if verifyResults && (site.Pool != 0 || site.Super) {
 		// Whichever constructor ran, the result is an object.
 		object := c.a.NewLabel()
-		c.movImm(scratchB, c.enc.Object)
-		c.a.Op(amd64.Cmp, retNum, scratchB, true)
+		c.heapCmpTag(retNum, scratchB, c.enc.TagObject)
 		c.a.Jcc(amd64.CondE, object)
 		c.a.Ud2()
 		c.a.Bind(object)
 	}
-	// While the collector marks, the result's pointer word is stored with
-	// Go's write barrier (refStore): the keep cell, and a super()'s This,
-	// outlive the callee's frame the result comes from, which the next
-	// native call overwrites with none.
-	marked, stored := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
 	if site.Super {
 		// The this it binds, the context's This, which an exit does not
 		// write (the VM's jitDerivedFrame, jitBindThis).
-		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), retRef)
 		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), retNum)
 	}
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, retRef)
 	c.a.Store(c.kvr(), at+c.enc.NumOffset, retNum)
-	c.a.Bind(stored)
-	var superFlag uint8
-	if site.Super {
-		superFlag = 1
-	}
-	c.addCold(amd64Cold{kind: amd64ColdCallKeepMarked, l0: marked, l1: stored, i0: int32(v.Index), flags: superFlag})
 	c.restoreSaves(v)
 	c.setG(v, retNum)
 }
@@ -4627,48 +4283,43 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			// A construction's receiver, the pool's last object, its cell
 			// cleared, in the window's register 1 and the callee's
 			// context's This, which the result is if not an object, and
-			// its new.target there. A derived
-			// constructor's is its instance (abi.Context's Instance),
-			// its this unbound, the function whose code it is its
-			// Function, which its super() reads; a class's with no
-			// constructor of its own, run with its parent's code
-			// (ssa.CallSite's Parent), has that function in register 0.
+			// its new.target there. A derived constructor's is its
+			// instance (abi.Context's Instance), its this unbound, the
+			// function whose code it is its Function, which its super()
+			// reads; a class's with no constructor of its own, run with
+			// its parent's code (ssa.CallSite's Parent), has that function
+			// in register 0.
 			c.nextCtx(calleeCtx)
 			c.movImm(tmp, uint64(t.Pool))
 			c.a.Load(top, tmp, abi.OffPoolCount)
 			c.a.OpImm(amd64.Sub, top, 1, true)
 			c.a.Store(tmp, abi.OffPoolCount, top)
-			c.a.ShiftImm(amd64.Shl, top, 3, true)
+			c.a.ShiftImm(amd64.Shl, top, 2, true)
 			c.a.Op(amd64.Add, top, tmp, true)
-			c.a.Load(high2, top, abi.OffPoolObjects)
-			c.storeImm(top, abi.OffPoolObjects, 0, tmp)
-			c.movImm(tmp, c.enc.Object)
+			c.a.LoadU32(high2, top, abi.OffPoolRefs)
+			c.a.StoreImm32(top, abi.OffPoolRefs, 0)
+			c.a.OpMem(amd64.Or, high2, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
 			if t.Derived {
-				c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
-				c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, tmp)
-				c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
-				c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
-				c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
+				c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, high2)
+				c.a.Store(locals, cs.vs+c.enc.NumOffset, high2)
 				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
 				c.movImm(top, uint64(t.Callee))
 				c.a.Store(calleeCtx, abi.OffNewTarget, top)
 				if t.Parent != 0 {
 					c.movImm(tmp, uint64(t.Parent))
 					c.a.Store(calleeCtx, abi.OffFunction, tmp)
-					c.a.Store(locals, c.enc.RefOffset, tmp)
-					c.storeImm(locals, c.enc.NumOffset, c.enc.Object, tmp)
+					c.a.OpMem(amd64.Or, tmp, regCtx, abi.OffConsts, true)
+					c.a.Store(locals, c.enc.NumOffset, tmp)
 				} else {
 					c.a.Store(calleeCtx, abi.OffFunction, top)
 				}
 			} else {
-				c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
-				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, tmp)
-				c.a.Store(locals, cs.vs+c.enc.RefOffset, high2)
-				c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
+				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, high2)
+				c.a.Store(locals, cs.vs+c.enc.NumOffset, high2)
 				c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
 				if t.Parent != 0 {
+					c.movImm(tmp, c.enc.TagObject|uint64(uint32(t.Parent)))
 					c.a.Store(locals, c.enc.NumOffset, tmp)
-					c.storeImm(locals, c.enc.RefOffset, uint64(t.Parent), tmp)
 				}
 			}
 		}
@@ -4712,15 +4363,12 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			framed = true
 		}
 		if i < argc {
-			nb, nd, rb, rd := c.callWords(cs.st, first+i)
+			nb, nd := c.callWords(cs.st, first+i)
 			c.a.Load(top, nb, nd)
 			c.a.Store(locals, at+c.enc.NumOffset, top)
-			c.a.Load(top, rb, rd)
-			c.a.Store(locals, at+c.enc.RefOffset, top)
 			continue
 		}
 		c.storeImm(locals, at+c.enc.NumOffset, c.enc.Undefined, top)
-		c.storeImm(locals, at+c.enc.RefOffset, 0, top)
 	}
 	if t.Tail || t.Pool != 0 || t.Super || t.ArrowThis || t.PlainThis || t.FrameArgs || t.Function || (t.ThisSlot >= 0 || cs.site.Method) && !cs.direct || !cs.receiver {
 		c.nextCtx(calleeCtx)
@@ -4741,12 +4389,11 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		// of its level have (abi.Context's Args).
 		c.storeImm(calleeCtx, abi.OffArgc, uint64(argc), top)
 		for i := range argc {
-			at := abi.OffArgs + int32(i)*int32(unsafe.Sizeof(abi.GoArg{}))
-			nb, nd, rb, rd := c.callWords(cs.st, first+i)
+			at := abi.OffArgs + int32(i)*goArgSize
+			nb, nd := c.callWords(cs.st, first+i)
 			c.a.Load(top, nb, nd)
-			c.a.Store(calleeCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), top)
-			c.a.Load(top, rb, rd)
-			c.a.Store(calleeCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), top)
+			c.a.Store(calleeCtx, at+goArgNum, top)
+			c.a.StoreImm(calleeCtx, at+goArgRef, 0)
 		}
 	}
 	if t.Tail {
@@ -4761,22 +4408,20 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		c.a.Load(top, tmp, abi.OffPoolCount)
 		c.a.OpImm(amd64.Sub, top, 1, true)
 		c.a.Store(tmp, abi.OffPoolCount, top)
-		c.a.ShiftImm(amd64.Shl, top, 3, true)
+		c.a.ShiftImm(amd64.Shl, top, 2, true)
 		c.a.Op(amd64.Add, top, tmp, true)
-		c.a.Load(high2, top, abi.OffPoolObjects)
-		c.storeImm(top, abi.OffPoolObjects, 0, tmp)
+		c.a.LoadU32(high2, top, abi.OffPoolRefs)
+		c.a.StoreImm32(top, abi.OffPoolRefs, 0)
+		c.a.OpMem(amd64.Or, high2, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
 		if t.Derived {
 			// A derived constructor's: its instance, its this unbound
 			// until its super() binds it, and the function whose code
 			// it is, whose parent its super() constructs with.
-			c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, high2)
-			c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
+			c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, high2)
 			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
 			c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), tmp)
 		} else {
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, high2)
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
+			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, high2)
 		}
 		// A construction's new.target, for Go to make its frame with.
 		c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
@@ -4785,15 +4430,12 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		// parent's receiver -- a derived parent's to bind, its this
 		// unbound -- new.target handed on, and the function whose
 		// code runs, the parent or the class it runs the code of.
-		c.a.Load(top, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
+		c.a.Load(top, c.ownBase(abi.LevelInstanceNum), c.ownDisp(abi.LevelInstanceNum, abi.OffInstance+c.enc.NumOffset))
 		if t.Derived {
-			c.a.Store(calleeCtx, abi.OffInstance+c.enc.RefOffset, top)
-			c.storeImm(calleeCtx, abi.OffInstance+c.enc.NumOffset, c.enc.Object, tmp)
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, tmp)
+			c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, top)
 			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
 		} else {
-			c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
-			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, tmp)
+			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
 		}
 		c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 		c.a.Store(calleeCtx, abi.OffNewTarget, top)
@@ -4803,27 +4445,20 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		c.a.Load(high2, regCtx, abi.OffCallThis)
 		c.a.Load(top, high2, c.enc.NumOffset)
 		c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-		c.a.Load(top, high2, c.enc.RefOffset)
-		c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
 	} else if t.PlainThis && t.Global != 0 {
 		// A sloppy callee's, called plainly: the global object.
-		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Object, top)
-		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, uint64(t.Global), top)
+		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.TagObject|uint64(uint32(t.Global)), top)
 	} else if t.PlainThis {
 		// A strict callee's, called plainly: undefined.
 		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
-		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
 	} else if (t.ThisSlot >= 0 || cs.site.Method || t.Forward) && !cs.direct {
-		nb, nd, rb, rd := c.callWords(cs.st, cs.this)
+		nb, nd := c.callWords(cs.st, cs.this)
 		c.a.Load(top, nb, nd)
 		c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-		c.a.Load(top, rb, rd)
-		c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
 	} else if !cs.receiver {
 		// A plain call's receiver, undefined, as the interpreter's frame
 		// has it.
 		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
-		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
 	}
 	// The closure the checks found, or t's.
 	if t.ByCode != 0 {
@@ -4850,8 +4485,8 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		kept := c.a.NewLabel()
 		c.a.TestMem8(callLink, c.enc.LinkFlags, abi.LinkArgs)
 		c.a.Jcc(amd64.CondE, kept)
-		c.ownArgs(tmp)
-		c.frameArgsCopy(calleeCtx, tmp, top, high2)
+		c.ownArgs(tmp, amd64.R9)
+		c.frameArgsCopy(calleeCtx, tmp, amd64.R9, top, high2)
 		c.a.Bind(kept)
 		c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 		c.a.LeaLabel(callRet, cs.back)
@@ -4900,11 +4535,9 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 		c.a.Load(top, callLink, c.enc.LinkParams)
 		c.a.OpImm(amd64.Cmp, top, int32(i), true)
 		c.a.Jcc(amd64.CondBE, fill)
-		nb, nd, rb, rd := c.callWords(cs.st, first+i)
+		nb, nd := c.callWords(cs.st, first+i)
 		c.a.Load(top, nb, nd)
 		c.a.Store(locals, int32(i)*cs.vs+c.enc.NumOffset, top)
-		c.a.Load(top, rb, rd)
-		c.a.Store(locals, int32(i)*cs.vs+c.enc.RefOffset, top)
 	}
 	c.a.Bind(fill)
 	// Undefined in its other parameters, from the arguments on; its
@@ -4916,10 +4549,9 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 	c.a.Op(amd64.Cmp, scratchA, tmp, true)
 	c.a.Jcc(amd64.CondAE, filled)
 	c.a.MovRR(top, scratchA)
-	c.a.ShiftImm(amd64.Shl, top, 4, true)
+	c.a.ShiftImm(amd64.Shl, top, c.valueShift(), true)
 	c.a.Op(amd64.Add, top, locals, true)
 	c.storeImm(top, c.enc.NumOffset, c.enc.Undefined, high2)
-	c.storeImm(top, c.enc.RefOffset, 0, high2)
 	c.a.OpImm(amd64.Add, scratchA, 1, true)
 	c.a.Jmp(loop)
 	c.a.Bind(filled)
@@ -4931,22 +4563,17 @@ func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 	c.a.OpImm(amd64.And, top, abi.LinkArrow, true)
 	c.a.Jcc(amd64.CondNE, arrow)
 	if site.Method {
-		nb, nd, rb, rd := c.callWords(cs.st, cs.calleeSlot-1)
+		nb, nd := c.callWords(cs.st, cs.calleeSlot-1)
 		c.a.Load(top, nb, nd)
 		c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-		c.a.Load(top, rb, rd)
-		c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
 	} else {
 		c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Undefined, top)
-		c.storeImm(calleeCtx, abi.OffThis+c.enc.RefOffset, 0, top)
 	}
 	c.a.Jmp(thisDone)
 	c.a.Bind(arrow)
 	c.a.Load(tmp, regCtx, abi.OffCallThis)
 	c.a.Load(top, tmp, c.enc.NumOffset)
 	c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
-	c.a.Load(top, tmp, c.enc.RefOffset)
-	c.a.Store(calleeCtx, abi.OffThis+c.enc.RefOffset, top)
 	c.a.Bind(thisDone)
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.a.LeaLabel(callRet, cs.back)
@@ -4979,6 +4606,17 @@ func (c *compiler) headerAt(base, cl, t amd64.Reg) {
 	if c.header[abi.LevelLoop] >= 0 {
 		c.a.StoreImm(base, c.hvo(abi.LevelLoop), 0)
 		c.a.StoreImm(base, c.hvo(abi.LevelLoopRef), 0)
+	}
+	for _, w := range [5]abi.LevelWord{
+		abi.LevelCallCallee,
+		abi.LevelNewTarget,
+		abi.LevelFunction,
+		abi.LevelGenObject,
+		abi.LevelGenCursor,
+	} {
+		if c.header[w] >= 0 {
+			c.a.StoreImm(base, c.hvo(w), 0)
+		}
 	}
 }
 
@@ -5038,36 +4676,34 @@ func (c *compiler) areaArgc(r amd64.Reg) {
 // (ssa.Func's FrameArgs) in its frame's argument area, past its
 // registers at base, below its operands (callEntry laid regStack past
 // it): every one the call gave, from the context's Args, where each way
-// into the code writes them, the highest first; and their count in its
-// header (abi.LevelArgc), before the entry fills its locals. A pointer is
-// stored plainly, as the context's was: the caller's operands keep it
-// alive. When inPlace is true and callRegs == 2, a caller that set
-// abi.ArgcInPlace in Context.Argc has already placed the arguments at
-// base[2..], so the copy loop is moved out of line. It uses scratchA,
-// scratchB and the registers p and q, which the entry is done with.
+// into the code writes them; and their count in its header
+// (abi.LevelArgc), before the entry fills its locals. When inPlace is true
+// and callRegs == 2, a caller that set abi.ArgcInPlace in Context.Argc has
+// already placed the arguments at base[2..], so the copy loop is moved out
+// of line. q arrives holding the clamped argument count from areaArgc. It
+// uses scratchB, scratchC and the registers p and q, which the entry is
+// done with.
 func (c *compiler) argsEntry(base, p, q amd64.Reg, inPlace bool) {
 	vs := int32(c.enc.ValueSize)
-	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
-	if unsafe.Sizeof(abi.GoArg{}) != 16 || vs != 16 {
+	if unsafe.Sizeof(abi.GoArg{}) != 16 || vs != 8 {
 		panic(fmt.Errorf("%w: an argument area of %d-byte values", ErrLayout, vs))
 	}
 	areaDisp := int32(c.callRegs()) * vs
 	emitCopy := func(done amd64.Label) {
+		c.a.Op(amd64.Test, q, q, true)
+		c.a.Jcc(amd64.CondE, done)
+		c.a.Lea(p, regCtx, abi.OffArgs)
+		c.a.Lea(scratchC, base, areaDisp)
 		loop := c.a.NewLabel()
-		c.a.OpImm(amd64.Sub, q, vs, true)
-		c.a.Jcc(amd64.CondB, done)
-		// Copy each argument highest-first as two 8-byte scalar loads/stores using
-		// indexed addressing rather than pointer bumps or 16-byte vector loads
-		// (avoiding x86-64 store-to-load forwarding stalls after 8-byte caller stores).
 		c.a.Bind(loop)
-		c.a.LoadIdx(scratchB, regCtx, q, 1, abi.OffArgs+num)
-		c.a.LoadIdx(scratchC, regCtx, q, 1, abi.OffArgs+ref)
-		c.a.StoreIdx(base, q, 1, areaDisp+c.enc.NumOffset, scratchB)
-		c.a.StoreIdx(base, q, 1, areaDisp+c.enc.RefOffset, scratchC)
-		c.a.OpImm(amd64.Sub, q, vs, true)
-		c.a.Jcc(amd64.CondAE, loop)
+		c.a.Load(scratchB, p, goArgNum)
+		c.a.Store(scratchC, 0, scratchB)
+		c.a.OpImm(amd64.Add, p, goArgSize, true)
+		c.a.OpImm(amd64.Add, scratchC, vs, true)
+		c.a.OpImm(amd64.Sub, q, 1, true)
+		c.a.Jcc(amd64.CondNE, loop)
 	}
-	// q arrives holding the clamped byte count (areaArgc << 4) from callEntry / tailEntry.
+	// q arrives holding the clamped count from areaArgc (callEntry, tailEntry).
 	c.a.Load(scratchB, regCtx, abi.OffArgc)
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelArgcRef), 0)
 	if inPlace && c.callRegs() == 2 {
@@ -5088,45 +4724,6 @@ func (c *compiler) argsEntry(base, p, q amd64.Reg, inPlace bool) {
 	c.a.Store(c.kvr(), c.hvo(abi.LevelArgc), scratchB)
 	done := c.a.NewLabel()
 	emitCopy(done)
-	c.a.Bind(done)
-}
-
-// argsShade stores again, while the collector marks, each pointer word
-// argsEntry copied to the frame's argument area, with Go's write barrier
-// (refStore), which shades it: argsEntry copies plainly, from the
-// context's Args, which the collector does not see, into the VM's stack,
-// which it may have scanned already, as the marking rule has native code
-// store no pointer. Idle, the flag's test alone. The window is regLocals;
-// inline where the entry is laid past the code's cold paths (tailEntry),
-// else out of line. It uses the scratch registers; every register the code
-// allocates is kept (refStore).
-func (c *compiler) argsShade(inline bool) {
-	vs := int32(c.enc.ValueSize)
-	marked, done := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	shade := func() {
-		c.a.Bind(marked)
-		// Each argument the area holds, its count read again from the
-		// context after each store: refStore keeps no scratch register.
-		at := int32(c.callRegs())*vs + c.enc.RefOffset
-		for k := int32(0); k < abi.MaxGoArgs; k++ {
-			c.areaArgc(scratchB)
-			c.a.OpImm(amd64.Cmp, scratchB, k, true)
-			c.a.Jcc(amd64.CondBE, done)
-			c.a.Lea(scratchA, regLocals, at+k*vs)
-			c.a.Load(scratchC, scratchA, 0)
-			c.refStore()
-		}
-		c.a.Jmp(done)
-	}
-	if inline {
-		c.a.Jmp(done)
-		shade()
-	} else {
-		c.cold = append(c.cold, shade)
-	}
 	c.a.Bind(done)
 }
 
@@ -5176,7 +4773,7 @@ func (c *compiler) frameOut() {
 func (c *compiler) baseIndex(r amd64.Reg) {
 	c.a.MovRR(r, regLocals)
 	c.a.OpMem(amd64.Sub, r, regCtx, abi.OffStackBase, true)
-	c.a.ShiftImm(amd64.Shr, r, 4, true)
+	c.a.ShiftImm(amd64.Shr, r, c.valueShift(), true)
 }
 
 // callWord sets the word the callee's entry writes as its frame record's
@@ -5196,17 +4793,16 @@ func (c *compiler) nextCtx(r amd64.Reg) {
 	c.a.MovRR(r, regCtx)
 }
 
-// callWords locates a slot's words in the call's records or the frame.
-func (c *compiler) callWords(st *abi.CallState, slot int) (nb amd64.Reg, nd int32, rb amd64.Reg, rd int32) {
+// callWords locates a slot's 8-byte Value word in the call's records or the
+// frame.
+func (c *compiler) callWords(st *abi.CallState, slot int) (amd64.Reg, int32) {
 	for i := range st.Records {
 		if rec := &st.Records[i]; int(rec.Slot) == slot {
 			at := c.recordSpill(rec)
-			return c.kvr(), c.spillDisp(at), c.kvr(), c.spillRefDisp(at)
+			return c.kvr(), c.spillDisp(at)
 		}
 	}
-	nb, nd = c.slotAddr(slot, false, scratchC)
-	rb, rd = c.slotAddr(slot, true, scratchC)
-	return nb, nd, rb, rd
+	return c.slotAddr(slot, false, scratchC)
 }
 
 // callEnter branches to the shared fallback that enters a callee through Go.
@@ -5225,7 +4821,7 @@ func (c *compiler) callFrame(locals amd64.Reg, framed bool) {
 	}
 	c.a.Load(locals, regCtx, abi.OffStackTop)
 	c.a.Load(locals, locals, 0)
-	c.a.ShiftImm(amd64.Shl, locals, 4, true)
+	c.a.ShiftImm(amd64.Shl, locals, c.valueShift(), true)
 	c.a.AddMem(locals, regCtx, abi.OffStackBase)
 }
 
@@ -5251,6 +4847,8 @@ func (c *compiler) restoreSavesOf(v *ssa.Value, refused bool) {
 		}
 		if sv.float {
 			c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
+		} else if sv.wide {
+			c.spillLoadWide(amd64.Reg(sv.reg), sv.slot)
 		} else {
 			c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 		}
@@ -5283,30 +4881,26 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.addCall(v, site, guard)
 		return
 	}
-	if (site.Copies != 0 || site.DefineNext || site.ArrayIter != 0 || site.Append) && len(v.Args) == 2 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 && c.enc.ShapeNext != 0 {
+	if (site.Copies != 0 || site.DefineNext || site.ArrayIter != 0 || site.Append) && len(v.Args) == 2 && c.enc.ValueSize == 8 && c.enc.ShapeNext != 0 {
 		// An object spread by the layouts where the VM has made one so
 		// (copyProps), a literal's field along its shape's first
 		// transition (defineNext), an array spread by its elements
 		// (spreadElems), an element appended (appendElem), any other
 		// Go's.
-		// Each made alike whether the collector marks or not, its pointer
-		// words stored through storeRef while it marks (byMarking).
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
-		size := int32(unsafe.Sizeof(abi.GoArg{}))
 		c.goArg(v, abi.OffGoArgs, v.Args[0])
-		c.goArg(v, abi.OffGoArgs+size, v.Args[1])
-		c.byMarking(join, func(marking bool) {
-			switch {
-			case site.DefineNext:
-				c.defineNext(v, site, slow, marking)
-			case site.ArrayIter != 0:
-				c.spreadElems(v, site, slow, marking)
-			case site.Append:
-				c.appendElem(v, slow, marking)
-			default:
-				c.copyProps(v, site, slow, marking)
-			}
-		})
+		c.goArg(v, abi.OffGoArgs+goArgSize, v.Args[1])
+		switch {
+		case site.DefineNext:
+			c.defineNext(v, site, slow)
+		case site.ArrayIter != 0:
+			c.spreadElems(v, site, slow)
+		case site.Append:
+			c.appendElem(v, slow)
+		default:
+			c.copyProps(v, site, slow)
+		}
+		c.a.Jmp(join)
 		c.a.Bind(slow)
 		c.goCallOp(v, goOpWord(site), guard, false)
 		c.a.Bind(join)
@@ -5388,7 +4982,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.setG(v, scratchA)
 		return
 	}
-	if site.Go == ssa.GoKeyedWrite && len(v.Args) == 3 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 {
+	if site.Go == ssa.GoKeyedWrite && len(v.Args) == 3 && c.enc.ValueSize == 8 {
 		// An array's element in its dense elements natively (keyedStore),
 		// any other store Go's.
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
@@ -5427,7 +5021,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.setG(v, scratchA)
 		return
 	}
-	if site.Go == ssa.GoHas && len(v.Args) == 2 && c.enc.ValueSize == 16 {
+	if site.Go == ssa.GoHas && len(v.Args) == 2 && c.enc.ValueSize == 8 {
 		// An index of an array's dense elements, no hole, natively
 		// (keyedHas), any other key Go's.
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
@@ -5474,7 +5068,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.closureTake(v, site, slow)
 		c.a.Jmp(join)
 		c.a.Bind(slow)
-		c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, uint64(site.Pool), scratchA)
+		c.storeImm(regCtx, abi.OffGoArgs+goArgRef, uint64(site.Pool), scratchA)
 		c.goCallOp(v, goOpWord(site), guard, false)
 		c.a.Bind(join)
 		return
@@ -5500,7 +5094,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.setG(v, scratchA)
 		c.a.Jmp(join)
 		c.a.Bind(slow)
-		c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, uint64(site.Pool), scratchA)
+		c.storeImm(regCtx, abi.OffGoArgs+goArgRef, uint64(site.Pool), scratchA)
 		c.goCallOp(v, goOpWord(site), guard, false)
 		c.a.Bind(join)
 		return
@@ -5520,7 +5114,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.cellsClose(v, site, slow)
 		c.a.Jmp(join)
 		c.a.Bind(slow)
-		c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, uint64(site.Pool), scratchA)
+		c.storeImm(regCtx, abi.OffGoArgs+goArgRef, uint64(site.Pool), scratchA)
 		c.goCallOp(v, goOpWord(site), guard, false)
 		c.a.Bind(join)
 		return
@@ -5573,32 +5167,25 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 // (createMakes), where the argument is an object, the pool's prototype,
 // and the pool has an object: the pool's next, made as the leaf makes
 // one of that prototype, the call's result in its keep cell, the pool's
-// cell cleared -- with Go's write barrier while the collector marks
-// (markingTake) -- as V8's code allocates the object
+// cell cleared -- as V8's code allocates the object
 // CreateObjectWithoutProperties would. Anything else goes to slow, the
 // leaf's call, which fills the pool again (the VM's jitCreateFill). It
 // goes on at done. It uses every scratch register.
 func (c *compiler) createMake(v *ssa.Value, slow, done amd64.Label) {
 	site := v.Calls()[0]
 	x := v.Args[len(v.Args)-1]
-	if x.Shadow == nil && c.origin.At(x) < 0 {
-		// Never an object, null among them: the leaf's.
-		c.a.Jmp(slow)
-		return
-	}
 	fail := guardLabel(c, slow)
-	c.cmpWord(c.gpr(x, scratchA), c.enc.Object)
+	w := c.gpr(x, scratchA)
+	c.heapCmpTag(w, scratchB, c.enc.TagObject)
 	fail.jump(amd64.CondNE)
-	c.sourceRef(x, fail)
+	c.a.MovRR32(scratchC, w)
 	c.movImm(scratchA, uint64(site.Pool))
-	c.a.CmpMem(scratchC, scratchA, abi.OffPoolProto, true)
+	c.a.CmpMem(scratchC, scratchA, abi.OffPoolProtoRef, false)
 	fail.jump(amd64.CondNE)
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	fail.jump(amd64.CondE)
-	join := c.markingTake(v, site)
 	c.poolTakeLoaded(v, site)
-	c.a.Bind(join)
 	c.a.Jmp(done)
 }
 
@@ -5649,12 +5236,15 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 			c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 		}
 	}
+	st.Safepoint = c.safepointForSaves(v)
 	for _, sv := range c.savesOf(v) {
 		switch {
 		case sv.frame != 0:
 			// Read back from the frame's slot, which holds it.
 		case sv.float:
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
+		case sv.wide:
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
 		default:
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
@@ -5663,6 +5253,7 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 	left := c.goLeave()
 	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
+	c.a.Store(regCtx, abi.OffFrameMap, scratchC)
 	c.a.LeaLabel(scratchA, back)
 	c.movImm(scratchB, target)
 	c.a.JmpReg(scratchB)
@@ -5684,6 +5275,7 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 func (c *compiler) leafRestore(v *ssa.Value, refused bool) {
 	// The frame's registers first, which the frame's own slots are
 	// read back through; what only the refusal reads only on its way.
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	c.restoreSavesOf(v, refused)
@@ -5782,7 +5374,7 @@ func (c *compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace b
 		} else {
 			w = c.gpr(v.Args[0], scratchB)
 		}
-		c.cmpWord(w, c.enc.String)
+		c.heapCmpTag(w, scratchC, c.enc.TagString)
 		if numbersAdd(site, v.Args, c.enc) {
 			// Two numbers, their sum (addNumbers).
 			str := c.a.NewLabel()
@@ -5799,7 +5391,7 @@ func (c *compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace b
 	c.a.Bind(refill)
 	c.a.Load(scratchA, regCtx, abi.OffHost)
 	c.a.Load(scratchA, scratchA, c.enc.HostNumberPool)
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+	c.a.Store(regCtx, abi.OffGoArgs+goArgRef, scratchA)
 	c.callGo(v, uint64(ssa.GoRefill), 0)
 	c.a.Load(scratchB, regCtx, abi.OffGoStatus)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
@@ -5858,15 +5450,11 @@ func (c *compiler) numberTo(in, out int32) {
 	c.a.Bind(back)
 }
 
-// blockTake takes the runtime's pool's next blank string (abi.Encoding's
-// HostNumberPool) into xScratch0, or goes to ret1 where the runtime has no
-// pool and to ret2 where the pool has run out; marking, the string is given
-// first to the value at abi.Context's NumberSlots' high offset through
-// storeRef (refStore), which keeps nothing in a register. The pool's cell
-// keeps the string until the pool is filled again: a string given to Go as
-// an operand is otherwise only in the context's GoArgs, which the collector
-// does not see. It uses every scratch register.
-func (c *compiler) blockTake(marking bool, ret1, ret2 amd64.Label) {
+// blockTake takes the runtime's pool's next blank engine-heap FlatASCIIString
+// Ref (abi.Encoding's HostNumberPool) into xScratch0, or goes to ret1 where
+// the runtime has no pool and to ret2 where the pool has run out. Uses
+// scratchA and scratchC (preserving scratchB).
+func (c *compiler) blockTake(ret1, ret2 amd64.Label) {
 	c.a.Load(scratchC, regCtx, abi.OffHost)
 	c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
@@ -5876,18 +5464,9 @@ func (c *compiler) blockTake(marking bool, ret1, ret2 amd64.Label) {
 	c.a.Jcc(amd64.CondE, ret2)
 	c.a.OpImm(amd64.Sub, scratchA, 1, true)
 	c.a.Store(scratchC, abi.OffPoolCount, scratchA)
-	c.a.LeaIdx(scratchC, scratchC, scratchA, 8, abi.OffPoolObjects)
-	c.a.Load(scratchA, scratchC, 0)
-	if !marking {
-		c.a.MovQToX(xScratch0, scratchA)
-		return
-	}
-	c.a.MovRR(scratchC, scratchA)
-	c.numberSlotAddr(4)
-	c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
-	c.refStore()
-	c.numberSlotAddr(4)
-	c.a.Load(scratchA, scratchA, c.enc.RefOffset)
+	c.a.LeaIdx(scratchC, scratchC, scratchA, 4, abi.OffPoolRefs)
+	c.a.LoadU32(scratchA, scratchC, 0)
+	c.a.StoreImm32(scratchC, 0, 0)
 	c.a.MovQToX(xScratch0, scratchA)
 }
 
@@ -5966,21 +5545,20 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 			c.a.MovRR(scratchA, w)
 		}
 	}
-	wordIn := func(i int) amd64.Reg { return c.wordIn(v.Args[i], scratchA) }
-	// The string operand i's length in code units in scratchA, its word in
-	// scratchA at first; the pointer word read where it came from.
-	length := func(i int) {
-		c.pointerWord(v.Args[i], scratchA)
-		c.a.Load(scratchA, scratchB, c.enc.StringLength)
+	// The string operand's length in code units in scratchA, its tagged
+	// Value already in scratchA.
+	length := func() {
+		c.refToPtr(scratchB, scratchA)
+		c.a.LoadU32(scratchA, scratchB, c.enc.StrLength)
 	}
 	// Where operand i is a string and the other a number: the number an
 	// int32, the string's length at most room less a digit.
 	strNum := func(s, n int, cold amd64.Label) {
 		if units[s] < 0 {
 			word(s)
-			c.cmpWord(scratchA, c.enc.String)
+			c.heapCmpTag(scratchA, scratchC, c.enc.TagString)
 			c.a.Jcc(amd64.CondNE, call)
-			length(s)
+			length()
 			c.a.OpImm(amd64.Cmp, scratchA, int32(room-1), true)
 			c.a.Jcc(amd64.CondA, call)
 		}
@@ -5999,11 +5577,11 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 		// "k" + x: a string, or a number.
 		str := c.a.NewLabel()
 		word(1)
-		c.cmpWord(scratchA, c.enc.String)
+		c.heapCmpTag(scratchA, scratchC, c.enc.TagString)
 		c.a.Jcc(amd64.CondE, str)
 		strNum(0, 1, colds[1])
 		c.a.Bind(str)
-		length(1)
+		length()
 		c.a.OpImm(amd64.Cmp, scratchA, int32(room-units[0]), true)
 		c.a.Jcc(amd64.CondA, call)
 		c.a.Jmp(colds[0])
@@ -6011,26 +5589,28 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 		// x + "k".
 		str := c.a.NewLabel()
 		word(0)
-		c.cmpWord(scratchA, c.enc.String)
+		c.heapCmpTag(scratchA, scratchC, c.enc.TagString)
 		c.a.Jcc(amd64.CondE, str)
 		strNum(1, 0, colds[2])
 		c.a.Bind(str)
-		length(0)
+		length()
 		c.a.OpImm(amd64.Cmp, scratchA, int32(room-units[1]), true)
 		c.a.Jcc(amd64.CondA, call)
 		c.a.Jmp(colds[0])
 	default:
 		left, num := c.a.NewLabel(), c.a.NewLabel()
-		c.cmpWord(wordIn(0), c.enc.String)
+		word(0)
+		c.heapCmpTag(scratchA, scratchC, c.enc.TagString)
 		c.a.Jcc(amd64.CondNE, left)
-		c.cmpWord(wordIn(1), c.enc.String)
+		word(1)
+		c.heapCmpTag(scratchA, scratchC, c.enc.TagString)
 		c.a.Jcc(amd64.CondNE, num)
 		// Two strings: their lengths' sum at most the room.
 		word(0)
-		length(0)
+		length()
 		c.a.MovQToX(xScratch2, scratchA)
 		word(1)
-		length(1)
+		length()
 		c.a.MovQFromX(scratchC, xScratch2)
 		c.a.Op(amd64.Add, scratchA, scratchC, true)
 		c.a.OpImm(amd64.Cmp, scratchA, int32(room), true)
@@ -6090,15 +5670,7 @@ func (c *compiler) addNumbers(v *ssa.Value, call, done amd64.Label) {
 	c.a.MovQFromX(w, xScratch2)
 	c.a.Store(c.kvr(), keep+c.enc.NumOffset, w)
 	c.setG(v, w)
-	c.a.CmpMemImm8(c.kvr(), keep+c.enc.RefOffset, 0)
-	c.a.Jcc(amd64.CondE, done)
-	if !c.refClearUsed {
-		c.refClear, c.refClearUsed = c.a.NewLabel(), true
-		c.addCold(amd64Cold{kind: amd64ColdRefClear, l0: c.refClear})
-	}
-	c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-	c.a.LeaLabel(scratchB, done)
-	c.a.Jmp(c.refClear)
+	c.a.Jmp(done)
 }
 
 // refClearRoutine is the routine the code's sums of numbers share
@@ -6124,7 +5696,6 @@ func (c *compiler) refClearRoutine() {
 // context's GoArgs, the routine's answer v's result, the pool filled again
 // where it ran out, the call in line otherwise.
 func (c *compiler) stringAddSite(v *ssa.Value, call, done amd64.Label) {
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	keep := c.keepDisp(v.Index)
 	if !c.stringAddUsed {
 		c.stringAddStr, c.stringAddUsed = c.a.NewLabel(), true
@@ -6133,7 +5704,7 @@ func (c *compiler) stringAddSite(v *ssa.Value, call, done amd64.Label) {
 	top, made, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(top)
 	c.goArg(nil, abi.OffGoArgs, v.Args[0])
-	c.goArg(nil, abi.OffGoArgs+size, v.Args[1])
+	c.goArg(nil, abi.OffGoArgs+goArgSize, v.Args[1])
 	c.movImm(scratchB, numberSlots(0, frameSlot(keep, c.hdrNumberOutCtx)))
 	c.a.Store(regCtx, abi.OffNumberSlots, scratchB)
 	c.a.LeaLabel(scratchA, back)
@@ -6145,7 +5716,7 @@ func (c *compiler) stringAddSite(v *ssa.Value, call, done amd64.Label) {
 	c.a.Jcc(amd64.CondNE, call)
 	c.a.Load(scratchA, regCtx, abi.OffHost)
 	c.a.Load(scratchA, scratchA, c.enc.HostNumberPool)
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+	c.a.Store(regCtx, abi.OffGoArgs+goArgRef, scratchA)
 	c.callGo(v, uint64(ssa.GoRefill), 0)
 	c.a.Load(scratchB, regCtx, abi.OffGoStatus)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
@@ -6159,83 +5730,86 @@ func (c *compiler) stringAddSite(v *ssa.Value, call, done amd64.Label) {
 
 // stringAddRoutine is the routine stringAddSite's sites share, entered with
 // where it goes back to in scratchA, the operands in the context's GoArgs 0
-// and 1, a string or an int32 each, the keep cell of the sum in
-// abi.Context's NumberSlots' high half: each operand's bytes -- a flat
-// string's, not one a loop builds, or an int32's digits, counted -- their
-// sum at most a blank string's room, neither empty, no pair of surrogates
-// split across the join, a blank string of the runtime's pool taken
-// (blockTake), the bytes copied and the digits written into it, its
-// lengths and flags written as Go's Concat writes them, and the string
-// given to the keep cell. Its counts are kept in abi.Context's
-// NumberTemps. Every pointer word stored goes through storeRef while the
-// collector marks (ptrStore): the same work otherwise. It answers in
-// scratchA as numberStringCall does and uses every scratch register.
+// and 1, a FlatASCII string or an int32 each, the keep cell of the sum in
+// abi.Context's NumberSlots' high half: each operand's bytes (or an int32's
+// digits, counted), their sum at most a blank string's room, neither empty,
+// a blank FlatASCII string of the runtime's pool taken (blockTake), the
+// bytes copied and the digits written into it, its StrLength and StrByteLen
+// written, and the tagged String Value given to the keep cell. Its counts
+// are kept in abi.Context's NumberTemps. It answers in scratchA as
+// numberStringCall does and uses every scratch register.
 func (c *compiler) stringAddRoutine() {
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	arg := func(i int) int32 { return abi.OffGoArgs + int32(i)*size }
+	arg := func(i int) int32 { return abi.OffGoArgs + int32(i)*goArgSize }
 	tmp := func(i int) int32 { return abi.OffNumberTemps + int32(i)*8 }
 	const tLen0, tLen1, tUnits, tFlags = 0, 1, 2, 3
-	const flagNotASCII, flagStartsLow, flagEndsHigh, flagLeftHigh = 1, 2, 4, 8
+	// Bits in tFlags: bit 0 = notASCII, bit 1 = result EndsHigh (StrFlagEndsHigh),
+	// bit 2 = result StartsLow (StrFlagStartsLow), bit 3 = left EndsHigh.
+	const (
+		flagNotASCII  = 1
+		flagEndsHigh  = 2 // heap.StrFlagEndsHigh
+		flagStartsLow = 4 // heap.StrFlagStartsLow
+		flagLeftHigh  = 8
+		strFlagBuild  = 8 // heap.StrFlagBuilding
+	)
 	ret0, ret1, ret2, back := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	flag := func(bit int32) {
-		c.a.Load(scratchA, regCtx, tmp(tFlags))
-		c.a.OpImm(amd64.Or, scratchA, bit, true)
-		c.a.Store(regCtx, tmp(tFlags), scratchA)
-	}
-	byteSet := func(base amd64.Reg, disp int32, bit int32) {
-		skip := c.a.NewLabel()
-		c.a.LoadU8(scratchB, base, disp)
-		c.a.Op(amd64.Test, scratchB, scratchB, false)
-		c.a.Jcc(amd64.CondE, skip)
-		flag(bit)
-		c.a.Bind(skip)
-	}
 	c.a.Store(regCtx, abi.OffNumberBack, scratchA)
 	c.storeImm(regCtx, tmp(tUnits), 0, scratchA)
 	c.storeImm(regCtx, tmp(tFlags), 0, scratchA)
 	for i := range 2 {
 		num, next := c.a.NewLabel(), c.a.NewLabel()
-		c.a.Load(scratchA, regCtx, arg(i)+c.enc.NumOffset)
-		c.cmpWord(scratchA, c.enc.String)
+		c.a.Load(scratchA, regCtx, arg(i)+goArgNum)
+		c.heapCmpTag(scratchA, scratchB, c.enc.TagString)
 		c.a.Jcc(amd64.CondNE, num)
-		c.a.Load(scratchC, regCtx, arg(i)+c.enc.RefOffset)
-		c.a.Load(scratchB, scratchC, c.enc.StringLeft)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.refToPtr(scratchC, scratchA)
+		c.a.LoadU8(scratchB, scratchC, c.enc.HeaderKind)
+		c.a.OpImm(amd64.Sub, scratchB, int32(c.enc.KindFlatASCII), false)
+		c.a.OpImm(amd64.Cmp, scratchB, 1, false)
+		c.a.Jcc(amd64.CondA, ret1)
+		// Reject strings currently being grown in place by a builder.
+		c.a.TestMem8(scratchC, c.enc.HeaderAux16, strFlagBuild)
 		c.a.Jcc(amd64.CondNE, ret1)
-		c.a.LoadU8(scratchB, scratchC, c.enc.StringBuilding)
+		// Record notASCII and surrogate boundary flags when KindFlatUTF8String.
+		isASCII := c.a.NewLabel()
 		c.a.Op(amd64.Test, scratchB, scratchB, false)
-		c.a.Jcc(amd64.CondNE, ret1)
-		c.a.Load(scratchB, scratchC, c.enc.StringData+8)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondE, isASCII)
+		c.a.Load(scratchA, regCtx, tmp(tFlags))
+		c.a.OpImm(amd64.Or, scratchA, flagNotASCII, true)
+		c.a.LoadU8(scratchB, scratchC, c.enc.HeaderAux16)
+		if i == 0 {
+			// Copy StrFlagStartsLow (bit 2) and record left's StrFlagEndsHigh (bit 1 -> bit 3).
+			noLow := c.a.NewLabel()
+			c.a.TestImm(scratchB, flagStartsLow, false)
+			c.a.Jcc(amd64.CondE, noLow)
+			c.a.OpImm(amd64.Or, scratchA, flagStartsLow, true)
+			c.a.Bind(noLow)
+			noHigh := c.a.NewLabel()
+			c.a.TestImm(scratchB, flagEndsHigh, false)
+			c.a.Jcc(amd64.CondE, noHigh)
+			c.a.OpImm(amd64.Or, scratchA, flagLeftHigh, true)
+			c.a.Bind(noHigh)
+		} else {
+			// Bail to Go if left EndsHigh and right StartsLow (surrogate pair join).
+			noJoin := c.a.NewLabel()
+			c.a.TestImm(scratchB, flagStartsLow, false)
+			c.a.Jcc(amd64.CondE, noJoin)
+			c.a.TestImm(scratchA, flagLeftHigh, false)
+			c.a.Jcc(amd64.CondNE, ret1)
+			c.a.Bind(noJoin)
+			noHigh := c.a.NewLabel()
+			c.a.TestImm(scratchB, flagEndsHigh, false)
+			c.a.Jcc(amd64.CondE, noHigh)
+			c.a.OpImm(amd64.Or, scratchA, flagEndsHigh, true)
+			c.a.Bind(noHigh)
+		}
+		c.a.Store(regCtx, tmp(tFlags), scratchA)
+		c.a.Bind(isASCII)
+		c.a.LoadU32(scratchB, scratchC, c.enc.StrByteLen)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
 		c.a.Jcc(amd64.CondE, ret1)
 		c.a.Store(regCtx, tmp(i), scratchB)
-		c.a.Load(scratchB, scratchC, c.enc.StringLength)
-		c.a.Load(scratchA, regCtx, tmp(tUnits))
-		c.a.Op(amd64.Add, scratchA, scratchB, true)
-		c.a.Store(regCtx, tmp(tUnits), scratchA)
-		ascii := c.a.NewLabel()
-		c.a.LoadU8(scratchB, scratchC, c.enc.StringASCII)
-		c.a.Op(amd64.Test, scratchB, scratchB, false)
-		c.a.Jcc(amd64.CondNE, ascii)
-		flag(flagNotASCII)
-		c.a.Bind(ascii)
-		if i == 0 {
-			byteSet(scratchC, c.enc.StringStartsLow, flagStartsLow)
-			c.a.Load(scratchC, regCtx, arg(0)+c.enc.RefOffset)
-			byteSet(scratchC, c.enc.StringEndsHigh, flagLeftHigh)
-		} else {
-			// A pair joined: Go's (Concat).
-			low := c.a.NewLabel()
-			c.a.LoadU8(scratchB, scratchC, c.enc.StringStartsLow)
-			c.a.Op(amd64.Test, scratchB, scratchB, false)
-			c.a.Jcc(amd64.CondE, low)
-			c.a.Load(scratchA, regCtx, tmp(tFlags))
-			c.a.OpImm(amd64.And, scratchA, flagLeftHigh, true)
-			c.a.Jcc(amd64.CondNE, ret1)
-			c.a.Bind(low)
-			c.a.Load(scratchC, regCtx, arg(1)+c.enc.RefOffset)
-			byteSet(scratchC, c.enc.StringEndsHigh, flagEndsHigh)
-		}
+		c.a.LoadU32(scratchB, scratchC, c.enc.StrLength)
+		c.a.AddMem(scratchB, regCtx, tmp(tUnits))
+		c.a.Store(regCtx, tmp(tUnits), scratchB)
 		c.a.Jmp(next)
 		// An int32's digits and its sign, counted.
 		c.a.Bind(num)
@@ -6244,78 +5818,77 @@ func (c *compiler) stringAddRoutine() {
 		c.numberInt(ret1)
 		c.digitCount()
 		c.a.Store(regCtx, tmp(i), scratchC)
-		c.a.Load(scratchA, regCtx, tmp(tUnits))
-		c.a.Op(amd64.Add, scratchA, scratchC, true)
-		c.a.Store(regCtx, tmp(tUnits), scratchA)
+		c.a.AddMem(scratchC, regCtx, tmp(tUnits))
+		c.a.Store(regCtx, tmp(tUnits), scratchC)
 		c.a.Bind(next)
 	}
 	c.a.Load(scratchA, regCtx, tmp(tLen0))
 	c.a.AddMem(scratchA, regCtx, tmp(tLen1))
+	// Pooled block holds StringHdrSize + NumberStringRoom bytes (32B):
+	// FlatASCIIString payload starts at StringHdrSize (16B -> up to 16B),
+	// FlatUTF8String payload starts at StringHdrSize+8 (24B -> up to 8B).
+	c.a.Load(scratchB, regCtx, tmp(tFlags))
+	c.a.TestImm(scratchB, flagNotASCII, false)
+	roomUTF8, roomOK := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Jcc(amd64.CondNE, roomUTF8)
 	c.a.OpImm(amd64.Cmp, scratchA, abi.NumberStringRoom, true)
 	c.a.Jcc(amd64.CondA, ret1)
-	marked := c.a.NewLabel()
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchC, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	for _, marking := range []bool{false, true} {
-		if marking {
-			c.a.Bind(marked)
-		}
-		c.blockTake(marking, ret1, ret2)
-		// The parts, from the room's start: a string's bytes, an int32's
-		// digits, the next part's place in xScratch1.
-		c.a.MovQFromX(scratchC, xScratch0)
-		c.a.Lea(scratchC, scratchC, c.enc.NumberBlockBytes)
+	c.a.Jmp(roomOK)
+	c.a.Bind(roomUTF8)
+	c.a.OpImm(amd64.Cmp, scratchA, abi.NumberStringRoom-8, true)
+	c.a.Jcc(amd64.CondA, ret1)
+	c.a.Bind(roomOK)
+	c.blockTake(ret1, ret2)
+	// Initialize destination header for FlatUTF8String if notASCII, and place
+	// payload write pointer in xScratch1.
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.refToPtr(scratchC, scratchC)
+	c.a.Load(scratchB, regCtx, tmp(tFlags))
+	c.a.TestImm(scratchB, flagNotASCII, false)
+	dstUTF8, dstReady := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Jcc(amd64.CondNE, dstUTF8)
+	c.a.Lea(scratchC, scratchC, c.enc.StringHdrSize)
+	c.a.Jmp(dstReady)
+	c.a.Bind(dstUTF8)
+	c.movImm(scratchA, uint64(c.enc.KindFlatASCII+1))
+	c.a.Store8(scratchC, c.enc.HeaderKind, scratchA)
+	c.a.OpImm(amd64.And, scratchB, flagEndsHigh|flagStartsLow, false)
+	c.a.Store16(scratchC, c.enc.HeaderAux16, scratchB)
+	c.a.StoreImm(scratchC, c.enc.StringHdrSize, 0) // Units16 = RefNull
+	c.a.Lea(scratchC, scratchC, c.enc.StringHdrSize+8)
+	c.a.Bind(dstReady)
+	c.a.MovQToX(xScratch1, scratchC)
+	for i := range 2 {
+		num, next := c.a.NewLabel(), c.a.NewLabel()
+		c.a.Load(scratchA, regCtx, arg(i)+goArgNum)
+		c.heapCmpTag(scratchA, scratchB, c.enc.TagString)
+		c.a.Jcc(amd64.CondNE, num)
+		c.refToPtr(scratchA, scratchA)
+		c.a.LoadU8(scratchB, scratchA, c.enc.HeaderKind)
+		c.a.OpImm(amd64.Sub, scratchB, int32(c.enc.KindFlatASCII), false)
+		c.a.LeaIdx(scratchA, scratchA, scratchB, 8, c.enc.StringHdrSize)
+		c.a.Load(scratchB, regCtx, tmp(i))
+		c.a.MovQFromX(scratchC, xScratch1)
+		c.bytesCopy()
 		c.a.MovQToX(xScratch1, scratchC)
-		for i := range 2 {
-			num, next := c.a.NewLabel(), c.a.NewLabel()
-			c.a.Load(scratchA, regCtx, arg(i)+c.enc.NumOffset)
-			c.cmpWord(scratchA, c.enc.String)
-			c.a.Jcc(amd64.CondNE, num)
-			c.a.Load(scratchA, regCtx, arg(i)+c.enc.RefOffset)
-			c.a.Load(scratchA, scratchA, c.enc.StringData)
-			c.a.Load(scratchB, regCtx, tmp(i))
-			c.a.MovQFromX(scratchC, xScratch1)
-			c.bytesCopy()
-			c.a.MovQToX(xScratch1, scratchC)
-			c.a.Jmp(next)
-			c.a.Bind(num)
-			c.numberInt(ret1)
-			c.a.MovQFromX(scratchC, xScratch1)
-			c.a.AddMem(scratchC, regCtx, tmp(i))
-			c.a.MovQToX(xScratch1, scratchC)
-			c.digitWrite(tmp(i))
-			c.a.Bind(next)
-		}
-		// Its lengths and flags.
-		c.a.MovQFromX(scratchC, xScratch0)
-		c.a.Load(scratchA, regCtx, tmp(tLen0))
-		c.a.AddMem(scratchA, regCtx, tmp(tLen1))
-		c.a.Store(scratchC, c.enc.StringData+8, scratchA)
-		c.a.Load(scratchA, regCtx, tmp(tUnits))
-		c.a.Store(scratchC, c.enc.StringLength, scratchA)
-		c.a.Load(scratchA, regCtx, tmp(tFlags))
-		c.a.MovRR(scratchB, scratchA)
-		c.a.OpImm(amd64.And, scratchB, flagNotASCII, true)
-		c.a.OpImm(amd64.Xor, scratchB, 1, true)
-		c.a.Store8(scratchC, c.enc.StringASCII, scratchB)
-		c.a.MovRR(scratchB, scratchA)
-		c.a.ShiftImm(amd64.Shr, scratchB, 1, true)
-		c.a.OpImm(amd64.And, scratchB, 1, true)
-		c.a.Store8(scratchC, c.enc.StringStartsLow, scratchB)
-		c.a.ShiftImm(amd64.Shr, scratchA, 2, true)
-		c.a.OpImm(amd64.And, scratchA, 1, true)
-		c.a.Store8(scratchC, c.enc.StringEndsHigh, scratchA)
-		if !marking {
-			c.numberOut(false)
-		} else {
-			// Its pointer word given already (blockTake).
-			c.numberSlotAddr(4)
-			c.movImm(scratchB, c.enc.String)
-			c.a.Store(scratchA, c.enc.NumOffset, scratchB)
-		}
-		c.a.Jmp(ret0)
+		c.a.Jmp(next)
+		c.a.Bind(num)
+		c.numberInt(ret1)
+		c.a.MovQFromX(scratchC, xScratch1)
+		c.a.AddMem(scratchC, regCtx, tmp(i))
+		c.a.MovQToX(xScratch1, scratchC)
+		c.digitWrite(tmp(i))
+		c.a.Bind(next)
 	}
+	// Store ByteLen and UTF-16 Length.
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.refToPtr(scratchB, scratchC)
+	c.a.Load(scratchA, regCtx, tmp(tLen0))
+	c.a.AddMem(scratchA, regCtx, tmp(tLen1))
+	c.a.Store32(scratchB, c.enc.StrByteLen, scratchA)
+	c.a.Load(scratchA, regCtx, tmp(tUnits))
+	c.a.Store32(scratchB, c.enc.StrLength, scratchA)
+	c.numberOut()
 	c.a.Bind(ret0)
 	c.movImm(scratchA, 0)
 	c.a.Jmp(back)
@@ -6491,8 +6064,8 @@ func (c *compiler) numberStringCall() {
 	c.numberEntry()
 	c.a.CmpMem(scratchA, scratchC, hns+abi.NumberStringKey, true)
 	c.a.Jcc(amd64.CondNE, miss)
-	c.a.Load(scratchC, scratchC, hns+abi.NumberStringText)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LoadU32(scratchC, scratchC, hns+abi.NumberStringText)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondNE, have)
 	c.a.Jmp(miss)
 	c.a.Bind(small)
@@ -6500,30 +6073,17 @@ func (c *compiler) numberStringCall() {
 	c.a.Load(scratchC, scratchC, c.enc.HostIntStrings)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, ret1)
-	c.a.LoadIdx(scratchC, scratchC, scratchB, 8, 0)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LeaIdx(scratchC, scratchC, scratchB, 4, 0)
+	c.a.LoadU32(scratchC, scratchC, 0)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondNE, have)
 	// Not made yet: made here.
 	c.a.Bind(miss)
-	marked := c.a.NewLabel()
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchC, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.numberMake(false, ret1, ret2)
+	c.numberMake(ret1, ret2)
 	c.a.Jmp(ret0)
-	c.a.Bind(marked)
-	c.numberMake(true, ret1, ret2)
-	c.a.Jmp(ret0)
-	// Made already, in scratchC.
+	// Made already, 32-bit String Ref in scratchC.
 	c.a.Bind(have)
-	haveMarked := c.a.NewLabel()
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, haveMarked)
-	c.numberOut(false)
-	c.a.Jmp(ret0)
-	c.a.Bind(haveMarked)
-	c.numberOut(true)
+	c.numberOut()
 	c.a.Bind(ret0)
 	c.movImm(scratchA, 0)
 	c.a.Jmp(back)
@@ -6570,35 +6130,31 @@ func (c *compiler) numberEntry() {
 	c.a.AddMem(scratchC, regCtx, abi.OffHost)
 }
 
-// numberOut gives the string in scratchC to the value numberStringCall
-// converts for (ptrStore). It uses every scratch register.
-func (c *compiler) numberOut(marking bool) {
+// numberOut boxes the 32-bit String Ref in scratchC as TagString and stores
+// it into the output slot numberStringCall converts for. Uses scratchA and
+// scratchC.
+func (c *compiler) numberOut() {
+	c.a.MovRR32(scratchC, scratchC)
+	c.a.OpMem(amd64.Or, scratchC, regCtx, abi.OffConsts+8, true) // Consts[1] == TagString
 	c.numberSlotAddr(4)
-	c.movImm(scratchB, c.enc.String)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
-	c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
-	c.ptrStore(marking)
+	c.a.Store(scratchA, 0, scratchC)
 }
 
-// numberMake makes the string of the integer in scratchB, whose bits are
-// in scratchA, numberStringCall's string not made yet, and gives it where
-// it goes: to ret1 where the runtime has no pool, to ret2 where it has run
-// out. The pool's next string is taken (blockTake); marking, the string goes where it is given first, read again from there after each
-// store through storeRef, which keeps nothing in a register.
-func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
+// numberMake makes the FlatASCIIString of the integer in scratchB,
+// numberStringCall's string not made yet, and gives it where it goes: to
+// ret1 where the runtime has no pool, to ret2 where it has run out. The
+// pool's next blank string Ref is taken (blockTake).
+func (c *compiler) numberMake(ret1, ret2 amd64.Label) {
 	hns := c.enc.HostNumberStrings
-	c.blockTake(marking, ret1, ret2)
-	if marking {
-		c.numberBits()
-		c.numberInt(ret1)
-	}
+	c.blockTake(ret1, ret2)
 	// Its sign, then one place past its last digit for each power of ten
 	// it reaches, and its digits from the last, each the remainder of the
 	// quotient by ten made by the reciprocal's multiplication, exact below
 	// 2^34/6.
 	positive, count, counted, digit := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.MovQFromX(scratchC, xScratch0)
-	c.a.Lea(scratchC, scratchC, c.enc.NumberBlockBytes)
+	c.refToPtr(scratchC, scratchC)
+	c.a.Lea(scratchC, scratchC, c.enc.StringHdrSize)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondNS, positive)
 	c.movImm(scratchA, '-')
@@ -6632,10 +6188,11 @@ func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
 	// Its length, in bytes and in code units alike.
 	c.a.MovQFromX(scratchA, xScratch1)
 	c.a.MovQFromX(scratchC, xScratch0)
+	c.refToPtr(scratchC, scratchC)
 	c.a.Op(amd64.Sub, scratchA, scratchC, true)
-	c.a.OpImm(amd64.Sub, scratchA, c.enc.NumberBlockBytes, true)
-	c.a.Store(scratchC, c.enc.StringData+8, scratchA)
-	c.a.Store(scratchC, c.enc.StringLength, scratchA)
+	c.a.OpImm(amd64.Sub, scratchA, c.enc.StringHdrSize, true)
+	c.a.Store32(scratchC, c.enc.StrByteLen, scratchA)
+	c.a.Store32(scratchC, c.enc.StrLength, scratchA)
 	// Kept: in the table, or in the cache's entry.
 	table, candidate, kept := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.numberBits()
@@ -6646,9 +6203,8 @@ func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
 	c.a.CmpMem(scratchA, scratchC, hns+abi.NumberStringCandidate, true)
 	c.a.Jcc(amd64.CondNE, candidate)
 	c.a.Store(scratchC, hns+abi.NumberStringKey, scratchA)
-	c.a.Lea(scratchA, scratchC, hns+abi.NumberStringText)
-	c.a.MovQFromX(scratchC, xScratch0)
-	c.ptrStore(marking)
+	c.a.MovQFromX(scratchA, xScratch0)
+	c.a.Store32(scratchC, hns+abi.NumberStringText, scratchA)
 	c.a.Jmp(kept)
 	c.a.Bind(candidate)
 	c.a.Store(scratchC, hns+abi.NumberStringCandidate, scratchA)
@@ -6656,19 +6212,12 @@ func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
 	c.a.Bind(table)
 	c.a.Load(scratchC, regCtx, abi.OffHost)
 	c.a.Load(scratchC, scratchC, c.enc.HostIntStrings)
-	c.a.LeaIdx(scratchA, scratchC, scratchB, 8, 0)
+	c.a.LeaIdx(scratchA, scratchC, scratchB, 4, 0)
 	c.a.MovQFromX(scratchC, xScratch0)
-	c.ptrStore(marking)
+	c.a.Store32(scratchA, 0, scratchC)
 	c.a.Bind(kept)
-	if !marking {
-		c.a.MovQFromX(scratchC, xScratch0)
-		c.numberOut(false)
-		return
-	}
-	// Its pointer word given already.
-	c.numberSlotAddr(4)
-	c.movImm(scratchB, c.enc.String)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.numberOut()
 }
 
 // ptrStore stores the pointer word in scratchC at the address in scratchA:
@@ -6683,63 +6232,47 @@ func (c *compiler) ptrStore(marking bool) {
 	c.refStore()
 }
 
-// keepObject writes the object whose pointer word is at the context's
-// from, an operand's, as call v's result, to its keep cell (ptrStore). It
-// uses every scratch register.
-func (c *compiler) keepObject(v *ssa.Value, from int32, marking bool) {
+// keepObject writes the 8-byte tagged object Value at the context's from,
+// an operand's, as call v's result, to its keep cell. It uses scratchA.
+func (c *compiler) keepObject(v *ssa.Value, from int32) {
 	keep := c.keepDisp(v.Index)
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Object, scratchB)
-	c.a.Load(scratchC, regCtx, from)
-	c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-	c.ptrStore(marking)
+	c.a.Load(scratchA, regCtx, from)
+	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchA)
 }
 
 // copyProps makes the object spread v, of its target and its source
 // (ssa.CallSite's Copies), as the VM's table of spreads by layout says
-// (abi.CopyBits) -- both objects, the entry's for their shapes, room in the
-// target's table for the values -- and goes to slow otherwise, having
-// written nothing: the source's values at the entry's positions appended
-// to the target's table, its length and its shape the entry's, as the VM's
-// jitCopyFast makes it, as V8's CloneObjectIC copies a fast object by its
-// map; while the collector marks, each pointer word -- the values', the
-// shape's, the result's -- with Go's write barrier (ptrStore). The
-// operands' words, which byMarking's caller wrote, and what the copy keeps
-// between its steps, are in the context's GoArgs, integers the collector
-// does not read, the operands kept by their sources. The result is the
-// target, in the call's keep cell. It uses every scratch register.
-func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label, marking bool) {
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	tgt, src := abi.OffGoArgs, abi.OffGoArgs+size
+// (abi.CopyBits) -- both objects, the entry's for their shapes, no index
+// record, room in the target's table for the values -- and goes to slow
+// otherwise, having written nothing: the source's values at the entry's
+// positions appended to the target's table, its length and its shape the
+// entry's, as the VM's jitCopyFast makes it, as V8's CloneObjectIC copies
+// a fast object by its map. The operands' words, which goCall wrote, and
+// what the copy keeps between its steps, are in the context's GoArgs. The
+// result is the target, in the call's keep cell. It uses every scratch
+// register.
+func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
+	tgt, src := abi.OffGoArgs, abi.OffGoArgs+goArgSize
 	// The copy's state: the entry, the values left, the next position,
-	// where the next value goes, the source's values and the target's
-	// length after.
-	at := func(i int32) int32 { return abi.OffGoArgs + 2*size + i*8 }
-	entry, left, next, dst, vals, length := at(0), at(1), at(2), at(3), at(4), at(5)
-	// A source's record of its index keys, of one word: its values, the
-	// pool of values the entry takes its copy's from, 1 for the record's
-	// place in the target's table or 0, the values taken, the record's word
-	// and the source's room for its values.
-	rec, recPool, extra, taken, recBits, recRoom := at(6), at(7), at(8), at(9), at(10), at(11)
-	// The room the target's record is given: its own allocation's for it,
-	// or the pool's.
-	newRoom := at(12)
+	// where the next value goes, the source's values, the next slot index,
+	// the target shape's recordID, and whether tgt's props are out-of-line.
+	at := func(i int32) int32 { return abi.OffGoArgs + 2*goArgSize + i*8 }
+	entry, left, next, dst, vals, slotIdx, nextID, isOOL := at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7)
+	needLen, dstRec := at(8), at(9)
 	for _, o := range []int32{tgt, src} {
-		c.a.Load(scratchA, regCtx, o+c.enc.NumOffset)
-		c.cmpWord(scratchA, c.enc.Object)
-		c.a.Jcc(amd64.CondNE, slow)
-		c.a.Load(scratchB, regCtx, o+c.enc.RefOffset)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondE, slow)
+		c.a.Load(scratchA, regCtx, o+goArgNum)
+		c.heapExtractRef(scratchB, scratchA, scratchC, c.enc.TagObject, slow)
 	}
-	// The entry for the source's shape, in scratchA, and the target's, in
-	// scratchC: in scratchB.
-	c.a.Load(scratchA, scratchB, c.enc.ObjectShape)
-	c.a.Load(scratchC, regCtx, tgt+c.enc.RefOffset)
-	c.a.Load(scratchC, scratchC, c.enc.ObjectShape)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, slow)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, slow)
+	// Resolve source shape into scratchA and target shape into scratchC.
+	c.refToPtr(scratchB, scratchB) // srcPtr (last iteration loaded src)
+	c.a.LoadU32(scratchB, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchA, scratchB, scratchC, slow)
+	c.a.Store(regCtx, vals, scratchA) // temporarily hold srcShape
+	c.a.LoadU32(scratchB, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadU32(scratchB, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchC, scratchB, scratchA, slow)
+	c.a.Load(scratchA, regCtx, vals) // srcShape
 	c.a.LoadU32(scratchB, scratchA, c.enc.ShapeNum)
 	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeNum)
 	c.a.ShiftImm(amd64.Shl, scratchC, 4, false)
@@ -6750,231 +6283,224 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.Op(amd64.Add, scratchB, scratchC, true)
 	c.a.CmpMem(scratchA, scratchB, abi.CopySrc, true)
 	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
-	c.a.Load(scratchC, scratchA, c.enc.ObjectShape)
+	// Verify target shape matches CopyFrom.
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.LoadU32(scratchA, scratchA, c.enc.HeaderAux32)
+	c.a.Store(regCtx, entry, scratchB)
+	c.heapShapePtr(scratchC, scratchA, scratchB, slow)
+	c.a.Load(scratchB, regCtx, entry)
 	c.a.CmpMem(scratchC, scratchB, abi.CopyFrom, true)
 	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Store(regCtx, entry, scratchB)
-	// A source with a record of its index keys (abi.CopyRec): the record,
-	// of one word, and a target with none, no watched prototype. Its
-	// values go to the room the target's own allocation has for them
-	// (ObjectRecBlock), as many as it has indices, where that holds them;
-	// else to values from the entry's pool, as many as its room, which is
-	// no more than the pool's records', one in the pool.
-	noRec := c.a.NewLabel()
-	c.a.StoreImm(regCtx, rec, 0)
-	c.a.StoreImm(regCtx, extra, 0)
-	c.a.LoadU32(scratchC, scratchB, abi.CopyRec)
-	c.a.Op(amd64.Test, scratchC, scratchC, false)
-	c.a.Jcc(amd64.CondE, noRec)
-	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags+1)
-	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagRecord|c.enc.FlagWatched), false)
-	c.a.Jcc(amd64.CondNE, slow)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.Load(scratchB, regCtx, src+c.enc.RefOffset)
-	c.a.Load(scratchB, scratchB, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchB, scratchC, true)
-	// A record of one word: its number word's sign bit clear (an ordElems
-	// has a tag's).
-	c.a.Load(scratchC, scratchB, c.enc.NumOffset-16)
+	// Target shape CopyTo must have a live recordID before mutating tgt.
+	c.a.Load(scratchC, scratchB, abi.CopyTo)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondS, slow)
-	c.a.Store(regCtx, recBits, scratchC)
-	c.a.Load(scratchC, scratchB, c.enc.RefOffset-16)
-	c.a.Store(regCtx, rec, scratchC)
-	// Its indices' count, a bit a turn.
-	count, counted := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchC, regCtx, recBits)
-	c.movImm(scratchB, 0)
-	c.a.Bind(count)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, counted)
-	c.a.Lea(scratchA, scratchC, -1)
-	c.a.Op(amd64.And, scratchC, scratchA, true)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Jmp(count)
-	c.a.Bind(counted)
-	pool, joined := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
-	c.a.LoadU8(scratchC, scratchA, c.enc.ObjectRecBlock)
-	c.a.Op(amd64.Test, scratchC, scratchC, false)
-	c.a.Jcc(amd64.CondE, pool)
-	c.a.Op(amd64.Cmp, scratchC, scratchB, false)
-	c.a.Jcc(amd64.CondB, pool)
-	c.a.Store(regCtx, newRoom, scratchC)
-	c.a.Store(regCtx, recRoom, scratchB)
-	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectRecAt)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.OpImm(amd64.Add, scratchB, c.enc.ObjectRecordBlock, true)
-	c.a.Store(regCtx, taken, scratchB)
-	c.a.StoreImm(regCtx, recPool, 0)
-	c.a.Jmp(joined)
-	c.a.Bind(pool)
-	c.a.Load(scratchB, regCtx, entry)
-	c.a.Load(scratchB, scratchB, abi.CopyPool)
-	c.a.Store(regCtx, recPool, scratchB)
-	c.a.Load(scratchA, regCtx, src+c.enc.RefOffset)
-	c.a.LoadU8(scratchA, scratchA, c.enc.ObjectRecRoom)
-	c.a.Store(regCtx, recRoom, scratchA)
-	c.a.CmpMem(scratchA, scratchB, abi.OffPoolRoom, true)
-	c.a.Jcc(amd64.CondA, slow)
-	c.a.Load(scratchA, scratchB, abi.OffPoolCount)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondE, slow)
-	c.a.Load(scratchA, scratchB, abi.OffPoolRoom)
-	c.a.Store(regCtx, newRoom, scratchA)
-	c.a.Bind(joined)
-	c.a.StoreImm(regCtx, extra, 1)
-	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
-	c.a.Load(scratchB, regCtx, entry)
-	c.a.Bind(noRec)
-	// Room: the target's length and the values', and the record's place,
-	// its capacity or less.
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Store(regCtx, nextID, scratchC)
+	// Room in tgt's property backing store (inline or out-of-line PropStore):
+	// copyLen (+ 1 if CopyRec != 0).
 	c.a.Load(scratchC, scratchB, abi.CopySlots+8)
 	c.a.Store(regCtx, left, scratchC)
-	c.a.LoadU32(scratchB, scratchA, c.enc.ObjectPropsLen)
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
-	c.a.AddMem(scratchC, regCtx, extra)
-	c.a.CmpMem(scratchC, scratchA, c.enc.ObjectPropsCap, false)
-	c.a.Jcc(amd64.CondA, slow)
-	c.a.Store(regCtx, length, scratchC)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Load(scratchC, scratchA, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchB, scratchC, true)
-	c.a.Store(regCtx, dst, scratchB)
-	c.a.Load(scratchA, regCtx, src+c.enc.RefOffset)
-	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
-	c.a.Store(regCtx, vals, scratchA)
+	c.a.Store(regCtx, needLen, scratchC)
+	// If CopyRec != 0, validate target flags, source RecordWordObj, and
+	// non-empty pool with sufficient room before mutating anything.
+	noRecCheck := c.a.NewLabel()
+	c.a.LoadU32(scratchC, scratchB, abi.CopyRec)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, noRecCheck)
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.TestMem8(scratchA, c.enc.ObjectFlags+1, c.enc.FlagRecord|c.enc.FlagWatched)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.IncMem(regCtx, needLen)
+	c.a.LoadU32(scratchA, regCtx, src+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.LoadU32(scratchA, scratchA, c.enc.ObjVals)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.refToPtr(scratchA, scratchA)
+	c.a.OpImm(amd64.Sub, scratchC, 1, false)
+	c.a.LoadIdx(scratchA, scratchA, scratchC, 8, 0) // recVal
+	c.heapExtractRef(scratchA, scratchA, scratchC, c.enc.RecordTag, slow)
+	c.refToPtr(scratchA, scratchA) // srcRecPtr
+	c.a.LoadU8(scratchC, scratchA, c.enc.HeaderKind)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.KindRecordWord), false)
+	c.a.Jcc(amd64.CondNE, slow)
 	c.a.Load(scratchB, regCtx, entry)
+	c.a.Load(scratchC, scratchB, abi.CopyPool)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Load(scratchB, scratchC, abi.OffPoolCount)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.LoadU16(scratchA, scratchA, c.enc.HeaderAux16)
+	c.a.CmpMem(scratchA, scratchC, abi.OffPoolRoom, true)
+	c.a.Jcc(amd64.CondA, slow)
+	c.a.Bind(noRecCheck)
+	c.a.Load(scratchC, regCtx, needLen)
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.LoadU32(scratchB, scratchA, c.enc.ObjVals)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, slow)
+	ool, haveRoom := c.a.NewLabel(), c.a.NewLabel()
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjValn)
+	c.a.OpImm(amd64.Cmp, scratchB, 255, false)
+	c.a.Jcc(amd64.CondE, ool)
+	// Inline: oldLen + n <= InlineCap and oldLen + n < 255.
+	c.a.Store(regCtx, slotIdx, scratchB)
+	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	c.a.OpImm(amd64.Cmp, scratchC, 255, true)
+	c.a.Jcc(amd64.CondAE, slow)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjInlineCap)
+	c.a.Op(amd64.Cmp, scratchC, scratchB, false)
+	c.a.Jcc(amd64.CondA, slow)
+	c.a.StoreImm(regCtx, isOOL, 0)
+	c.a.Jmp(haveRoom)
+	c.a.Bind(ool)
+	c.heapObjPropsPtr(scratchB, scratchA)
+	c.a.LoadU32(scratchB, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen)
+	c.a.Store(regCtx, slotIdx, scratchB)
+	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	c.heapObjPropsPtr(scratchB, scratchA)
+	c.a.CmpMem(scratchC, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
+	c.a.Jcc(amd64.CondA, slow)
+	c.a.StoreImm(regCtx, isOOL, 1)
+	c.a.Bind(haveRoom)
+	c.heapObjPropsPtr(scratchC, scratchA)
+	c.a.Load(scratchB, regCtx, slotIdx)
+	c.a.LeaIdx(scratchB, scratchC, scratchB, 8, 0)
+	c.a.Store(regCtx, dst, scratchB)
+	// Source properties pointer (only needed when left > 0).
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
-	if !marking {
-		// As on arm64, copy consecutive slots a whole value at a time.
-		gather, block := c.a.NewLabel(), c.a.NewLabel()
-		c.a.LoadU32(scratchC, scratchB, abi.CopyBlock)
-		c.a.Op(amd64.Test, scratchC, scratchC, false)
-		c.a.Jcc(amd64.CondE, gather)
-		c.a.Load(scratchB, regCtx, dst)
-		c.a.Bind(block)
-		c.a.LoadVec(xScratch0, scratchA, 0)
-		c.a.StoreVec(scratchB, 0, xScratch0)
-		c.a.OpImm(amd64.Add, scratchA, 16, true)
-		c.a.OpImm(amd64.Add, scratchB, 16, true)
-		c.a.OpImm(amd64.Sub, scratchC, 1, true)
-		c.a.Jcc(amd64.CondNE, block)
-		c.a.Store(regCtx, dst, scratchB)
-		c.a.Jmp(done)
-		c.a.Bind(gather)
-	}
-	c.a.Load(scratchC, scratchB, abi.CopySlots)
-	c.a.Store(regCtx, next, scratchC)
-	// Each value, both its words, from its position in the source's.
 	c.a.Load(scratchC, regCtx, left)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, done)
+	c.a.LoadU32(scratchA, regCtx, src+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.LoadU32(scratchB, scratchA, c.enc.ObjVals)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.refToPtr(scratchB, scratchB)
+	c.a.Store(regCtx, vals, scratchB)
+	c.a.Load(scratchB, regCtx, entry)
+	c.a.Load(scratchC, scratchB, abi.CopySlots)
+	c.a.Store(regCtx, next, scratchC)
+	// Each 8-byte Value from its position in the source's table.
 	c.a.Bind(loop)
 	c.a.Load(scratchA, regCtx, next)
 	c.a.LoadU32(scratchB, scratchA, 0)
 	c.a.OpImm(amd64.Add, scratchA, 4, true)
 	c.a.Store(regCtx, next, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
 	c.a.Load(scratchA, regCtx, vals)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchA, scratchB, c.enc.NumOffset)
-	c.a.Load(scratchC, scratchB, c.enc.RefOffset)
+	c.a.LoadIdx(scratchC, scratchA, scratchB, 8, 0)
 	c.a.Load(scratchB, regCtx, dst)
-	c.a.Store(scratchB, c.enc.NumOffset, scratchA)
-	c.a.Lea(scratchA, scratchB, c.enc.RefOffset)
-	c.ptrStore(marking)
-	c.a.Load(scratchB, regCtx, dst)
-	c.a.OpImm(amd64.Add, scratchB, 16, true)
+	c.a.Store(scratchB, 0, scratchC)
+	c.a.OpImm(amd64.Add, scratchB, 8, true)
 	c.a.Store(regCtx, dst, scratchB)
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.a.Load(scratchB, regCtx, slotIdx)
+	c.heapPropBarrier(scratchA, scratchC, -1, scratchB)
+	c.a.Load(scratchB, regCtx, slotIdx)
+	c.a.OpImm(amd64.Add, scratchB, 1, true)
+	c.a.Store(regCtx, slotIdx, scratchB)
 	c.a.DecMem(regCtx, left)
 	c.a.Jcc(amd64.CondNE, loop)
 	c.a.Bind(done)
-	c.copyRecord(rec, recPool, extra, taken, recBits, recRoom, newRoom, left, next, dst, vals, tgt, marking)
-	// The length, then the shape, which has the keys.
-	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
-	c.a.Load(scratchC, regCtx, length)
-	c.a.Store32(scratchA, c.enc.ObjectPropsLen, scratchC)
+	// If CopyRec != 0, pop a pooled RecordWordObj, copy mask and values,
+	// append TagElemsRecordSlot|dstRecRef to tgt, and set objElemRecord.
+	recDone := c.a.NewLabel()
 	c.a.Load(scratchB, regCtx, entry)
-	c.a.Load(scratchC, scratchB, abi.CopyTo)
-	c.a.Lea(scratchA, scratchA, c.enc.ObjectShape)
-	c.ptrStore(marking)
-	c.keepObject(v, tgt+c.enc.RefOffset, marking)
-}
-
-// copyRecord is copyProps's copy of the source's record of its index keys,
-// a record of one word, where it has one (the context's extra 1): its
-// values at taken, the target's own room for them, or, where recPool is
-// not 0, values taken from that pool, its place cleared; the source's
-// values, recRoom of them, copied there, both words each; and the target's
-// table given at dst the record's word and the values, its room newRoom
-// and the flag that it has one -- as the VM's jitCopyFast makes it. Each
-// pointer word goes through Go's write barrier while the collector marks
-// (ptrStore); left, next and vals are its own between its steps. It uses
-// every scratch register.
-func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, newRoom, left, next, dst, vals, tgt int32, marking bool) {
-	none, values := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchC, regCtx, extra)
+	c.a.LoadU32(scratchC, scratchB, abi.CopyRec)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, recDone)
+	c.a.Load(scratchA, scratchB, abi.CopyPool)
+	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	c.a.OpImm(amd64.Sub, scratchB, 1, true)
+	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
+	c.a.LeaIdx(scratchA, scratchA, scratchB, 4, abi.OffPoolRefs)
+	c.a.LoadU32(scratchB, scratchA, 0) // dstRecRef
+	c.a.Store(regCtx, dstRec, scratchB)
+	c.a.Op(amd64.Xor, scratchB, scratchB, false)
+	c.a.Store32(scratchA, 0, scratchB)
+	// Copy Mask and popcnt(Mask) values from srcRecPtr to dstRecPtr.
+	c.a.LoadU32(scratchA, regCtx, src+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.heapObjPropsPtr(scratchA, scratchA)
+	c.a.OpImm(amd64.Sub, scratchC, 1, false)
+	c.a.LeaIdx(scratchA, scratchA, scratchC, 8, 0)
+	c.a.LoadU32(scratchA, scratchA, 0) // srcRecRef
+	c.refToPtr(scratchA, scratchA)
+	c.a.Load(scratchB, regCtx, dstRec)
+	c.refToPtr(scratchB, scratchB) // dstRecPtr
+	c.a.Load(scratchC, scratchA, c.enc.RecordWordMask)
+	c.a.Store(scratchB, c.enc.RecordWordMask, scratchC)
+	recCopied := c.a.NewLabel()
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, none)
-	c.a.Load(scratchB, regCtx, recPool)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, values)
-	c.a.Load(scratchA, scratchB, abi.OffPoolCount)
-	c.a.OpImm(amd64.Sub, scratchA, 1, true)
-	c.a.Store(scratchB, abi.OffPoolCount, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Lea(scratchA, scratchA, abi.OffPoolObjects)
-	c.a.Load(scratchC, scratchA, 0)
-	c.a.Store(regCtx, taken, scratchC)
-	c.movImm(scratchC, 0)
-	c.ptrStore(marking)
-	// The source's values to the ones taken.
-	c.a.Bind(values)
-	c.a.Load(scratchC, regCtx, recRoom)
-	c.a.Store(regCtx, left, scratchC)
-	c.a.Load(scratchC, regCtx, rec)
-	c.a.Store(regCtx, vals, scratchC)
-	c.a.Load(scratchA, regCtx, taken)
-	c.a.Store(regCtx, next, scratchA)
-	loop, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchC, regCtx, left)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, done)
-	c.a.Bind(loop)
-	c.a.Load(scratchB, regCtx, vals)
-	c.a.Load(scratchA, scratchB, c.enc.NumOffset)
-	c.a.Load(scratchC, scratchB, c.enc.RefOffset)
-	c.a.OpImm(amd64.Add, scratchB, 16, true)
-	c.a.Store(regCtx, vals, scratchB)
-	c.a.Load(scratchB, regCtx, next)
-	c.a.Store(scratchB, c.enc.NumOffset, scratchA)
-	c.a.Lea(scratchA, scratchB, c.enc.RefOffset)
-	c.ptrStore(marking)
-	c.a.Load(scratchB, regCtx, next)
-	c.a.OpImm(amd64.Add, scratchB, 16, true)
+	c.a.Jcc(amd64.CondE, recCopied)
+	c.a.OpImm(amd64.Add, scratchA, c.enc.RecordWordHdrSize, true)
+	c.a.OpImm(amd64.Add, scratchB, c.enc.RecordWordHdrSize, true)
+	c.a.Store(regCtx, vals, scratchA)
 	c.a.Store(regCtx, next, scratchB)
-	c.a.DecMem(regCtx, left)
-	c.a.Jcc(amd64.CondNE, loop)
-	c.a.Bind(done)
-	// The target's place of it, the record's word and the values, its
-	// room, and its flag.
+	c.a.Store(regCtx, left, scratchC)
+	recLoop := c.a.NewLabel()
+	c.a.Bind(recLoop)
+	c.a.Load(scratchA, regCtx, vals)
+	c.a.Load(scratchC, scratchA, 0)
+	c.a.OpImm(amd64.Add, scratchA, 8, true)
+	c.a.Store(regCtx, vals, scratchA)
+	c.a.Load(scratchB, regCtx, next)
+	c.a.Store(scratchB, 0, scratchC)
+	c.a.OpImm(amd64.Add, scratchB, 8, true)
+	c.a.Store(regCtx, next, scratchB)
+	c.a.Load(scratchC, regCtx, left)
+	c.a.Lea(scratchA, scratchC, -1)
+	c.a.Op(amd64.And, scratchC, scratchA, true)
+	c.a.Store(regCtx, left, scratchC)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondNE, recLoop)
+	// StickyImmix object barrier on dstRecRef if old & unlogged.
+	c.a.Load(scratchC, regCtx, dstRec)
+	c.refToPtr(scratchA, scratchC)
+	c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
+	c.a.Jcc(amd64.CondNE, recCopied)
+	c.heapRememberObj()
+	c.a.Bind(recCopied)
+	// Append TagElemsRecordSlot|dstRecRef to tgt.Props[slotIdx] and set objElemRecord.
+	c.a.Load(scratchC, regCtx, dstRec)
+	c.movImm(scratchB, c.enc.RecordTag)
+	c.a.Op(amd64.Or, scratchC, scratchB, true)
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags+1)
+	c.a.OpImm(amd64.Or, scratchB, int32(c.enc.FlagRecord), false)
+	c.a.Store8(scratchA, c.enc.ObjectFlags+1, scratchB)
 	c.a.Load(scratchB, regCtx, dst)
-	c.a.Load(scratchC, regCtx, recBits)
-	c.a.Store(scratchB, c.enc.NumOffset, scratchC)
-	c.a.Lea(scratchA, scratchB, c.enc.RefOffset)
-	c.a.Load(scratchC, regCtx, taken)
-	c.ptrStore(marking)
-	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
-	c.a.Load(scratchC, regCtx, newRoom)
-	c.a.Store8(scratchA, c.enc.ObjectRecRoom, scratchC)
-	c.a.LoadU8(scratchC, scratchA, c.enc.ObjectFlags+1)
-	c.a.OpImm(amd64.Or, scratchC, int32(c.enc.FlagRecord), false)
-	c.a.Store8(scratchA, c.enc.ObjectFlags+1, scratchC)
-	c.a.Bind(none)
+	c.a.Store(scratchB, 0, scratchC)
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.a.Load(scratchB, regCtx, slotIdx)
+	c.heapPropBarrier(scratchA, scratchC, -1, scratchB)
+	c.a.IncMem(regCtx, slotIdx)
+	c.a.Bind(recDone)
+	// Commit new length, then the target shape's recordID.
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.Load(scratchC, regCtx, slotIdx)
+	commitOOL, committed := c.a.NewLabel(), c.a.NewLabel()
+	c.a.CmpMemImm8(regCtx, isOOL, 0)
+	c.a.Jcc(amd64.CondNE, commitOOL)
+	c.a.Store8(scratchA, c.enc.ObjValn, scratchC)
+	c.a.Jmp(committed)
+	c.a.Bind(commitOOL)
+	c.heapObjPropsPtr(scratchB, scratchA)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
+	c.a.Bind(committed)
+	c.a.Load(scratchC, regCtx, nextID)
+	c.a.Store32(scratchA, c.enc.HeaderAux32, scratchC)
+	c.keepObject(v, tgt+goArgNum)
 }
 
 // defineNext defines a literal's field v, of its object and its value
@@ -6982,85 +6508,106 @@ func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, newR
 // shape where that is by the field's key with the default attributes, as
 // the VM's appendTransition does -- an extensible object, room in its
 // table, the next shape's index where it needs one -- and goes to slow
-// otherwise, having written nothing; while the collector marks, each
-// pointer word -- the value's, the shape's, the result's -- with Go's
-// write barrier (ptrStore). The operands' words, which byMarking's caller
-// wrote, and the next shape, are in the context's GoArgs. The result is
-// the object, in the call's keep cell. It uses every scratch register.
-func (c *compiler) defineNext(v *ssa.Value, site *ssa.CallSite, slow amd64.Label, marking bool) {
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	obj, val, next := abi.OffGoArgs, abi.OffGoArgs+size, abi.OffGoArgs+2*size
-	c.a.Load(scratchA, regCtx, obj+c.enc.NumOffset)
-	c.cmpWord(scratchA, c.enc.Object)
-	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Load(scratchA, regCtx, obj+c.enc.RefOffset)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, slow)
-	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags)
-	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagExtensible), false)
+// otherwise, having written nothing. The operands' words, which goCall
+// wrote, and the transition's state are in the context's GoArgs. The
+// result is the object, in the call's keep cell. It uses every scratch
+// register.
+func (c *compiler) defineNext(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
+	obj, val := abi.OffGoArgs, abi.OffGoArgs+goArgSize
+	nextShape, nextID, oldLen, isOOL := abi.OffNumberTemps, abi.OffNumberTemps+8, abi.OffNumberTemps+16, abi.OffNumberTemps+24
+	c.a.Load(scratchA, regCtx, obj+goArgNum)
+	c.heapExtractRef(scratchA, scratchA, scratchB, c.enc.TagObject, slow)
+	c.refToPtr(scratchA, scratchA)
+	c.a.TestMem8(scratchA, c.enc.ObjectFlags, c.enc.FlagExtensible)
 	c.a.Jcc(amd64.CondE, slow)
 	// The shape's first transition, by the key, with the attributes.
-	c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, slow)
+	c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchB, scratchB, scratchC, slow)
 	c.a.Load(scratchC, scratchB, c.enc.ShapeNext)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, slow)
-	c.a.Store(regCtx, next, scratchC)
+	c.a.Store(regCtx, nextShape, scratchC)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Store(regCtx, nextID, scratchC)
 	c.movImm(scratchC, uint64(site.Key))
 	c.a.CmpMem(scratchC, scratchB, c.enc.ShapeNextKey, false)
 	c.a.Jcc(amd64.CondNE, slow)
 	c.a.LoadU8(scratchC, scratchB, c.enc.ShapeNextFlags)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.PropDefault), false)
 	c.a.Jcc(amd64.CondNE, slow)
-	// Room, and the next shape's index if its table needs one.
-	c.a.LoadU32(scratchB, scratchA, c.enc.ObjectPropsLen)
-	c.a.CmpMem(scratchB, scratchA, c.enc.ObjectPropsCap, false)
+	// Room in inline or out-of-line property storage.
+	c.a.LoadU32(scratchB, scratchA, c.enc.ObjVals)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, slow)
+	ool, haveRoom := c.a.NewLabel(), c.a.NewLabel()
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjValn)
+	c.a.OpImm(amd64.Cmp, scratchB, 255, false)
+	c.a.Jcc(amd64.CondE, ool)
+	c.a.LoadU8(scratchC, scratchA, c.enc.ObjInlineCap)
+	c.a.Op(amd64.Cmp, scratchB, scratchC, false)
 	c.a.Jcc(amd64.CondAE, slow)
+	c.a.OpImm(amd64.Cmp, scratchB, 254, false)
+	c.a.Jcc(amd64.CondAE, slow)
+	c.a.Store(regCtx, oldLen, scratchB)
+	c.a.StoreImm(regCtx, isOOL, 0)
+	c.a.Jmp(haveRoom)
+	c.a.Bind(ool)
+	c.heapObjPropsPtr(scratchC, scratchA)
+	c.a.LoadU32(scratchB, scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen)
+	c.a.CmpMem(scratchB, scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
+	c.a.Jcc(amd64.CondAE, slow)
+	c.a.Store(regCtx, oldLen, scratchB)
+	c.a.StoreImm(regCtx, isOOL, 1)
+	c.a.Bind(haveRoom)
+	// Next shape's index if its table needs one.
 	indexed := c.a.NewLabel()
 	c.a.OpImm(amd64.Cmp, scratchB, c.enc.LinearScan, true)
 	c.a.Jcc(amd64.CondB, indexed)
-	c.a.Load(scratchC, regCtx, next)
+	c.a.Load(scratchC, regCtx, nextShape)
 	c.a.Load(scratchC, scratchC, c.enc.ShapeIndex)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.Bind(indexed)
-	// The value at the length, both its words, then the length, then the
-	// shape, which has the key.
-	c.a.Load(scratchC, scratchA, c.enc.ObjectProps)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
-	c.a.Load(scratchB, regCtx, val+c.enc.NumOffset)
-	c.a.Store(scratchC, c.enc.NumOffset, scratchB)
-	c.a.Lea(scratchA, scratchC, c.enc.RefOffset)
-	c.a.Load(scratchC, regCtx, val+c.enc.RefOffset)
-	c.ptrStore(marking)
-	c.a.Load(scratchA, regCtx, obj+c.enc.RefOffset)
-	c.a.LoadU32(scratchB, scratchA, c.enc.ObjectPropsLen)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Store32(scratchA, c.enc.ObjectPropsLen, scratchB)
-	c.a.Load(scratchC, regCtx, next)
-	c.a.Lea(scratchA, scratchA, c.enc.ObjectShape)
-	c.ptrStore(marking)
-	c.keepObject(v, obj+c.enc.RefOffset, marking)
+	// Store the 8-byte Value at oldLen, commit new length and shape recordID.
+	c.heapObjPropsPtr(scratchC, scratchA)
+	c.a.Load(scratchB, regCtx, oldLen)
+	c.a.LeaIdx(scratchC, scratchC, scratchB, 8, 0)
+	c.a.Load(scratchB, regCtx, val+goArgNum)
+	c.a.Store(scratchC, 0, scratchB)
+	c.a.Load(scratchB, regCtx, oldLen)
+	c.a.Lea32(scratchC, scratchB, 1)
+	commitOOL, committed := c.a.NewLabel(), c.a.NewLabel()
+	c.a.CmpMemImm8(regCtx, isOOL, 0)
+	c.a.Jcc(amd64.CondNE, commitOOL)
+	c.a.Store8(scratchA, c.enc.ObjValn, scratchC)
+	c.a.Jmp(committed)
+	c.a.Bind(commitOOL)
+	c.heapObjPropsPtr(scratchB, scratchA)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
+	c.a.Bind(committed)
+	c.a.Load(scratchC, regCtx, nextID)
+	c.a.Store32(scratchA, c.enc.HeaderAux32, scratchC)
+	c.a.LoadU32(scratchA, regCtx, obj+goArgNum)
+	c.a.Load(scratchB, regCtx, oldLen)
+	c.a.Load(scratchC, regCtx, val+goArgNum)
+	c.heapPropBarrier(scratchA, scratchC, -1, scratchB)
+	c.keepObject(v, obj+goArgNum)
 }
 
-// arrayOperand has scratchB hold the pointer of the operand whose words are
-// at the context's at, an array -- its number word an object's, its class
-// an array's, no element kept as a property -- and goes to slow otherwise.
-// It uses scratchA.
+// arrayOperand has scratchB hold the cage pointer of the operand whose
+// 8-byte Value is at the context's at+goArgNum, an array -- TagObject with
+// nonzero Ref, ClassArray, no element kept as a property -- and goes to
+// slow otherwise. It uses scratchA and scratchC.
 func (c *compiler) arrayOperand(at int32, slow amd64.Label) {
-	c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
-	c.cmpWord(scratchA, c.enc.Object)
-	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Load(scratchB, regCtx, at+c.enc.RefOffset)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, slow)
+	c.a.Load(scratchA, regCtx, at+goArgNum)
+	c.heapExtractRef(scratchB, scratchA, scratchC, c.enc.TagObject, slow)
+	c.refToPtr(scratchB, scratchB)
 	c.a.LoadU8(scratchA, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassArray), false)
 	c.a.Jcc(amd64.CondNE, slow)
-	c.a.LoadU8(scratchA, scratchB, c.enc.ObjectFlags)
-	c.a.OpImm(amd64.And, scratchA, int32(c.enc.FlagSparse), false)
+	c.a.TestMem8(scratchB, c.enc.ObjectFlags, c.enc.FlagSparse)
 	c.a.Jcc(amd64.CondNE, slow)
 }
 
@@ -7071,23 +6618,19 @@ func (c *compiler) arrayOperand(at int32, slow amd64.Label) {
 // (abi.IterCellArray) -- its elements, no hole among them, appended to the
 // target's, in its room, as V8's code spreads a fast array under its
 // ArrayIteratorProtector; it goes to slow otherwise, the target's length
-// as it was. While the collector marks, each pointer word -- the
-// elements', the result's -- is stored with Go's write barrier
-// (ptrStore). The operands' words, which byMarking's caller wrote, and the
-// copy's state, are in the context's GoArgs. The result is the target, in
-// the call's keep cell. It uses every scratch register.
-func (c *compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow amd64.Label, marking bool) {
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	tgt, src := abi.OffGoArgs, abi.OffGoArgs+size
-	at := func(i int32) int32 { return abi.OffGoArgs + 2*size + i*8 }
-	from, left, cur, dst, length := at(0), at(1), at(2), at(3), at(4)
+// as it was. The operands' words, which goCall wrote, and the copy's state,
+// are in the context's GoArgs. The result is the target, in the call's
+// keep cell. It uses every scratch register.
+func (c *compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
+	tgt, src := abi.OffGoArgs, abi.OffGoArgs+goArgSize
+	left, oldLenOff, newLenOff, storeRefOff := abi.OffNumberTemps, abi.OffNumberTemps+8, abi.OffNumberTemps+16, abi.OffNumberTemps+24
 	c.arrayOperand(src, slow)
-	c.a.Store(regCtx, from, scratchB)
-	c.a.LoadU32(scratchA, scratchB, c.enc.ObjectPropsLen)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.LoadU8(scratchA, scratchB, c.enc.ObjValn)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
 	c.a.Jcc(amd64.CondNE, slow)
 	c.movImm(scratchC, uint64(site.ArrayIter))
-	c.loadProtoPlain(scratchA, scratchB)
+	c.a.LoadU32(scratchA, regCtx, src+goArgNum)
+	c.loadProtoPlain(scratchA, scratchA)
 	c.a.CmpMem(scratchA, scratchC, abi.IterProto, true)
 	c.a.Jcc(amd64.CondNE, slow)
 	for _, cell := range []int32{abi.IterCellArray, abi.IterCellIter} {
@@ -7100,85 +6643,103 @@ func (c *compiler) spreadElems(v *ssa.Value, site *ssa.CallSite, slow amd64.Labe
 	}
 	for _, m := range [][3]int32{{abi.IterValuesObj, abi.IterValuesAt, abi.IterValuesFn}, {abi.IterNextObj, abi.IterNextAt, abi.IterNextFn}} {
 		c.a.Load(scratchA, scratchC, m[0])
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+		c.refToPtr(scratchA, scratchA)
+		c.heapObjPropsPtr(scratchA, scratchA)
 		c.a.LoadU32(scratchB, scratchC, m[1])
-		c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-		c.a.Op(amd64.Add, scratchA, scratchB, true)
-		c.a.Load(scratchA, scratchA, c.enc.RefOffset)
-		c.a.CmpMem(scratchA, scratchC, m[2], true)
+		c.a.LoadIdx(scratchA, scratchA, scratchB, 8, 0)
+		c.a.Load(scratchB, scratchC, m[2])
+		c.a.OpMem(amd64.Or, scratchB, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 		c.a.Jcc(amd64.CondNE, slow)
 	}
 	// The target, its length and the source's, its capacity or less.
 	c.arrayOperand(tgt, slow)
-	c.a.Load(scratchC, regCtx, from)
-	c.a.Load(scratchA, scratchC, c.enc.ObjectElems+8)
+	c.a.TestMem8(scratchB, c.enc.ObjectFlags, c.enc.FlagShared)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.LoadU32(scratchC, regCtx, src+goArgNum)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ArrLen)
 	c.a.Store(regCtx, left, scratchA)
-	c.a.Load(scratchC, scratchC, c.enc.ObjectElems)
-	c.a.Store(regCtx, cur, scratchC)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectElems+8)
-	c.a.Op(amd64.Add, scratchA, scratchC, true)
-	c.a.CmpMem(scratchA, scratchB, c.enc.ObjectElems+16, true)
-	c.a.Jcc(amd64.CondA, slow)
-	c.a.Store(regCtx, length, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.Load(scratchA, scratchB, c.enc.ObjectElems)
-	c.a.Op(amd64.Add, scratchC, scratchA, true)
-	c.a.Store(regCtx, dst, scratchC)
-	// Each element, no hole, both its words.
-	loop, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchA, regCtx, left)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, done)
-	c.a.Bind(loop)
-	c.a.Load(scratchA, regCtx, cur)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchB, c.enc.Uninitialized)
+	empty := c.a.NewLabel()
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	c.a.Jcc(amd64.CondE, empty)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondE, slow)
-	c.a.Load(scratchC, scratchA, c.enc.RefOffset)
-	c.a.OpImm(amd64.Add, scratchA, 16, true)
-	c.a.Store(regCtx, cur, scratchA)
-	c.a.Load(scratchA, regCtx, dst)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
-	c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
-	c.ptrStore(marking)
-	c.a.Load(scratchA, regCtx, dst)
-	c.a.OpImm(amd64.Add, scratchA, 16, true)
-	c.a.Store(regCtx, dst, scratchA)
+	c.refToPtr(scratchC, scratchC)
+	c.a.MovQToX(xScratch0, scratchC) // cur = srcElemsPtr
+	c.a.LoadU32(scratchC, scratchB, c.enc.ArrLen)
+	c.a.Store(regCtx, oldLenOff, scratchC)
+	c.a.Op(amd64.Add, scratchA, scratchC, true)
+	c.a.Store(regCtx, newLenOff, scratchA)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Lea(scratchC, scratchB, -c.enc.ValueArrayHdrSize/8)
+	c.a.Store(regCtx, storeRefOff, scratchC)
+	c.refToPtr(scratchB, scratchB)
+	c.a.CmpMem(scratchA, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
+	c.a.Jcc(amd64.CondA, slow)
+	c.a.Load(scratchC, regCtx, oldLenOff)
+	c.a.LeaIdx(scratchB, scratchB, scratchC, 8, 0) // dst = tgtElemsPtr + oldLen*8
+	c.a.MovQFromX(scratchA, xScratch0)             // cur = srcElemsPtr
+	// Tight copy loop for each 8-byte element (bailing to slow on any hole),
+	// followed by a single StickyImmix range barrier for [oldLen, newLen).
+	loop := c.a.NewLabel()
+	c.a.Bind(loop)
+	c.a.Load(scratchC, scratchA, 0)
+	c.cmpWord(scratchC, c.holeWord())
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Store(scratchB, 0, scratchC)
+	c.a.OpImm(amd64.Add, scratchA, 8, true)
+	c.a.OpImm(amd64.Add, scratchB, 8, true)
 	c.a.DecMem(regCtx, left)
 	c.a.Jcc(amd64.CondNE, loop)
-	c.a.Bind(done)
-	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
-	c.a.Load(scratchC, regCtx, length)
-	c.a.Store(scratchA, c.enc.ObjectElems+8, scratchC)
-	c.keepObject(v, tgt+c.enc.RefOffset, marking)
+	// Commit new length to both ArrayHeader.Length and ValueArrayHeader.InitLen.
+	c.a.LoadU32(scratchA, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchA, scratchA)
+	c.a.Load(scratchC, regCtx, newLenOff)
+	c.a.Store32(scratchA, c.enc.ArrLen, scratchC)
+	c.a.Store32(scratchA, c.enc.ArrArrayLen, scratchC)
+	c.a.Load(scratchA, regCtx, storeRefOff)
+	c.refToPtr(scratchB, scratchA)
+	c.a.Store32(scratchB, c.enc.VAInitLen, scratchC)
+	c.heapElemRangeBarrier(scratchA, oldLenOff, newLenOff)
+	c.a.Bind(empty)
+	c.keepObject(v, tgt+goArgNum)
 }
 
-// appendElem appends v's value to its array, an array literal's array
-// (ssa.CallSite's Append), where it has room, both its words at the
-// length, the length one more -- while the collector marks, the pointer
-// words, the element's and the result's, with Go's write barrier
-// (ptrStore); it goes to slow otherwise, having written nothing. The
-// operands' words are in the context's GoArgs, which byMarking's caller
-// wrote. The result is the array, in the call's keep cell. It uses every
-// scratch register.
-func (c *compiler) appendElem(v *ssa.Value, slow amd64.Label, marking bool) {
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	tgt, val := abi.OffGoArgs, abi.OffGoArgs+size
+// appendElem appends v's 8-byte Value to its array, an array literal's
+// array (ssa.CallSite's Append), where it has room, the length one more;
+// it goes to slow otherwise, having written nothing. The operands' words
+// are in the context's GoArgs, which goCall wrote. The result is the
+// array, in the call's keep cell. It uses every scratch register.
+func (c *compiler) appendElem(v *ssa.Value, slow amd64.Label) {
+	tgt, val := abi.OffGoArgs, abi.OffGoArgs+goArgSize
 	c.arrayOperand(tgt, slow)
-	c.a.Load(scratchA, scratchB, c.enc.ObjectElems+8)
-	c.a.CmpMem(scratchA, scratchB, c.enc.ObjectElems+16, true)
+	c.a.TestMem8(scratchB, c.enc.ObjectFlags, c.enc.FlagShared)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.LoadU32(scratchC, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.LoadU32(scratchA, scratchB, c.enc.ArrLen)
+	c.refToPtr(scratchC, scratchC)
+	c.a.CmpMem(scratchA, scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
 	c.a.Jcc(amd64.CondAE, slow)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectElems)
-	c.a.OpImm(amd64.Add, scratchA, 1, true)
-	c.a.Store(scratchB, c.enc.ObjectElems+8, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchC, scratchA, true)
-	c.a.Load(scratchA, regCtx, val+c.enc.NumOffset)
-	c.a.Store(scratchC, c.enc.NumOffset-16, scratchA)
-	c.a.Lea(scratchA, scratchC, c.enc.RefOffset-16)
-	c.a.Load(scratchC, regCtx, val+c.enc.RefOffset)
-	c.ptrStore(marking)
-	c.keepObject(v, tgt+c.enc.RefOffset, marking)
+	c.a.MovQToX(xScratch0, scratchA) // save oldLen
+	c.a.Lea32(scratchA, scratchA, 1)
+	c.a.Store32(scratchB, c.enc.ArrLen, scratchA)
+	c.a.Store32(scratchB, c.enc.ArrArrayLen, scratchA)
+	c.a.Store32(scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+	c.a.MovQFromX(scratchB, xScratch0)
+	c.a.Load(scratchA, regCtx, val+goArgNum)
+	c.a.StoreIdx(scratchC, scratchB, 8, 0, scratchA)
+	c.a.LoadU32(scratchC, regCtx, tgt+goArgNum)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+	c.a.OpImm(amd64.Sub, scratchC, c.enc.ValueArrayHdrSize/8, true)
+	c.heapElemBarrier(scratchC, scratchB, scratchA)
+	c.keepObject(v, tgt+goArgNum)
 }
 
 // superGuards checks a super() may call t's parent natively
@@ -7223,22 +6784,28 @@ func (c *compiler) closureTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Labe
 		// made here or by Go.
 		c.storeImm(c.kvr(), c.hvo(abi.LevelCellsKept), 1, scratchA)
 	}
-	marked, done, top := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	top := c.a.NewLabel()
 	c.a.Bind(top)
 	empty := c.poolRefill(v, site.Pool, top, slow)
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, empty)
-	c.addCold(amd64Cold{kind: amd64ColdClosureTakeMarking, l0: marked, l1: done, l2: empty, v: v, site: site})
-	defer c.a.Bind(done)
 	c.poolTakeLoaded(v, site)
-	// The object in scratchC: its function data, then its closure's
-	// captured bindings' cells.
-	c.a.Load(scratchC, scratchC, c.enc.ObjectExt+c.enc.ObjectData+8)
+	// scratchC holds the Function Object Ref taken from the pool. If the pooled
+	// function survived a minor GC and became old, writing young upvalue cell
+	// Refs or lexThis into it requires the StickyImmix object barrier.
+	if len(site.Captures) > 0 || site.LexThis {
+		logged := c.a.NewLabel()
+		c.refToPtr(scratchA, scratchC)
+		c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
+		c.a.Jcc(amd64.CondNE, logged)
+		c.a.MovQToX(xScratch0, scratchC)
+		c.heapRememberObj()
+		c.a.MovQFromX(scratchC, xScratch0)
+		c.a.Bind(logged)
+	}
+	c.heapFuncDataUnchecked(scratchC, scratchC, scratchB)
 	c.a.Load(scratchB, scratchC, c.enc.FuncClosure)
 	c.a.Load(scratchB, scratchB, c.enc.ClosureUpvalues)
 	for k, x := range site.Captures {
@@ -7247,16 +6814,14 @@ func (c *compiler) closureTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Labe
 			base = c.hvo(abi.LevelCells)
 		}
 		c.a.Load(scratchA, c.kvr(), base)
-		c.a.Load(scratchA, scratchA, (x>>1)*8)
-		c.a.Store(scratchB, int32(k)*8, scratchA)
+		c.a.LoadU32(scratchA, scratchA, (x>>1)*4)
+		c.a.Store32(scratchB, int32(k)*4, scratchA)
 	}
 	if site.LexThis {
 		base, at := c.lexThisAt(site)
 		c.a.Load(scratchB, scratchC, c.enc.FuncExtra)
-		for w := int32(0); w < c.enc.ValueSize; w += 8 {
-			c.a.Load(scratchA, base, at+w)
-			c.a.Store(scratchB, c.enc.ExtraLexThis+w, scratchA)
-		}
+		c.a.Load(scratchA, base, at)
+		c.a.Store(scratchB, c.enc.ExtraLexThis, scratchA)
 	}
 }
 
@@ -7309,45 +6874,48 @@ func (c *compiler) poolRefill(v *ssa.Value, pool uintptr, top, slow amd64.Label)
 // Go: two million a run in AWFY's Havlak, 260,000 in DeltaBlue. It uses
 // every scratch register.
 func (c *compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
-	marked, done, top := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	top := c.a.NewLabel()
 	c.a.Bind(top)
 	empty := c.poolRefill(v, site.Pool, top, slow)
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.addCold(amd64Cold{kind: amd64ColdCellsTakeMarking, l0: marked, l1: done, l2: slow, l3: empty, site: site})
-	defer c.a.Bind(done)
 	c.calledNatively()
 	c.a.Jcc(amd64.CondNE, slow)
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, empty)
-	// The pool's last block, its cell cleared.
+	// The pool's last block (*upvalue backing slice), published in LevelCells
+	// before clearing the pool slot so Go's GC keeps it alive across barriers.
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
 	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
 	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
 	c.a.Op(amd64.Add, scratchB, scratchA, true)
 	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.storeImm(scratchB, abi.OffPoolObjects, 0, scratchA)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCells), scratchC)
-	// Fresh: nothing holds them yet. Written in every code, those that
-	// never read it too: it is the slot's number word, by which the memory
-	// meter reads the pointer beside it.
 	c.storeImm(c.kvr(), c.hvo(abi.LevelCellsKept), 0, scratchA)
-	vs, n := c.enc.ValueSize, int32(len(site.Captures))
+	c.a.Lea(scratchA, regCtx, abi.OffLevelCellsKeep)
+	c.storeByFlag()
+	// Recompute pool.Objects[pool.Count] after storeByFlag: Go's write
+	// barrier may clobber scratch XMM registers.
+	c.movImm(scratchA, uint64(site.Pool))
+	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
+	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.OpImm(amd64.Add, scratchA, abi.OffPoolObjects, true)
+	c.movImm(scratchC, 0)
+	c.storeByFlag()
+	vs := c.enc.ValueSize
 	for k, x := range site.Captures {
-		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
+		c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelCells))
+		c.a.LoadU32(scratchC, scratchB, int32(k)*4)
+		c.refToPtr(scratchA, scratchC)
 		if x&1 == 0 || c.capturedPastParams(x>>1) {
-			c.storeImm(scratchC, at+c.enc.NumOffset, c.enc.Undefined, scratchA)
-			c.storeImm(scratchC, at+c.enc.RefOffset, 0, scratchA)
+			c.storeImm(scratchA, c.enc.CellValue, c.enc.Undefined, scratchB)
 			continue
 		}
 		slot := x >> 1
-		c.a.Load(scratchA, regLocals, slot*vs+c.enc.NumOffset)
-		c.a.Store(scratchC, at+c.enc.NumOffset, scratchA)
-		c.a.Load(scratchA, regLocals, slot*vs+c.enc.RefOffset)
-		c.a.Store(scratchC, at+c.enc.RefOffset, scratchA)
+		c.a.Load(scratchB, regLocals, slot*vs)
+		c.a.Store(scratchA, c.enc.CellValue, scratchB)
+		c.heapObjBarrier(scratchC, scratchB)
 	}
 }
 
@@ -7365,195 +6933,68 @@ func (c *compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 // (jitRegReopenCells). Anything else goes to slow, where Go makes them.
 // It uses every scratch register, and xScratch0 and xScratch1.
 func (c *compiler) cellsClose(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
-	marked, done, top := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	top := c.a.NewLabel()
 	c.a.Bind(top)
 	empty := c.poolRefill(v, site.Pool, top, slow)
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.addCold(amd64Cold{kind: amd64ColdCellsCloseMarking, l0: marked, l1: done, l2: empty, site: site})
-	defer c.a.Bind(done)
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, empty)
-	// The pool's last block, its cell cleared, in scratchC.
+	// The pool's last block (*upvalue slice), kept rooted in GoArgs[1].Ref
+	// while its cells are populated.
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
 	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
 	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
 	c.a.Op(amd64.Add, scratchB, scratchA, true)
 	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.storeImm(scratchB, abi.OffPoolObjects, 0, scratchA)
-	n := int32(len(site.Captures))
+	block := abi.OffGoArgs + goArgSize + goArgRef
+	c.a.Lea(scratchA, regCtx, block)
+	c.storeByFlag()
+	// Recompute pool.Objects[pool.Count] after storeByFlag.
+	c.movImm(scratchA, uint64(site.Pool))
+	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
+	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.OpImm(amd64.Add, scratchA, abi.OffPoolObjects, true)
+	c.movImm(scratchC, 0)
+	c.storeByFlag()
 	for k := range site.Captures {
 		if !site.ClosesCell(k) {
 			continue
 		}
-		at := 8*n + int32(k)*c.enc.UpvalueSize
-		// The old cell, and what it holds.
+		// Load oldCellRef = cells[k] and read its current value via Aux32.
 		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
-		c.a.Load(scratchA, scratchA, int32(k)*8)
-		c.a.Load(scratchB, scratchA, c.enc.UpvalueSlot)
-		c.a.LoadSD(xScratch0, scratchB, c.enc.NumOffset)
-		c.a.LoadSD(xScratch1, scratchB, c.enc.RefOffset)
-		// Closed.
-		c.a.StoreSD(scratchA, c.enc.UpvalueClosed+c.enc.NumOffset, xScratch0)
-		c.a.StoreSD(scratchA, c.enc.UpvalueClosed+c.enc.RefOffset, xScratch1)
-		c.a.Lea(scratchB, scratchA, c.enc.UpvalueClosed)
-		c.a.Store(scratchA, c.enc.UpvalueSlot, scratchB)
-		// The new one, which points at what it holds already
-		// (jitFillCells), the context's.
-		c.a.StoreSD(scratchC, at+c.enc.UpvalueClosed+c.enc.NumOffset, xScratch0)
-		c.a.StoreSD(scratchC, at+c.enc.UpvalueClosed+c.enc.RefOffset, xScratch1)
-		c.a.Lea(scratchB, scratchC, at)
+		c.a.LoadU32(scratchC, scratchA, int32(k)*4)
+		c.refToPtr(scratchA, scratchC)
+		c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
+		c.refToPtr(scratchB, scratchB)
+		c.a.Load(scratchB, scratchB, 0)
+		// Close old cell: Value = val, Aux32 = oldCellRef + CellValue/8, Aux16 = 0.
+		c.a.Store(scratchA, c.enc.CellValue, scratchB)
+		c.a.MovQToX(xScratch0, scratchB)
+		c.a.Lea32(scratchB, scratchC, c.enc.CellValue/8)
+		c.a.Store32(scratchA, c.enc.HeaderAux32, scratchB)
+		c.a.Op(amd64.Xor, scratchB, scratchB, false)
+		c.a.Store16(scratchA, c.enc.HeaderAux16, scratchB)
+		c.a.MovQFromX(scratchB, xScratch0)
+		c.heapObjBarrier(scratchC, scratchB)
+		// Reload val from oldCell.Value (still at cells[k]) after barrier,
+		// then populate newCellRef = newCells[k] and replace cells[k].
 		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
-		c.a.Store(scratchA, int32(k)*8, scratchB)
+		c.a.LoadU32(scratchB, scratchA, int32(k)*4)
+		c.refToPtr(scratchB, scratchB)
+		c.a.Load(scratchB, scratchB, c.enc.CellValue)
+		c.a.Load(scratchA, regCtx, block)
+		c.a.LoadU32(scratchC, scratchA, int32(k)*4)
+		c.refToPtr(scratchA, scratchC)
+		c.a.Store(scratchA, c.enc.CellValue, scratchB)
+		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
+		c.a.Store32(scratchA, int32(k)*4, scratchC)
+		c.heapObjBarrier(scratchC, scratchB)
 	}
-}
-
-// cellsCloseMarking is cellsClose while the collector marks: the pool's
-// cell cleared, and each pointer word written -- what a cell holds, the
-// old one's slot, the context's cell -- with Go's write barrier
-// (refStore). The block is kept in the context's second GoArgs while it
-// runs; the old cell is read again from the context's Cells after each.
-func (c *compiler) cellsCloseMarking(site *ssa.CallSite, empty amd64.Label) {
-	block := abi.OffGoArgs + c.enc.ValueSize + c.enc.RefOffset
-	c.movImm(scratchA, uint64(site.Pool))
-	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, empty)
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.a.Store(regCtx, block, scratchC)
-	c.a.Lea(scratchA, scratchB, abi.OffPoolObjects)
+	c.a.Lea(scratchA, regCtx, block)
 	c.movImm(scratchC, 0)
-	c.refStore()
-	old := func(k int) {
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
-		c.a.Load(scratchA, scratchA, int32(k)*8)
-	}
-	n := int32(len(site.Captures))
-	for k := range site.Captures {
-		if !site.ClosesCell(k) {
-			continue
-		}
-		at := 8*n + int32(k)*c.enc.UpvalueSize
-		// The old cell closed: what it holds, then its slot.
-		old(k)
-		c.a.Load(scratchB, scratchA, c.enc.UpvalueSlot)
-		c.a.Load(scratchC, scratchB, c.enc.NumOffset)
-		c.a.Store(scratchA, c.enc.UpvalueClosed+c.enc.NumOffset, scratchC)
-		c.a.Load(scratchC, scratchB, c.enc.RefOffset)
-		c.a.Lea(scratchA, scratchA, c.enc.UpvalueClosed+c.enc.RefOffset)
-		c.refStore()
-		old(k)
-		c.a.Lea(scratchC, scratchA, c.enc.UpvalueClosed)
-		c.a.Lea(scratchA, scratchA, c.enc.UpvalueSlot)
-		c.refStore()
-		// The new one holding it.
-		old(k)
-		c.a.Load(scratchB, regCtx, block)
-		c.a.Load(scratchC, scratchA, c.enc.UpvalueClosed+c.enc.NumOffset)
-		c.a.Store(scratchB, at+c.enc.UpvalueClosed+c.enc.NumOffset, scratchC)
-		c.a.Load(scratchC, scratchA, c.enc.UpvalueClosed+c.enc.RefOffset)
-		c.a.Lea(scratchA, scratchB, at+c.enc.UpvalueClosed+c.enc.RefOffset)
-		c.refStore()
-		// The context's.
-		c.a.Load(scratchB, regCtx, block)
-		c.a.Lea(scratchC, scratchB, at)
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCells))
-		c.a.Lea(scratchA, scratchA, int32(k)*8)
-		c.refStore()
-	}
-	// The block is the context's now; the GoArgs keep nothing.
-	c.storeImm(regCtx, block, 0, scratchA)
-}
-
-// cellsTakeMarking is cellsTake while the collector marks: the pool's cell
-// cleared, and each cell's argument's pointer word written, with Go's
-// write barrier (refStore) -- the cells outlive the frame the arguments
-// come from, in the closures that capture them. The block is read again
-// from the context's Cells after each.
-func (c *compiler) cellsTakeMarking(site *ssa.CallSite, slow, empty amd64.Label) {
-	c.calledNatively()
-	c.a.Jcc(amd64.CondNE, slow)
-	c.movImm(scratchA, uint64(site.Pool))
-	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, empty)
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.a.Store(c.kvr(), c.hvo(abi.LevelCells), scratchC)
-	c.storeImm(c.kvr(), c.hvo(abi.LevelCellsKept), 0, scratchA)
-	c.a.Lea(scratchA, scratchB, abi.OffPoolObjects)
-	c.movImm(scratchC, 0)
-	c.refStore()
-	vs, n := c.enc.ValueSize, int32(len(site.Captures))
-	for k, x := range site.Captures {
-		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
-		c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelCells))
-		if x&1 == 0 || c.capturedPastParams(x>>1) {
-			c.storeImm(scratchB, at+c.enc.NumOffset, c.enc.Undefined, scratchA)
-			c.storeImm(scratchB, at+c.enc.RefOffset, 0, scratchA)
-			continue
-		}
-		slot := x >> 1
-		c.a.Load(scratchA, regLocals, slot*vs+c.enc.NumOffset)
-		c.a.Store(scratchB, at+c.enc.NumOffset, scratchA)
-		c.a.Lea(scratchA, scratchB, at+c.enc.RefOffset)
-		c.a.Load(scratchC, regLocals, slot*vs+c.enc.RefOffset)
-		c.refStore()
-	}
-}
-
-// closureTakeMarking is closureTake while the collector marks: the pool's
-// cell cleared, and each cell and an arrow's this written into what the
-// closure keeps, with Go's write barrier (refStore) -- the closure outlives
-// the context they come from. What refStore keeps in no register is read
-// again from where it was written: the closure from the call's keep cell.
-func (c *compiler) closureTakeMarking(v *ssa.Value, site *ssa.CallSite, empty amd64.Label) {
-	at := c.keepDisp(v.Index)
-	c.movImm(scratchA, uint64(site.Pool))
-	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, empty)
-	c.poolTakeMarking(v, site)
-	// The function's data, from the object in the keep cell, into scratchC.
-	data := func() {
-		c.a.Load(scratchC, c.kvr(), at+c.enc.RefOffset)
-		c.a.Load(scratchC, scratchC, c.enc.ObjectExt+c.enc.ObjectData+8)
-	}
-	for k, x := range site.Captures {
-		base := c.hvo(abi.LevelUpvalues)
-		if x&1 != 0 {
-			base = c.hvo(abi.LevelCells)
-		}
-		data()
-		c.a.Load(scratchB, scratchC, c.enc.FuncClosure)
-		c.a.Load(scratchB, scratchB, c.enc.ClosureUpvalues)
-		c.a.Lea(scratchA, scratchB, int32(k)*8)
-		c.a.Load(scratchC, c.kvr(), base)
-		c.a.Load(scratchC, scratchC, (x>>1)*8)
-		c.refStore()
-	}
-	if site.LexThis {
-		base, at := c.lexThisAt(site)
-		data()
-		c.a.Load(scratchB, scratchC, c.enc.FuncExtra)
-		c.a.Load(scratchA, base, at+c.enc.NumOffset)
-		c.a.Store(scratchB, c.enc.ExtraLexThis+c.enc.NumOffset, scratchA)
-		c.a.Lea(scratchA, scratchB, c.enc.ExtraLexThis+c.enc.RefOffset)
-		c.a.Load(scratchC, base, at+c.enc.RefOffset)
-		c.refStore()
-	}
-	c.movImm(scratchA, c.enc.Object)
-	c.setG(v, scratchA)
+	c.storeByFlag()
 }
 
 // stepResult makes call v, a loop's step's answer (ssa.CallSite's
@@ -7571,42 +7012,26 @@ func (c *compiler) stepResult(v *ssa.Value, slow, join amd64.Label) {
 	vs := int32(c.enc.ValueSize)
 	keep := c.keepDisp(v.Index)
 	w := c.gpr(res, scratchA)
-	c.cmpWord(w, c.enc.Object)
-	c.a.Jcc(amd64.CondNE, slow)
-	c.pointerWord(res, w)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
-	c.cmpWord(scratchC, uint64(site.ResultShape))
-	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Load(scratchB, scratchB, c.enc.ObjectProps)
-	c.a.Load(scratchC, scratchB, int32(site.DoneAt)*vs+c.enc.NumOffset)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.refToPtr(scratchB, scratchB)
+	c.heapShapeCmp(scratchB, site.ResultShape, scratchC, slow)
+	c.heapObjPropsPtr(scratchB, scratchB)
+	c.a.Load(scratchC, scratchB, int32(site.DoneAt)*vs)
 	value := c.a.NewLabel()
 	c.cmpWord(scratchC, c.enc.False)
 	c.a.Jcc(amd64.CondE, value)
 	c.cmpWord(scratchC, c.enc.True)
 	c.a.Jcc(amd64.CondNE, slow)
 	// Done: no value, the cursor's state done.
-	c.pointerWord(cur, c.gpr(cur, scratchA))
+	c.heapExoticData(scratchB, c.gpr(cur, scratchA), scratchC)
 	c.movImm(scratchC, 1)
 	c.a.Store8(scratchB, c.enc.IterState+c.enc.IterDone, scratchC)
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Uninitialized, scratchA)
-	c.storeImm(c.kvr(), keep+c.enc.RefOffset, 0, scratchA)
+	c.storeImm(c.kvr(), keep, c.enc.Uninitialized, scratchA)
 	c.a.Jmp(join)
 	c.a.Bind(value)
-	c.a.Load(scratchA, scratchB, int32(site.ValueAt)*vs+c.enc.NumOffset)
-	c.a.Load(scratchC, scratchB, int32(site.ValueAt)*vs+c.enc.RefOffset)
-	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchA)
-	marked := c.a.NewLabel()
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
+	c.a.Load(scratchA, scratchB, int32(site.ValueAt)*vs)
+	c.a.Store(c.kvr(), keep, scratchA)
 	c.a.Jmp(join)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-		c.refStore()
-		c.a.Jmp(join)
-	})
 }
 
 // iterStep makes call v, a loop's step (ssa.CallSite's Step), where the
@@ -7620,18 +7045,16 @@ func (c *compiler) stepResult(v *ssa.Value, slow, join amd64.Label) {
 func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 	x := v.Args[0]
 	if v.Calls()[0].Cursor {
-		// A cursor, which a guard found (cursorOf): its pointer word in
+		// A cursor, which a guard found (cursorOf): its Go *iterObject in
 		// scratchB still where the guard's code ended right before, in
-		// the block, a guard left in its loop's header; read again
-		// otherwise, past a guard on the way into the loop.
+		// the block; read again otherwise.
 		if g := c.cursorGuard; g == nil || g.Args[0] != x || g.Block != v.Block || c.cursorEnd != c.a.Len() {
-			c.refWord(x)
+			c.heapExoticData(scratchB, c.gpr(x, scratchA), scratchC)
 		}
 		c.a.Lea(scratchB, scratchB, c.enc.IterState)
 	} else {
-		c.pointerWord(x, c.gpr(x, scratchA))
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondE, slow)
+		w := c.gpr(x, scratchA)
+		c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
 		c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassCursor, c.enc.IterState, guardLabel(c, slow))
 	}
 	c.a.LoadU8(scratchC, scratchB, c.enc.IterDone)
@@ -7639,8 +7062,8 @@ func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 	c.a.Jcc(amd64.CondNE, slow)
 	c.a.MovQToX(xScratch2, scratchB)
 	c.a.Load(scratchA, scratchB, c.enc.IterIdx)
-	c.a.Load(scratchC, scratchB, c.enc.IterArr)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.IterArr)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	// No array: a for...in's, which forInStep steps, a generator, which
 	// genStep resumes natively, or a Map's or a Set's iterator, which
 	// mapStep steps, out of the array's way, with the code's cold paths.
@@ -7680,19 +7103,19 @@ func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 		})
 	}
 	c.a.Jcc(amd64.CondE, others)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	c.a.Jcc(amd64.CondAE, slow)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchB, c.enc.Uninitialized)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadIdx(scratchB, scratchB, scratchA, 8, 0)
+	c.cmpWord(scratchB, c.holeWord())
 	c.a.Jcc(amd64.CondE, slow)
 	keep := c.keepDisp(v.Index)
-	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchB)
-	c.a.Load(scratchC, scratchA, c.enc.RefOffset)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
+	c.a.Store(c.kvr(), keep, scratchB)
 	c.a.MovQFromX(scratchB, xScratch2)
 	c.a.Load(scratchC, scratchB, c.enc.IterIdx)
 	c.a.OpImm(amd64.Add, scratchC, 1, true)
@@ -7747,30 +7170,26 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondE)
-	c.a.Load(scratchA, scratchB, in+c.enc.ForInObj)
-	c.a.Load(scratchA, scratchA, c.enc.ObjectShape)
-	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	fail.jump(amd64.CondE)
+	c.a.LoadU32(scratchC, scratchB, in+c.enc.ForInObj)
+	c.refToPtr(scratchC, scratchC)
+	c.a.CmpMem(scratchA, scratchC, c.enc.HeaderAux32, false)
 	fail.jump(amd64.CondNE)
 	c.a.Bind(key)
 	c.a.Load(scratchA, scratchB, c.enc.IterIdx)
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInKeys)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchC, true)
-	c.a.Load(scratchC, scratchA, c.enc.NumOffset)
-	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchC)
-	c.a.Load(scratchC, scratchA, c.enc.RefOffset)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
-	c.a.Load(scratchC, scratchB, c.enc.IterIdx)
-	c.a.OpImm(amd64.Add, scratchC, 1, true)
-	c.a.Store(scratchB, c.enc.IterIdx, scratchC)
+	c.a.LoadIdx(scratchC, scratchC, scratchA, 8, 0)
+	c.a.Store(c.kvr(), keep, scratchC)
+	c.a.OpImm(amd64.Add, scratchA, 1, true)
+	c.a.Store(scratchB, c.enc.IterIdx, scratchA)
 	c.a.Jmp(done)
 	// Done: the cursor marked so, the answer the uninitialized value.
 	c.a.Bind(end)
 	c.a.MovImm(scratchA, 1)
 	c.a.Store8(scratchB, c.enc.IterDone, scratchA)
-	c.movImm(scratchA, c.enc.Uninitialized)
-	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchA)
-	c.a.StoreImm(c.kvr(), keep+c.enc.RefOffset, 0)
+	c.storeImm(c.kvr(), keep, c.enc.Uninitialized, scratchA)
 	c.a.Jmp(done)
 	// Past layoutEnd: past the last key, done, whatever the object; or an
 	// ordinary object's record's keys (the VM's recordForIn), whose shape
@@ -7786,8 +7205,12 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.CmpMem(scratchA, scratchB, in+c.enc.ForInKeys+8, true)
 	c.a.Jcc(amd64.CondGE, end)
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
-	c.a.Load(scratchA, scratchB, in+c.enc.ForInObj)
-	c.a.CmpMem(scratchC, scratchA, c.enc.ObjectShape, true)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	fail.jump(amd64.CondE)
+	c.a.LoadU32(scratchA, scratchB, in+c.enc.ForInObj)
+	c.refToPtr(scratchA, scratchA)
+	c.a.CmpMem(scratchC, scratchA, c.enc.HeaderAux32, false)
 	fail.jump(amd64.CondNE)
 	c.a.Jmp(key)
 	// A record's index: of a record of one word, its key while the object
@@ -7796,12 +7219,16 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	// ordElems record, whose ForInRecWord no slot holds, on to ord.
 	c.a.Bind(rec)
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
-	c.a.Load(scratchA, scratchB, in+c.enc.ForInObj)
-	c.a.CmpMem(scratchC, scratchA, c.enc.ObjectShape, true)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, ord)
+	c.a.LoadU32(scratchA, scratchB, in+c.enc.ForInObj)
+	c.refToPtr(scratchA, scratchA)
+	c.a.CmpMem(scratchC, scratchA, c.enc.HeaderAux32, false)
 	c.a.Jcc(amd64.CondNE, ord)
-	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+	c.heapObjPropsPtr(scratchA, scratchA)
 	c.a.AddMem(scratchA, scratchB, in+c.enc.ForInRecAt)
-	c.a.Load(scratchA, scratchA, c.enc.NumOffset)
+	c.a.Load(scratchA, scratchA, 0)
 	c.a.CmpMem(scratchA, scratchB, in+c.enc.ForInRecWord, true)
 	c.a.Jcc(amd64.CondNE, ord)
 	c.a.Jmp(key)
@@ -7822,10 +7249,9 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.Load(scratchA, scratchB, in+c.enc.ForInRec)
 	c.a.CmpMem(scratchC, scratchA, c.enc.RecordDense+8, true)
 	fail.jump(amd64.CondAE)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.AddMem(scratchC, scratchA, c.enc.RecordDense)
-	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Uninitialized)
+	c.a.Load(scratchA, scratchA, c.enc.RecordDense)
+	c.a.LoadIdx(scratchC, scratchA, scratchC, 8, 0)
+	c.cmpWord(scratchC, c.holeWord())
 	fail.jump(amd64.CondE)
 	c.a.Jmp(key)
 }
@@ -7853,19 +7279,15 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	in := c.enc.IterState + c.enc.ForInState
 	keep := c.keepDisp(v.Index)
 	w := c.gpr(x, scratchA)
-	c.cmpWord(w, c.enc.Object)
-	c.a.Jcc(amd64.CondNE, slow)
-	c.pointerWord(x, w)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, slow)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.refToPtr(scratchB, scratchB)
 	c.a.LoadU8(scratchC, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.ClassObject), false)
 	c.a.Jcc(amd64.CondNE, slow)
 	c.forInPlain(scratchB, slow)
 	// The keys of its layout, a shared one's.
-	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, slow)
+	c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchC, scratchC, scratchA, slow)
 	c.a.LoadU8(scratchA, scratchC, c.enc.ShapeUnique)
 	c.a.Op(amd64.Test, scratchA, scratchA, false)
 	c.a.Jcc(amd64.CondNE, slow)
@@ -7892,8 +7314,7 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	c.a.Jcc(amd64.CondE, slow)
 	// Used again: not done, at its first key, of no index, the keys'
 	// length and capacity, its length again where the names walked alone end
-	// (layoutEnd); then the pointer words (the atoms', one a key, have no
-	// length of their own).
+	// (layoutEnd); then the object Ref (uint32) and Go pointer words.
 	c.a.MovImm(scratchC, 0)
 	c.a.Store8(scratchA, c.enc.IterState+c.enc.IterDone, scratchC)
 	c.a.StoreImm(scratchA, c.enc.IterState+c.enc.IterIdx, 0)
@@ -7907,7 +7328,14 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 			c.a.Store(scratchA, in+c.enc.ForInLayoutEnd, scratchC)
 		}
 	}
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Object, scratchC)
+	// Cursor Object Ref (forInObject.obj at offset 0) boxed as TagObject in keep.
+	c.a.LoadU32(scratchC, scratchA, 0)
+	c.a.OpMem(amd64.Or, scratchC, regCtx, abi.OffConsts, true)
+	c.a.Store(c.kvr(), keep, scratchC)
+	// Store receiver Object Ref (uint32) in forInState.obj.
+	c.a.MovQFromX(scratchC, xScratch1)
+	c.ptrToRef(scratchC, scratchC)
+	c.a.Store32(scratchA, in+c.enc.ForInObj, scratchC)
 	marked := c.a.NewLabel()
 	c.movImm(scratchC, c.enc.WriteBarrier)
 	c.markingLoaded(scratchC)
@@ -7917,13 +7345,12 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.EnumAtoms)
 	c.a.Store(scratchA, in+c.enc.ForInAtoms, scratchC)
 	c.a.MovQFromX(scratchB, xScratch1)
-	c.a.Store(scratchA, in+c.enc.ForInObj, scratchB)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+	c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchC, scratchC, scratchB, slow)
 	c.a.Store(scratchA, in+c.enc.ForInShape, scratchC)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchA)
 	c.a.Jmp(join)
 	c.cold = append(c.cold, func() {
-		// While the collector marks: each pointer word through storeRef,
+		// While the collector marks: each Go pointer word through storeRef,
 		// which keeps no scratch register, what it stores found again.
 		c.a.Bind(marked)
 		cursor := func(field int32) {
@@ -7931,30 +7358,22 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 			c.a.Load(scratchA, scratchA, c.enc.HostForInLast)
 			c.a.Lea(scratchA, scratchA, in+field)
 		}
-		object := func() {
-			c.pointerWord(x, c.gpr(x, scratchA))
+		shape := func() {
+			c.refToPtr(scratchB, c.gpr(x, scratchB))
+			c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+			c.heapShapePtr(scratchC, scratchC, scratchB, slow)
 		}
-		object()
-		c.a.MovRR(scratchC, scratchB)
-		cursor(c.enc.ForInObj)
-		c.refStore()
-		object()
-		c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+		shape()
 		cursor(c.enc.ForInShape)
 		c.refStore()
 		for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
-			object()
-			c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+			shape()
 			c.a.Load(scratchC, scratchC, c.enc.ShapeSide)
 			c.a.Load(scratchC, scratchC, c.enc.SideForIn)
 			c.a.Load(scratchC, scratchC, f[0])
 			cursor(f[1])
 			c.refStore()
 		}
-		c.a.Load(scratchC, regCtx, abi.OffHost)
-		c.a.Load(scratchC, scratchC, c.enc.HostForInLast)
-		c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-		c.refStore()
 		c.a.Jmp(join)
 	})
 	c.cold = append(c.cold, func() { c.forInStartRecord(v, record, slow, join) })
@@ -7962,9 +7381,9 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 
 // forInStartRecord is forInStart's start over an ordinary object of a
 // shared layout with a record of its index keys of one word (the VM's
-// recordForIn), at record with the object in scratchB and its shape in
-// scratchC: where the runtime's last record keys (the VM's dictKeys, at
-// abi.Encoding's HostDictKeys) are of that layout and of the word the
+// recordForIn), at record with the object cage pointer in scratchB and its
+// shape in scratchC: where the runtime's last record keys (the VM's dictKeys,
+// at abi.Encoding's HostDictKeys) are of that layout and of the word the
 // object's record still is, at their place in its table (DictAt, -1
 // where the layout's places may move), with an index at least, the
 // cursor walks them as the VM's startForIn has it walk them: the record's
@@ -7991,21 +7410,24 @@ func (c *compiler) forInStartRecord(v *ssa.Value, record, slow, join amd64.Label
 	c.a.Load(scratchC, scratchA, dk+c.enc.DictAt)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondS, slow)
-	c.a.AddMem(scratchC, scratchB, c.enc.ObjectProps)
-	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
+	c.a.MovQToX(xScratch1, scratchB)
+	c.heapObjPropsPtr(scratchB, scratchB)
+	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	c.a.Load(scratchC, scratchC, 0)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.CmpMem(scratchC, scratchA, dk+c.enc.DictBits, true)
 	c.a.Jcc(amd64.CondNE, slow)
 	c.a.Load(scratchA, scratchA, dk+c.enc.DictKeys)
 	c.a.MovQToX(xScratch0, scratchA)
-	c.a.MovQToX(xScratch1, scratchB)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+	c.a.MovQFromX(scratchB, xScratch1)
+	c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchC, scratchC, scratchA, slow)
 	c.forInProtos(slow)
 	// The runtime's last cursor, done, used again: not done, at its first
 	// key, of no array index; the record's count, place and word; the
-	// keys' length and capacity, layoutEnd -1; then the pointer words, the
-	// record's (ordElems) nil.
+	// keys' length and capacity, layoutEnd -1; then the object Ref and Go
+	// pointer words, the record's (ordElems) nil.
 	c.a.Load(scratchA, regCtx, abi.OffHost)
 	c.a.Load(scratchA, scratchA, c.enc.HostForInLast)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
@@ -8028,7 +7450,14 @@ func (c *compiler) forInStartRecord(v *ssa.Value, record, slow, join amd64.Label
 		c.a.Load(scratchC, scratchB, c.enc.EnumKeys+word)
 		c.a.Store(scratchA, in+c.enc.ForInKeys+word, scratchC)
 	}
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Object, scratchC)
+	// Cursor Object Ref (forInObject.obj at offset 0) boxed as TagObject in keep.
+	c.a.LoadU32(scratchC, scratchA, 0)
+	c.a.OpMem(amd64.Or, scratchC, regCtx, abi.OffConsts, true)
+	c.a.Store(c.kvr(), keep, scratchC)
+	// Store receiver Object Ref (uint32) in forInState.obj.
+	c.a.MovQFromX(scratchC, xScratch1)
+	c.ptrToRef(scratchC, scratchC)
+	c.a.Store32(scratchA, in+c.enc.ForInObj, scratchC)
 	marked := c.a.NewLabel()
 	c.movImm(scratchC, c.enc.WriteBarrier)
 	c.markingLoaded(scratchC)
@@ -8039,12 +7468,11 @@ func (c *compiler) forInStartRecord(v *ssa.Value, record, slow, join amd64.Label
 	c.a.Store(scratchA, in+c.enc.ForInAtoms, scratchC)
 	c.a.StoreImm(scratchA, in+c.enc.ForInRec, 0)
 	c.a.MovQFromX(scratchB, xScratch1)
-	c.a.Store(scratchA, in+c.enc.ForInObj, scratchB)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+	c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchC, scratchC, scratchB, slow)
 	c.a.Store(scratchA, in+c.enc.ForInShape, scratchC)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchA)
 	c.a.Jmp(join)
-	// While the collector marks: each pointer word through storeRef,
+	// While the collector marks: each Go pointer word through storeRef,
 	// which keeps no scratch register, what it stores found again -- the
 	// keys from the runtime's record keys, which nothing between changes.
 	c.a.Bind(marked)
@@ -8053,15 +7481,9 @@ func (c *compiler) forInStartRecord(v *ssa.Value, record, slow, join amd64.Label
 		c.a.Load(scratchA, scratchA, c.enc.HostForInLast)
 		c.a.Lea(scratchA, scratchA, in+field)
 	}
-	object := func() {
-		c.pointerWord(x, c.gpr(x, scratchA))
-	}
-	object()
-	c.a.MovRR(scratchC, scratchB)
-	cursor(c.enc.ForInObj)
-	c.refStore()
-	object()
-	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+	c.refToPtr(scratchB, c.gpr(x, scratchB))
+	c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchC, scratchC, scratchB, slow)
 	cursor(c.enc.ForInShape)
 	c.refStore()
 	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
@@ -8074,10 +7496,6 @@ func (c *compiler) forInStartRecord(v *ssa.Value, record, slow, join amd64.Label
 	c.a.MovImm(scratchC, 0)
 	cursor(c.enc.ForInRec)
 	c.refStore()
-	c.a.Load(scratchC, regCtx, abi.OffHost)
-	c.a.Load(scratchC, scratchC, c.enc.HostForInLast)
-	c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-	c.refStore()
 	c.a.Jmp(join)
 }
 
@@ -8087,16 +7505,16 @@ func (c *compiler) forInStartRecord(v *ssa.Value, record, slow, join amd64.Label
 // register.
 func (c *compiler) forInProtos(slow amd64.Label) {
 	protos, walk := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchA, scratchC, c.enc.ShapeProto)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ShapeProto)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
 	c.a.Jcc(amd64.CondE, protos)
 	c.a.Load(scratchB, regCtx, abi.OffHost)
 	c.a.Load(scratchB, scratchB, c.enc.HostRealm)
 	for i := range int32(2) {
 		next := c.a.NewLabel()
 		at := c.enc.ForInChains + i*c.enc.ChainSize
-		c.a.Load(scratchC, scratchB, at+c.enc.ChainProto)
-		c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+		c.a.LoadU32(scratchC, scratchB, at+c.enc.ChainProto)
+		c.a.Op(amd64.Cmp, scratchA, scratchC, false)
 		c.a.Jcc(amd64.CondNE, next)
 		c.a.Load(scratchC, scratchB, at+c.enc.ChainCell)
 		c.a.LoadU8(scratchC, scratchC, c.enc.CellValid)
@@ -8106,31 +7524,27 @@ func (c *compiler) forInProtos(slow amd64.Label) {
 	}
 	c.a.Jmp(slow)
 	c.a.Bind(walk)
-	c.forInPlain(scratchA, slow)
-	c.a.Load(scratchC, scratchA, c.enc.ObjectShape)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, protos)
-	c.a.Load(scratchA, scratchC, c.enc.ShapeProto)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.refToPtr(scratchB, scratchA)
+	c.forInPlain(scratchB, slow)
+	c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchC, scratchC, scratchB, protos)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ShapeProto)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
 	c.a.Jcc(amd64.CondNE, walk)
 	c.a.Bind(protos)
 }
 
-// forInPlain goes to slow unless the object at o has no elements and its
-// prototype is its layout's (abi.Encoding's FlagPoly), as forInStart asks
-// of the object and of each of its prototypes. It uses scratchC.
+// forInPlain goes to slow unless the object at cage pointer o has no
+// elements and its prototype is its layout's (abi.Encoding's FlagPoly), as
+// forInStart asks of the object and of each of its prototypes. It uses
+// scratchC.
 func (c *compiler) forInPlain(o amd64.Reg, slow amd64.Label) {
-	none := c.a.NewLabel()
 	c.a.LoadU8(scratchC, o, c.enc.ObjectFlags+1)
 	c.a.OpImm(amd64.And, scratchC, int32(c.enc.FlagPoly), false)
 	c.a.Jcc(amd64.CondNE, slow)
 	c.a.LoadU8(scratchC, o, c.enc.ObjectFlags)
 	c.a.OpImm(amd64.And, scratchC, int32(c.enc.FlagExt), false)
-	c.a.Jcc(amd64.CondE, none)
-	c.a.Load(scratchC, o, c.enc.ObjectExt+c.enc.ExtElems+8)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondNE, slow)
-	c.a.Bind(none)
 }
 
 // forInIndices reports whether a for...in's step over an array's indices
@@ -8158,36 +7572,37 @@ func (c *compiler) forInIndex(v *ssa.Value, slow, done amd64.Label) {
 	fail := guardLabel(c, slow)
 	keep := c.keepDisp(v.Index)
 	// The element, an array's dense one, no hole.
-	c.a.Load(scratchC, scratchB, c.enc.ForInState+c.enc.ForInObj)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.ForInState+c.enc.ForInObj)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	fail.jump(amd64.CondE)
 	c.a.MovQToX(xScratch1, scratchB)
+	c.refToPtr(scratchC, scratchC)
 	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	fail.jump(amd64.CondNE)
-	c.a.CmpMem(scratchA, scratchC, c.enc.ObjectElems+8, true)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
+	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	fail.jump(amd64.CondAE)
-	c.a.Load(scratchC, scratchC, c.enc.ObjectElems)
-	c.a.MovRR(scratchB, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
-	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Uninitialized)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	fail.jump(amd64.CondE)
-	// Its string, made already.
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadIdx(scratchC, scratchC, scratchA, 8, 0)
+	c.cmpWord(scratchC, c.holeWord())
+	fail.jump(amd64.CondE)
+	// Its string Ref, made already (Runtime.intStrings is *[1024]String).
 	c.a.OpImm(amd64.Cmp, scratchA, abi.IntStrings, true)
 	fail.jump(amd64.CondAE)
 	c.a.MovQToX(xScratch0, scratchA)
+	c.a.ShiftImm(amd64.Shl, scratchA, 2, true)
 	c.movImm(scratchC, uint64(c.f.IntStrings))
-	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
-	c.a.Op(amd64.Add, scratchC, scratchA, true)
-	c.a.Load(scratchC, scratchC, 0)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LoadU32Idx(scratchC, scratchC, scratchA, 0)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	fail.jump(amd64.CondE)
-	// The key, and the walk advanced.
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
-	c.movImm(scratchA, c.enc.String)
-	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchA)
+	// The key (boxed as TagString), and the walk advanced.
+	c.a.MovRR32(scratchA, scratchC)
+	c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts+8, true) // Consts[1] == TagString
+	c.a.Store(c.kvr(), keep, scratchA)
 	c.a.MovQFromX(scratchB, xScratch1)
 	c.a.MovQFromX(scratchA, xScratch0)
 	c.a.OpImm(amd64.Add, scratchA, 1, true)
@@ -8227,10 +7642,7 @@ func (c *compiler) forInIndex(v *ssa.Value, slow, done amd64.Label) {
 	c.a.MovImm(scratchC, 0)
 	c.a.Store8(scratchA, abi.KeyAtomNone, scratchC)
 	c.a.MovQFromX(scratchC, xScratch1)
-	if abi.KeyAtomString != 0 {
-		c.a.OpImm(amd64.Add, scratchA, abi.KeyAtomString, true)
-	}
-	c.storeByFlag()
+	c.a.Store32(scratchA, abi.KeyAtomString, scratchC)
 	c.a.Jmp(done)
 }
 
@@ -8240,10 +7652,10 @@ const keyAtomShift = 4
 
 // keyAtomSet puts in dst the address of the first entry of the set of the
 // VM's table of key strings (abi.KeyAtomsBits) where the string whose
-// pointer is in s is, if anywhere. tmp is its scratch; s is kept.
+// uint32 Ref is in s is, if anywhere. tmp is its scratch; s is kept.
 func (c *compiler) keyAtomSet(dst, s, tmp amd64.Reg) {
-	c.a.MovRR(dst, s)
-	c.a.ShiftImm(amd64.Shr, dst, abi.KeyAtomsAddrShift, true)
+	c.a.MovRR32(dst, s)
+	c.a.ShiftImm(amd64.Shr, dst, abi.KeyAtomsAddrShift-3, true)
 	c.movImm(tmp, abi.KeyAtomsMul)
 	c.a.Imul(dst, tmp)
 	c.a.ShiftImm(amd64.Shr, dst, 64-abi.KeyAtomsBits+abi.KeyAtomsWaysLog, true)
@@ -8253,7 +7665,7 @@ func (c *compiler) keyAtomSet(dst, s, tmp amd64.Reg) {
 }
 
 // keyAtomFind moves set, the first entry of a set of the VM's table of key
-// strings (keyAtomSet), to the entry of the string whose pointer is in s,
+// strings (keyAtomSet), to the entry of the string whose uint32 Ref is in s,
 // or goes to miss, set as it was, where none of the set's is.
 func (c *compiler) keyAtomFind(set, s amd64.Reg, miss amd64.Label) {
 	const ways = 1 << abi.KeyAtomsWaysLog
@@ -8261,7 +7673,7 @@ func (c *compiler) keyAtomFind(set, s amd64.Reg, miss amd64.Label) {
 	found := c.a.NewLabel()
 	for w := range ways {
 		hit[w] = c.a.NewLabel()
-		c.a.CmpMem(s, set, int32(w)*abi.KeyAtomSize+abi.KeyAtomString, true)
+		c.a.CmpMem(s, set, int32(w)*abi.KeyAtomSize+abi.KeyAtomString, false)
 		c.a.Jcc(amd64.CondE, hit[w])
 	}
 	c.a.Jmp(miss)
@@ -8285,7 +7697,7 @@ var _ [0]struct{} = [abi.KeyAtomSize - 1<<keyAtomShift]struct{}{}
 // element read Go makes (ssa.GoIndex), where the VM's table of key strings
 // is the code's to read.
 func keyedReads(site *ssa.CallSite, n int, f *ssa.Func, enc abi.Encoding) bool {
-	return site.Go == ssa.GoIndex && n == 2 && enc.ValueSize == 16 && f.KeyAtoms != 0
+	return site.Go == ssa.GoIndex && n == 2 && enc.ValueSize == 8 && f.KeyAtoms != 0
 }
 
 // keyedRead makes call v, obj[key], which Go reads from native code
@@ -8294,9 +7706,9 @@ func keyedReads(site *ssa.CallSite, n int, f *ssa.Func, enc abi.Encoding) bool {
 // whose truncation is itself, or a string the VM has handed out as a key
 // whose atom, in its table of them (abi.KeyAtomsBits), is that index, as a
 // for...in over an array's indices hands them out (forInIndex). The
-// element's words are copied to the call's keep cell, as an array's
-// element read copies them. Anything else goes to slow, where Go reads it.
-// It uses every scratch register and xScratch2, and no other.
+// element's 8-byte Value is copied to the call's keep cell. Anything else
+// goes to slow, where Go reads it. It uses every scratch register and
+// xScratch2, and no other.
 func (c *compiler) keyedRead(v *ssa.Value, slow amd64.Label) {
 	fail := guardLabel(c, slow)
 	recv, key := v.Args[0], v.Args[1]
@@ -8317,11 +7729,7 @@ func (c *compiler) keyedRead(v *ssa.Value, slow amd64.Label) {
 	c.a.Jmp(have)
 	// Or a string whose entry in the table of key strings is an index's.
 	c.a.Bind(named)
-	c.cmpWord(scratchA, c.enc.String)
-	fail.jump(amd64.CondNE)
-	c.pointerWord(key, scratchA)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
+	c.heapExtractRef(scratchB, scratchA, scratchC, c.enc.TagString, slow)
 	c.keyAtomSet(scratchA, scratchB, scratchC)
 	c.keyAtomFind(scratchA, scratchB, slow)
 	c.a.LoadU8(scratchC, scratchA, abi.KeyAtomNone)
@@ -8337,43 +7745,36 @@ func (c *compiler) keyedRead(v *ssa.Value, slow amd64.Label) {
 	// negative index is, unsigned, a count past them -- and no hole.
 	c.a.Bind(have)
 	w := c.gpr(recv, scratchA)
-	c.cmpWord(w, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.pointerWord(recv, w)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.refToPtr(scratchB, scratchB)
 	c.a.LoadU8(scratchC, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.ClassArray), false)
 	fail.jump(amd64.CondNE)
 	c.a.MovQFromX(scratchA, xScratch2)
-	c.a.CmpMem(scratchA, scratchB, c.enc.ObjectElems+8, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.ArrLen)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	fail.jump(amd64.CondAE)
-	c.a.Load(scratchB, scratchB, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchC, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Uninitialized)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	fail.jump(amd64.CondE)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadIdx(scratchC, scratchB, scratchA, 8, 0)
+	c.cmpWord(scratchC, c.holeWord())
 	fail.jump(amd64.CondE)
 	keep := c.keepDisp(v.Index)
-	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchC)
-	c.a.Load(scratchC, scratchA, c.enc.RefOffset)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
+	c.a.Store(c.kvr(), keep, scratchC)
 }
 
 // argRead makes call v, arguments.length or arguments[k] of the function's
 // own arguments (ssa.GoArgument), where the code runs as a native callee
 // (abi.Context's Live) -- its call wrote its arguments and their count to
-// its context (ssa.CallSite's FrameArgs) -- and the arguments object, the
-// local of its last operand, is not made: their count, or argument k of a
-// number k whose truncation is itself, from the first a mapped object
-// would not alias (the parameters, the call's operands past the key and
-// the local) up to their count.
-// The value goes to the call's keep cell, its pointer word through
-// storeRef while the collector marks (byMarking): the context's words are
-// none the collector sees, the caller's frame keeping the object alive
-// while the code runs, and the barrier's store shades it. It goes on at
-// join; anything else goes to slow, where Go reads it as it did. It uses
-// every scratch register and xScratch2.
+// its frame's argument area (ssa.CallSite's FrameArgs) -- and the arguments
+// object, the local of its last operand, is not made: their count, or
+// argument k of a number k whose truncation is itself, from the first a
+// mapped object would not alias (the parameters, the call's operands past
+// the key and the local) up to their count. It goes on at join; anything
+// else goes to slow, where Go reads it as it did. It uses every scratch
+// register and xScratch2.
 func (c *compiler) argRead(v *ssa.Value, site *ssa.CallSite, slow, join amd64.Label) {
 	fail := guardLabel(c, slow)
 	keep := c.keepDisp(v.Index)
@@ -8386,7 +7787,7 @@ func (c *compiler) argRead(v *ssa.Value, site *ssa.CallSite, slow, join amd64.La
 		local = v.Args[1]
 	}
 	w := c.gpr(local, scratchA)
-	c.cmpWord(w, c.enc.Object)
+	c.heapCmpTag(w, scratchC, c.enc.TagObject)
 	fail.jump(amd64.CondE)
 	if site.Argc == 1 {
 		// arguments.length: their count, as a number.
@@ -8395,8 +7796,7 @@ func (c *compiler) argRead(v *ssa.Value, site *ssa.CallSite, slow, join amd64.La
 		fail.jump(amd64.CondA)
 		c.a.Cvtsi2sd(xScratch2, scratchA, true)
 		c.a.MovQFromX(scratchC, xScratch2)
-		c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchC)
-		c.storeImm(c.kvr(), keep+c.enc.RefOffset, 0, scratchA)
+		c.a.Store(c.kvr(), keep, scratchC)
 		c.a.Jmp(join)
 		return
 	}
@@ -8424,27 +7824,20 @@ func (c *compiler) argRead(v *ssa.Value, site *ssa.CallSite, slow, join amd64.La
 	// Go's reads bound them (jitContextArgs).
 	c.a.OpImm(amd64.Cmp, scratchB, abi.MaxGoArgs, true)
 	fail.jump(amd64.CondAE)
-	// Its words, from the argument area past the registers (argsEntry),
+	// Its 8-byte Value, from the argument area past the registers (argsEntry),
 	// a native call's frame's, as Live says.
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Op(amd64.Add, scratchB, regLocals, true)
 	area := int32(c.callRegs()) * c.enc.ValueSize
-	c.a.Load(scratchC, scratchB, area+c.enc.NumOffset)
-	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchC)
-	c.a.Load(scratchC, scratchB, area+c.enc.RefOffset)
-	c.byMarking(join, func(marking bool) {
-		c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-		c.ptrStore(marking)
-	})
+	c.a.LoadIdx(scratchC, regLocals, scratchB, 8, area)
+	c.a.Store(c.kvr(), keep, scratchC)
+	c.a.Jmp(join)
 }
 
 // argReads reports whether call site, a read of the function's own
-// arguments, is made natively where its call wrote them to its context
+// arguments, is made natively where its call wrote them to its frame
 // (argRead): code that keeps them (ssa.CallSite's FrameArgs), no
 // generator's, whose steps' contexts hold no call's arguments.
 func argReads(site *ssa.CallSite, f *ssa.Func, enc abi.Encoding) bool {
-	return site.Go == ssa.GoArgument && site.FrameArgs && !f.GenEntry && enc.ValueSize == 16 && enc.WriteBarrier != 0 &&
-		unsafe.Sizeof(abi.GoArg{}) == 16
+	return site.Go == ssa.GoArgument && site.FrameArgs && !f.GenEntry && enc.ValueSize == 8
 }
 
 // frameMades reports whether call site, a rest parameter's array or an
@@ -8452,26 +7845,19 @@ func argReads(site *ssa.CallSite, f *ssa.Func, enc abi.Encoding) bool {
 // runs as a native callee (frameMade): no generator's, whose steps'
 // contexts hold no call's arguments.
 func frameMades(site *ssa.CallSite, f *ssa.Func, enc abi.Encoding) bool {
-	return site.Go == ssa.GoHost && site.Made != ssa.MadeNone && site.Pool != 0 && !f.GenEntry && enc.ValueSize == 16 &&
-		enc.WriteBarrier != 0 && unsafe.Sizeof(abi.GoArg{}) == 16
+	return site.Go == ssa.GoHost && site.Made != ssa.MadeNone && site.Pool != 0 && !f.GenEntry && enc.ValueSize == 8
 }
 
 // frameMade makes call v, a rest parameter's array or an unmapped
 // arguments object (ssa.CallSite's Made), of the arguments a native call
-// wrote to the code's context (abi.Context's Args, Argc), as V8's code
-// allocates them inline from its frame: the next of its pool's objects --
-// `new Array(n)`'s arrays of the pool's Room, or arguments objects with
-// room for as many elements, their properties those of the realm's
-// arguments objects -- taken (poolTake), the arguments from MadeFrom its
-// elements, their count its length. A count past the pool's room has Go
-// fill it again with objects of room for it (Want), and an empty pool
-// fill it again (poolRefill), the take made again from its start, every
-// check again; anything else -- a frame Go entered the code with, more
-// arguments than a context holds -- goes to slow, where Go makes it on the
-// frame. While the collector marks, the pool's cell is cleared and the
-// elements' pointer words stored with Go's write barrier (refStore): the
-// object outlives the context its elements come from. It uses every
-// scratch register and xScratch2.
+// wrote to the code's frame argument area, as V8's code allocates them
+// inline from its frame: the next of its pool's objects taken (poolTake),
+// the arguments from MadeFrom copied into its dense ValueArray elements,
+// their count its length. A count past the pool's room has Go fill it
+// again with objects of room for it (Want), and an empty pool fill it
+// again (poolRefill), the take made again from its start, every check
+// again; anything else goes to slow, where Go makes it on the frame. It
+// uses every scratch register and xScratch0..xScratch2.
 func (c *compiler) frameMade(v *ssa.Value, site *ssa.CallSite, slow amd64.Label) {
 	vs := int32(c.enc.ValueSize)
 	// The arguments, from the argument area past the registers
@@ -8481,7 +7867,7 @@ func (c *compiler) frameMade(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 	if site.Made == ssa.MadeRest {
 		from = int32(site.MadeFrom)
 	}
-	marked, done, top, grow := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	top, grow := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(top)
 	empty := c.poolRefill(v, site.Pool, top, slow)
 	c.calledNatively()
@@ -8508,22 +7894,7 @@ func (c *compiler) frameMade(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 	c.a.Load(scratchC, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, empty)
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
 	keep := c.keepDisp(v.Index)
-	// length writes the object's length, n in scratchB, the object in
-	// scratchC: its elements' count, and an arguments object's length
-	// property, its first.
-	length := func() {
-		c.a.Store(scratchC, c.enc.ObjectElems+8, scratchB)
-		if site.Made == ssa.MadeArguments {
-			c.a.Cvtsi2sd(xScratch2, scratchB, true)
-			c.a.Load(scratchA, scratchC, c.enc.ObjectProps)
-			c.a.MovQFromX(scratchB, xScratch2)
-			c.a.Store(scratchA, c.enc.NumOffset, scratchB)
-		}
-	}
 	c.cold = append(c.cold, func() {
 		c.a.Bind(grow)
 		// Room for n, 1 plus n, asked of Go's filling.
@@ -8531,54 +7902,42 @@ func (c *compiler) frameMade(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 		c.a.Store(scratchA, abi.OffPoolWant, scratchB)
 		c.a.Jmp(empty)
 	})
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.poolTakeMarking(v, site)
-		// Each element, the object read again from the keep cell and the
-		// count from the context after each store: refStore keeps no
-		// scratch register.
-		for k := int32(0); from+k < abi.MaxGoArgs; k++ {
-			count(scratchB)
-			c.a.OpImm(amd64.Cmp, scratchB, k, true)
-			c.a.Jcc(amd64.CondBE, done)
-			c.a.Load(scratchA, c.kvr(), keep+c.enc.RefOffset)
-			c.a.Load(scratchA, scratchA, c.enc.ObjectElems)
-			c.a.Load(scratchC, regLocals, area+(from+k)*vs+c.enc.NumOffset)
-			c.a.Store(scratchA, k*vs+c.enc.NumOffset, scratchC)
-			c.a.OpImm(amd64.Add, scratchA, k*vs+c.enc.RefOffset, true)
-			c.a.Load(scratchC, regLocals, area+(from+k)*vs+c.enc.RefOffset)
-			c.refStore()
-		}
-		c.a.Jmp(done)
-	})
 	c.poolTake(v, site)
-	// The elements, from the context's Args at from: scratchA walks the
-	// object's, scratchB the context's, to their end in xScratch2.
-	loop, copied := c.a.NewLabel(), c.a.NewLabel()
+	// scratchC holds the taken Object Ref. Commit length and copy count
+	// elements from the argument area into its ValueArray, running a single
+	// StickyImmix range barrier after the copy loop.
+	_ = keep
+	c.refToPtr(scratchC, scratchC)
 	count(scratchB)
-	c.a.Load(scratchA, c.kvr(), keep+c.enc.RefOffset)
-	c.a.Load(scratchA, scratchA, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Lea(scratchC, regLocals, area+from*vs)
-	c.a.Op(amd64.Add, scratchB, scratchC, true)
-	c.a.MovQToX(xScratch2, scratchB)
-	c.a.MovRR(scratchB, scratchC)
+	c.a.Store(regCtx, abi.OffNumberTemps+16, scratchB) // total n
+	c.a.Store32(scratchC, c.enc.ArrLen, scratchB)
+	c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchB)
+	if site.Made == ssa.MadeArguments {
+		c.a.Cvtsi2sd(xScratch2, scratchB, true)
+		c.heapObjPropsPtr(scratchA, scratchC)
+		c.a.MovQFromX(scratchB, xScratch2)
+		c.a.Store(scratchA, 0, scratchB)
+		c.a.Load(scratchB, regCtx, abi.OffNumberTemps+16)
+	}
+	copied := c.a.NewLabel()
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, copied)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ArrElems)
+	c.a.Lea(scratchC, scratchA, -c.enc.ValueArrayHdrSize/8)
+	c.a.Store(regCtx, abi.OffNumberTemps, scratchC) // storeRef
+	c.refToPtr(scratchA, scratchA)                  // dstBase
+	c.a.Store32(scratchA, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchB)
+	c.a.Op(amd64.Xor, scratchB, scratchB, false) // idx = 0
+	loop := c.a.NewLabel()
 	c.a.Bind(loop)
-	c.a.MovQFromX(scratchC, xScratch2)
-	c.a.Op(amd64.Cmp, scratchB, scratchC, true)
-	c.a.Jcc(amd64.CondAE, copied)
-	c.a.Load(scratchC, scratchB, c.enc.NumOffset)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchC)
-	c.a.Load(scratchC, scratchB, c.enc.RefOffset)
-	c.a.Store(scratchA, c.enc.RefOffset, scratchC)
-	c.a.OpImm(amd64.Add, scratchA, vs, true)
-	c.a.OpImm(amd64.Add, scratchB, vs, true)
-	c.a.Jmp(loop)
+	c.a.LoadIdx(scratchC, regLocals, scratchB, 8, area+from*vs)
+	c.a.StoreIdx(scratchA, scratchB, 8, 0, scratchC)
+	c.a.OpImm(amd64.Add, scratchB, 1, true)
+	c.a.CmpMem(scratchB, regCtx, abi.OffNumberTemps+16, true)
+	c.a.Jcc(amd64.CondB, loop)
+	c.a.Load(scratchA, regCtx, abi.OffNumberTemps)
+	c.heapElemRangeBarrier(scratchA, -1, abi.OffNumberTemps+16)
 	c.a.Bind(copied)
-	c.a.Bind(done)
-	count(scratchB)
-	c.a.Load(scratchC, c.kvr(), keep+c.enc.RefOffset)
-	length()
 }
 
 // genStep is iterStep's step of a cursor over a generator of one of the
@@ -8592,14 +7951,12 @@ func (c *compiler) frameMade(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 func (c *compiler) genStep(v *ssa.Value, notGen, slow, done amd64.Label) {
 	site := v.Calls()[0]
 	fail := guardLabel(c, slow)
-	c.a.Load(scratchA, scratchB, c.enc.IterNext+c.enc.RefOffset)
-	c.cmpWord(scratchA, uint64(site.GenNext))
+	c.a.Load(scratchA, scratchB, c.enc.IterNext)
+	c.cmpWord(scratchA, c.enc.TagObject|uint64(uint32(site.GenNext)))
 	c.a.Jcc(amd64.CondNE, notGen)
-	c.a.Load(scratchC, scratchB, c.enc.IterIter+c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.a.Load(scratchA, scratchB, c.enc.IterIter+c.enc.RefOffset)
-	c.objectPart(scratchB, scratchA, scratchC, c.enc.ClassGenerator, c.enc.GenObject, fail)
+	c.a.Load(scratchA, scratchB, c.enc.IterIter)
+	c.heapExtractRef(scratchA, scratchA, scratchC, c.enc.TagObject, slow)
+	c.objectPart(scratchB, scratchA, scratchC, c.enc.ClassGenerator, 0, fail)
 	c.a.LoadU8(scratchC, scratchB, c.enc.GenState)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.GenSuspendedYield), false)
 	fail.jump(amd64.CondA)
@@ -8639,17 +7996,8 @@ func (c *compiler) genStep(v *ssa.Value, notGen, slow, done amd64.Label) {
 	c.a.Jmp(slow)
 }
 
-// genCall is genStep's call of the generator's code at its generator entry
-// (genEntry), through its function's link, t's: the generator's closure in
-// scratchA, the generator in scratchB, the cursor's state in xScratch2. The
-// state is described as a native call's (call), for Go to make the frame
-// from if the generator leaves native code, and what is live saved; the
-// generator, its cursor and the entry are written where genEntry reads
-// them. The generator returns its value, or, finished, the uninitialized
-// value -- for a destructuring's step (ssa.CallSite's Fill), undefined --
-// which goes to the step's keep cell, as a call's result; or its code goes
-// back to the step's miss, where Go makes it. A link with no entry -- code
-// not compiled yet, or that native callers do not call -- Go makes too.
+// genCall calls the generator's code at its generator entry (genStep), its
+// closure in scratchA, generator in scratchB and cursor in xScratch2.
 func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) {
 	site := v.Calls()[0]
 	c.movImm(scratchC, uint64(t.Entry))
@@ -8658,37 +8006,41 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.Store(regCtx, abi.OffGenEntry, scratchC)
 	c.a.Store(regCtx, abi.OffCallClosure, scratchA)
-	c.a.MovRR(scratchC, regCtx)
-	c.a.Store(scratchC, abi.OffGenObject, scratchB)
+	c.a.Store(regCtx, abi.OffGenObject, scratchB)
 	c.a.MovQFromX(scratchB, xScratch2)
-	c.a.Store(scratchC, abi.OffGenCursor, scratchB)
+	c.a.Store(regCtx, abi.OffGenCursor, scratchB)
 	// A loop sends undefined.
-	c.storeImm(scratchC, abi.OffGenSent+c.enc.NumOffset, c.enc.Undefined, scratchB)
-	c.a.StoreImm(scratchC, abi.OffGenSent+c.enc.RefOffset, 0)
+	c.storeImm(regCtx, abi.OffGenSent+goArgNum, c.enc.Undefined, scratchB)
+	c.a.StoreImm(regCtx, abi.OffGenSent+goArgRef, 0)
 	st, recs := c.callState(v, v.State, 0, 0, 0, -1)
 	c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
-		if sv.float {
+		switch {
+		case sv.float:
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
-		} else {
+		case sv.wide:
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
+		default:
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
 	}
-	// The cursor's word, where a register holds it, for the miss, which
-	// Go makes from it: genEntry may write any register.
+	// The cursor's word, where a register holds it, for the miss.
 	x, kept := v.Args[0], -1
 	if l := c.locAt(x); !c.isLazy(x) && l.reg >= 0 {
 		kept = l.reg
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.NumOffset, amd64.Reg(kept))
+		c.a.Store(regCtx, abi.OffGoArgs+goArgNum, amd64.Reg(kept))
 	}
 	restore := func() {
 		for _, sv := range saves {
-			if sv.float {
+			switch {
+			case sv.float:
 				c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
-			} else {
+			case sv.wide:
+				c.spillLoadWide(amd64.Reg(sv.reg), sv.slot)
+			default:
 				c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 			}
 		}
@@ -8701,175 +8053,124 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	c.a.LeaLabel(amd64.R10, miss)
 	c.calleeDepth()
 	c.a.JmpMem(regCtx, abi.OffGenEntry)
-	// The generator returned (yieldExit, genFinish), or Go finished it
-	// (resumeCall): its result's words in retNum and retRef.
+	// The generator returned, or Go finished it: its 8-byte Value in retNum.
 	c.bindCont(back)
 	if site.Fill {
 		value := c.a.NewLabel()
 		c.cmpWord(retNum, c.enc.Uninitialized)
 		c.a.Jcc(amd64.CondNE, value)
 		c.movImm(retNum, c.enc.Undefined)
-		c.movImm(retRef, 0)
 		c.a.Bind(value)
 	}
-	// Its pointer word stored with Go's write barrier while the collector
-	// marks, as a call's result is: the keep cell outlives the frame it
-	// came from.
-	at := c.keepDisp(v.Index)
-	marked, stored := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, retRef)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, retNum)
-	c.a.Bind(stored)
+	c.a.Store(c.kvr(), c.keepDisp(v.Index), retNum)
 	restore()
 	c.a.Jmp(done)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.a.Store(c.kvr(), at+c.enc.NumOffset, retNum)
-		c.a.Lea(scratchA, c.kvr(), at+c.enc.RefOffset)
-		c.refStore()
-		c.a.Jmp(stored)
-	})
 	// Its code could not resume it: Go steps it, from the registers as
 	// they were.
 	c.a.Bind(miss)
 	restore()
 	if kept >= 0 {
-		c.a.Load(amd64.Reg(kept), regCtx, abi.OffGoArgs+c.enc.NumOffset)
+		c.a.Load(amd64.Reg(kept), regCtx, abi.OffGoArgs+goArgNum)
 	}
 	c.a.Jmp(slow)
 }
 
-// genForOf makes v, a for...of's cursor Go would make (ssa.CallSite's
-// GenIter), of a generator with room for its loop's cursor that iterates
-// as the intrinsics do, the VM's startForOf's first case: the cursor the
-// room's, its object's class a cursor's, its iterator the generator and
-// its next the realm's, the room taken -- the pointer words written with
-// Go's write barrier while the collector marks. Anything else goes to
-// slow, where Go makes it. It goes on at done, the cursor in the call's
-// keep cell. It uses every scratch register and xScratch0.
+// genForOf takes a for...of cursor over a generator from the generator's
+// room (genLoopBlock.cur). It uses scratchA..C and xScratch0.
 func (c *compiler) genForOf(v *ssa.Value, slow, done amd64.Label) {
 	site := v.Calls()[0]
 	fail := guardLabel(c, slow)
-	x := v.Args[0]
-	r := c.gpr(x, scratchA)
-	c.cmpWord(r, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.pointerWord(x, r)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
-	// A generator with its room, no property of its own.
-	c.a.LoadU8(scratchA, scratchB, c.enc.ObjectClass)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassGenerator), false)
-	fail.jump(amd64.CondNE)
-	c.a.LoadU8(scratchA, scratchB, c.enc.GenObject+c.enc.GenRoom)
+	w := c.gpr(v.Args[0], scratchA)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.a.MovQToX(xScratch2, scratchB) // save genObjRef
+	c.objectPart(scratchC, scratchB, scratchA, c.enc.ClassGenerator, 0, fail)
+	c.a.LoadU8(scratchA, scratchC, c.enc.GenRoom)
 	c.a.Op(amd64.Test, scratchA, scratchA, false)
-	fail.jump(amd64.CondE)
-	c.a.LoadU32(scratchA, scratchB, c.enc.ObjectPropsLen)
-	c.a.Op(amd64.Test, scratchA, scratchA, false)
-	fail.jump(amd64.CondNE)
-	// Its prototype an ordinary object with none, the chain up from that
-	// the cache's, valid.
+	c.a.Jcc(amd64.CondE, slow)
+	c.refToPtr(scratchA, scratchB)
+	c.heapObjPropsLen(scratchC, scratchA, scratchB)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.MovQFromX(scratchB, xScratch2)
 	c.loadProtoPlain(scratchC, scratchB)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	fail.jump(amd64.CondE)
-	c.a.LoadU8(scratchA, scratchC, c.enc.ObjectClass)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassObject), false)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.MovQToX(xScratch1, scratchC) // save protoRef
+	c.refToPtr(scratchA, scratchC)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassObject), false)
 	fail.jump(amd64.CondNE)
-	c.a.LoadU32(scratchA, scratchC, c.enc.ObjectPropsLen)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	fail.jump(amd64.CondNE)
+	c.heapObjPropsLen(scratchB, scratchA, scratchC)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.MovQFromX(scratchC, xScratch1)
 	c.loadProtoPlain(scratchC, scratchC)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	fail.jump(amd64.CondE)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, slow)
 	c.movImm(scratchA, uint64(site.GenIter))
-	c.a.CmpMem(scratchC, scratchA, c.enc.GenIterFrom, true)
+	c.a.LoadU32(scratchB, scratchA, c.enc.GenIterFrom)
+	c.a.Op(amd64.Cmp, scratchC, scratchB, false)
 	fail.jump(amd64.CondNE)
 	c.a.Load(scratchC, scratchA, c.enc.GenIterCell)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	fail.jump(amd64.CondE)
-	c.a.LoadU8(scratchC, scratchC, 0)
-	c.a.Op(amd64.Test, scratchC, scratchC, false)
-	fail.jump(amd64.CondE)
-	c.a.MovQToX(xScratch0, scratchB)
-	// Its next and Symbol.iterator, where the cache found them, the
-	// realm's.
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.TestMem8(scratchC, 0, 0xFF)
+	c.a.Jcc(amd64.CondE, slow)
 	for _, k := range [...]struct {
 		obj, idx int32
 		want     uintptr
 	}{{c.enc.GenIterNextObj, c.enc.GenIterNextIdx, site.GenNext}, {c.enc.GenIterIterObj, c.enc.GenIterIterIdx, site.GenIterFn}} {
 		c.movImm(scratchA, uint64(site.GenIter))
-		c.a.Load(scratchC, scratchA, k.obj)
-		c.a.Op(amd64.Test, scratchC, scratchC, true)
-		fail.jump(amd64.CondE)
+		c.a.LoadU32(scratchC, scratchA, k.obj)
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		c.a.Jcc(amd64.CondE, slow)
 		c.a.LoadU32(scratchA, scratchA, k.idx)
-		c.a.LoadU32(scratchB, scratchC, c.enc.ObjectPropsLen)
+		c.refToPtr(scratchC, scratchC)
+		c.a.MovQToX(xScratch0, scratchA) // save k.idx
+		c.a.MovQToX(xScratch1, scratchC) // save holder ptr
+		c.heapObjPropsLen(scratchB, scratchC, scratchA)
+		c.a.MovQFromX(scratchA, xScratch0)
 		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 		fail.jump(amd64.CondAE)
-		c.a.Load(scratchB, scratchC, c.enc.ObjectProps)
-		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-		c.a.Op(amd64.Add, scratchB, scratchA, true)
-		c.a.Load(scratchB, scratchB, c.enc.RefOffset)
-		c.cmpWord(scratchB, uint64(k.want))
+		c.a.MovQFromX(scratchC, xScratch1)
+		c.heapObjPropsPtr(scratchB, scratchC)
+		c.a.LoadIdx(scratchB, scratchB, scratchA, 8, 0)
+		c.cmpWord(scratchB, c.enc.TagObject|uint64(uint32(k.want)))
 		fail.jump(amd64.CondNE)
 	}
-	// The room's cursor: its class, its iterator's and next's number
-	// words; the room taken.
-	c.a.MovQFromX(scratchB, xScratch0)
+	c.a.MovQFromX(scratchA, xScratch2) // genObjRef
+	c.heapExoticData(scratchB, scratchA, scratchC)
 	c.a.Lea(scratchC, scratchB, c.enc.GenRoomCursor)
-	c.a.MovImm(scratchA, uint64(c.enc.ClassCursor))
-	c.a.Store8(scratchC, c.enc.ObjectClass, scratchA)
+	c.a.LoadU32(scratchA, scratchC, 0) // blk.cur.obj Ref
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.MovQToX(xScratch1, scratchA) // save curObjRef
+	c.a.Op(amd64.Xor, scratchA, scratchA, false)
+	c.a.Store8(scratchB, c.enc.GenRoom, scratchA)
 	st := c.enc.IterState
-	c.movImm(scratchA, c.enc.Object)
-	c.a.Store(scratchC, st+c.enc.IterIter+c.enc.NumOffset, scratchA)
-	c.a.Store(scratchC, st+c.enc.IterNext+c.enc.NumOffset, scratchA)
-	c.a.MovImm(scratchA, 0)
-	c.a.Store8(scratchB, c.enc.GenObject+c.enc.GenRoom, scratchA)
-	keep := c.keepDisp(v.Index)
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Object, scratchA)
-	// Its pointer words, and the cursor to the call's keep cell -- with Go's
-	// write barrier while the collector marks (refStore), which keeps no
-	// scratch register: the cursor is read again from the keep cell.
-	marked := c.a.NewLabel()
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.a.Store(scratchC, st+c.enc.IterIter+c.enc.RefOffset, scratchB)
-	c.movImm(scratchA, uint64(site.GenNext))
-	c.a.Store(scratchC, st+c.enc.IterNext+c.enc.RefOffset, scratchA)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.movImm(scratchA, c.enc.TagObject)
+	c.a.Op(amd64.Or, scratchB, scratchA, true)
+	c.a.Store(scratchC, st+c.enc.IterIter, scratchB)
+	c.storeImm(scratchC, st+c.enc.IterNext, c.enc.TagObject|uint64(uint32(site.GenNext)), scratchB)
+	// Ensure curObj is logged if old before holding a young genObjRef.
+	c.a.MovQFromX(scratchC, xScratch1)
+	curLogged := c.a.NewLabel()
+	c.refToPtr(scratchA, scratchC)
+	c.a.TestMem8(scratchA, c.enc.HeaderFlags, uint8(c.enc.FlagLogged))
+	c.a.Jcc(amd64.CondNE, curLogged)
+	c.heapRememberObj()
+	c.a.Bind(curLogged)
+	c.a.MovQFromX(scratchC, xScratch1)
+	c.movImm(scratchA, c.enc.TagObject)
+	c.a.Op(amd64.Or, scratchC, scratchA, true)
+	c.a.Store(c.kvr(), c.keepDisp(v.Index), scratchC)
 	c.a.Jmp(done)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-		c.refStore()
-		c.a.Load(scratchC, c.kvr(), keep+c.enc.RefOffset)
-		c.a.Lea(scratchA, scratchC, st+c.enc.IterIter+c.enc.RefOffset)
-		c.a.Lea(scratchC, scratchC, -c.enc.GenRoomCursor)
-		c.refStore()
-		c.a.Load(scratchC, c.kvr(), keep+c.enc.RefOffset)
-		c.a.Lea(scratchA, scratchC, st+c.enc.IterNext+c.enc.RefOffset)
-		c.movImm(scratchC, uint64(site.GenNext))
-		c.refStore()
-		c.a.Jmp(done)
-	})
 }
 
-// genMake makes v, a call Go would make of a generator function
-// (ssa.CallSite's GenMake), where it calls that function and the function's
-// prototype is the pool's: the pool's next generator, made as a call of the
-// function with no arguments makes one, the call's receiver -- or
-// undefined, a plain call's -- and its arguments, up to the function's
-// parameters and locals, written to it, as V8's code allocates a
-// generator object -- while the collector marks too, the pool's cell
-// cleared and the pointer words written through Go's write barrier
-// (genMakeMarking). For any other function it goes to slow, where Go makes
-// the call -- and, the pool run out, fills it again. It reads the call's
-// operands after its checks, which call nothing. It goes on at done, the
-// generator in the call's keep cell. It uses every scratch register and
-// xScratch0.
+// genMake takes the pool's next generator for a call of a generator function
+// and writes the receiver and arguments to it. It uses scratchA..C and
+// xScratch2 (holding genObjRef while arguments are read).
 func (c *compiler) genMake(v *ssa.Value, slow, done amd64.Label) {
 	site := v.Calls()[0]
 	fail := guardLabel(c, slow)
@@ -8878,141 +8179,80 @@ func (c *compiler) genMake(v *ssa.Value, slow, done amd64.Label) {
 		at = 1
 	}
 	callee := v.Args[at]
-	c.pointerWord(callee, c.gpr(callee, scratchA))
-	c.cmpWord(scratchB, uint64(site.GenMake))
+	w := c.gpr(callee, scratchA)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(uint32(site.GenMake)), false)
 	fail.jump(amd64.CondNE)
-	// Its prototype the pool's, as a construction's is checked
-	// (constructGuards), and a generator in the pool: one run out, Go's
-	// call fills again (the VM's jitGoCall).
-	c.a.LoadU32(scratchA, scratchB, c.enc.ObjectPropsLen)
+	// Its prototype the pool's, a generator in the pool.
+	c.refToPtr(scratchB, scratchB)
+	c.a.MovQToX(xScratch2, scratchB) // save callee ptr
+	c.heapObjPropsLen(scratchA, scratchB, scratchC)
 	c.a.OpImm(amd64.Cmp, scratchA, int32(site.ProtoIndex), true)
 	fail.jump(amd64.CondBE)
-	c.a.Load(scratchA, scratchB, c.enc.ObjectShape)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.LoadU32(scratchA, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchA, scratchA, scratchC, slow)
 	c.a.Load(scratchA, scratchA, c.enc.ShapeKeys)
 	c.a.LoadU32(scratchA, scratchA, int32(site.ProtoIndex)*c.enc.KeySize+c.enc.PropertyKey)
 	c.a.OpImm(amd64.Cmp, scratchA, int32(site.ProtoKey), false)
 	fail.jump(amd64.CondNE)
-	c.a.Load(scratchA, scratchB, c.enc.ObjectProps)
-	c.a.Load(scratchC, scratchA, int32(site.ProtoIndex)*c.enc.ValueSize+c.enc.RefOffset)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.heapObjPropsPtr(scratchA, scratchB)
+	c.a.Load(scratchC, scratchA, int32(site.ProtoIndex)*c.enc.ValueSize)
 	c.movImm(scratchA, uint64(site.Pool))
-	c.a.Load(scratchB, scratchA, abi.OffPoolProto)
+	c.a.LoadU32(scratchB, scratchA, abi.OffPoolProtoRef)
+	c.movImm(scratchA, c.enc.TagObject)
+	c.a.Op(amd64.Or, scratchB, scratchA, true)
 	c.a.Op(amd64.Cmp, scratchC, scratchB, true)
 	fail.jump(amd64.CondNE)
+	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
-	marked := c.a.NewLabel()
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchC, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	// The pool's next generator, its cell cleared: nothing has seen it.
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.a.StoreImm(scratchB, abi.OffPoolObjects, 0)
-	c.a.MovQToX(xScratch0, scratchC)
-	// put writes x's words at off from the generator, or, vals, from its
-	// values.
+	c.a.Jcc(amd64.CondE, slow)
+	c.poolPop()
+	c.a.MovQToX(xScratch2, scratchC) // save genObjRef
 	put := func(x *ssa.Value, off int32, vals bool) {
 		r := c.gpr(x, scratchA)
-		if c.scalar(x) {
-			c.movImm(scratchB, 0)
-		} else {
-			c.pointerWord(x, r)
-		}
-		c.a.MovQFromX(scratchC, xScratch0)
+		c.a.MovQFromX(scratchB, xScratch2)
+		c.heapExoticData(scratchB, scratchB, scratchC)
 		if vals {
-			c.a.Load(scratchC, scratchC, c.enc.GenObject+c.enc.GenVals)
+			c.a.Load(scratchB, scratchB, c.enc.GenVals)
 		}
-		c.a.Store(scratchC, off+c.enc.NumOffset, r)
-		c.a.Store(scratchC, off+c.enc.RefOffset, scratchB)
+		c.a.Store(scratchB, off, r)
 	}
 	genMakeArgs(v, c.enc, put)
-	keep := c.keepDisp(v.Index)
-	c.a.MovQFromX(scratchC, xScratch0)
-	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Object, scratchA)
+	// Ensure genObjRef is logged if old (from pool) after writing this/args.
+	c.a.MovQFromX(scratchC, xScratch2)
+	genLogged := c.a.NewLabel()
+	c.refToPtr(scratchA, scratchC)
+	c.a.TestMem8(scratchA, c.enc.HeaderFlags, uint8(c.enc.FlagLogged))
+	c.a.Jcc(amd64.CondNE, genLogged)
+	c.heapRememberObj()
+	c.a.Bind(genLogged)
+	c.a.MovQFromX(scratchC, xScratch2)
+	c.movImm(scratchA, c.enc.TagObject)
+	c.a.Op(amd64.Or, scratchC, scratchA, true)
+	c.a.Store(c.kvr(), c.keepDisp(v.Index), scratchC)
 	c.a.Jmp(done)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.genMakeMarking(v)
-		c.a.Jmp(done)
-	})
 }
 
-// genMakeMarking is genMake's taking of the generator while the collector
-// marks, its checks made: the receiver's and the arguments' pointer words
-// written into it with the barrier (refStore), as an array literal's
-// elements are -- the generator outlives the frame they come from -- while
-// the pool still holds it, then the pool's cell cleared with Go's write
-// barrier (poolTakeMarking), which shades the generator. refStore keeps no
-// scratch register, so the generator is read again from the pool at each.
-// Kept in the call's keep cell only once every operand is read, as an
-// array literal's array is (arrayLiteral): an operand may be kept there.
-func (c *compiler) genMakeMarking(v *ssa.Value) {
-	site := v.Calls()[0]
-	genMakeArgs(v, c.enc, func(x *ssa.Value, off int32, vals bool) {
-		r := c.gpr(x, scratchA)
-		if c.scalar(x) {
-			c.movImm(scratchB, 0)
-		} else {
-			c.pointerWord(x, r)
-		}
-		c.a.MovQToX(xScratch0, r)
-		c.a.MovQToX(xScratch1, scratchB)
-		c.poolNext(site.Pool)
-		if vals {
-			c.a.Load(scratchC, scratchC, c.enc.GenObject+c.enc.GenVals)
-		}
-		c.a.MovQFromX(scratchB, xScratch0)
-		c.a.Store(scratchC, off+c.enc.NumOffset, scratchB)
-		c.a.Lea(scratchA, scratchC, off+c.enc.RefOffset)
-		c.a.MovQFromX(scratchC, xScratch1)
-		c.refStore()
-	})
-	c.poolTakeMarking(v, site)
-}
-
-// genNext makes v, a method call Go would make (ssa.CallSite's Gens on a
-// call), where it calls the realm's generators' next (GenNext) on a
-// generator of one of the functions the call has met, suspended at its
-// start or at a yield, not in a yield*, of no rare part, its closure of
-// the caller's environment and realm, whose code has a generator entry:
-// by a native call of the generator's code (genNextCall), as a loop's step
-// makes one (genStep), the call's argument the value sent in. Anything
-// else goes to slow, where Go makes the call; the call made, it goes on at
-// done, the result in the call's keep cell.
+// genNext calls the realm's generators' next natively on a generator of one
+// of the functions the call has met (genNextCall); anything else to slow.
 func (c *compiler) genNext(v *ssa.Value, slow, done amd64.Label) {
 	site := v.Calls()[0]
 	fail := guardLabel(c, slow)
 	recv, callee := v.Args[0], v.Args[1]
 	if site.Argc == 1 {
-		// The value sent in, its words, which the call writes once its
-		// checks pass.
-		x := v.Args[2]
-		r := c.gpr(x, scratchA)
-		c.a.MovQToX(xScratch0, r)
-		if c.scalar(x) {
-			c.movImm(scratchB, 0)
-		} else {
-			c.pointerWord(x, r)
-		}
-		c.a.MovQToX(xScratch1, scratchB)
+		c.a.MovQToX(xScratch0, c.gpr(v.Args[2], scratchA))
 	}
-	// The function called, the realm's next: its pointer word.
-	c.pointerWord(callee, c.gpr(callee, scratchA))
-	c.cmpWord(scratchB, uint64(site.GenNext))
+	// The function called, the realm's next.
+	w := c.gpr(callee, scratchA)
+	c.cmpWord(w, c.enc.TagObject|uint64(uint32(site.GenNext)))
 	fail.jump(amd64.CondNE)
 	// The receiver, a generator.
-	r := c.gpr(recv, scratchA)
-	c.cmpWord(r, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.pointerWord(recv, r)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
-	c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassGenerator, c.enc.GenObject, fail)
+	rw := c.gpr(recv, scratchA)
+	c.heapExtractRef(scratchB, rw, scratchC, c.enc.TagObject, slow)
+	c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassGenerator, 0, fail)
 	c.a.LoadU8(scratchC, scratchB, c.enc.GenState)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.GenSuspendedYield), false)
 	fail.jump(amd64.CondA)
@@ -9022,7 +8262,7 @@ func (c *compiler) genNext(v *ssa.Value, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.GenRare)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondNE)
-	// The generator's frame's depth below the limit.
+	// A context for the generator's frame.
 	c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
 	fail.jump(amd64.CondAE)
 	c.a.Load(scratchA, scratchB, c.enc.GenClosure)
@@ -9052,19 +8292,9 @@ func (c *compiler) genNext(v *ssa.Value, slow, done amd64.Label) {
 	c.a.Jmp(slow)
 }
 
-// genNextCall is genNext's call of the generator's code at its generator
-// entry (genEntry), as genCall's for a step: the generator's closure in
-// scratchA, the generator in scratchB, the value sent in, of a call of one
-// argument, in xScratch0 and xScratch1. The next context has no cursor
-// (abi.Context's GenCursor): the generator's code returns what it yields,
-// or, its body returned, what that returned, with the context's generator
-// 0 (genFinish); and where Go finished its level, the result object, the
-// context's generator 1. The call's result is { value, done } of the
-// first two, the pool's next object (ssa.CallSite's Pool) with the value
-// and the done written to it, with Go's write barrier while the collector
-// marks -- or, the pool empty, Go's (ssa.GoIterResult), which fills it
-// again -- and the third as it is. Code that could not resume the generator goes back
-// to slow, where Go makes the call.
+// genNextCall calls the generator's code at its generator entry (genNext),
+// builds { value, done } from site.Pool (or GoIterResult if empty), and
+// returns at done.
 func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) {
 	site := v.Calls()[0]
 	vs := int32(c.enc.ValueSize)
@@ -9074,17 +8304,15 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.Store(regCtx, abi.OffGenEntry, scratchC)
 	c.a.Store(regCtx, abi.OffCallClosure, scratchA)
-	c.a.MovRR(scratchC, regCtx)
-	c.a.Store(scratchC, abi.OffGenObject, scratchB)
-	c.a.StoreImm(scratchC, abi.OffGenCursor, 0)
+	c.a.Store(regCtx, abi.OffGenObject, scratchB)
+	c.a.StoreImm(regCtx, abi.OffGenCursor, 0)
 	if site.Argc == 1 {
 		c.a.MovQFromX(scratchB, xScratch0)
-		c.a.Store(scratchC, abi.OffGenSent+c.enc.NumOffset, scratchB)
-		c.a.MovQFromX(scratchB, xScratch1)
-		c.a.Store(scratchC, abi.OffGenSent+c.enc.RefOffset, scratchB)
+		c.a.Store(regCtx, abi.OffGenSent+goArgNum, scratchB)
+		c.a.StoreImm(regCtx, abi.OffGenSent+goArgRef, 0)
 	} else {
-		c.storeImm(scratchC, abi.OffGenSent+c.enc.NumOffset, c.enc.Undefined, scratchB)
-		c.a.StoreImm(scratchC, abi.OffGenSent+c.enc.RefOffset, 0)
+		c.storeImm(regCtx, abi.OffGenSent+goArgNum, c.enc.Undefined, scratchB)
+		c.a.StoreImm(regCtx, abi.OffGenSent+goArgRef, 0)
 	}
 	st, recs := c.callState(v, v.State, 0, 0, 0, -1)
 	c.callRecords(v, recs)
@@ -9092,17 +8320,23 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
-		if sv.float {
+		switch {
+		case sv.float:
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
-		} else {
+		case sv.wide:
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
+		default:
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
 	}
 	restore := func() {
 		for _, sv := range saves {
-			if sv.float {
+			switch {
+			case sv.float:
 				c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
-			} else {
+			case sv.wide:
+				c.spillLoadWide(amd64.Reg(sv.reg), sv.slot)
+			default:
 				c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 			}
 		}
@@ -9115,24 +8349,13 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	c.a.LeaLabel(amd64.R10, miss)
 	c.calleeDepth()
 	c.a.JmpMem(regCtx, abi.OffGenEntry)
-	// The generator returned (yieldExit, genFinish), or Go finished it
-	// (resumeCall): what it gave in retNum and retRef, to the call's keep
-	// cell first, its pointer word with Go's write barrier while the
-	// collector marks.
+	// The generator returned, or Go finished it: its 8-byte Value to keep cell.
 	c.bindCont(back)
 	at := c.keepDisp(v.Index)
-	marked, stored := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, retRef)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, retNum)
-	c.a.Bind(stored)
+	c.a.Store(c.kvr(), at, retNum)
 	restore()
-	// The result object Go made, which the keep cell holds; or done, the
-	// context's generator 0, or not.
-	c.a.MovRR(scratchA, regCtx)
-	c.a.Load(scratchA, scratchA, abi.OffGenObject)
+	// The object Go made, the context's generator 1; or done, 0, or not.
+	c.a.Load(scratchA, regCtx, abi.OffGenObject)
 	c.a.OpImm(amd64.Cmp, scratchA, 1, true)
 	c.a.Jcc(amd64.CondE, done)
 	word := c.a.NewLabel()
@@ -9142,71 +8365,39 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	c.movImm(scratchC, c.enc.True)
 	c.a.Bind(word)
 	c.a.MovQToX(xScratch1, scratchC)
-	// The pool's next object: the value and the done its two properties,
-	// and it the call's result -- with Go's write barrier while the
-	// collector marks (marking). A pool run out Go fills again, making the
-	// object (goMake).
-	goMake, marking := c.a.NewLabel(), c.a.NewLabel()
+	// Take the pool's next { value, done } result object, or Go's if empty.
+	goMake := c.a.NewLabel()
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, goMake)
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchC, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marking)
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.a.StoreImm(scratchB, abi.OffPoolObjects, 0)
-	c.a.Load(scratchA, scratchC, c.enc.ObjectProps)
-	c.a.Load(scratchB, c.kvr(), at+c.enc.NumOffset)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
-	c.a.Load(scratchB, c.kvr(), at+c.enc.RefOffset)
-	c.a.Store(scratchA, c.enc.RefOffset, scratchB)
+	c.poolPop()
+	c.a.MovQToX(xScratch0, scratchC) // save resObjRef
+	c.refToPtr(scratchA, scratchC)
+	c.heapObjPropsPtr(scratchA, scratchA)
+	c.a.Load(scratchB, c.kvr(), at)
+	c.a.Store(scratchA, 0, scratchB)
 	c.a.MovQFromX(scratchB, xScratch1)
-	c.a.Store(scratchA, vs+c.enc.NumOffset, scratchB)
-	c.a.StoreImm(scratchA, vs+c.enc.RefOffset, 0)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
-	c.storeImm(c.kvr(), at+c.enc.NumOffset, c.enc.Object, scratchA)
+	c.a.Store(scratchA, vs, scratchB)
+	c.a.Load(scratchB, c.kvr(), at)
+	c.heapObjBarrier(scratchC, scratchB)
+	c.a.MovQFromX(scratchC, xScratch0)
+	c.movImm(scratchA, c.enc.TagObject)
+	c.a.Op(amd64.Or, scratchC, scratchA, true)
+	c.a.Store(c.kvr(), at, scratchC)
 	c.a.Jmp(done)
 	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.a.Store(c.kvr(), at+c.enc.NumOffset, retNum)
-		c.a.Lea(scratchA, c.kvr(), at+c.enc.RefOffset)
-		c.refStore()
-		c.a.Jmp(stored)
-		// While the collector marks: the pool's next object given the
-		// value while the pool holds it, its pointer word with the barrier
-		// (refStore), then taken (poolTakeMarking), its cell cleared with
-		// the barrier, which shades it, and the keep cell given it in the
-		// value's place -- shaded by the store into the object.
-		c.a.Bind(marking)
-		c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-		c.a.Op(amd64.Add, scratchB, scratchA, true)
-		c.a.Load(scratchC, scratchB, abi.OffPoolObjects-8)
-		c.a.Load(scratchC, scratchC, c.enc.ObjectProps)
-		c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
-		c.a.Store(scratchC, c.enc.NumOffset, scratchA)
-		c.a.MovQFromX(scratchA, xScratch1)
-		c.a.Store(scratchC, vs+c.enc.NumOffset, scratchA)
-		c.a.StoreImm(scratchC, vs+c.enc.RefOffset, 0)
-		c.a.Lea(scratchA, scratchC, c.enc.RefOffset)
-		c.a.Load(scratchC, c.kvr(), at+c.enc.RefOffset)
-		c.refStore()
-		c.poolTakeMarking(v, site)
-		c.a.Jmp(done)
 		// Go makes the object, of the value the keep cell holds, and
 		// fills the pool again if it ran out.
 		c.a.Bind(goMake)
-		c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.NumOffset, scratchA)
-		c.a.Load(scratchA, c.kvr(), at+c.enc.RefOffset)
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+		c.a.Load(scratchA, c.kvr(), at)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgRef, 0)
 		c.a.MovQFromX(scratchA, xScratch1)
-		c.a.Store(regCtx, abi.OffGoArgs+vs+c.enc.NumOffset, scratchA)
-		c.storeImm(regCtx, abi.OffGoArgs+2*vs+c.enc.RefOffset, uint64(site.Pool), scratchA)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
+		c.movImm(scratchA, uint64(site.Pool))
+		c.storeGoArgPtr(2, scratchA)
 		c.callGo(v, uint64(ssa.GoIterResult), v.Index)
 		c.a.Jmp(done)
 	})
@@ -9219,100 +8410,92 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 
 // mapStep is iterStep's step of a for...of over a Map's or a Set's
 // iterator whose next is one of nexts (ssa.CallSite's MapNexts), the
-// cursor's state in scratchB: the entry at the iterator's place, where it
-// is live and the iterator has not lost its place -- its key, or its value,
-// to the call's keep cell, and its place moved past it, as jsMap's next
-// moves it -- as V8 inlines a Map iterator's next. Anything else goes to
-// slow, where Go steps it: a deleted entry, the end, a collection
-// compacted since, an iterator of entries, whose step makes an array. It
-// uses every scratch register and xScratch2, and no other.
+// cursor's state in scratchB. It uses scratchA..scratchC and
+// xScratch0..xScratch2.
 func (c *compiler) mapStep(v *ssa.Value, nexts [2]uintptr, slow amd64.Label) {
 	fail := guardLabel(c, slow)
-	// The iterator's next, one of the realm's.
 	have := c.a.NewLabel()
-	c.a.Load(scratchA, scratchB, c.enc.IterNext+c.enc.RefOffset)
+	c.a.MovQToX(xScratch2, scratchB) // save *iterState
+	c.a.Load(scratchA, scratchB, c.enc.IterNext)
+	c.heapExtractRef(scratchB, scratchA, scratchC, c.enc.TagObject, slow)
 	for _, n := range nexts {
 		if n != 0 {
-			c.cmpWord(scratchA, uint64(n))
+			c.movImm(scratchC, uint64(n))
+			c.a.Op(amd64.Cmp, scratchB, scratchC, false)
 			c.a.Jcc(amd64.CondE, have)
 		}
 	}
 	c.a.Jmp(slow)
 	c.a.Bind(have)
-	// The iterator, an object whose data is a Map's or a Set's iterator's,
-	// not done, of keys or of values.
-	c.a.Load(scratchC, scratchB, c.enc.IterIter+c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.a.Load(scratchA, scratchB, c.enc.IterIter+c.enc.RefOffset)
-	c.objectData(scratchB, scratchA, scratchC, c.enc.MapIterData, fail)
-	c.a.LoadU8(scratchC, scratchB, c.enc.MapIterDone)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.Load(scratchA, scratchB, c.enc.IterIter)
+	c.heapExtractRef(scratchB, scratchA, scratchC, c.enc.TagObject, slow)
+	c.objectData(scratchA, scratchB, scratchC, c.enc.MapIterData, fail)
+	c.a.MovQToX(xScratch2, scratchA) // save *mapIterData
+	c.a.LoadU8(scratchC, scratchA, c.enc.MapIterDone)
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
-	fail.jump(amd64.CondNE)
+	c.a.Jcc(amd64.CondNE, slow)
 	kind := c.a.NewLabel()
-	c.a.LoadU8(scratchC, scratchB, c.enc.MapIterKind)
+	c.a.LoadU8(scratchC, scratchA, c.enc.MapIterKind)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.MapKeys), false)
 	c.a.Jcc(amd64.CondE, kind)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.MapValues), false)
 	fail.jump(amd64.CondNE)
 	c.a.Bind(kind)
-	c.a.MovQToX(xScratch2, scratchB)
-	// Its collection, not compacted since it found its place, and its
-	// place within the entries.
-	c.a.Load(scratchA, scratchB, c.enc.MapIterMap)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	fail.jump(amd64.CondE)
-	c.a.LoadU32(scratchC, scratchB, c.enc.MapIterGen)
-	c.a.CmpMem(scratchC, scratchA, c.enc.MapGen, false)
+	c.a.Load(scratchB, scratchA, c.enc.MapIterMap) // scratchB = *jsMap
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.LoadU32(scratchC, scratchA, c.enc.MapIterGen)
+	c.a.CmpMem(scratchC, scratchB, c.enc.MapGen, false)
 	fail.jump(amd64.CondNE)
-	c.a.Load(scratchB, scratchB, c.enc.MapIterAt)
-	c.a.CmpMem(scratchB, scratchA, c.enc.MapEntries+8, true)
+	c.a.Load(scratchC, scratchA, c.enc.MapIterAt) // scratchC = idx
+	c.a.CmpMem(scratchC, scratchB, c.enc.MapEntriesLen, true)
 	fail.jump(amd64.CondAE)
-	// The entry, live, and its key or value no hole.
-	c.a.Load(scratchA, scratchA, c.enc.MapEntries)
-	c.movImm(scratchC, uint64(c.enc.MapEntrySize))
-	c.a.Imul(scratchC, scratchB)
+	c.a.MovQToX(xScratch0, scratchB) // save *jsMap
+	c.a.MovQToX(xScratch1, scratchC) // save idx
+	c.a.LoadU32(scratchA, scratchB, c.enc.MapEntries)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.refToPtr(scratchA, scratchA)
+	c.a.ShiftImm(amd64.Shl, scratchC, 4, true) // 2 8-byte Values (key, value) per entry
 	c.a.Op(amd64.Add, scratchA, scratchC, true)
-	c.a.Load(scratchC, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.MapDeleted)
+	c.a.OpImm(amd64.Add, scratchA, c.enc.ValueArrayHdrSize, true)
+	c.a.Load(scratchC, scratchA, 0)
+	c.movImm(scratchB, c.enc.MapDeleted)
+	c.a.Op(amd64.Cmp, scratchC, scratchB, true)
 	fail.jump(amd64.CondE)
-	// The key, or the value, to the keep cell.
-	keep := c.keepDisp(v.Index)
-	values, stored := c.a.NewLabel(), c.a.NewLabel()
-	c.a.MovQFromX(scratchC, xScratch2)
-	c.a.LoadU8(scratchC, scratchC, c.enc.MapIterKind)
-	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.MapKeys), false)
+	values, got := c.a.NewLabel(), c.a.NewLabel()
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.LoadU8(scratchB, scratchB, c.enc.MapIterKind)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.MapKeys), false)
 	c.a.Jcc(amd64.CondNE, values)
-	for i, at := range [2]int32{0, c.enc.MapEntryValue} {
-		if i == 1 {
-			c.a.Jmp(stored)
-			c.a.Bind(values)
-		}
-		c.a.Load(scratchC, scratchA, at+c.enc.NumOffset)
-		c.cmpWord(scratchC, c.enc.Uninitialized)
-		fail.jump(amd64.CondE)
-		c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchC)
-		c.a.Load(scratchC, scratchA, at+c.enc.RefOffset)
-		c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchC)
-	}
-	c.a.Bind(stored)
-	// Its place past the entry, which is its last.
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.MovQFromX(scratchC, xScratch2)
-	c.a.Store(scratchC, c.enc.MapIterAt, scratchB)
-	c.a.Load(scratchB, scratchA, c.enc.MapEntrySeq)
-	c.a.Store(scratchC, c.enc.MapIterLast, scratchB)
+	c.a.Jmp(got)
+	c.a.Bind(values)
+	c.a.Load(scratchC, scratchA, 8)
+	c.a.Bind(got)
+	c.movImm(scratchB, c.enc.Uninitialized)
+	c.a.Op(amd64.Cmp, scratchC, scratchB, true)
+	fail.jump(amd64.CondE)
+	c.a.Store(c.kvr(), c.keepDisp(v.Index), scratchC)
+	c.a.MovQFromX(scratchA, xScratch2) // *mapIterData
+	c.a.MovQFromX(scratchB, xScratch1) // idx
+	c.a.Lea(scratchC, scratchB, 1)
+	c.a.Store(scratchA, c.enc.MapIterAt, scratchC)
+	c.a.MovQFromX(scratchC, xScratch0) // *jsMap
+	c.a.Load(scratchC, scratchC, c.enc.MapSeqs)
+	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
+	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	c.a.Load(scratchB, scratchC, 0)
+	c.a.Store(scratchA, c.enc.MapIterLast, scratchB)
 }
 
 // lengthWrite makes call v, an array's length written by a call of Go
 // (lengthWrites): its receiver an array, dense, no property of its own,
 // whose length may be written, and the value a number that is an integer
-// from 0 to its length -- the length set, the elements past it cleared, as
-// the VM's setArrayLength shortens it; while the collector marks, each
-// pointer cleared with Go's write barrier, which shades it (lengthClear).
-// Its result, undefined, is in the call's keep cell. Anything else goes to
-// slow, where Go makes it. It uses every scratch register and xScratch2,
-// and no other.
+// from 0 to its length -- the length set, the elements past it cleared to
+// TagHole as the VM's setArrayLength shortens it. Its result, undefined, is
+// in the call's keep cell. Anything else goes to slow, where Go makes it.
+// It uses every scratch register and xScratch2, and no other.
 func (c *compiler) lengthWrite(v *ssa.Value, slow amd64.Label) {
 	fail := guardLabel(c, slow)
 	recv, x := v.Args[0], v.Args[1]
@@ -9332,11 +8515,8 @@ func (c *compiler) lengthWrite(v *ssa.Value, slow amd64.Label) {
 	// The receiver: a dense array of no property of its own, whose length
 	// may be written.
 	w := c.gpr(recv, scratchA)
-	c.cmpWord(w, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.pointerWord(recv, w)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.refToPtr(scratchB, scratchB)
 	c.a.LoadU8(scratchC, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.ClassArray), false)
 	fail.jump(amd64.CondNE)
@@ -9344,71 +8524,38 @@ func (c *compiler) lengthWrite(v *ssa.Value, slow amd64.Label) {
 	c.a.OpImm(amd64.And, scratchC, int32(c.enc.FlagLengthWritable|c.enc.FlagSparse|c.enc.FlagShared), false)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.FlagLengthWritable), false)
 	fail.jump(amd64.CondNE)
-	c.a.LoadU32(scratchC, scratchB, c.enc.ObjectPropsLen)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LoadU8(scratchC, scratchB, c.enc.ObjValn)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	fail.jump(amd64.CondNE)
 	// The length, no more than the array's, which becomes it; the
-	// elements from it to the old one cleared.
+	// elements from it to the old one cleared to TagHole.
 	c.a.MovQFromX(scratchA, xScratch2)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectElems+8)
+	c.a.LoadU32(scratchC, scratchB, c.enc.ArrLen)
 	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	fail.jump(amd64.CondA)
-	c.a.Store(scratchB, c.enc.ObjectElems+8, scratchA)
-	c.a.Load(scratchB, scratchB, c.enc.ObjectElems)
-	// A value is 16 bytes (lengthWrites).
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
-	loop, cleared, marked := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.markingLoaded(scratchB)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		c.lengthClear()
-		c.a.Jmp(cleared)
-	})
+	c.a.Store32(scratchB, c.enc.ArrLen, scratchA)
+	c.a.Store32(scratchB, c.enc.ArrArrayLen, scratchA)
+	cleared := c.a.NewLabel()
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+	c.a.Jcc(amd64.CondAE, cleared)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, cleared)
+	c.refToPtr(scratchB, scratchB)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
+	c.a.LeaIdx(scratchC, scratchB, scratchC, 8, 0)
+	c.movImm(scratchB, c.holeWord())
+	loop := c.a.NewLabel()
 	c.a.Bind(loop)
 	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	c.a.Jcc(amd64.CondAE, cleared)
-	for at := int32(0); at < c.enc.ValueSize; at += 8 {
-		c.a.StoreImm(scratchA, at, 0)
-	}
-	c.a.OpImm(amd64.Add, scratchA, c.enc.ValueSize, true)
+	c.a.Store(scratchA, 0, scratchB)
+	c.a.OpImm(amd64.Add, scratchA, 8, true)
 	c.a.Jmp(loop)
 	c.a.Bind(cleared)
 	keep := c.keepDisp(v.Index)
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Undefined, scratchA)
-	c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
-	c.movImm(scratchC, 0)
-	c.storeByFlag()
-}
-
-// lengthClear is lengthWrite's clearing while the collector marks: the
-// elements from scratchA to scratchC, addresses of an array's, made empty,
-// each one's number word as it is, its pointer word, where it has one,
-// with Go's write barrier (ptrStore), which shades what it clears, as the
-// VM's setArrayLength clears them with Go's. Where it is, and where it
-// ends, it keeps in the context's GoArgs, which the call does not read.
-func (c *compiler) lengthClear() {
-	cur, end := abi.OffGoArgs, abi.OffGoArgs+8
-	c.a.Store(regCtx, cur, scratchA)
-	c.a.Store(regCtx, end, scratchC)
-	loop, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Bind(loop)
-	c.a.Load(scratchA, regCtx, cur)
-	c.a.CmpMem(scratchA, regCtx, end, true)
-	c.a.Jcc(amd64.CondAE, done)
-	c.a.StoreImm(scratchA, c.enc.NumOffset, 0)
-	c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
-	c.movImm(scratchC, 0)
-	c.ptrStore(true)
-	c.a.Load(scratchA, regCtx, cur)
-	c.a.OpImm(amd64.Add, scratchA, c.enc.ValueSize, true)
-	c.a.Store(regCtx, cur, scratchA)
-	c.a.Jmp(loop)
-	c.a.Bind(done)
+	c.storeImm(c.kvr(), keep, c.enc.Undefined, scratchA)
 }
 
 // storeByFlag is ptrStore, plainly or marking as the collector's flag says:
@@ -9421,7 +8568,11 @@ func (c *compiler) storeByFlag() {
 	c.a.Jcc(amd64.CondNE, marked)
 	c.ptrStore(false)
 	c.a.Bind(done)
-	c.addCold(amd64Cold{kind: amd64ColdStoreByFlag, l0: marked, l1: done})
+	c.cold = append(c.cold, func() {
+		c.a.Bind(marked)
+		c.ptrStore(true)
+		c.a.Jmp(done)
+	})
 }
 
 // keyedStore makes call v, an element's write Go makes from native code
@@ -9435,11 +8586,9 @@ func (c *compiler) storeByFlag() {
 func (c *compiler) keyedStore(v *ssa.Value, slow amd64.Label) {
 	fail := guardLabel(c, slow)
 	recv, key, x := v.Args[0], v.Args[1], v.Args[2]
-	// The value's words, in xScratch0 and xScratch1.
+	// The 8-byte value, in xScratch0.
 	w := c.gpr(x, scratchA)
 	c.a.MovQToX(xScratch0, w)
-	c.pointerWord(x, w)
-	c.a.MovQToX(xScratch1, scratchB)
 	// The key, a number whose truncation is itself, in xScratch2.
 	if w := c.gpr(key, scratchA); w != scratchA {
 		c.a.MovRR(scratchA, w)
@@ -9453,40 +8602,42 @@ func (c *compiler) keyedStore(v *ssa.Value, slow amd64.Label) {
 	c.a.Op(amd64.Cmp, scratchC, scratchA, true)
 	fail.jump(amd64.CondNE)
 	c.a.MovQToX(xScratch2, scratchB)
-	// The receiver, an array, the collector not marking.
+	// The receiver, an array, unshared.
 	w = c.gpr(recv, scratchA)
-	c.cmpWord(w, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.pointerWord(recv, w)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.refToPtr(scratchB, scratchB)
 	c.a.LoadU8(scratchC, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.ClassArray), false)
 	fail.jump(amd64.CondNE)
 	// Elements an array literal's arrays share are Go's to copy first.
 	c.a.TestMem8(scratchB, c.enc.ObjectFlags, c.enc.FlagShared)
 	fail.jump(amd64.CondNE)
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.markingLoaded(scratchC)
-	fail.jump(amd64.CondNE)
 	// The element, within the dense ones and no hole: a writable data
 	// property's.
 	c.a.MovQFromX(scratchA, xScratch2)
-	c.a.CmpMem(scratchA, scratchB, c.enc.ObjectElems+8, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.ArrLen)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	fail.jump(amd64.CondAE)
-	c.a.Load(scratchB, scratchB, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchC, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Uninitialized)
+	noRef := c.heapNoRef(x)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	fail.jump(amd64.CondE)
+	if !noRef {
+		c.a.Lea(scratchC, scratchB, -c.enc.ValueArrayHdrSize/8)
+		c.a.MovQToX(xScratch1, scratchC) // storeRef
+	}
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadIdx(scratchC, scratchB, scratchA, 8, 0)
+	c.cmpWord(scratchC, c.holeWord())
 	fail.jump(amd64.CondE)
 	c.a.MovQFromX(scratchC, xScratch0)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchC)
-	c.a.MovQFromX(scratchC, xScratch1)
-	c.a.Store(scratchA, c.enc.RefOffset, scratchC)
+	c.a.StoreIdx(scratchB, scratchA, 8, 0, scratchC)
+	if !noRef {
+		c.a.MovQFromX(scratchB, xScratch1)
+		c.heapElemBarrier(scratchB, scratchA, scratchC)
+	}
 	keep := c.keepDisp(v.Index)
-	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Undefined, scratchA)
-	c.storeImm(c.kvr(), keep+c.enc.RefOffset, 0, scratchA)
+	c.storeImm(c.kvr(), keep, c.enc.Undefined, scratchA)
 }
 
 // keyedHas makes call v, key in obj, which Go answers from native code
@@ -9529,27 +8680,26 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 	c.a.Op(amd64.Cmp, scratchC, scratchA, true)
 	fail.jump(amd64.CondNE)
 	c.a.MovQToX(xScratch2, scratchB)
-	// The object, an array, in xScratch1.
+	// The object, an array, its Ref in xScratch1.
 	w := c.gpr(recv, scratchA)
-	c.cmpWord(w, c.enc.Object)
-	fail.jump(amd64.CondNE)
-	c.pointerWord(recv, w)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	fail.jump(amd64.CondE)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
+	c.a.MovQToX(xScratch1, scratchB)
+	c.refToPtr(scratchB, scratchB)
 	c.a.LoadU8(scratchC, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.ClassArray), false)
 	fail.jump(amd64.CondNE)
-	c.a.MovQToX(xScratch1, scratchB)
 	// The element, within the dense ones -- a negative key is, unsigned,
 	// a count past them -- and no hole.
 	c.a.MovQFromX(scratchA, xScratch2)
-	c.a.CmpMem(scratchA, scratchB, c.enc.ObjectElems+8, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.ArrLen)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	c.a.Jcc(amd64.CondAE, absent)
-	c.a.Load(scratchB, scratchB, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchC, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Uninitialized)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, absent)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadIdx(scratchC, scratchB, scratchA, 8, 0)
+	c.cmpWord(scratchC, c.holeWord())
 	c.a.Jcc(amd64.CondE, absent)
 	keep := c.keepDisp(v.Index)
 	answer := func(yes bool) {
@@ -9557,8 +8707,7 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 		if yes {
 			word = c.enc.True
 		}
-		c.storeImm(c.kvr(), keep+c.enc.NumOffset, word, scratchA)
-		c.storeImm(c.kvr(), keep+c.enc.RefOffset, 0, scratchA)
+		c.storeImm(c.kvr(), keep, word, scratchA)
 	}
 	answer(true)
 	done := c.a.NewLabel()
@@ -9571,7 +8720,8 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 		c.a.ShiftImm(amd64.Shr, scratchA, 31, true)
 		fail.jump(amd64.CondNE)
 		c.a.MovQFromX(scratchC, xScratch1)
-		c.a.LoadU8(scratchB, scratchC, c.enc.ObjectFlags)
+		c.refToPtr(scratchB, scratchC)
+		c.a.LoadU8(scratchB, scratchB, c.enc.ObjectFlags)
 		c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagSparse), false)
 		fail.jump(amd64.CondNE)
 		c.loadProtoPlain(scratchB, scratchC)
@@ -9582,28 +8732,20 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 	}
 	if c.f.HasCache != 0 {
 		c.a.Jmp(done)
-		// A string, its pointer in xScratch2, of an object, its pointer
+		// A string, its uint32 Ref in xScratch2, of an object, its uint32 Ref
 		// in xScratch1 and its shape in scratchC, which the cache's entry
 		// at its slot, in scratchA, answers.
 		c.a.Bind(named)
-		c.cmpWord(scratchA, c.enc.String)
-		fail.jump(amd64.CondNE)
-		c.pointerWord(key, scratchA)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		fail.jump(amd64.CondE)
+		c.heapExtractRef(scratchB, scratchA, scratchC, c.enc.TagString, slow)
 		c.a.MovQToX(xScratch2, scratchB)
 		w := c.gpr(recv, scratchA)
-		c.cmpWord(w, c.enc.Object)
-		fail.jump(amd64.CondNE)
-		c.pointerWord(recv, w)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		fail.jump(amd64.CondE)
+		c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, slow)
 		c.a.MovQToX(xScratch1, scratchB)
-		c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
-		c.a.Op(amd64.Test, scratchC, scratchC, true)
-		fail.jump(amd64.CondE)
+		c.refToPtr(scratchB, scratchB)
+		c.a.LoadU32(scratchC, scratchB, c.enc.HeaderAux32)
+		c.heapShapePtr(scratchC, scratchC, scratchA, slow)
 		c.a.MovQFromX(scratchA, xScratch2)
-		c.a.ShiftImm(amd64.Shr, scratchA, 4, true)
+		c.a.ShiftImm(amd64.Shr, scratchA, 1, true)
 		c.a.MovRR(scratchB, scratchC)
 		c.a.ShiftImm(amd64.Shr, scratchB, 4, true)
 		c.a.Op(amd64.Xor, scratchA, scratchB, true)
@@ -9621,7 +8763,7 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 				next = c.a.NewLabel()
 			}
 			c.a.MovQFromX(scratchB, xScratch2)
-			c.a.CmpMem(scratchB, scratchA, abi.HasEntryKey, true)
+			c.a.CmpMem(scratchB, scratchA, abi.HasEntryKey, false)
 			c.a.Jcc(amd64.CondNE, next)
 			c.a.CmpMem(scratchC, scratchA, abi.HasEntryShape, true)
 			c.a.Jcc(amd64.CondNE, next)
@@ -9630,7 +8772,7 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 			// is read as of none, which matches no entry: the VM keeps none
 			// for such an object of no prototype, and answers it.
 			c.loadProtoPlain(scratchB, scratchB)
-			c.a.CmpMem(scratchB, scratchA, abi.HasEntryProto, true)
+			c.a.CmpMem(scratchB, scratchA, abi.HasEntryProto, false)
 			c.a.Jcc(amd64.CondNE, next)
 			if way < abi.HasCacheWays-1 {
 				c.a.Jmp(hit)
@@ -9745,7 +8887,7 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving b
 	c.a.Lea(scratchB, scratchC, room)
 	c.a.CmpMem(scratchB, regCtx, abi.OffStackEnd, true)
 	c.a.Jcc(amd64.CondA, stub)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+	c.a.ShiftImm(amd64.Shl, scratchC, 3, true)
 	c.a.AddMem(scratchC, regCtx, abi.OffStackBase)
 	c.a.MovQToX(xScratch2, scratchC)
 	inC := true
@@ -9755,7 +8897,6 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving b
 	// Past what the frame Go makes there raises the high water to: the
 	// callee's own, of fewer parameters than the call has arguments.
 	c.windowHighWater(int(room))
-	c.windowShade(v, method, snap)
 	if saving {
 		c.goCatch = c.catchStub(v)
 		c.goCalling(st, &stub)
@@ -9769,47 +8910,8 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving b
 	c.setG(v, scratchA)
 }
 
-// windowShade stores again, through storeRef while the collector marks,
-// the pointer words goCallWindow wrote of call v's operands to the
-// callee's window snap slots past the VM's stack's top, as every pointer
-// native code stores while it marks: the window is memory the collector
-// scans and may have scanned already, and an operand's other holders need
-// not keep it until the mark ends. Idle, the flag's test alone; the
-// stores out of line. It uses the scratch registers; every register the
-// code allocates is kept (refStore).
-func (c *compiler) windowShade(v *ssa.Value, method bool, snap int32) {
-	if c.enc.WriteBarrier == 0 {
-		return
-	}
-	vs := int32(c.enc.ValueSize)
-	marked, done := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		for i, x := range v.Args {
-			if c.scalar(x) {
-				continue
-			}
-			// The window's address again at each: refStore keeps no
-			// scratch register.
-			c.a.Load(scratchA, regCtx, abi.OffStackTop)
-			c.a.Load(scratchA, scratchA, 0)
-			c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-			c.a.AddMem(scratchA, regCtx, abi.OffStackBase)
-			c.a.Lea(scratchA, scratchA, snap*vs+windowGoDisp(i, method, vs)+c.enc.RefOffset)
-			c.a.Load(scratchC, scratchA, 0)
-			c.refStore()
-		}
-		c.a.Jmp(done)
-	})
-	c.a.Bind(done)
-}
-
-// goArg writes x's words to the context's operand at at (abi.GoArg): its
-// number word (reusing x's location when held at v rather than re-boxing),
-// and its pointer word read where it came from, or 0 for a known non-pointer.
+// goArg writes x's 8-byte Value to the context's operand at at (abi.GoArg),
+// reusing x's location when held at v rather than re-boxing, and clears Ref.
 func (c *compiler) goArg(v *ssa.Value, at int32, x *ssa.Value) {
 	var w amd64.Reg
 	if remat(x) && (v == nil || !c.held(x, v)) {
@@ -9818,20 +8920,8 @@ func (c *compiler) goArg(v *ssa.Value, at int32, x *ssa.Value) {
 	} else {
 		w = c.gpr(x, scratchA)
 	}
-	c.a.Store(regCtx, at+c.enc.NumOffset, w)
-	if x.Shadow != nil || c.origin.At(x) >= 0 {
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		c.cmpWord(w, abi.NumberLimit)
-		c.a.Jcc(amd64.CondB, c.addLeft(v, at, number))
-		c.pointerWord(x, w)
-		c.a.Jmp(have)
-		c.a.Bind(number)
-		c.movImm(scratchB, 0)
-		c.a.Bind(have)
-		c.a.Store(regCtx, at+c.enc.RefOffset, scratchB)
-		return
-	}
-	c.storeImm(regCtx, at+c.enc.RefOffset, 0, scratchB)
+	c.a.Store(regCtx, at+goArgNum, w)
+	c.a.StoreImm(regCtx, at+goArgRef, 0)
 	if v != nil && c.addAt == v {
 		number := c.a.NewLabel()
 		c.cmpWord(w, abi.NumberLimit)
@@ -9976,19 +9066,9 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 	if this != nil {
 		c.goArg(v, abi.OffGoArgs+int32(len(args))*size, this)
 	}
-	marked, shaded := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.a.Bind(shaded)
-	staged := len(args)
-	if this != nil {
-		staged++
-	}
-	c.addCold(amd64Cold{kind: amd64ColdTailShade, l0: marked, l1: shaded, i0: int32(staged), flags: uint8(b2u(fnDirect) | b2u(thisUndef)<<1)})
 	other := c.a.NewLabel()
 	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
-	c.objectData(scratchB, scratchC, scratchC, c.enc.FuncData, guard)
+	c.heapFuncData(scratchB, scratchC, scratchA, guard)
 	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
 	c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelClosure))
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
@@ -10003,11 +9083,10 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 	}
 	for i := range slots {
 		nb, nd := c.slotAddr(i, false, scratchC)
-		rb, rd := c.slotAddr(i, true, scratchC)
 		if i == 0 && fnDirect {
-			c.storeImm(nb, nd, c.enc.Object, scratchB)
-			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-			c.a.Store(rb, rd, scratchA)
+			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+			c.a.Store(nb, nd, scratchA)
 			continue
 		}
 		if i == 1 && v.Key&ssa.TailArrow != 0 {
@@ -10017,30 +9096,23 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 		}
 		if i < v.Index && i < len(args) && !(i == 0 && fnDirect || i == 1 && thisUndef) {
 			at := abi.OffGoArgs + int32(i)*size
-			c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
+			c.a.Load(scratchA, regCtx, at+goArgNum)
 			c.a.Store(nb, nd, scratchA)
-			c.a.Load(scratchA, regCtx, at+c.enc.RefOffset)
-			c.a.Store(rb, rd, scratchA)
 			continue
 		}
-		c.movImm(scratchA, c.enc.Undefined)
-		c.a.Store(nb, nd, scratchA)
-		c.storeImm(rb, rd, 0, scratchB)
+		c.storeImm(nb, nd, c.enc.Undefined, scratchA)
 	}
 	if v.Key&2 != 0 {
 		// The receiver, the context's and the VM's frame's, if Go
 		// entered the code with it.
 		at := abi.OffGoArgs + int32(len(args))*size
 		none := c.a.NewLabel()
-		c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
-		c.a.Load(scratchB, regCtx, at+c.enc.RefOffset)
-		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), scratchA)
-		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), scratchB)
+		c.a.Load(scratchA, regCtx, at+goArgNum)
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis), scratchA)
 		c.a.Load(scratchC, c.ownBase(abi.LevelFrameThis), c.ownDisp(abi.LevelFrameThis, abi.OffFrameThis))
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, none)
-		c.a.Store(scratchC, c.enc.NumOffset, scratchA)
-		c.a.Store(scratchC, c.enc.RefOffset, scratchB)
+		c.a.Store(scratchC, 0, scratchA)
 		c.a.Bind(none)
 	}
 	if v.Key&ssa.TailWindow != 0 {
@@ -10055,19 +9127,13 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 		if v.Key&ssa.TailArrow != 0 {
 			// An arrow's: the this it captured, its register 1, kept.
 			nb, nd := c.slotAddr(1, false, scratchB)
-			rb, rd := c.slotAddr(1, true, scratchB)
 			c.a.Load(scratchA, nb, nd)
-			c.a.Store(scratchC, c.enc.NumOffset, scratchA)
-			c.a.Load(scratchA, rb, rd)
-			c.a.Store(scratchC, c.enc.RefOffset, scratchA)
+			c.a.Store(scratchC, 0, scratchA)
 		} else if thisUndef {
-			c.storeImm(scratchC, c.enc.NumOffset, c.enc.Undefined, scratchA)
-			c.storeImm(scratchC, c.enc.RefOffset, 0, scratchA)
+			c.storeImm(scratchC, 0, c.enc.Undefined, scratchA)
 		} else {
-			c.a.Load(scratchA, regCtx, at+c.enc.NumOffset)
-			c.a.Store(scratchC, c.enc.NumOffset, scratchA)
-			c.a.Load(scratchA, regCtx, at+c.enc.RefOffset)
-			c.a.Store(scratchC, c.enc.RefOffset, scratchA)
+			c.a.Load(scratchA, regCtx, at+goArgNum)
+			c.a.Store(scratchC, 0, scratchA)
 		}
 		c.a.Bind(none)
 	}
@@ -10090,7 +9156,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 		}
 	}
 	var gen *ssa.CallSite
-	if window && c.enc.ValueSize == 16 && c.enc.HintSlotSize == 32 && c.enc.LinkBody != 0 && c.enc.LinkFrame != 0 && c.enc.LinkParams != 0 && c.enc.LinkFlags != 0 {
+	if window && c.enc.ValueSize == 8 && c.enc.HintSlotSize == 32 && c.enc.LinkBody != 0 && c.enc.LinkFrame != 0 && c.enc.LinkParams != 0 && c.enc.LinkFlags != 0 {
 		for _, t := range v.Calls() {
 			// Any site of the call's, generic or not: past the functions it
 			// jumps to, any other with code goes through its link, where Go
@@ -10127,10 +9193,8 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 			c.cmpWord(scratchC, uint64(t.Via))
 			c.a.Jcc(amd64.CondNE, next)
 			gFn := abi.OffGoArgs + size
-			c.a.Load(scratchA, regCtx, gFn+c.enc.NumOffset)
-			c.cmpWord(scratchA, c.enc.Object)
-			c.a.Jcc(amd64.CondNE, next)
-			c.a.Load(scratchC, regCtx, gFn+c.enc.RefOffset)
+			c.a.Load(scratchA, regCtx, gFn+goArgNum)
+			c.heapExtractRef(scratchC, scratchA, scratchB, c.enc.TagObject, next)
 		}
 		if t.ByCode != 0 {
 			if t.Via != 0 {
@@ -10183,7 +9247,7 @@ func (c *compiler) tailGoBuiltin(leave, shallow amd64.Label, loaded bool) {
 	if !loaded {
 		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
 	}
-	c.objectData(scratchB, scratchC, scratchA, c.enc.FuncData, guardLabel(c, leave))
+	c.heapFuncData(scratchB, scratchC, scratchA, guardLabel(c, leave))
 	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondNE, leave)
@@ -10211,30 +9275,6 @@ func (c *compiler) tailLink(v *ssa.Value, n int, fn, this bool, stub amd64.Label
 	return l
 }
 
-// tailShade shades, while the collector marks, the staged operands of a
-// call in tail position (tailDeep) -- the first staged of them, the
-// callee the context's CallCallee keeps where fnDirect, the receiver
-// where thisUndef not staged -- through the barrier's routine, as the
-// frame is written with them. It uses every scratch register.
-func (c *compiler) tailShade(staged int, fnDirect, thisUndef bool) {
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	for i := range staged {
-		c.a.Lea(scratchA, regCtx, abi.OffShade)
-		switch {
-		case i == 0 && fnDirect:
-			// The callee, which the frame's register 0 is given.
-			c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
-		case i == 1 && thisUndef:
-			continue
-		default:
-			c.a.Load(scratchC, regCtx, abi.OffGoArgs+int32(i)*size+c.enc.RefOffset)
-		}
-		c.refStore()
-	}
-	// Shaded, kept no longer (abi.Context's Shade).
-	c.storeImm(regCtx, abi.OffShade, 0, scratchB)
-}
-
 // tailInits reports whether register code's tail entry (tailEntry) has
 // bindings to make: its call entry makes those past its parameters, but
 // for code whose frame a call enters has none (ssa.Func's ParamsOnly).
@@ -10256,10 +9296,9 @@ func (c *core) tailRegs() int {
 // tailUnstaged reports which of register code's window's operands of v, a
 // call in tail position (ssa.OpTailSelf, TailWindow), args, tailDeep
 // writes to the frame without staging them in the context's operands:
-// its function, the callee, whose pointer word the context's CallCallee
+// its function, the callee, whose Object Ref the context's CallCallee
 // keeps, and a plain call's receiver, undefined, which the callee's
-// window is given without them. Each staged had been four words stored
-// and four loaded more at every call.
+// window is given without them.
 func tailUnstaged(v *ssa.Value, args []*ssa.Value) (fn, this bool) {
 	if v.Key&ssa.TailWindow == 0 {
 		return false, false
@@ -10287,7 +9326,7 @@ func (c *compiler) tailEntry() {
 		// kept in R10 for StackTop and argsEntry.
 		c.areaArgc(amd64.R10)
 		c.a.MovRR(scratchA, amd64.R10)
-		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+		c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
 	// The frame is another function's now (abi.Context's Given): any
@@ -10318,32 +9357,20 @@ func (c *compiler) tailEntry() {
 	c.a.Bind(same)
 	if c.f.FrameArgs {
 		// Its arguments, which the call in tail position wrote in the
-		// context (windowTailJump), in its argument area; shift clamped count
-		// to byte offset for argsEntry.
-		c.a.ShiftImm(amd64.Shl, amd64.R10, 4, true)
+		// context (windowTailJump), in its argument area; R10 holds the
+		// clamped argument count from areaArgc.
 		c.argsEntry(regLocals, amd64.R9, amd64.R10, false)
 	}
 	if c.tailInits() {
 		c.movImm(scratchA, c.enc.Undefined)
-		c.movImm(scratchB, 0)
 		for i := c.f.Params; i < c.f.InitLocals(); i++ {
-			c.a.Store(regLocals, int32(i)*vs+c.enc.NumOffset, scratchA)
-			c.a.Store(regLocals, int32(i)*vs+c.enc.RefOffset, scratchB)
+			c.a.Store(regLocals, int32(i)*vs, scratchA)
 		}
-	}
-	if c.f.FrameArgs {
-		// As the call entry's, in line: laid past the cold paths.
-		c.argsShade(true)
 	}
 	if c.enteredAtSet {
 		// Past Go's entries' reads of the frame's registers (startLabel).
 		c.a.Jmp(c.enteredAt)
 		return
-	}
-	if c.entryAt(0).PC >= 0 {
-		// A start Go enters at no entry of its own, whose label clears
-		// nothing (clearSpillRefs).
-		c.clearSpillRefs(false)
 	}
 	c.a.Jmp(c.labels[c.entryAt(0).ID])
 }
@@ -10443,9 +9470,9 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 		// Past the last exit on the hot native-callee path: set regDepth directly.
 		c.a.MovRR(regDepth, scratchA)
 		if writeFn {
-			c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
-			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-			c.a.Store(regLocals, c.enc.RefOffset, scratchA)
+			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true)
+			c.a.Store(regLocals, 0, scratchA)
 		}
 		st, _ := c.goState(ssa.TailToOp(this, v.State.PC), 0, v, nil)
 		// Staged argument count past callee and receiver, so jitRegTailTo
@@ -10456,9 +9483,9 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 	} else {
 		c.a.MovRR(regDepth, scratchA)
 		if writeFn {
-			c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
-			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-			c.a.Store(regLocals, c.enc.RefOffset, scratchA)
+			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true)
+			c.a.Store(regLocals, 0, scratchA)
 		}
 	}
 	c.a.Bind(rest)
@@ -10478,13 +9505,10 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 			// Its function, written above.
 		case src < n && !(i == 1 && this && !via):
 			g := abi.OffGoArgs + int32(src)*size
-			c.a.Load(scratchA, regCtx, g+c.enc.NumOffset)
-			c.a.Store(regLocals, at+c.enc.NumOffset, scratchA)
-			c.a.Load(scratchA, regCtx, g+c.enc.RefOffset)
-			c.a.Store(regLocals, at+c.enc.RefOffset, scratchA)
+			c.a.Load(scratchA, regCtx, g+goArgNum)
+			c.a.Store(regLocals, at, scratchA)
 		default:
-			c.storeImm(regLocals, at+c.enc.NumOffset, c.enc.Undefined, scratchA)
-			c.storeImm(regLocals, at+c.enc.RefOffset, 0, scratchA)
+			c.storeImm(regLocals, at, c.enc.Undefined, scratchA)
 		}
 	}
 	if t.ByCode == 0 {
@@ -10502,23 +9526,15 @@ func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this
 		}
 	}
 	if t.FrameArgs {
-		// A callee that keeps its arguments (ssa.CallSite's FrameArgs):
-		// all of them and their count in the context, now its own, as a
-		// native call writes them (abi.Context's Args) -- from the
-		// operands staged past the function and the receiver, each
-		// pointer shaded there while the collector marks. Left to Go, a
-		// render's every createElement in tail position deep in the stack
-		// had left native code at its call.
 		first := 2 + shift
 		argc := max(0, n-first)
 		c.storeImm(regCtx, abi.OffArgc, uint64(argc), scratchA)
 		for i := first; i < n; i++ {
 			g := abi.OffGoArgs + int32(i)*size
 			at := abi.OffArgs + int32(i-first)*size
-			c.a.Load(scratchA, regCtx, g+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
-			c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), scratchA)
-			c.a.Load(scratchA, regCtx, g+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
-			c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), scratchA)
+			c.a.Load(scratchA, regCtx, g+goArgNum)
+			c.a.Store(regCtx, at+goArgNum, scratchA)
+			c.a.StoreImm(regCtx, at+goArgRef, 0)
 		}
 	}
 	if t.Count != 0 {
@@ -10537,10 +9553,9 @@ func (c *compiler) goArgsShift(n, by int) {
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	move := func(i int) {
 		from, to := abi.OffGoArgs+int32(i)*size, abi.OffGoArgs+int32(i+by)*size
-		c.a.Load(scratchA, regCtx, from+c.enc.NumOffset)
-		c.a.Store(regCtx, to+c.enc.NumOffset, scratchA)
-		c.a.Load(scratchA, regCtx, from+c.enc.RefOffset)
-		c.a.Store(regCtx, to+c.enc.RefOffset, scratchA)
+		c.a.Load(scratchA, regCtx, from+goArgNum)
+		c.a.Store(regCtx, to+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, to+goArgRef, 0)
 	}
 	if by < 0 {
 		for i := 1; i < n; i++ {
@@ -10574,11 +9589,9 @@ func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, f
 		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
 		c.cmpWord(scratchC, uint64(g.Via))
 		c.a.Jcc(amd64.CondNE, stub)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
-		c.cmpWord(scratchA, c.enc.Object)
-		c.a.Jcc(amd64.CondNE, stub)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+goArgNum)
+		c.heapExtractRef(scratchC, scratchA, scratchB, c.enc.TagObject, stub)
 		c.goArgsShift(n, -1)
-		c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
 		c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), scratchC)
 		fail, out, via := c.a.NewLabel(), stub, g.Via
 		c.addCold(amd64Cold{kind: amd64ColdTailGenericViaFail, l0: fail, l1: out, op: uint64(via)})
@@ -10592,7 +9605,7 @@ func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, f
 	}
 	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
 	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
-	c.objectData(scratchB, scratchC, scratchC, c.enc.FuncData, guardLabel(c, stub))
+	c.heapFuncData(scratchB, scratchC, scratchA, guardLabel(c, stub))
 	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, stub)
@@ -10631,8 +9644,8 @@ func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, f
 		noCoerce := c.a.NewLabel()
 		c.a.TestImm(scratchA, abi.LinkCoerce, false)
 		c.a.Jcc(amd64.CondE, noCoerce)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
-		c.cmpWord(scratchA, c.enc.Object)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+goArgNum)
+		c.heapCmpTag(scratchA, scratchA, c.enc.TagObject)
 		c.a.Jcc(amd64.CondNE, stub)
 		c.a.Bind(noCoerce)
 	} else {
@@ -10647,9 +9660,10 @@ func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, f
 		// The callee, read back from the operands below: the header's
 		// CallCallee is the caller's code's, which Go relays for the
 		// callee where it gives it the frame.
-		c.storeImm(regCtx, abi.OffGoArgs+c.enc.NumOffset, c.enc.Object, scratchA)
-		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+		c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true)
+		c.a.Store(regCtx, abi.OffGoArgs+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, abi.OffGoArgs+goArgRef, 0)
 	}
 	commit := c.a.NewLabel()
 	if c.enc.CallGo != 0 {
@@ -10683,34 +9697,22 @@ func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, f
 	for i := 2; i < n; i++ {
 		ga := abi.OffGoArgs + int32(i)*size
 		at := abi.OffArgs + int32(i-2)*size
-		c.a.Load(scratchA, regCtx, ga+int32(unsafe.Offsetof(abi.GoArg{}.Num)))
-		c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Num)), scratchA)
-		c.a.Load(scratchA, regCtx, ga+int32(unsafe.Offsetof(abi.GoArg{}.Ref)))
-		c.a.Store(regCtx, at+int32(unsafe.Offsetof(abi.GoArg{}.Ref)), scratchA)
+		c.a.Load(scratchA, regCtx, ga+goArgNum)
+		c.a.Store(regCtx, at+goArgNum, scratchA)
+		c.a.StoreImm(regCtx, at+goArgRef, 0)
 	}
 	c.a.Bind(noargs)
 	if c.enc.LinkIn != 0 {
 		c.a.IncMem(scratchC, c.enc.LinkIn)
 	}
 	// Write locals[0] (callee) and locals[1] (this) before touching past callRegs.
-	if fn {
-		c.storeImm(regLocals, c.enc.NumOffset, c.enc.Object, scratchA)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-		c.a.Store(regLocals, c.enc.RefOffset, scratchA)
-	} else {
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-		c.a.Store(regLocals, c.enc.NumOffset, scratchA)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-		c.a.Store(regLocals, c.enc.RefOffset, scratchA)
-	}
+	c.a.Load(scratchA, regCtx, abi.OffGoArgs+goArgNum)
+	c.a.Store(regLocals, 0, scratchA)
 	if this || n < 2 {
-		c.storeImm(regLocals, vs+c.enc.NumOffset, c.enc.Undefined, scratchA)
-		c.storeImm(regLocals, vs+c.enc.RefOffset, 0, scratchA)
+		c.storeImm(regLocals, vs, c.enc.Undefined, scratchA)
 	} else {
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
-		c.a.Store(regLocals, vs+c.enc.NumOffset, scratchA)
-		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.RefOffset)
-		c.a.Store(regLocals, vs+c.enc.RefOffset, scratchA)
+		c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+goArgNum)
+		c.a.Store(regLocals, vs, scratchA)
 	}
 	// Copy parameters 2..LinkParams-1 from GoArgs[2..n-1], Undefined past n.
 	const idx, dst, src = amd64.R8, amd64.R9, amd64.R10
@@ -10727,16 +9729,13 @@ func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, f
 	if n > 2 {
 		c.a.OpImm(amd64.Cmp, idx, int32(n), true)
 		c.a.Jcc(amd64.CondAE, undef)
-		c.a.Load(scratchA, src, c.enc.NumOffset)
-		c.a.Store(dst, c.enc.NumOffset, scratchA)
-		c.a.Load(scratchA, src, c.enc.RefOffset)
-		c.a.Store(dst, c.enc.RefOffset, scratchA)
+		c.a.Load(scratchA, src, goArgNum)
+		c.a.Store(dst, 0, scratchA)
 		c.a.OpImm(amd64.Add, src, size, true)
 		c.a.Jmp(next)
 	}
 	c.a.Bind(undef)
-	c.storeImm(dst, c.enc.NumOffset, c.enc.Undefined, scratchA)
-	c.storeImm(dst, c.enc.RefOffset, 0, scratchA)
+	c.storeImm(dst, 0, c.enc.Undefined, scratchA)
 	c.a.Bind(next)
 	c.a.OpImm(amd64.Add, dst, vs, true)
 	c.a.OpImm(amd64.Add, idx, 1, true)
@@ -10773,7 +9772,7 @@ func (c *compiler) awaitReady(v *ssa.Value, guard guardTo) {
 	c.a.Load(scratchB, regCtx, abi.OffJobCount)
 	c.a.CmpMem(scratchA, scratchB, 0, true)
 	guard.jump(amd64.CondNE)
-	c.cmpWord(c.gpr(v.Args[0], scratchB), c.enc.Object)
+	c.heapCmpTag(c.gpr(v.Args[0], scratchB), scratchB, c.enc.TagObject)
 	c.a.Setcc(amd64.CondE, scratchA)
 	c.a.MovZX8(scratchA, scratchA)
 	c.setG(v, scratchA)
@@ -10800,24 +9799,18 @@ func (c *compiler) tailJump(t *ssa.CallSite, n int, this bool, guard guardTo) {
 		at := int32(i) * vs
 		if i < t.Params && i < n {
 			g := abi.OffGoArgs + int32(i)*size
-			c.a.Load(scratchA, regCtx, g+c.enc.NumOffset)
-			c.a.Store(regLocals, at+c.enc.NumOffset, scratchA)
-			c.a.Load(scratchA, regCtx, g+c.enc.RefOffset)
-			c.a.Store(regLocals, at+c.enc.RefOffset, scratchA)
+			c.a.Load(scratchA, regCtx, g+goArgNum)
+			c.a.Store(regLocals, at, scratchA)
 			continue
 		}
-		c.storeImm(regLocals, at+c.enc.NumOffset, c.enc.Undefined, scratchA)
-		c.storeImm(regLocals, at+c.enc.RefOffset, 0, scratchA)
+		c.storeImm(regLocals, at, c.enc.Undefined, scratchA)
 	}
 	if this {
 		g := abi.OffGoArgs + int32(n)*size
-		c.a.Load(scratchA, regCtx, g+c.enc.NumOffset)
-		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), scratchA)
-		c.a.Load(scratchA, regCtx, g+c.enc.RefOffset)
-		c.a.Store(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), scratchA)
+		c.a.Load(scratchA, regCtx, g+goArgNum)
+		c.a.Store(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis), scratchA)
 	} else {
-		c.storeImm(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset), c.enc.Undefined, scratchA)
-		c.storeImm(c.ownBase(abi.LevelThis), c.ownDisp(abi.LevelThis, abi.OffThis+c.enc.RefOffset), 0, scratchA)
+		c.storeImm(c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis), c.enc.Undefined, scratchA)
 	}
 	if t.ByCode == 0 {
 		// Its closure, where a call's checks keep the one they found, for
@@ -10888,7 +9881,7 @@ func (c *compiler) byCode(t *ssa.CallSite, next amd64.Label) {
 		// Go's to call.
 		free := c.a.NewLabel()
 		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-		c.a.Load(scratchA, scratchA, c.enc.ObjectExt+c.enc.ObjectData+8)
+		c.heapFuncDataUnchecked(scratchA, scratchA, scratchC)
 		c.a.Load(scratchA, scratchA, c.enc.FuncExtra)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		c.a.Jcc(amd64.CondE, free)
@@ -10919,7 +9912,7 @@ func (c *compiler) arrowThis(t *ssa.CallSite, next amd64.Label) {
 		c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), scratchC)
 	}
 	c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelCallCallee))
-	c.a.Load(scratchB, scratchB, c.enc.ObjectExt+c.enc.ObjectData+8)
+	c.heapFuncDataUnchecked(scratchB, scratchB, scratchA)
 	c.a.Load(scratchB, scratchB, c.enc.FuncExtra)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, miss)
@@ -11021,7 +10014,7 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 	c.a.OpImm(amd64.And, scratchB, abi.LinkArrow, true)
 	c.a.Jcc(amd64.CondE, notArrow)
 	c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelCallCallee))
-	c.a.Load(scratchB, scratchB, c.enc.ObjectExt+c.enc.ObjectData+8)
+	c.heapFuncDataUnchecked(scratchB, scratchB, scratchC)
 	c.a.Load(scratchB, scratchB, c.enc.FuncExtra)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, miss)
@@ -11039,7 +10032,7 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 		}
 		object := c.a.NewLabel()
 		c.a.Jcc(amd64.CondE, object)
-		c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+		c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 		c.a.Jcc(amd64.CondNE, miss)
 		c.a.Bind(object)
 	} else {
@@ -11071,7 +10064,7 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 // Function.prototype.call's checks (genericVia), the callee in scratchC:
 // the realm's call, and its receiver, G, a reference, which it leaves in
 // scratchC for genericCheck to find G's link from. Anything else goes to
-// miss, where Go makes the call. It uses scratchA.
+// miss, where Go makes the call. It uses scratchA and scratchB.
 func (c *compiler) genericViaCallee(v *ssa.Value, site *ssa.CallSite, miss amd64.Label) {
 	c.cmpWord(scratchC, uint64(site.Via))
 	c.a.Jcc(amd64.CondNE, miss)
@@ -11081,7 +10074,7 @@ func (c *compiler) genericViaCallee(v *ssa.Value, site *ssa.CallSite, miss amd64
 		c.a.Jmp(miss)
 		return
 	}
-	c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+	c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 	c.a.Jcc(amd64.CondNE, miss)
 	c.sourceRef(recv, guardLabel(c, miss))
 }
@@ -11129,86 +10122,127 @@ func (c *compiler) tableCheck(v *ssa.Value, site *ssa.CallSite, target int, chec
 	c.a.Jmp(checked)
 }
 
-// objectPart finds, into dst, what an object of class cls keeps off
-// bytes past it in its allocation, obj being the object: anything of
-// another class goes to fail. It uses t too, which must not be obj, whose
-// address the class's byte read into t would overwrite.
+// objectPart finds, into dst, what an exotic object Ref in obj of class cls
+// keeps off bytes into its Go payload (via ExternSlots): anything of another
+// class goes to fail. It uses t too, which must not be obj or dst.
 func (c *compiler) objectPart(dst, obj, t amd64.Reg, cls uint8, off int32, fail guardTo) {
 	if t == obj {
 		panic("mir: objectPart's scratch register is its object's")
 	}
-	c.a.LoadU8(t, obj, c.enc.ObjectClass)
+	c.refToPtr(dst, obj)
+	c.a.LoadU8(t, dst, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, t, int32(cls), false)
 	fail.jump(amd64.CondNE)
-	c.a.Lea(dst, obj, off)
+	c.a.LoadU32(t, dst, c.enc.ObjectData)
+	c.a.Op(amd64.Test, t, t, false)
+	fail.jump(amd64.CondE)
+	c.a.ImulImm(t, t, c.enc.ExternSlotSize, true)
+	c.a.Load(dst, regCtx, abi.OffExternSlots)
+	c.a.Load(dst, dst, 0)
+	c.a.Op(amd64.Add, t, dst, true)
+	c.a.Load(dst, t, c.enc.ExternSlotData+8)
+	if off != 0 {
+		c.a.Lea(dst, dst, off)
+	}
 }
 
 // loadProtoPlain is loadProto without the test of FlagPoly, for an object
-// whose prototype the code then compares with an object, or can know is
-// in its shape: one its shape was found to be a shape that says it, or one
-// of a class that keeps none in its table, which only an ordinary object
-// does. An object that does keep it there has a shape whose prototype is
-// nil, so that compared with an object it matches none, and the code
-// leaves; what tests for no prototype, or walks a chain it knows nothing
-// of -- instanceof, a megamorphic probe, the end of a chain checked for
-// none -- reads loadProto's.
+// Ref in obj, putting its prototype Object Ref (0 if none) in dst. Clobbers
+// dst and xScratch0 only; preserves all other GPRs.
 func (c *compiler) loadProtoPlain(dst, obj amd64.Reg) {
 	none := c.a.NewLabel()
-	c.a.Load(dst, obj, c.enc.ObjectShape)
+	tmp := scratchA
+	if dst == scratchA || obj == scratchA {
+		tmp = scratchB
+		if dst == scratchB || obj == scratchB {
+			tmp = scratchC
+		}
+	}
+	c.refToPtr(dst, obj)
+	c.a.LoadU32(dst, dst, c.enc.HeaderAux32)
+	c.a.Op(amd64.Test, dst, dst, false)
+	c.a.Jcc(amd64.CondE, none)
+	c.a.MovQToX(xScratch0, tmp)
+	c.a.Load(tmp, regCtx, abi.OffShapeTable)
+	c.a.Load(tmp, tmp, 0)
+	c.a.LoadIdx(dst, tmp, dst, 8, 0)
+	c.a.MovQFromX(tmp, xScratch0)
 	c.a.Op(amd64.Test, dst, dst, true)
 	c.a.Jcc(amd64.CondE, none)
-	c.a.Load(dst, dst, c.enc.ShapeProto)
+	c.a.LoadU32(dst, dst, c.enc.ShapeProto)
 	c.a.Bind(none)
 }
 
-// loadProto has dst be the prototype of the object in obj, which may be
-// dst: its shape's (abi.Encoding's ShapeProto), nil for an object with no
-// shape, which has none; or, for an object that keeps it in its first
-// property (FlagPoly), that value's pointer word. Some of its callers emit
-// code they may not keep, so it appends no cold path.
+// loadProto has dst be the prototype Object Ref (0 if none) of the object
+// Ref in obj, which may be dst: its shape's (abi.Encoding's ShapeProto), or,
+// for an object that keeps it in its first property (FlagPoly), that slot's
+// Ref. Clobbers dst and xScratch0 only; appends no cold path.
 func (c *compiler) loadProto(dst, obj amd64.Reg) {
 	none := c.a.NewLabel()
+	tmp := scratchA
+	if dst == scratchA || obj == scratchA {
+		tmp = scratchB
+		if dst == scratchB || obj == scratchB {
+			tmp = scratchC
+		}
+	}
+	c.refToPtr(dst, obj)
 	if c.enc.FlagPoly != 0 {
 		shaped := c.a.NewLabel()
-		c.a.TestMem8(obj, c.enc.ObjectFlags+1, c.enc.FlagPoly)
+		c.a.TestMem8(dst, c.enc.ObjectFlags+1, c.enc.FlagPoly)
 		c.a.Jcc(amd64.CondE, shaped)
-		c.a.Load(dst, obj, c.enc.ObjectProps)
-		c.a.Load(dst, dst, c.enc.RefOffset)
+		c.heapObjPropsPtr(dst, dst)
+		// Slot 0 holds Obj(proto) or Null (whose low 32 bits are 0 == RefNull).
+		c.a.LoadU32(dst, dst, 0)
 		c.a.Jmp(none)
 		c.a.Bind(shaped)
 	}
-	c.a.Load(dst, obj, c.enc.ObjectShape)
+	c.a.LoadU32(dst, dst, c.enc.HeaderAux32)
+	c.a.Op(amd64.Test, dst, dst, false)
+	c.a.Jcc(amd64.CondE, none)
+	c.a.MovQToX(xScratch0, tmp)
+	c.a.Load(tmp, regCtx, abi.OffShapeTable)
+	c.a.Load(tmp, tmp, 0)
+	c.a.LoadIdx(dst, tmp, dst, 8, 0)
+	c.a.MovQFromX(tmp, xScratch0)
 	c.a.Op(amd64.Test, dst, dst, true)
 	c.a.Jcc(amd64.CondE, none)
-	c.a.Load(dst, dst, c.enc.ShapeProto)
+	c.a.LoadU32(dst, dst, c.enc.ShapeProto)
 	c.a.Bind(none)
 }
 
-// objectData has dst be the pointer word of the data (abi.Encoding's
-// ObjectData) of the object in obj, failing unless it has its side fields
-// with data (FlagData, at ObjectExt) and its data's type word is typ. It
-// uses t and scratchA, which dst must be neither of; dst and t may each be
-// obj, which only the first instruction reads: what it reads after that it
-// reads through dst, the side fields' address.
+// objectData has dst be the Go data pointer of an exotic object Ref in obj,
+// failing unless FlagData is set and its ExternSlot type word is typ. It
+// uses t (must differ from dst).
 func (c *compiler) objectData(dst, obj, t amd64.Reg, typ uint64, fail guardTo) {
-	c.a.Lea(dst, obj, c.enc.ObjectExt)
-	c.a.LoadU8(t, dst, c.enc.ObjectFlags-c.enc.ObjectExt)
-	c.a.OpImm(amd64.And, t, int32(c.enc.FlagData), false)
+	if typ == c.enc.FuncData {
+		c.heapFuncData(dst, obj, t, fail)
+		return
+	}
+	c.refToPtr(dst, obj)
+	c.a.TestMem8(dst, c.enc.ObjectFlags, c.enc.FlagData)
 	fail.jump(amd64.CondE)
-	c.a.Load(t, dst, c.enc.ObjectData)
-	c.cmpWord(t, typ)
+	c.a.LoadU32(t, dst, c.enc.ObjectData)
+	c.a.Op(amd64.Test, t, t, false)
+	fail.jump(amd64.CondE)
+	c.a.ImulImm(t, t, c.enc.ExternSlotSize, true)
+	c.a.Load(dst, regCtx, abi.OffExternSlots)
+	c.a.Load(dst, dst, 0)
+	c.a.Op(amd64.Add, t, dst, true)
+	c.a.Load(dst, t, c.enc.ExternSlotData)
+	c.cmpWord(dst, typ)
 	fail.jump(amd64.CondNE)
-	c.a.Load(dst, dst, c.enc.ObjectData+8)
+	c.a.Load(dst, t, c.enc.ExternSlotData+8)
 }
 
-// codeIs compares the closure of p, a function object's pointer, with t's
+// codeIs compares the closure of p, a function object Ref, with t's
 // function, its template's environment and its realm (ssa.CallSite's
 // ByCode, Env and Realm), as byCode checks a native call's callee: it
 // goes to fail where the object is no function of a closure, or one of
 // them differs, and leaves the last compare's flags, equal where the
 // closure is one of t's. Loads alone; it uses every scratch register.
 func (c *compiler) codeIs(p amd64.Reg, t *ssa.CallSite, fail guardTo) {
-	c.objectData(scratchB, p, scratchA, c.enc.FuncData, fail)
+	c.heapFuncData(scratchB, p, scratchA, fail)
 	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	fail.jump(amd64.CondE)
@@ -11234,10 +10268,14 @@ func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 	// the run's context is every level's, and a description another
 	// level's call of Go left there would be taken for this call's.
 	c.a.StoreImm(regCtx, abi.OffGoState, 0)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	for _, sv := range c.savesOf(v) {
-		if sv.float {
+		switch {
+		case sv.float:
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
-		} else {
+		case sv.wide:
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
+		default:
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
 	}
@@ -11249,38 +10287,27 @@ func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 	c.movImm(scratchA, c.enc.CallGo)
 	c.a.JmpReg(scratchA)
 	c.a.Bind(back)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	for _, sv := range c.savesOf(v) {
-		if sv.float {
+		switch {
+		case sv.float:
 			c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
-		} else {
+		case sv.wide:
+			c.spillLoadWide(amd64.Reg(sv.reg), sv.slot)
+		default:
 			c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 		}
 	}
 	c.goBack(left)
 }
 
-// markingTake tests the collector's flag before call v takes its pool's
-// next object (poolTake, arrayLiteral), which stores pointers -- the
-// pool's cell cleared, the object kept, an array literal's elements --
-// with no write barrier: while the collector marks, the take is made with
-// one (arrayElements, then poolTakeMarking), and native code goes on at
-// the label returned, which the caller binds after its take.
-func (c *compiler) markingTake(v *ssa.Value, site *ssa.CallSite) amd64.Label {
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchC, 0, 0xFF)
-	marked, join := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Jcc(amd64.CondNE, marked)
-	c.addCold(amd64Cold{kind: amd64ColdMarkingTake, l0: marked, l1: join, v: v, site: site})
-	return join
-}
-
 // refillOnEmpty, its pool's count in scratchB, goes on if the pool has an
 // object; if not, Go fills it (ssa.GoRefill), called from native code as
 // V8's code calls its runtime when its space runs out, and the call is
-// made again from its start, every check again: the collector may have
-// begun marking meanwhile. Only if Go cannot does the guard fail.
+// made again from its start, every check again. Only if Go cannot does
+// the guard fail.
 func (c *compiler) refillOnEmpty(pool uintptr, guard guardTo) {
 	v, top := c.callV, c.callTop
 	if v == nil {
@@ -11297,8 +10324,8 @@ func (c *compiler) refillOnEmpty(pool uintptr, guard guardTo) {
 // pushGuards checks a call of Array.prototype.push may append as its fast
 // path does (ssa.CallSite's Push): the receiver, recv, a dense array,
 // extensible, its length writable, with room, of the first of the
-// prototypes, which are as they were, with no elements. It uses every
-// scratch register.
+// prototypes, which are as they were, with no elements. Leaves the receiver
+// Object Ref in scratchC. It uses every scratch register.
 func (c *compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard, room guardTo) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		// A primitive, never an array: scratchC, the callee, is not 0.
@@ -11307,28 +10334,33 @@ func (c *compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guar
 		return
 	}
 	if !known {
-		c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+		c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 		guard.jump(amd64.CondNE)
 	}
 	c.sourceRef(recv, guard)
+	c.refToPtr(scratchA, scratchC)
 	if !known {
-		c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+		c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 		guard.jump(amd64.CondNE)
 	}
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectFlags)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags)
 	want := c.enc.FlagExtensible | c.enc.FlagLengthWritable
 	c.a.OpImm(amd64.And, scratchB, int32(want|c.enc.FlagSparse|c.enc.FlagShared), false)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(want), false)
 	guard.jump(amd64.CondNE)
-	// Room for every argument: past the length, below the capacity.
+	// Room for every argument: past the length, below the ValueArray AllocCap.
 	if t.Argc > 0 {
-		c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
+		c.a.LoadU32(scratchB, scratchA, c.enc.ArrElems)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
+		room.jump(amd64.CondE)
+		c.refToPtr(scratchB, scratchB)
+		c.a.LoadU32(scratchA, scratchA, c.enc.ArrLen)
 		if t.Argc > 1 {
-			c.a.OpImm(amd64.Add, scratchB, int32(t.Argc-1), true)
+			c.a.OpImm(amd64.Add, scratchA, int32(t.Argc-1), true)
 		}
-		c.a.Load(scratchA, scratchC, c.enc.ObjectElems+16)
-		c.a.Op(amd64.Cmp, scratchB, scratchA, true)
+		c.a.LoadU32(scratchB, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
+		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 		room.jump(amd64.CondAE)
 	}
 	c.loadProtoPlain(scratchB, scratchC)
@@ -11353,9 +10385,8 @@ func (c *compiler) noElementsDep() { c.noElements = true }
 // popGuards checks a call of Array.prototype.pop may pop as its fast path
 // does (ssa.CallSite's Pop): the receiver, recv, a dense array of the
 // realm's prototype, its length writable, whose last element is not a
-// hole. An empty one goes to popEmpty, where pop answers undefined: its
-// length set to 0 is no change, which a writable length takes with
-// nothing to run. It uses every scratch register.
+// hole. An empty one goes to popEmpty, where pop answers undefined. It uses
+// every scratch register.
 func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard guardTo) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		// A primitive, never an array: scratchC, the callee, is not 0.
@@ -11364,16 +10395,17 @@ func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard
 		return
 	}
 	if !known {
-		c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+		c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 		guard.jump(amd64.CondNE)
 	}
 	c.sourceRef(recv, guard)
+	c.refToPtr(scratchA, scratchC)
 	if !known {
-		c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+		c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 		guard.jump(amd64.CondNE)
 	}
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectFlags)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags)
 	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagLengthWritable|c.enc.FlagSparse|c.enc.FlagShared), false)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.FlagLengthWritable), false)
 	guard.jump(amd64.CondNE)
@@ -11384,51 +10416,43 @@ func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard
 	if !c.popEmptyUsed {
 		c.popEmpty, c.popEmptyUsed = c.a.NewLabel(), true
 	}
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.refToPtr(scratchA, scratchC)
+	c.a.LoadU32(scratchB, scratchA, c.enc.ArrLen)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	c.a.Jcc(amd64.CondE, c.popEmpty)
+	c.a.LoadU32(scratchA, scratchA, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	guard.jump(amd64.CondE)
+	c.refToPtr(scratchA, scratchA)
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Load(scratchA, scratchC, c.enc.ObjectElems)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchB, c.enc.Uninitialized)
+	c.a.LoadIdx(scratchB, scratchA, scratchB, 8, 0)
+	c.cmpWord(scratchB, c.holeWord())
 	guard.jump(amd64.CondE)
 }
 
 // pop pops a call of Array.prototype.pop's receiver's last element,
-// checked (popGuards): the length one less, the element's words the
-// call's result, kept (OpCallCell), its cell undefined; an empty
+// checked (popGuards): the length one less, the element's 8-byte Value the
+// call's result, kept (OpCallCell), its cell cleared to TagHole; an empty
 // array's, which its checks send to popEmpty, is undefined, kept so too.
 // It uses every scratch register.
 func (c *compiler) pop(v *ssa.Value) {
-	if c.enc.ValueSize != 16 {
-		panic("mir: a value that is not 16 bytes")
+	if c.enc.ValueSize != 8 {
+		panic("mir: a value that is not 8 bytes")
 	}
 	c.sourceRef(v.Args[0], guardTo{})
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchC, c.enc.ObjectElems+8, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Load(scratchA, scratchC, c.enc.ObjectElems)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.Store32(scratchC, c.enc.ArrLen, scratchB)
+	c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchB)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ArrElems)
+	c.refToPtr(scratchA, scratchA)
+	c.a.Store32(scratchA, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchB)
+	c.a.LeaIdx(scratchA, scratchA, scratchB, 8, 0)
 	at := c.keepDisp(v.Index)
-	c.a.Load(scratchB, scratchA, c.enc.RefOffset)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchB)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchB)
-	c.storeImm(scratchA, c.enc.NumOffset, c.enc.Undefined, scratchC)
-	// While the collector marks, the element's pointer word cleared with
-	// Go's write barrier (refStore), which shades the value popped: the
-	// keep cell it goes to may be what the collector has scanned, the array
-	// what it has not.
-	marked, done := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchC, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.storeImm(scratchA, c.enc.RefOffset, 0, scratchC)
-	c.a.Bind(done)
-	c.addCold(amd64Cold{kind: amd64ColdPopMarked, l0: marked, l1: done, i0: int32(v.Index)})
+	c.a.Load(scratchB, scratchA, 0)
+	c.a.Store(c.kvr(), at, scratchB)
+	c.storeImm(scratchA, 0, c.enc.Undefined, scratchC)
 	if c.popEmptyUsed {
 		// An empty array's, which its checks sent to popEmpty.
 		end := c.a.NewLabel()
@@ -11440,15 +10464,15 @@ func (c *compiler) pop(v *ssa.Value) {
 }
 
 // push appends a call of Array.prototype.push's arguments to its receiver,
-// checked (pushGuards), in their order: each value's words past the last
-// element, the length one more; the last length is the call's result,
-// kept (OpCallCell). It uses every scratch register, xScratch0 to
-// xScratch2.
+// checked (pushGuards), in their order: each 8-byte Value past the last
+// element, the length one more (with StickyImmix element barrier); the last
+// length is the call's result, kept (OpCallCell). It uses every scratch
+// register, xScratch0 to xScratch2.
 func (c *compiler) push(v *ssa.Value) {
 	vs := int32(c.enc.ValueSize)
 	recv, xs := v.Args[0], v.Args[2:]
-	if vs != 16 {
-		panic("mir: a value that is not 16 bytes")
+	if vs != 8 {
+		panic("mir: a value that is not 8 bytes")
 	}
 	at := c.keepDisp(v.Index)
 	dropped := c.resultDropped(v)
@@ -11458,22 +10482,20 @@ func (c *compiler) push(v *ssa.Value) {
 			if !haveRecv {
 				c.sourceRef(recv, guardTo{})
 			}
-			c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
+			c.refToPtr(scratchC, scratchC)
+			c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
 			c.a.Cvtsi2sd(xScratch0, scratchB, true)
 			c.a.MovQFromX(scratchA, xScratch0)
-			c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
-			c.storeImm(c.kvr(), at+c.enc.RefOffset, 0, scratchB)
-			c.setG(v, scratchA)
+			c.a.Store(c.kvr(), at, scratchA)
 		}
 		return
 	}
 	for k, x := range xs {
 		if k == 0 && haveRecv {
-			// pushGuards left the receiver's *Object in scratchC.
+			// pushGuards left the receiver Object Ref in scratchC.
 			c.a.MovQToX(xScratch2, scratchC)
 		}
-		// The value's words: its number word in xScratch0, and (only when
-		// it may hold a pointer) its pointer word in xScratch1.
+		// The 8-byte Value in xScratch0.
 		var w amd64.Reg
 		if remat(x) {
 			c.materialize(x, scratchA)
@@ -11482,65 +10504,37 @@ func (c *compiler) push(v *ssa.Value) {
 			w = c.gpr(x, scratchA)
 		}
 		c.a.MovQToX(xScratch0, w)
-		noPtr := x.Shadow == nil && c.origin.At(x) < 0
-		if !noPtr {
-			number, have := c.a.NewLabel(), c.a.NewLabel()
-			c.cmpWord(w, abi.NumberLimit)
-			c.a.Jcc(amd64.CondB, number)
-			c.pointerWord(x, w)
-			c.a.Jmp(have)
-			c.a.Bind(number)
-			c.movImm(scratchB, 0)
-			c.a.Bind(have)
-			c.a.MovQToX(xScratch1, scratchB)
-		}
-		// The array, checked: its length grown, then the element's address.
+		// The array, checked: its length grown, then the element stored.
 		if k == 0 && haveRecv {
 			c.a.MovQFromX(scratchC, xScratch2)
 		} else {
 			c.sourceRef(recv, guardTo{})
 		}
-		c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
-		c.a.Lea(scratchA, scratchB, 1)
-		c.a.Store(scratchC, c.enc.ObjectElems+8, scratchA)
-		c.a.Load(scratchC, scratchC, c.enc.ObjectElems)
-		c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-		c.a.Op(amd64.Add, scratchC, scratchB, true)
-		c.a.MovQFromX(scratchB, xScratch0)
-		c.a.Store(scratchC, c.enc.NumOffset, scratchB)
+		noPtr := c.heapNoRef(x)
+		c.refToPtr(scratchC, scratchC)
+		c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
+		c.a.Lea32(scratchA, scratchB, 1)
+		c.a.Store32(scratchC, c.enc.ArrLen, scratchA)
+		c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchA)
+		c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+		if !noPtr {
+			c.a.MovQToX(xScratch1, scratchC) // elemsRef
+		}
+		c.refToPtr(scratchC, scratchC)
+		c.a.Store32(scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
 		last := k == len(xs)-1
-		if noPtr {
-			c.storeImm(scratchC, c.enc.RefOffset, 0, scratchB)
-			if last && !dropped {
-				c.a.Cvtsi2sd(xScratch0, scratchA, true)
-				c.a.MovQFromX(scratchA, xScratch0)
-				c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
-				c.storeImm(c.kvr(), at+c.enc.RefOffset, 0, scratchB)
-			}
-			continue
-		}
-		c.a.MovQFromX(scratchB, xScratch1)
-		c.a.Store(scratchC, c.enc.RefOffset, scratchB)
-		c.a.MovQToX(xScratch2, scratchC)
 		if last && !dropped {
-			// The result: the last length, a number.
-			c.a.Cvtsi2sd(xScratch0, scratchA, true)
-			c.a.MovQFromX(scratchA, xScratch0)
-			c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
-			c.storeImm(c.kvr(), at+c.enc.RefOffset, 0, scratchB)
+			c.a.Cvtsi2sd(xScratch2, scratchA, true)
+			c.a.MovQFromX(scratchA, xScratch2)
+			c.a.Store(c.kvr(), at, scratchA)
 		}
-		// While the collector marks, the element's pointer word stored
-		// again with Go's write barrier (refStore), which shades it: the
-		// array outlives where the value came from.
-		marked, done := c.a.NewLabel(), c.a.NewLabel()
-		c.movImm(scratchB, c.enc.WriteBarrier)
-		c.markingLoaded(scratchB)
-		c.a.Jcc(amd64.CondNE, marked)
-		c.a.Bind(done)
-		c.addCold(amd64Cold{kind: amd64ColdPushMarked, l0: marked, l1: done, v: v, flags: uint8(b2u(last && !dropped))})
-	}
-	if !dropped {
-		c.setG(v, scratchA)
+		c.a.MovQFromX(scratchA, xScratch0)
+		c.a.StoreIdx(scratchC, scratchB, 8, 0, scratchA)
+		if !noPtr {
+			c.a.MovQFromX(scratchC, xScratch1)
+			c.a.Lea(scratchC, scratchC, -c.enc.ValueArrayHdrSize/8) // storeRef
+			c.heapElemBarrier(scratchC, scratchB, scratchA)
+		}
 	}
 }
 
@@ -11553,18 +10547,15 @@ func (c *compiler) push(v *ssa.Value) {
 // copies its caller's arguments. Plain stores, as a call writes its
 // arguments, the collector marking or not: what they copy, the caller's
 // context holds for as long as the callee runs, the records and frames
-// below keeping it alive. It uses RBX, R12, R13, scratchA and scratchC.
+// below keeping it alive. It uses R9, RBX, R12, R13, scratchA and scratchC
+// (keeping callLink/scratchB intact).
 func (c *compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx amd64.Reg) {
-	const n, w, x = amd64.RBX, amd64.R12, amd64.R13
-	if unsafe.Sizeof(abi.GoArg{}) != 16 {
-		panic("mir: an argument that is not 16 bytes")
-	}
+	const stride, n, w, x = amd64.R9, amd64.RBX, amd64.R12, amd64.R13
 	vs := int32(c.enc.ValueSize)
-	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
-	c.ownArgs(n)
+	c.ownArgs(n, stride)
 	if t.FrameArgs {
-		c.frameArgsCopy(calleeCtx, n, w, x)
-		c.ownArgs(n)
+		c.frameArgsCopy(calleeCtx, n, stride, w, x)
+		c.ownArgs(n, stride)
 	}
 	for i := 0; i < t.Params && i < t.LocalCount; i++ {
 		at := int32(i) * vs
@@ -11572,16 +10563,13 @@ func (c *compiler) forwardArgs(t *ssa.CallSite, locals, calleeCtx amd64.Reg) {
 		if i < abi.MaxGoArgs {
 			c.a.OpImm(amd64.Cmp, n, int32(i), true)
 			c.a.Jcc(amd64.CondBE, undef)
-			off := int32(i) * 16
-			c.a.Load(w, scratchA, off+num)
-			c.a.Store(locals, at+c.enc.NumOffset, w)
-			c.a.Load(w, scratchA, off+ref)
-			c.a.Store(locals, at+c.enc.RefOffset, w)
+			c.a.Load(w, scratchA, 0)
+			c.a.Store(locals, at, w)
+			c.a.Op(amd64.Add, scratchA, stride, true)
 			c.a.Jmp(next)
 		}
 		c.a.Bind(undef)
-		c.storeImm(locals, at+c.enc.NumOffset, c.enc.Undefined, w)
-		c.storeImm(locals, at+c.enc.RefOffset, 0, w)
+		c.storeImm(locals, at, c.enc.Undefined, w)
 		c.a.Bind(next)
 	}
 }
@@ -11598,17 +10586,17 @@ func (c *compiler) loadOwnArgc(dst amd64.Reg) {
 	c.a.Load(dst, dst, abi.OffInRootArgc)
 }
 
-// ownArgs loads into n how many arguments the level's call gave it, and
-// into scratchA where the first of them is, the rest 16 bytes apart, each
-// a value's words: a native call's level's, in its frame's argument area
-// past its registers (argsEntry), its count in its header; a level Go
-// entered, in its InWords' RootArgs (the VM's jitForwardEntry), separate
-// from Context.Args which native calls in the run share as a transit buffer.
-func (c *compiler) ownArgs(n amd64.Reg) {
+// ownArgs loads into n how many arguments the level's call gave it, into
+// scratchA where the first of them is, and into stride the byte stride
+// between consecutive elements (8 for a native callee's []Value argument
+// area past its registers, 16 for a Go-entered level's InWords.RootArgs
+// [MaxGoArgs]abi.GoArg where Value sits at offset 0).
+func (c *compiler) ownArgs(n, stride amd64.Reg) {
 	if c.header[abi.LevelArgc] < 0 {
 		c.a.Load(scratchA, regCtx, abi.OffIn)
 		c.a.Load(n, scratchA, abi.OffInRootArgc)
 		c.a.Lea(scratchA, scratchA, abi.OffInRootArgs)
+		c.movImm(stride, uint64(goArgSize))
 		return
 	}
 	entered, have := c.a.NewLabel(), c.a.NewLabel()
@@ -11616,33 +10604,34 @@ func (c *compiler) ownArgs(n amd64.Reg) {
 	c.a.Jcc(amd64.CondNE, entered)
 	c.a.Load(n, c.kvr(), c.hvo(abi.LevelArgc))
 	c.a.Lea(scratchA, regLocals, int32(c.callRegs())*c.enc.ValueSize)
+	c.movImm(stride, uint64(c.enc.ValueSize))
 	c.a.Jmp(have)
 	c.a.Bind(entered)
 	c.a.Load(scratchA, regCtx, abi.OffIn)
 	c.a.Load(n, scratchA, abi.OffInRootArgc)
 	c.a.Lea(scratchA, scratchA, abi.OffInRootArgs)
+	c.movImm(stride, uint64(goArgSize))
 	c.a.Bind(have)
 }
 
 // frameArgsCopy gives the callee's context, calleeCtx, the frame's
-// arguments, n of them from scratchA on (ownArgs), and their count: plain
-// stores, as forwardArgs' are. It uses w, x, scratchA and scratchC.
-func (c *compiler) frameArgsCopy(calleeCtx, n, w, x amd64.Reg) {
+// arguments, n of them from scratchA on with byte stride in stride
+// (ownArgs), and their count: each 8-byte Value written into GoArg.Num with
+// GoArg.Ref cleared. It uses w, x, scratchA and scratchC.
+func (c *compiler) frameArgsCopy(calleeCtx, n, stride, w, x amd64.Reg) {
 	c.a.Store(calleeCtx, abi.OffArgc, n)
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Lea(scratchC, calleeCtx, abi.OffArgs)
 	c.a.MovRR(w, n)
-	c.a.ShiftImm(amd64.Shl, w, 4, true)
-	c.a.Op(amd64.Add, w, scratchA, true)
 	c.a.Bind(loop)
-	c.a.Op(amd64.Cmp, scratchA, w, true)
-	c.a.Jcc(amd64.CondAE, done)
+	c.a.Op(amd64.Test, w, w, true)
+	c.a.Jcc(amd64.CondE, done)
 	c.a.Load(x, scratchA, 0)
-	c.a.Store(scratchC, 0, x)
-	c.a.Load(x, scratchA, 8)
-	c.a.Store(scratchC, 8, x)
-	c.a.OpImm(amd64.Add, scratchA, 16, true)
-	c.a.OpImm(amd64.Add, scratchC, 16, true)
+	c.a.Store(scratchC, goArgNum, x)
+	c.a.StoreImm(scratchC, goArgRef, 0)
+	c.a.Op(amd64.Add, scratchA, stride, true)
+	c.a.OpImm(amd64.Add, scratchC, goArgSize, true)
+	c.a.OpImm(amd64.Sub, w, 1, true)
 	c.a.Jmp(loop)
 	c.a.Bind(done)
 }
@@ -11657,7 +10646,7 @@ func (c *compiler) viaGuards(t *ssa.CallSite, recv *ssa.Value, guard guardTo) {
 		guard.jump(amd64.CondNE)
 		return
 	}
-	c.cmpWord(c.gpr(recv, scratchA), c.enc.Object)
+	c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 	guard.jump(amd64.CondNE)
 	c.sourceRef(recv, guard)
 	c.cmpWord(scratchC, uint64(t.Callee))
@@ -11665,15 +10654,14 @@ func (c *compiler) viaGuards(t *ssa.CallSite, recv *ssa.Value, guard guardTo) {
 }
 
 // arrayLiteral makes an array literal's array: the pool's next, whose room
-// holds the elements, the call's operands (arrayElements). The array is
-// fresh, so nothing else sees it meanwhile, and the collector is not
-// marking. It is kept in the call's keep cell only once every operand is
-// read: an operand's pointer word may be read from that very cell, where
-// the literal kept the array it made before -- v = [v] in a loop.
+// holds the elements, the call's operands (arrayElements). It is kept in
+// the call's keep cell only once every operand is read: an operand may be
+// read from that very cell, where the literal kept the array it made before
+// -- v = [v] in a loop.
 func (c *compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite, loaded bool) {
 	vs := int32(c.enc.ValueSize)
-	if vs != 16 {
-		panic("mir: a value that is not 16 bytes")
+	if vs != 8 {
+		panic("mir: a value that is not 8 bytes")
 	}
 	at := c.keepDisp(v.Index)
 	if !loaded {
@@ -11681,98 +10669,83 @@ func (c *compiler) arrayLiteral(v *ssa.Value, site *ssa.CallSite, loaded bool) {
 		c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	}
 	c.poolPop()
-	c.a.MovQToX(xScratch0, scratchC)
-	c.arrayElements(v, site, false)
-	c.a.MovQFromX(scratchC, xScratch0)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
-	c.movImm(scratchA, c.enc.Object)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
+	c.a.Store(regCtx, abi.OffNumberTemps, scratchC) // objRef
+	c.arrayElements(v, site)
+	c.a.LoadU32(scratchA, regCtx, abi.OffNumberTemps)
+	c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+	c.a.Store(c.kvr(), at, scratchA)
 	c.setG(v, scratchA)
 }
 
 // arrayElements writes an array literal's elements, the call's operands,
-// into its array, both words of each, and sets its length: the array in
-// xScratch0, taken from its pool; viaGo, while the collector marks, the
-// pool's next, which the pool still holds, each with Go's write barrier
-// (valueStore), which keeps no scratch register, so the array is read
-// again from the pool at each. Either way the array is not yet in the
-// call's keep cell, which an operand's pointer word may be read from
-// (arrayLiteral). The caller keeps the array and sets the result: its
-// register may be an operand's.
-func (c *compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
+// into the array whose Object Ref sits at OffNumberTemps, runs a single
+// StickyImmix range barrier if any operand may hold a heap Ref, and sets
+// ArrayHeader.Length and ValueArrayHeader.InitLen.
+func (c *compiler) arrayElements(v *ssa.Value, site *ssa.CallSite) {
 	vs := int32(c.enc.ValueSize)
 	args := v.Args
 	if !site.Literal {
 		args = v.Args[len(v.Args)-site.Argc:]
 	}
+	needBarrier := false
+	for _, x := range args {
+		if !(x.Op == ssa.OpConst && x.Const.Kind == ir.Uninitialized) && !c.heapNoRef(x) {
+			needBarrier = true
+			break
+		}
+	}
+	// Resolve objPtr, commit length, and resolve elemsPtr once before the loop.
+	c.a.LoadU32(scratchC, regCtx, abi.OffNumberTemps)
+	c.refToPtr(scratchC, scratchC)
+	c.movImm(scratchA, uint64(len(args)))
+	c.a.Store32(scratchC, c.enc.ArrLen, scratchA)
+	c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchA)
+	if len(args) == 0 {
+		return
+	}
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
+	if needBarrier {
+		c.a.Lea(scratchC, scratchB, -c.enc.ValueArrayHdrSize/8)
+		c.a.Store(regCtx, abi.OffNumberTemps+16, scratchC) // storeRef
+	}
+	c.refToPtr(scratchB, scratchB)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+	c.a.Store(regCtx, abi.OffNumberTemps+8, scratchB) // elemsPtr
 	for i, x := range args {
-		// The element's words: its number word in w, its pointer word in
-		// scratchB.
 		var w amd64.Reg
-		if remat(x) {
+		if x.Op == ssa.OpConst && x.Const.Kind == ir.Uninitialized {
+			// Array holes are represented in SSA by OpConst(ir.Uninitialized)
+			// but stored in engine-heap ValueArrays as TagHole.
+			c.movImm(scratchA, c.holeWord())
+			w = scratchA
+		} else if remat(x) {
 			c.materialize(x, scratchA)
 			w = scratchA
 		} else {
 			w = c.gpr(x, scratchA)
 		}
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		if x.Shadow != nil || c.origin.At(x) >= 0 {
-			c.cmpWord(w, abi.NumberLimit)
-			c.a.Jcc(amd64.CondB, number)
-		}
-		c.pointerWord(x, w)
-		c.a.Jmp(have)
-		c.a.Bind(number)
-		c.movImm(scratchB, 0)
-		c.a.Bind(have)
-		if viaGo {
-			// The cell's address in scratchA, the words in xScratch0 and
-			// scratchC.
-			c.a.MovQToX(xScratch0, w)
-			c.a.MovQToX(xScratch1, scratchB)
-			c.poolNext(site.Pool)
-			c.a.Load(scratchA, scratchC, c.enc.ObjectElems)
-			c.a.OpImm(amd64.Add, scratchA, int32(i)*vs, true)
-			c.a.MovQFromX(scratchC, xScratch1)
-			c.valueStore(0)
-			continue
-		}
-		c.a.MovQFromX(scratchC, xScratch0)
-		c.a.Load(scratchC, scratchC, c.enc.ObjectElems)
-		c.a.Store(scratchC, int32(i)*vs+c.enc.NumOffset, w)
-		c.a.Store(scratchC, int32(i)*vs+c.enc.RefOffset, scratchB)
+		c.a.Load(scratchB, regCtx, abi.OffNumberTemps+8)
+		c.a.Store(scratchB, int32(i)*vs, w)
 	}
-	if viaGo {
-		c.poolNext(site.Pool)
-	} else {
-		c.a.MovQFromX(scratchC, xScratch0)
+	if needBarrier {
+		c.a.Load(scratchA, regCtx, abi.OffNumberTemps+16)
+		c.heapElemRangeBarrierConst(scratchA, len(args))
 	}
-	c.storeImm(scratchC, c.enc.ObjectElems+8, uint64(len(args)), scratchB)
 }
 
-// poolNext loads into scratchC the next object of the pool at pool, which
-// the pool still holds: it has one. It uses scratchB.
-func (c *compiler) poolNext(pool uintptr) {
-	c.movImm(scratchC, uint64(pool))
-	c.a.Load(scratchB, scratchC, abi.OffPoolCount)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchC, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects-8)
-}
-
-// poolPop pops the last object from the pool in scratchA (its count, > 0, in
-// scratchB) into scratchC and clears its cell.
+// poolPop pops the last object Ref (uint32) from the pool in scratchA (its
+// count, > 0, in scratchB) into scratchC and clears its slot in pool.Refs.
 func (c *compiler) poolPop() {
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
 	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.LeaIdx(scratchB, scratchA, scratchB, 8, abi.OffPoolObjects)
-	c.a.Load(scratchC, scratchB, 0)
-	c.storeImm(scratchB, 0, 0, scratchA)
+	c.a.LeaIdx(scratchB, scratchA, scratchB, 4, abi.OffPoolRefs)
+	c.a.LoadU32(scratchC, scratchB, 0)
+	c.a.Op(amd64.Xor, scratchA, scratchA, false)
+	c.a.Store32(scratchB, 0, scratchA)
 }
 
-// poolTake has a call's result be its pool's last object, its cell
-// cleared, kept (OpCallCell): nothing runs, so nothing is recorded or
-// saved. The pool has one, and the collector is not marking.
+// poolTake has a call's result be its pool's last object Ref, its slot
+// cleared, boxed as TagObject in the keep cell (OpCallCell).
 func (c *compiler) poolTake(v *ssa.Value, site *ssa.CallSite) {
 	c.movImm(scratchA, uint64(site.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
@@ -11780,82 +10753,14 @@ func (c *compiler) poolTake(v *ssa.Value, site *ssa.CallSite) {
 }
 
 // poolTakeLoaded is poolTake when scratchA already holds site.Pool and
-// scratchB its positive count.
+// scratchB its positive count. Leaves the popped Object Ref in scratchC.
 func (c *compiler) poolTakeLoaded(v *ssa.Value, site *ssa.CallSite) {
 	c.poolPop()
 	at := c.keepDisp(v.Index)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
-	c.movImm(scratchA, c.enc.Object)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
+	c.a.MovRR32(scratchA, scratchC)
+	c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+	c.a.Store(c.kvr(), at, scratchA)
 	c.setG(v, scratchA)
-}
-
-// poolTakeMarking is poolTake while the collector marks: the pool's cell
-// cleared with Go's write barrier (refStore), which shades the object it
-// overwrites -- the pool may be what the collector has not scanned yet,
-// the keep cell the object goes to what it has.
-func (c *compiler) poolTakeMarking(v *ssa.Value, site *ssa.CallSite) {
-	at := c.keepDisp(v.Index)
-	c.movImm(scratchA, uint64(site.Pool))
-	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-	c.a.OpImm(amd64.Sub, scratchB, 1, true)
-	c.a.Store(scratchA, abi.OffPoolCount, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
-	c.storeImm(c.kvr(), at+c.enc.NumOffset, c.enc.Object, scratchA)
-	c.a.Lea(scratchA, scratchB, abi.OffPoolObjects)
-	c.movImm(scratchC, 0)
-	c.refStore()
-	c.movImm(scratchA, c.enc.Object)
-	c.setG(v, scratchA)
-}
-
-// poolShade has, while the collector marks, the next object of each pool
-// a call of sites takes its receiver from (CallSite's Pool) shaded: stored
-// where it is with Go's write barrier (refStore), which shades what it
-// overwrites, the object itself -- the call's setup then takes it, its
-// cell cleared, with none. It is made before anything else of the call,
-// nothing in a scratch register.
-func (c *compiler) poolShade(sites []*ssa.CallSite) {
-	var poolsBuf [8]uintptr
-	pools := poolsBuf[:0]
-	for _, t := range sites {
-		if t.Pool != 0 && !slices.Contains(pools, t.Pool) {
-			pools = append(pools, t.Pool)
-		}
-	}
-	if len(pools) == 0 {
-		return
-	}
-	marked, back := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.a.Bind(back)
-	if len(pools) == 1 {
-		c.addCold(amd64Cold{kind: amd64ColdPoolShade, l0: marked, l1: back, op: uint64(pools[0])})
-		return
-	}
-	poolsCopy := slices.Clone(pools)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(marked)
-		for _, pool := range poolsCopy {
-			empty := c.a.NewLabel()
-			c.movImm(scratchA, uint64(pool))
-			c.a.Load(scratchB, scratchA, abi.OffPoolCount)
-			c.a.Op(amd64.Test, scratchB, scratchB, true)
-			c.a.Jcc(amd64.CondE, empty)
-			c.a.ShiftImm(amd64.Shl, scratchB, 3, true)
-			c.a.Op(amd64.Add, scratchA, scratchB, true)
-			c.a.Lea(scratchA, scratchA, abi.OffPoolObjects-8)
-			c.a.Load(scratchC, scratchA, 0)
-			c.refStore()
-			c.a.Bind(empty)
-		}
-		c.a.Jmp(back)
-	})
 }
 
 // lengthGuards checks a `new Array(n)` can take its array from its pool:
@@ -11940,7 +10845,8 @@ func (c *compiler) lengthGuards(t *ssa.CallSite, x *ssa.Value, guard guardTo) {
 			// is too large for, is asked for too.
 			c.a.OpImm(amd64.Add, scratchA, 1, true)
 			c.a.Store(scratchB, abi.OffPoolWant, scratchA)
-			c.storeImm(regCtx, abi.OffGoArgs+c.enc.RefOffset, uint64(pool), scratchA)
+			c.storeImm(regCtx, abi.OffGoArgs+goArgRef, uint64(pool), scratchA)
+			c.a.StoreImm(regCtx, abi.OffGoArgs+goArgNum, 0)
 			c.callGo(v, uint64(ssa.GoRefill), 0)
 			c.a.Load(scratchB, regCtx, abi.OffGoStatus)
 			c.a.Op(amd64.Test, scratchB, scratchB, true)
@@ -11964,12 +10870,17 @@ func (c *compiler) allocLength(v, x *ssa.Value) {
 	}
 	c.a.MovQToX(xScratch0, w)
 	c.a.Cvttsd2si(scratchB, xScratch0)
-	c.a.Load(scratchC, c.kvr(), c.keepDisp(v.Index)+c.enc.RefOffset)
-	c.a.Store(scratchC, c.enc.ObjectElems+8, scratchB)
+	c.a.LoadU32(scratchC, c.kvr(), c.keepDisp(v.Index))
+	c.refToPtr(scratchC, scratchC)
+	c.a.Store32(scratchC, c.enc.ArrLen, scratchB)
+	c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchB)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ArrElems)
+	c.refToPtr(scratchA, scratchA)
+	c.a.Store32(scratchA, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchB)
 }
 
 // constructGuards checks a construction can take its receiver from its
-// pool (abi.ObjectPool): the pool has one, and the function, whose pointer
+// pool (abi.ObjectPool): the pool has one, and the function, whose Ref
 // is in scratchC, has the prototype the pool's were made with still, its
 // own property where it was. It uses every scratch register.
 func (c *compiler) constructGuards(t *ssa.CallSite, guard guardTo) {
@@ -11980,28 +10891,36 @@ func (c *compiler) constructGuards(t *ssa.CallSite, guard guardTo) {
 		// A built-in's, whose prototype the realm fixed.
 		return
 	}
-	c.a.LoadU32(scratchB, scratchC, c.enc.ObjectPropsLen)
+	c.refToPtr(scratchC, scratchC)
+	c.heapObjPropsLen(scratchB, scratchC, scratchA)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(t.ProtoIndex), true)
 	guard.jump(amd64.CondBE)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectShape)
+	c.a.LoadU32(scratchB, scratchC, c.enc.HeaderAux32)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	guard.jump(amd64.CondE)
+	c.a.Load(scratchA, regCtx, abi.OffShapeTable)
+	c.a.Load(scratchA, scratchA, 0)
+	c.a.LoadIdx(scratchB, scratchA, scratchB, 8, 0)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	guard.jump(amd64.CondE)
 	c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
 	c.a.LoadU32(scratchB, scratchB, int32(t.ProtoIndex)*c.enc.KeySize+c.enc.PropertyKey)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(t.ProtoKey), false)
 	guard.jump(amd64.CondNE)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectProps)
-	c.a.Load(scratchC, scratchB, int32(t.ProtoIndex)*c.enc.ValueSize+c.enc.RefOffset)
-	c.a.Load(scratchB, scratchA, abi.OffPoolProto)
+	c.heapObjPropsPtr(scratchB, scratchC)
+	c.a.Load(scratchC, scratchB, int32(t.ProtoIndex)*c.enc.ValueSize)
+	c.movImm(scratchA, uint64(t.Pool))
+	c.a.LoadU32(scratchB, scratchA, abi.OffPoolProtoRef)
+	c.a.OpMem(amd64.Or, scratchB, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
 	c.a.Op(amd64.Cmp, scratchC, scratchB, true)
 	guard.jump(amd64.CondNE)
 }
 
-// directOperand writes call v's operand x, both words, where its callee
-// has it: at disp in the callee's frame, if local, and otherwise at disp
-// from the context. The frame's address is in scratchC where *inC says
-// so, and otherwise in xScratch2 (call's frameInX): a scalar's write keeps
-// scratchC -- materialize makes a value in its own register, its operand
-// read into scratchB or xScratch1 -- and a pointer word's read does not.
-// It uses every scratch register.
+// directOperand writes call v's operand x (single 8-byte Value) where its
+// callee has it: at disp in the callee's frame, if local, and otherwise at
+// disp from the context. The frame's address is in scratchC where *inC says
+// so, and otherwise in xScratch2 (call's frameInX). It uses every scratch
+// register.
 func (c *compiler) directOperand(v, x *ssa.Value, local bool, disp int32, inC *bool) {
 	const base = scratchC
 	at := func() {
@@ -12021,20 +10940,8 @@ func (c *compiler) directOperand(v, x *ssa.Value, local bool, disp int32, inC *b
 	} else {
 		w = c.gpr(x, scratchA)
 	}
-	if c.scalar(x) {
-		// No pointer word to read: a number's, a boolean's.
-		at()
-		c.a.Store(base, disp+c.enc.NumOffset, w)
-		c.a.StoreImm(base, disp+c.enc.RefOffset, 0)
-		return
-	}
-	// The pointer word first; only clear *inC when pointerWord wrote scratchC.
-	if c.pointerWord(x, w) {
-		*inC = false
-	}
 	at()
-	c.a.Store(base, disp+c.enc.NumOffset, w)
-	c.a.Store(base, disp+c.enc.RefOffset, scratchB)
+	c.a.Store(base, disp, w)
 }
 
 // windowSetup writes what register code's native call of t (ssa.CallSite's
@@ -12046,25 +10953,20 @@ func (c *compiler) directOperand(v, x *ssa.Value, local bool, disp int32, inC *b
 func (c *compiler) windowSetup(t *ssa.CallSite, locals, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	for i := 2 + windowArgc(t); i < t.Params && i < t.LocalCount; i++ {
-		c.storeImm(locals, int32(i)*vs+c.enc.NumOffset, c.enc.Undefined, a)
-		c.storeImm(locals, int32(i)*vs+c.enc.RefOffset, 0, a)
+		c.storeImm(locals, int32(i)*vs, c.enc.Undefined, a)
 	}
 	switch {
 	case t.Pool != 0 || t.Super:
 		// A construction's or super()'s receiver is written by callSetupSite / windowSuper.
 	case t.ArrowThis:
 		c.a.Load(b, regCtx, abi.OffCallThis)
-		c.a.Load(a, b, c.enc.NumOffset)
-		c.a.Store(locals, vs+c.enc.NumOffset, a)
-		c.a.Load(a, b, c.enc.RefOffset)
-		c.a.Store(locals, vs+c.enc.RefOffset, a)
+		c.a.Load(a, b, 0)
+		c.a.Store(locals, vs, a)
 	case t.Method:
 	case t.Global != 0:
-		c.storeImm(locals, vs+c.enc.NumOffset, c.enc.Object, a)
-		c.storeImm(locals, vs+c.enc.RefOffset, uint64(t.Global), a)
+		c.storeImm(locals, vs, c.enc.TagObject|uint64(uint32(t.Global)), a)
 	default:
-		c.storeImm(locals, vs+c.enc.NumOffset, c.enc.Undefined, a)
-		c.storeImm(locals, vs+c.enc.RefOffset, 0, a)
+		c.storeImm(locals, vs, c.enc.Undefined, a)
 	}
 }
 
@@ -12082,8 +10984,7 @@ func (c *compiler) windowAccessor(v *ssa.Value, site *ssa.CallSite, fn bool, inC
 			c.a.MovQFromX(scratchC, xScratch2)
 			*inC = true
 		}
-		c.storeImm(scratchC, c.enc.NumOffset, c.enc.Object, scratchA)
-		c.storeImm(scratchC, c.enc.RefOffset, uint64(site.Callee), scratchA)
+		c.storeImm(scratchC, 0, c.enc.TagObject|uint64(uint32(site.Callee)), scratchA)
 	}
 	c.directOperand(v, v.Args[0], true, vs, inC)
 	if site.Argc == 1 {
@@ -12093,19 +10994,12 @@ func (c *compiler) windowAccessor(v *ssa.Value, site *ssa.CallSite, fn bool, inC
 
 // windowHighWater raises the VM's stack's high water past the n slots of
 // a call's window, at the address in xScratch2, which the call wrote past
-// the stack's top: a native call's, where they reach past what the
-// callee's call entry raises it to (windowPastCallee) -- more arguments
-// than its parameters -- and a call of Go's of more operands than the
-// context holds (goCallWindow), whose callee's frame Go makes there to
-// its own size. Past it, a sweep that had lowered the high water to the
-// top would leave them uncleared, holding what they held, and a closed
-// runtime's stack would go back to the pool with them. It uses scratchA
-// and scratchB.
+// the stack's top. It uses scratchA and scratchB.
 func (c *compiler) windowHighWater(n int) {
 	c.a.MovQFromX(scratchA, xScratch2)
 	c.a.Load(scratchB, regCtx, abi.OffStackBase)
 	c.a.Op(amd64.Sub, scratchA, scratchB, true)
-	c.a.ShiftImm(amd64.Shr, scratchA, 4, true)
+	c.a.ShiftImm(amd64.Shr, scratchA, 3, true)
 	c.a.OpImm(amd64.Add, scratchA, int32(n), true)
 	kept := c.a.NewLabel()
 	c.a.Load(scratchB, regCtx, abi.OffStackHigh)
@@ -12137,22 +11031,16 @@ func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	fn := derivedFunction(t)
 	c.a.MovRR(ctx, regCtx)
-	c.movImm(b, c.enc.Object)
-	c.a.Store(locals, c.enc.NumOffset, b)
-	c.a.Store(locals, vs+c.enc.NumOffset, b)
-	c.a.Load(a, c.ownBase(abi.LevelInstance), c.ownDisp(abi.LevelInstance, abi.OffInstance+c.enc.RefOffset))
-	c.a.Store(locals, vs+c.enc.RefOffset, a)
+	c.a.Load(a, c.ownBase(abi.LevelInstanceNum), c.ownDisp(abi.LevelInstanceNum, abi.OffInstance))
+	c.a.Store(locals, vs, a)
 	if t.Derived {
-		c.a.Store(ctx, abi.OffInstance+c.enc.RefOffset, a)
-		c.a.Store(ctx, abi.OffInstance+c.enc.NumOffset, b)
-		c.storeImm(ctx, abi.OffThis+c.enc.RefOffset, 0, b)
-		c.storeImm(ctx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, b)
+		c.a.Store(ctx, abi.OffInstance, a)
+		c.storeImm(ctx, abi.OffThis, c.enc.Uninitialized, b)
 	} else {
-		c.a.Store(ctx, abi.OffThis+c.enc.RefOffset, a)
-		c.a.Store(ctx, abi.OffThis+c.enc.NumOffset, b)
+		c.a.Store(ctx, abi.OffThis, a)
 	}
+	c.storeImm(locals, 0, c.enc.TagObject|uint64(uint32(fn)), b)
 	c.movImm(b, uint64(fn))
-	c.a.Store(locals, c.enc.RefOffset, b)
 	c.a.Store(ctx, abi.OffFunction, b)
 	c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 	c.a.Store(ctx, abi.OffNewTarget, a)
@@ -12161,12 +11049,10 @@ func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 // windowForward is windowSetup for register code's f.apply(x, arguments)
 // (ssa.CallSite's Forward and Window), its callee's window at locals, its
 // function and receiver written: its parameters the frame's arguments,
-// which its context holds (abi.Context's Args), undefined past them; and,
-// for a callee that keeps its arguments (FrameArgs), all of them and
-// their count in its context, ctx, as Go's forwarding call gives them,
-// plain stores of what the caller's context holds while the callee
-// runs. An arrow's receiver is the this it captured. It uses RBX, R12,
-// R13, scratchA and scratchC.
+// undefined past them; and, for a callee that keeps its arguments
+// (FrameArgs), all of them and their count in its context, ctx. An arrow's
+// receiver is the this it captured. It uses RBX, R12, R13, scratchA,
+// scratchB and scratchC.
 func (c *compiler) windowForward(t *ssa.CallSite, locals, ctx amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	c.a.MovRR(ctx, regCtx)
@@ -12178,10 +11064,8 @@ func (c *compiler) windowForward(t *ssa.CallSite, locals, ctx amd64.Reg) {
 	if t.ArrowThis {
 		const a, b = amd64.R12, amd64.R13
 		c.a.Load(b, regCtx, abi.OffCallThis)
-		c.a.Load(a, b, c.enc.NumOffset)
-		c.a.Store(locals, vs+c.enc.NumOffset, a)
-		c.a.Load(a, b, c.enc.RefOffset)
-		c.a.Store(locals, vs+c.enc.RefOffset, a)
+		c.a.Load(a, b, 0)
+		c.a.Store(locals, vs, a)
 	}
 }
 
@@ -12189,9 +11073,7 @@ func (c *compiler) windowForward(t *ssa.CallSite, locals, ctx amd64.Reg) {
 // (ssa.CallSite's FrameArgs) all of them and their count in its context,
 // ctx, read from its window at locals, where the call wrote them -- a call
 // through Function.prototype.call's past its receiver (windowArgc) -- as
-// Go's call gives them: plain stores, the
-// collector marking or not, of what the VM's stack holds as long as the
-// callee runs. It uses a.
+// Go's call gives them. It uses a.
 func (c *compiler) windowArgs(t *ssa.CallSite, locals, ctx, a amd64.Reg) {
 	c.nextCtx(ctx)
 	c.windowArgsTo(windowArgc(t), locals, ctx, a)
@@ -12201,29 +11083,18 @@ func (c *compiler) windowArgs(t *ssa.CallSite, locals, ctx, a amd64.Reg) {
 // ctx already.
 func (c *compiler) windowArgsTo(argc int, locals, ctx, a amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
-	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
 	c.storeImm(ctx, abi.OffArgc, uint64(argc), a)
 	for i := range argc {
-		at := abi.OffArgs + int32(i)*int32(unsafe.Sizeof(abi.GoArg{}))
-		c.a.Load(a, locals, int32(2+i)*vs+c.enc.NumOffset)
-		c.a.Store(ctx, at+num, a)
-		c.a.Load(a, locals, int32(2+i)*vs+c.enc.RefOffset)
-		c.a.Store(ctx, at+ref, a)
+		at := abi.OffArgs + int32(i)*goArgSize
+		c.a.Load(a, locals, int32(2+i)*vs)
+		c.a.Store(ctx, at+goArgNum, a)
+		c.a.StoreImm(ctx, at+goArgRef, 0)
 	}
 }
 
 // genWindowSetup is windowSetup for a generic call of register code
 // (ssa.CallSite's Generic and Window), its callee's window at locals, its
-// link in callLink: what its link says of the function, read at run time --
-// undefined in its parameters past the arguments, its link's LinkParams
-// counting the window's function and receiver; the this an arrow captured
-// (CallThis, which genericCheck found), or, for a plain call, undefined in
-// its receiver's register (genericCheck leaves a function that coerces it
-// to Go); and whether its calls in tail position may give its frame up
-// (abi.LinkTail, Context's TailFrame). A window past the callee's
-// parameters, which its call entry's frame may not reach, raises the high
-// water past it, out of line (windowHighWater's). It leaves the callee's
-// context in ctx; it uses a and b.
+// link in callLink. It leaves the callee's context in ctx; it uses a and b.
 func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
 	loop, filled, past := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
@@ -12239,11 +11110,8 @@ func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Re
 	c.a.Load(b, callLink, c.enc.LinkParams)
 	c.a.Op(amd64.Cmp, scratchA, b, true)
 	c.a.Jcc(amd64.CondAE, filled)
-	c.a.MovRR(a, scratchA)
-	c.a.ShiftImm(amd64.Shl, a, 4, true)
-	c.a.Op(amd64.Add, a, locals, true)
-	c.storeImm(a, c.enc.NumOffset, c.enc.Undefined, b)
-	c.storeImm(a, c.enc.RefOffset, 0, b)
+	c.a.LeaIdx(a, locals, scratchA, 8, 0)
+	c.storeImm(a, 0, c.enc.Undefined, b)
 	c.a.OpImm(amd64.Add, scratchA, 1, true)
 	c.a.Jmp(loop)
 	c.a.Bind(filled)
@@ -12260,39 +11128,30 @@ func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Re
 	c.a.OpImm(amd64.And, a, abi.LinkArrow, true)
 	c.a.Jcc(amd64.CondNE, arrow)
 	if !site.Method {
-		c.storeImm(locals, vs+c.enc.NumOffset, c.enc.Undefined, a)
-		c.storeImm(locals, vs+c.enc.RefOffset, 0, a)
+		c.storeImm(locals, vs, c.enc.Undefined, a)
 	}
 	c.a.Jmp(done)
 	c.a.Bind(arrow)
 	c.a.Load(b, regCtx, abi.OffCallThis)
-	c.a.Load(a, b, c.enc.NumOffset)
-	c.a.Store(locals, vs+c.enc.NumOffset, a)
-	c.a.Load(a, b, c.enc.RefOffset)
-	c.a.Store(locals, vs+c.enc.RefOffset, a)
+	c.a.Load(a, b, 0)
+	c.a.Store(locals, vs, a)
 	c.a.Bind(done)
 }
 
 // genWindowForward is windowForward for a generic call (ssa.CallSite's
 // Generic) of register code's f.apply(x, arguments), its callee's window at
-// locals, its function and receiver written, its link in callLink: what its
-// link says of the function, read at run time, as genWindowSetup reads it
-// -- its parameters, past the window's function and receiver (LinkParams),
-// the frame's arguments, as many as its context's Argc says, read from its
-// Args, undefined past them; whether its calls in tail position may give
-// its frame up; an arrow's receiver the this it captured -- as V8's
-// CallForwardVarargs of a function its feedback has not seen copies its
-// caller's arguments to its frame and calls it through the generic Call.
-// Plain stores, as forwardArgs' are. It leaves the callee's context in
-// ctx; it uses a, b and scratchA.
+// locals, its function and receiver written, its link in callLink. It
+// leaves the callee's context in ctx; it uses a, b, scratchA, scratchB and
+// scratchC.
 func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
-	num, ref := int32(unsafe.Offsetof(abi.GoArg{}.Num)), int32(unsafe.Offsetof(abi.GoArg{}.Ref))
 	loop, undef, next, filled := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	// The frame's arguments where they are (ownArgs): ctx counts those
-	// left, scratchA walks them, b the callee's parameters left, a its
-	// window's, scratchC the words (callClosure, loaded after).
-	c.ownArgs(ctx)
+	// left, scratchA walks them by stride R9, b the callee's
+	// parameters left, a its window's, scratchC the Value (callClosure,
+	// loaded after). Keeps callLink (scratchB) intact.
+	const stride = amd64.R9
+	c.ownArgs(ctx, stride)
 	c.a.Load(b, callLink, c.enc.LinkParams)
 	c.a.OpImm(amd64.Sub, b, 2, true)
 	c.a.Lea(a, locals, 2*vs)
@@ -12301,16 +11160,13 @@ func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 	c.a.Jcc(amd64.CondLE, filled)
 	c.a.Op(amd64.Test, ctx, ctx, true)
 	c.a.Jcc(amd64.CondE, undef)
-	c.a.Load(scratchC, scratchA, num)
-	c.a.Store(a, c.enc.NumOffset, scratchC)
-	c.a.Load(scratchC, scratchA, ref)
-	c.a.Store(a, c.enc.RefOffset, scratchC)
-	c.a.OpImm(amd64.Add, scratchA, 16, true)
+	c.a.Load(scratchC, scratchA, 0)
+	c.a.Store(a, 0, scratchC)
+	c.a.Op(amd64.Add, scratchA, stride, true)
 	c.a.OpImm(amd64.Sub, ctx, 1, true)
 	c.a.Jmp(next)
 	c.a.Bind(undef)
-	c.storeImm(a, c.enc.NumOffset, c.enc.Undefined, scratchC)
-	c.storeImm(a, c.enc.RefOffset, 0, scratchC)
+	c.storeImm(a, 0, c.enc.Undefined, scratchC)
 	c.a.Bind(next)
 	c.a.OpImm(amd64.Add, a, vs, true)
 	c.a.OpImm(amd64.Sub, b, 1, true)
@@ -12329,16 +11185,13 @@ func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 	c.a.OpImm(amd64.And, a, abi.LinkArrow, true)
 	c.a.Jcc(amd64.CondE, done)
 	c.a.Load(b, regCtx, abi.OffCallThis)
-	c.a.Load(a, b, c.enc.NumOffset)
-	c.a.Store(locals, vs+c.enc.NumOffset, a)
-	c.a.Load(a, b, c.enc.RefOffset)
-	c.a.Store(locals, vs+c.enc.RefOffset, a)
+	c.a.Load(a, b, 0)
+	c.a.Store(locals, vs, a)
 	c.a.Bind(done)
 }
 
-// sameBits goes to guard unless v's operand is the value at the address its
-// Const says, bit for bit (ssa.OpSameBits): its number word, and its pointer
-// word too where that may be anything but none, a number's.
+// sameBits goes to guard unless v's operand is the 8-byte Value at the
+// address its Const says, bit for bit (ssa.OpSameBits).
 func (c *compiler) sameBits(v *ssa.Value, guard guardTo) {
 	x := v.Args[0]
 	var w amd64.Reg
@@ -12349,75 +11202,8 @@ func (c *compiler) sameBits(v *ssa.Value, guard guardTo) {
 		w = c.gpr(x, scratchA)
 	}
 	c.movImm(scratchC, v.Const.Bits)
-	c.a.CmpMem(w, scratchC, c.enc.NumOffset, true)
+	c.a.CmpMem(w, scratchC, 0, true)
 	guard.jump(amd64.CondNE)
-	if v.Index == 1 {
-		return
-	}
-	c.pointerWord(x, w)
-	c.movImm(scratchC, v.Const.Bits)
-	c.a.CmpMem(scratchB, scratchC, c.enc.RefOffset, true)
-	guard.jump(amd64.CondNE)
-}
-
-// pointerWord leaves in scratchB the pointer word of a value whose number
-// word is in w, read where it came from -- its shadow, or the slot its
-// origin is -- or 0 for a primitive's. It uses scratchC.
-// pointerWord loads x's pointer word into scratchB and reports whether it
-// wrote scratchC.
-func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) bool {
-	if k, ok := keepCellIndex(x.Shadow); ok {
-		c.a.Load(scratchB, c.kvr(), c.keepDisp(k)+c.enc.RefOffset)
-		return false
-	}
-	switch o, static := c.origin.Of(x); {
-	case x.Shadow != nil && cellSource(x.Shadow):
-		base, off := c.cellWord(x.Shadow, c.enc.RefOffset, scratchC)
-		c.a.Load(scratchB, base, off)
-		return base == scratchC
-	case x.Shadow != nil:
-		done := c.a.NewLabel()
-		c.movImm(scratchB, 0)
-		r := c.gpr(x.Shadow, scratchC)
-		c.a.Op(amd64.Test, r, r, true)
-		c.a.Jcc(amd64.CondE, done)
-		c.a.Load(scratchB, r, c.enc.RefOffset)
-		c.a.Bind(done)
-		return r == scratchC
-	case static && o >= 0 && x.Op == ssa.OpLoadSlot:
-		// What the slot held at entry, which it holds still: its pointer
-		// word is the value's, 0 for a primitive's -- where its test
-		// (isReference) had read it twice.
-		base, disp := c.slotAddr(o, true, scratchC)
-		c.a.Load(scratchB, base, disp)
-		return base == scratchC
-	case static && o >= 0:
-		done := c.a.NewLabel()
-		c.movImm(scratchB, 0)
-		c.isReference(x, w, o, done)
-		base, disp := c.slotAddr(o, true, scratchC)
-		c.a.Load(scratchB, base, disp)
-		c.a.Bind(done)
-		return true
-	default:
-		c.movImm(scratchB, 0)
-		return false
-	}
-}
-
-// refWord is pointerWord of x, a value a guard found a reference
-// (cursorOf): read where it came from, with no test of its number word,
-// which it does not read. It uses scratchC.
-func (c *compiler) refWord(x *ssa.Value) {
-	if _, keep := keepCellIndex(x.Shadow); !keep && x.Shadow == nil {
-		if o, static := c.origin.Of(x); static && o >= 0 {
-			base, disp := c.slotAddr(o, true, scratchC)
-			c.a.Load(scratchB, base, disp)
-			return
-		}
-	}
-	// Anything else pointerWord reads without its number word.
-	c.pointerWord(x, scratchA)
 }
 
 // exitTo writes a frame state into the frame and returns with an exit
@@ -12484,7 +11270,20 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 				}
 			}
 		}
-		if bigKept(v) != nil {
+		if x := bigKept(v); x != nil {
+			if then == nil {
+				// Exiting to Go: defer 64-bit BigInt boxing to
+				// jitRegApplyRecords so the exit never calls Go (which
+				// would clear keepHeader's CodeKept and run without a
+				// per-exit safepoint).
+				w := c.gpr(x, scratchA)
+				flag := uint64(abi.RecordBigI64)
+				if x.Type == ssa.Uint64 {
+					flag = abi.RecordBigU64
+				}
+				c.appendRecord(c.recSlot(i, false)|flag, nil, 0, true, &w)
+				continue
+			}
 			// A BigInt's box, made of the BigInt in its cell (bigRebox) --
 			// a loop header's state names it before it is made there, and
 			// one only states name is made nowhere else -- which the
@@ -12569,7 +11368,7 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 		c.a.MovRR(scratchC, base)
 		c.a.Load(scratchA, regCtx, abi.OffStackBase)
 		c.a.Op(amd64.Sub, scratchC, scratchA, true)
-		c.a.ShiftImm(amd64.Shr, scratchC, 4, true)
+		c.a.ShiftImm(amd64.Shr, scratchC, c.valueShift(), true)
 		c.a.OpImm(amd64.Sub, scratchC, int32(c.f.Locals)-past, true)
 		c.a.Store(regCtx, abi.OffInlineFirst, scratchC)
 		kind = abi.ExitHost
@@ -12600,29 +11399,14 @@ func (c *compiler) exitThen(s *ssa.FrameState, kind uint64, then *amd64.Label) {
 	c.exitView = was
 }
 
-// exitScalars writes, for an exit that goes on natively, the slots whose
-// values it found primitives (exitDeferred), once its records are
-// applied: each value said a primitive again, as before the records --
-// what says so reads only the value, its slot and slots the exit leaves
-// as they are -- read where it is and stored, as the interpreter's frame
-// has it. The translation comes first all the same: what the records
-// write was read before any slot was written (recordsTail), and these
-// values are read from registers, spill slots, constants and slots no
-// write of the exit's changes. A slot that held a reference has its
-// pointer word cleared after its number word is stored -- through the
-// write barrier while the collector marks -- so that it reads as the
-// number throughout. A slot so written takes four instructions where its
-// record and the record's two passes took some thirty.
+// exitScalars writes the deferred 8-byte engine-heap slot values for an
+// exit that goes on natively once its records are applied, then jumps to
+// then: the translation comes first (recordsTail), and each deferred slot's
+// value is read from registers, spill slots, constants, or unchanged slots
+// and stored directly as one 8-byte NaN-boxed word.
 func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
-	var clearsBuf [8]amd64ExitScalarClear
-	clears := clearsBuf[:0]
 	for _, sv := range scalars {
 		i, v := sv.slot, sv.v
-		if isKeepCell(v.Shadow) {
-			// Read from a keep cell, which is never nil: exitThen made its
-			// record (abi.RecordMaybe).
-			continue
-		}
 		var w amd64.Reg
 		if remat(v) {
 			c.materialize(v, scratchA)
@@ -12630,69 +11414,10 @@ func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
 		} else {
 			w = c.gpr(v, scratchA)
 		}
-		clear, done, store := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-		if v.Shadow != nil {
-			// A primitive where its source is none; else its slot's own
-			// reference, or a record's.
-			from := c.gpr(v.Shadow, scratchB)
-			c.a.Op(amd64.Test, from, from, true)
-			c.a.Jcc(amd64.CondNE, done)
-		} else if o, ok := c.origin.Of(v); ok && o >= 0 && o != i {
-			// A primitive unless its origin's reference.
-			c.isReference(v, w, o, store)
-			c.a.Jmp(done)
-		}
-		own := false
-		if v.Shadow == nil {
-			o, ok := c.origin.Of(v)
-			own = ok && o == i
-		}
-		c.a.Bind(store)
-		base, disp := c.slotAddr(i, true, scratchC)
-		c.a.Load(scratchC, base, disp)
-		c.a.Op(amd64.Test, scratchC, scratchC, true)
-		c.a.Jcc(amd64.CondNE, clear)
-		base, disp = c.slotAddr(i, false, scratchC)
+		base, disp := c.slotAddr(i, false, scratchC)
 		c.a.Store(base, disp, w)
-		c.a.Bind(done)
-		clears = append(clears, amd64ExitScalarClear{
-			clear: clear,
-			done:  done,
-			slot:  i,
-			word:  w,
-			own:   own,
-		})
 	}
-	// On past the exit; then the clearing of pointer words, seldom run,
-	// past that jump: an exit may be emitted among the cold paths, past
-	// which nothing more is emitted.
 	c.a.Jmp(then)
-	for _, cl := range clears {
-		c.a.Bind(cl.clear)
-		if cl.own {
-			// Its slot's reference, which it is where the number
-			// word is its own too: the slot as it is.
-			base, disp := c.slotAddr(cl.slot, false, scratchC)
-			c.a.Load(scratchC, base, disp)
-			c.a.Op(amd64.Cmp, cl.word, scratchC, true)
-			c.a.Jcc(amd64.CondE, cl.done)
-		}
-		base, disp := c.slotAddr(cl.slot, false, scratchC)
-		c.a.Store(base, disp, cl.word)
-		marked := c.a.NewLabel()
-		c.movImm(scratchB, c.enc.WriteBarrier)
-		c.a.TestMem8(scratchB, 0, 0xFF)
-		c.a.Jcc(amd64.CondNE, marked)
-		base, disp = c.slotAddr(cl.slot, true, scratchC)
-		c.a.StoreImm(base, disp, 0)
-		c.a.Jmp(cl.done)
-		c.a.Bind(marked)
-		base, disp = c.slotAddr(cl.slot, true, scratchA)
-		c.a.Lea(scratchA, base, disp)
-		c.movImm(scratchC, 0)
-		c.refStore()
-		c.a.Jmp(cl.done)
-	}
 }
 
 // keepHeader keeps, at an exit to Go, the level's header words in its
@@ -12782,6 +11507,7 @@ func (c *compiler) tableExit() {
 	for _, x := range c.usedRegs(c.fprs, true) {
 		c.a.StoreSD(regCtx, abi.OffXRegs+int32(x)*8, amd64.XReg(x))
 	}
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.storeImm(regCtx, abi.OffExitKind, abi.ExitTable, scratchA)
 	c.a.Ret()
 }
@@ -12813,11 +11539,11 @@ func (c *compiler) enterExit() {
 	c.a.Jcc(amd64.CondBE, same)
 	c.a.Store(at, 0, top)
 	c.a.Bind(same)
-	c.a.ShiftImm(amd64.Shl, base, 4, true)
+	c.a.ShiftImm(amd64.Shl, base, c.valueShift(), true)
 	c.a.AddMem(base, regCtx, abi.OffStackBase)
 	c.a.Store(regCtx, abi.OffLocals, base)
 	c.a.Load(at, callLink, c.enc.LinkLocals)
-	c.a.ShiftImm(amd64.Shl, at, 4, true)
+	c.a.ShiftImm(amd64.Shl, at, c.valueShift(), true)
 	c.a.Op(amd64.Add, at, base, true)
 	c.a.Store(regCtx, abi.OffStack, at)
 	// No code runs the call: Go runs its callee (abi.Context's Code).
@@ -12835,22 +11561,14 @@ func (c *compiler) enterExit() {
 	c.a.Ret()
 }
 
-// isReference falls through when v, whose word is in w, is the reference
-// slot o held at entry, and jumps to primitive when it is not: when the
-// slot held none, or when v is not a load of it and its word is not the
-// slot's. Native code makes no word of a reference's kind, so an equal
-// word is the slot's value. It uses scratchC.
+// isReference falls through when v, whose 8-byte NaN-boxed Value is in w,
+// holds an engine-heap reference (upper 16 bits == HeapRefPrefix), and jumps
+// to primitive otherwise. It uses scratchC.
 func (c *compiler) isReference(v *ssa.Value, w amd64.Reg, o int, primitive amd64.Label) {
-	base, disp := c.slotAddr(o, true, scratchC)
-	c.a.Load(scratchC, base, disp)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, primitive)
-	if v.Op != ssa.OpLoadSlot {
-		base, disp = c.slotAddr(o, false, scratchC)
-		c.a.Load(scratchC, base, disp)
-		c.a.Op(amd64.Cmp, w, scratchC, true)
-		c.a.Jcc(amd64.CondNE, primitive)
-	}
+	c.a.MovRR(scratchC, w)
+	c.a.ShiftImm(amd64.Shr, scratchC, 48, true)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.HeapRefPrefix), false)
+	c.a.Jcc(amd64.CondNE, primitive)
 }
 
 // appendRecord adds an abi.Record for slot: its Arg from arg, which
@@ -12897,6 +11615,7 @@ func (c *compiler) record(kind, pc, depth, site uint64, then *amd64.Label) {
 	c.storeImm(regCtx, abi.OffExitSite, site, scratchA)
 	switch {
 	case !c.recorded && then == nil:
+		c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 		c.a.Ret()
 		return
 	case !c.recorded:
@@ -12954,34 +11673,51 @@ func (c *compiler) recordsToGo() {
 }
 
 func (c *compiler) recordsTail() {
-	ret, write := c.a.NewLabel(), c.a.NewLabel()
-	c.tailMarked, c.tailRet = c.a.NewLabel(), ret
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, c.tailMarked)
+	ret, write, bigRec, nextWrite := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Load(scratchA, regCtx, abi.OffRecords)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondE, ret)
 	c.recordsRead()
 	c.recordsToGo()
-	c.a.MovQFromX(scratchA, xScratch2)
+	c.storeImm(regCtx, abi.OffRecords, 0, scratchB)
+	c.a.Op(amd64.Xor, scratchA, scratchA, false)
 	c.a.Bind(write)
-	c.a.OpImm(amd64.Sub, scratchA, 1, true)
 	c.a.MovQToX(xScratch1, scratchA)
 	c.a.ShiftImm(amd64.Shl, scratchA, 5, true)
 	c.a.Op(amd64.Add, scratchA, regCtx, true)
 	c.a.Load(scratchC, scratchA, abi.OffRecord)
-	c.movImm(scratchB, ^uint64(abi.RecordScalar|abi.RecordMaybe))
+	c.movImm(scratchB, abi.RecordBigI64|abi.RecordBigU64)
+	c.a.Op(amd64.Test, scratchC, scratchB, true)
+	c.a.Jcc(amd64.CondNE, bigRec)
+	c.movImm(scratchB, ^uint64(abi.RecordScalar|abi.RecordMaybe|abi.RecordArgAddr))
 	c.a.Op(amd64.And, scratchC, scratchB, true)
 	c.sourceAddr()
 	c.a.Load(scratchB, scratchA, abi.OffRecord+16)
 	c.a.Store(scratchC, c.enc.NumOffset, scratchB)
-	c.a.Load(scratchB, scratchA, abi.OffRecord+8)
-	c.a.Store(scratchC, c.enc.RefOffset, scratchB)
+	c.a.Jmp(nextWrite)
+	c.a.Bind(bigRec)
+	// Compact deferred 64-bit BigInt record into ctx.Record[rem] for Go
+	// (jitRegApplyRecords) and initialize the slot to Undefined.
+	c.a.Load(scratchB, scratchA, abi.OffRecord+16)
+	c.a.Load(scratchA, regCtx, abi.OffRecords)
+	c.a.OpImm(amd64.Add, scratchA, 1, true)
+	c.a.Store(regCtx, abi.OffRecords, scratchA)
+	c.a.OpImm(amd64.Sub, scratchA, 1, true)
+	c.a.ShiftImm(amd64.Shl, scratchA, 5, true)
+	c.a.Op(amd64.Add, scratchA, regCtx, true)
+	c.a.Store(scratchA, abi.OffRecord, scratchC)
+	c.a.Store(scratchA, abi.OffRecord+16, scratchB)
+	c.movImm(scratchB, ^uint64(abi.RecordBigI64|abi.RecordBigU64))
+	c.a.Op(amd64.And, scratchC, scratchB, true)
+	c.sourceAddr()
+	c.movImm(scratchB, c.enc.Undefined)
+	c.a.Store(scratchC, c.enc.NumOffset, scratchB)
+	c.a.Bind(nextWrite)
 	c.a.MovQFromX(scratchA, xScratch1)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondNE, write)
-	c.storeImm(regCtx, abi.OffRecords, 0, scratchB)
+	c.a.OpImm(amd64.Add, scratchA, 1, true)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	c.a.Jcc(amd64.CondB, write)
 	c.a.Bind(ret)
 	// A native call's writing of its caller's state goes on in the
 	// caller's code (exitThen).
@@ -12992,73 +11728,15 @@ func (c *compiler) recordsTail() {
 	c.storeImm(regCtx, abi.OffTailReturn, 0, scratchA)
 	c.a.JmpReg(scratchB)
 	c.a.Bind(toGo)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.a.Ret()
 }
 
-// recordsTailMarked is recordsTail while the collector marks, which goes
-// on there at tailMarked: the same passes, with the shading between them
-// and the second's pointer words through storeRef; then back to the
-// tail's return (tailRet).
-func (c *compiler) recordsTailMarked() {
-	ret := c.tailRet
-	shade, shaded, store := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchA, regCtx, abi.OffRecords)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, ret)
-	c.recordsRead()
-	// Each pointer read, from the last record to the first.
-	c.a.Load(scratchA, regCtx, abi.OffRecords)
-	c.a.Store(regCtx, abi.OffRecordAt, scratchA)
-	c.a.Bind(shade)
-	c.a.Load(scratchA, regCtx, abi.OffRecordAt)
-	c.a.OpImm(amd64.Sub, scratchA, 1, true)
-	c.a.Store(regCtx, abi.OffRecordAt, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchA, 5, true)
-	c.a.Op(amd64.Add, scratchA, regCtx, true)
-	c.a.Load(scratchC, scratchA, abi.OffRecord+8)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, shaded)
-	c.a.Lea(scratchA, regCtx, abi.OffShade)
-	c.refStore()
-	c.a.Bind(shaded)
-	c.a.Load(scratchA, regCtx, abi.OffRecordAt)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondNE, shade)
-	// Shaded, kept no longer (abi.Context's Shade).
-	c.storeImm(regCtx, abi.OffShade, 0, scratchB)
-	// Then the writes, in the same order as the plain pass's.
-	c.a.Load(scratchA, regCtx, abi.OffRecords)
-	c.a.Store(regCtx, abi.OffRecordAt, scratchA)
-	c.a.Bind(store)
-	c.a.Load(scratchA, regCtx, abi.OffRecordAt)
-	c.a.OpImm(amd64.Sub, scratchA, 1, true)
-	c.a.Store(regCtx, abi.OffRecordAt, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchA, 5, true)
-	c.a.Op(amd64.Add, scratchA, regCtx, true)
-	c.a.Load(scratchC, scratchA, abi.OffRecord)
-	c.movImm(scratchB, ^uint64(abi.RecordScalar|abi.RecordMaybe))
-	c.a.Op(amd64.And, scratchC, scratchB, true)
-	c.recordsToGo()
-	c.sourceAddr()
-	c.a.Load(scratchB, scratchA, abi.OffRecord+16)
-	c.a.Store(scratchC, c.enc.NumOffset, scratchB)
-	c.a.Load(scratchB, scratchA, abi.OffRecord+8)
-	c.a.Lea(scratchA, scratchC, c.enc.RefOffset)
-	c.a.MovRR(scratchC, scratchB)
-	c.ptrStore(true)
-	c.a.Load(scratchA, regCtx, abi.OffRecordAt)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondNE, store)
-	c.storeImm(regCtx, abi.OffRecords, 0, scratchB)
-	c.a.Jmp(ret)
-}
-
 // recordsRead is recordsTail's first pass, the count of records, not 0,
-// in scratchA: from the last record to the first, each record's value
-// read into its Word and, its pointer word, its Arg -- another slot's
-// value, a reference; its source's, if that holds a reference; else the
-// primitive Word, with no pointer. It leaves the count in xScratch2, and
-// uses every scratch register and xScratch1.
+// in scratchA: from the last record to the first, each record's 8-byte
+// Value read into its Word -- another slot's value, its source's if that
+// holds a HeapRef, else the primitive Word. It leaves the count in
+// xScratch2, and uses every scratch register and xScratch1.
 func (c *compiler) recordsRead() {
 	read, maybe, scalar, copyValue, next := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.MovQToX(xScratch2, scratchA)
@@ -13069,30 +11747,29 @@ func (c *compiler) recordsRead() {
 	c.a.ShiftImm(amd64.Shl, scratchA, 5, true)
 	c.a.Op(amd64.Add, scratchA, regCtx, true)
 	c.a.Load(scratchC, scratchA, abi.OffRecord)
-	c.movImm(scratchB, abi.RecordScalar)
+	c.movImm(scratchB, abi.RecordScalar|abi.RecordBigI64|abi.RecordBigU64)
 	c.a.Op(amd64.Test, scratchC, scratchB, true)
 	c.a.Jcc(amd64.CondNE, scalar)
 	c.movImm(scratchB, abi.RecordMaybe)
 	c.a.Op(amd64.Test, scratchC, scratchB, true)
 	c.a.Jcc(amd64.CondNE, maybe)
-	// Another slot's value, a reference.
+	// Another slot's value.
 	c.a.Load(scratchC, scratchA, abi.OffRecord+8)
 	c.sourceAddr()
 	c.a.Bind(copyValue)
 	c.a.Load(scratchB, scratchC, c.enc.NumOffset)
 	c.a.Store(scratchA, abi.OffRecord+16, scratchB)
-	c.a.Load(scratchB, scratchC, c.enc.RefOffset)
-	c.a.Store(scratchA, abi.OffRecord+8, scratchB)
 	c.a.Jmp(next)
-	// Its source's value if that holds a reference, else the primitive.
+	// Its source's value if that holds a HeapRef, else the primitive.
 	c.a.Bind(maybe)
 	c.a.Load(scratchC, scratchA, abi.OffRecord+8)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, scalar)
-	c.a.Load(scratchB, scratchC, c.enc.RefOffset)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondNE, copyValue)
-	// The primitive Word, with no pointer.
+	c.a.Load(scratchB, scratchC, 0)
+	c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
+	c.a.Jcc(amd64.CondE, copyValue)
+	// The primitive Word.
 	c.a.Bind(scalar)
 	c.storeImm(scratchA, abi.OffRecord+8, 0, scratchB)
 	c.a.Bind(next)
@@ -13122,10 +11799,8 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 			// native callers leave to the code (ssa.Func's StartOnly).
 			vs := int32(c.enc.ValueSize)
 			c.movImm(scratchA, c.enc.Undefined)
-			c.movImm(scratchB, 0)
 			for i := c.f.Params; i < c.f.InitLocals(); i++ {
-				c.a.Store(regLocals, int32(i)*vs+c.enc.NumOffset, scratchA)
-				c.a.Store(regLocals, int32(i)*vs+c.enc.RefOffset, scratchB)
+				c.a.Store(regLocals, int32(i)*vs, scratchA)
 			}
 		}
 	}
@@ -13144,11 +11819,16 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 			c.stackLent = true
 		}
 		c.emitted = v
+		if v.ID < len(c.vpos) {
+			c.safePos, c.safeAtBlock = c.vpos[v.ID], false
+		}
 		c.value(v, b)
 		if reg, slot, split := c.split(v); split {
 			// Its slot, which the frame states read (core's split).
 			if isFloat(v) {
 				c.spillStoreSD(slot, amd64.XReg(reg))
+			} else if isWideInt(v) {
+				c.spillStoreWide(slot, amd64.Reg(reg))
 			} else {
 				c.spillStore(slot, amd64.Reg(reg))
 			}
@@ -13588,7 +12268,8 @@ func (c *compiler) arrayOf(v *ssa.Value, guard guardTo) {
 		c.setG(v, scratchC)
 		return
 	}
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+	c.refToPtr(scratchA, scratchC)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	if v.Index == ssa.ArrayOfArguments && c.enc.ClassArguments != 0 {
 		// Or an unmapped arguments object, whose elements are an array's.
@@ -13596,7 +12277,7 @@ func (c *compiler) arrayOf(v *ssa.Value, guard guardTo) {
 		c.a.Jcc(amd64.CondE, ok)
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArguments), false)
 		guard.jump(amd64.CondNE)
-		c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagMapped)
+		c.a.TestMem8(scratchA, c.enc.ObjectFlags, c.enc.FlagMapped)
 		guard.jump(amd64.CondNE)
 		c.a.Bind(ok)
 		c.setG(v, scratchC)
@@ -13628,14 +12309,15 @@ func (c *compiler) instanceOf(v *ssa.Value, guard guardTo, to *target) {
 		no = to.no
 	}
 	w := c.gpr(a, scratchA)
-	c.cmpWord(w, c.enc.Object)
+	c.heapCmpTag(w, scratchB, c.enc.TagObject)
 	c.a.Jcc(amd64.CondNE, no)
-	c.sourceRef(a, guard)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.MovRR32(scratchC, w)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	guard.jump(amd64.CondE)
 	p := c.gpr(v.Args[1], scratchA)
 	c.a.Bind(loop)
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+	c.refToPtr(scratchB, scratchC)
+	c.a.LoadU8(scratchB, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassProxy), false)
 	guard.jump(amd64.CondE)
 	c.loadProto(scratchC, scratchC)
@@ -13684,18 +12366,20 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 		c.cmpWord(w, abi.NumberLimit)
 		c.jumpIf(it, amd64.CondB)
 	case ir.TypeString:
-		c.cmpWord(w, c.enc.String)
+		c.heapCmpTag(w, scratchB, c.enc.TagString)
 		c.jumpIf(it, amd64.CondE)
 	case ir.TypeBoolean:
 		is(c.enc.True)
 		c.cmpWord(w, c.enc.False)
 		c.jumpIf(it, amd64.CondE)
 	case ir.TypeSymbol:
-		c.cmpWord(w, c.enc.Symbol)
+		c.heapCmpTag(w, scratchB, c.enc.TagSymbol)
 		c.jumpIf(it, amd64.CondE)
 	case ir.TypeBigInt:
-		c.cmpWord(w, c.enc.HeapBigTag)
-		c.jumpIf(it, amd64.CondAE)
+		c.cmpWord(w, c.enc.ShortBigBase)
+		c.a.Jcc(amd64.CondAE, yes)
+		c.heapCmpTag(w, scratchB, c.enc.TagHeapBigInt)
+		c.jumpIf(it, amd64.CondE)
 	case ir.TypeNone:
 		c.jumpTo(it, no)
 	case ir.TypeUndefined, ir.TypeFunction, ir.TypeObject:
@@ -13705,10 +12389,11 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 		case ir.TypeObject:
 			is(c.enc.Null)
 		}
-		c.cmpWord(w, c.enc.Object)
+		c.heapCmpTag(w, scratchB, c.enc.TagObject)
 		c.a.Jcc(amd64.CondNE, no)
 		if c.knownReference(v, a, guard) {
-			c.a.LoadU8(scratchA, scratchC, c.enc.ObjectFlags)
+			c.refToPtr(scratchB, scratchC)
+			c.a.LoadU8(scratchA, scratchB, c.enc.ObjectFlags)
 			c.a.OpImm(amd64.And, scratchA, int32(c.enc.FlagHTMLDDA), false)
 			if v.Index == ir.TypeUndefined {
 				c.jumpIf(it, amd64.CondNE)
@@ -13718,7 +12403,7 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 				if v.Index == ir.TypeObject {
 					fn, obj = no, yes
 				}
-				c.a.LoadU8(scratchA, scratchC, c.enc.ObjectClass)
+				c.a.LoadU8(scratchA, scratchB, c.enc.ObjectClass)
 				c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassFunction), false)
 				c.a.Jcc(amd64.CondE, fn)
 				c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassProxy), false)
@@ -13732,17 +12417,17 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 
 // keyIs answers whether its value is a string the VM's table of key
 // strings (abi.KeyAtomsBits) names atom Const.Bits by, or with Index
-// ssa.KeyIsAny any atom but an index's (ssa.OpKeyIs): its
-// pointer word looked for in the string's set, as keyedRead looks for it,
-// the entry naming an atom and that one. A value that is no string, a
-// string of none or of another atom, is false; so is any where the table
-// is not the code's to read. A string with no entry, or one of none, is
-// false too, but with Index's ssa.KeyIsFill, where Go fills the entry and
-// answers (ssa.GoKeyFill), out of line. It uses every scratch register.
+// ssa.KeyIsAny any atom but an index's (ssa.OpKeyIs): its uint32 Ref looked
+// for in the string's set, as keyedRead looks for it, the entry naming an
+// atom and that one. A value that is no string, a string of none or of
+// another atom, is false; so is any where the table is not the code's to
+// read. A string with no entry, or one of none, is false too, but with
+// Index's ssa.KeyIsFill, where Go fills the entry and answers
+// (ssa.GoKeyFill), out of line. It uses every scratch register.
 func (c *compiler) keyIs(v *ssa.Value, to *target) {
 	t := c.tests(to, false)
 	key := v.Args[0]
-	if c.f.KeyAtoms == 0 || c.enc.ValueSize != 16 {
+	if c.f.KeyAtoms == 0 || c.enc.ValueSize != 8 {
 		c.jumpTo(t, t.no)
 		c.setBool(v, to, t, 1)
 		return
@@ -13755,11 +12440,7 @@ func (c *compiler) keyIs(v *ssa.Value, to *target) {
 	if w := c.gpr(key, scratchA); w != scratchA {
 		c.a.MovRR(scratchA, w)
 	}
-	c.cmpWord(scratchA, c.enc.String)
-	c.a.Jcc(amd64.CondNE, t.no)
-	c.pointerWord(key, scratchA)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, t.no)
+	c.heapExtractRef(scratchB, scratchA, scratchC, c.enc.TagString, t.no)
 	c.keyAtomSet(scratchA, scratchB, scratchC)
 	c.keyAtomFind(scratchA, scratchB, miss)
 	c.a.LoadU8(scratchC, scratchA, abi.KeyAtomNone)
@@ -13781,14 +12462,16 @@ func (c *compiler) keyIs(v *ssa.Value, to *target) {
 }
 
 // primitive guards that its operand is a number, a string, a boolean, null
-// or undefined (OpPrimitive): its number word below NumberLimit or one of
-// theirs; anything else exits. It uses scratchA and scratchB.
+// or undefined (OpPrimitive): below NumberLimit, TagString, or one of the
+// primitive words; anything else exits. It uses scratchA and scratchB.
 func (c *compiler) primitive(v *ssa.Value, guard guardTo) {
 	ok := c.a.NewLabel()
 	w := c.gpr(v.Args[0], scratchB)
 	c.cmpWord(w, abi.NumberLimit)
 	c.a.Jcc(amd64.CondB, ok)
-	for _, word := range []uint64{c.enc.String, c.enc.True, c.enc.False, c.enc.Null} {
+	c.heapCmpTag(w, scratchA, c.enc.TagString)
+	c.a.Jcc(amd64.CondE, ok)
+	for _, word := range []uint64{c.enc.True, c.enc.False, c.enc.Null} {
 		c.cmpWord(w, word)
 		c.a.Jcc(amd64.CondE, ok)
 	}
@@ -13797,74 +12480,58 @@ func (c *compiler) primitive(v *ssa.Value, guard guardTo) {
 	c.a.Bind(ok)
 }
 
-// objectOf finds the object a value is, into scratchC: the pointer word of
-// the slot it came from, which still holds it (origin.go). A value with an
-// object's word is its origin's object, since native code makes no such
-// word. It reports false when the value can never be one, having emitted
-// the jump to the exit. A guard whose value is known to be an object
-// (ssa.Value's Known) compares no word.
+// objectOf finds the object Ref a value is, into scratchC. It reports false
+// when the value can never be one, having emitted the jump to the exit. A
+// guard whose value is known to be an object (ssa.Value's Known) compares
+// no tag.
 func (c *compiler) objectOf(v *ssa.Value, guard guardTo) bool {
 	if v.Known {
 		return c.knownReference(v, v.Args[0], guard)
 	}
-	return c.reference(v, v.Args[0], c.enc.Object, guard)
+	return c.reference(v, v.Args[0], c.enc.TagObject, guard)
 }
 
-// reference finds the reference a is, of the kind whose word is word, into
-// scratchC, as objectOf finds an object, exiting to v's state when a is not
-// one. It uses scratchA and scratchB.
-func (c *compiler) reference(v, a *ssa.Value, word uint64, guard guardTo) bool {
+// reference finds the 32-bit engine-heap Ref a is, of the kind whose 32-bit
+// upper tag is tag (TagObject, TagString, etc.), into scratchC, exiting to
+// v's state when a is not one or has a zero Ref. It uses scratchA and
+// scratchB.
+func (c *compiler) reference(v, a *ssa.Value, tag uint64, guard guardTo) bool {
 	if a.Shadow == nil && c.origin.At(a) < 0 {
 		// A primitive is never a reference.
 		c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
 		return false
 	}
-	c.cmpWord(c.gpr(a, scratchA), word)
+	w := c.gpr(a, scratchA)
+	c.heapCmpTag(w, scratchB, tag)
 	guard.jump(amd64.CondNE)
-	return c.knownReference(v, a, guard)
+	c.a.MovRR32(scratchC, w)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	guard.jump(amd64.CondE)
+	return true
 }
 
-// knownReference is reference of a value whose word the code has just
-// compared with the kind's, and gone on only where it is that word: no
-// second compare.
+// knownReference is reference of a value whose tag the code has already
+// checked: extracts its low 32-bit Ref into scratchC and checks nonzero.
 func (c *compiler) knownReference(v, a *ssa.Value, guard guardTo) bool {
 	if a.Shadow == nil && c.origin.At(a) < 0 {
 		c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
 		return false
 	}
 	c.sourceRef(a, guard)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	guard.jump(amd64.CondE)
 	return true
 }
 
-// sourceRef loads the pointer word of a, a value with a source -- an origin
-// that is a slot, or a shadow -- from there into scratchC. A shadow of 0,
-// a primitive's, exits. It uses scratchA and scratchB.
+// sourceRef loads the low 32-bit engine-heap Ref of a into scratchC.
 func (c *compiler) sourceRef(a *ssa.Value, guard guardTo) {
-	if c.pairedCell(a.Shadow) {
-		return // the preceding property load left its reference in C
-	}
-	if k, ok := keepCellIndex(a.Shadow); ok {
-		c.a.Load(scratchC, c.kvr(), c.keepDisp(k)+c.enc.RefOffset)
+	if remat(a) {
+		c.materialize(a, scratchC)
+		c.a.MovRR32(scratchC, scratchC)
 		return
 	}
-	o := c.origin.At(a)
-	if s := a.Shadow; s != nil && cellSource(s) {
-		base, off := c.cellWord(s, c.enc.RefOffset, scratchC)
-		c.a.Load(scratchC, base, off)
-	} else if s != nil {
-		// The source is known at run time: a local's, a captured
-		// binding's, the receiver's, an operand's or a heap cell's address
-		// (origin.go).
-		r := c.gpr(s, scratchC)
-		c.a.Op(amd64.Test, r, r, true)
-		guard.jump(amd64.CondE)
-		c.a.Load(scratchC, r, c.enc.RefOffset)
-	} else {
-		base, disp := c.slotAddr(o, true, scratchC)
-		c.a.Load(scratchC, base, disp)
-	}
+	r := c.gpr(a, scratchC)
+	c.a.MovRR32(scratchC, r)
 }
 
 // sourceAddr turns the slot in scratchC, a record's, into the address of
@@ -13876,7 +12543,7 @@ func (c *compiler) sourceAddr() {
 	c.a.Jcc(amd64.CondAE, found)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.f.FrameLocals), false)
 	c.a.Jcc(amd64.CondGE, captured)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+	c.a.ShiftImm(amd64.Shl, scratchC, 3, true)
 	c.a.Op(amd64.Add, scratchC, regLocals, true)
 	c.a.Jmp(found)
 	c.a.Bind(captured)
@@ -13886,187 +12553,29 @@ func (c *compiler) sourceAddr() {
 		notThis := c.a.NewLabel()
 		c.a.OpImm(amd64.Cmp, scratchC, int32(t), false)
 		c.a.Jcc(amd64.CondNE, notThis)
-		c.a.Lea(scratchC, c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis+c.enc.NumOffset)-c.enc.NumOffset)
+		c.a.Lea(scratchC, c.ownBase(abi.LevelThisNum), c.ownDisp(abi.LevelThisNum, abi.OffThis))
 		c.a.Jmp(found)
 		c.a.Bind(notThis)
 	}
 	c.a.OpImm(amd64.Sub, scratchC, int32(c.f.FrameLocals), false)
-	c.a.ShiftImm(amd64.Shl, scratchC, 3, true)
+	c.a.ShiftImm(amd64.Shl, scratchC, 2, true)
 	c.a.Load(scratchB, c.kvr(), c.hvo(abi.LevelUpvalues))
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
-	c.a.Load(scratchC, scratchC, 0)
-	c.a.Load(scratchC, scratchC, c.enc.UpvalueSlot)
+	c.a.LoadU32Idx(scratchC, scratchB, scratchC, 0)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchC, scratchC, c.enc.HeaderAux32)
+	c.refToPtr(scratchC, scratchC)
 	c.a.Jmp(found)
 	c.a.Bind(stack)
 	c.a.OpImm(amd64.Sub, scratchC, int32(c.f.Locals), false)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+	c.a.ShiftImm(amd64.Shl, scratchC, 3, true)
 	c.a.Op(amd64.Add, scratchC, regStack, true)
 	c.a.Bind(found)
 }
 
-// propStore stores a value in a property, as the VM's setPropCached does
-// in an own writable data property: its number word, and its pointer
-// word, which it finds where the value came from, none for a primitive
-// (pointerWord). A store that changes a pointer word -- the value's, or the
-// one it replaces -- is left to Go while the collector marks
-// (abi.Encoding's WriteBarrier), as is a store to a cell a live reference
-// was loaded from (the operands after the value: ssa's storeChecks).
-// Everything that exits comes before the first write. It uses every
-// scratch register and xScratch1.
+// propStore stores an 8-byte Value in a property, global binding, or upvalue
+// cell using the engine-heap layout and StickyImmix barriers (amd64_heap.go).
 func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
-	var miss amd64.Label
-	if v.Type == ssa.Bool {
-		miss = c.a.NewLabel()
-		if o := v.Args[0]; o.Op == ssa.OpObjectOf && o.Index == ssa.ObjectOfTry {
-			// A megamorphic write's receiver that is no object: a miss,
-			// which Go writes (ssa's OpPropWrite).
-			r := c.gpr(o, scratchB)
-			c.a.Op(amd64.Test, r, r, true)
-			c.a.Jcc(amd64.CondE, miss)
-		}
-	}
-	x := v.Args[1]
-	noRef := x.Shadow == nil && c.origin.At(x) < 0
-	hasAdd := v.Add() != nil || len(v.Adds()) != 0
-	if noRef {
-		if hasAdd {
-			// addAlong reads xScratch1 for the value's pointer word (nil).
-			c.a.SSEOp(amd64.XorPD, xScratch1, xScratch1)
-		}
-	} else {
-		var w amd64.Reg
-		if remat(x) {
-			c.materialize(x, scratchA)
-			w = scratchA
-		} else {
-			w = c.gpr(x, scratchA)
-		}
-		// A number, the usual value, has none, which a compare says; anything
-		// else's is read where it came from.
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		c.cmpWord(w, abi.NumberLimit)
-		c.a.Jcc(amd64.CondB, number)
-		c.pointerWord(x, w)
-		c.a.Jmp(have)
-		c.a.Bind(number)
-		c.movImm(scratchB, 0)
-		c.a.Bind(have)
-		c.a.MovQToX(xScratch1, scratchB)
-	}
-	added := c.a.NewLabel()
-	if hasAdd {
-		// A property the cache adds, along the transition of the object's
-		// shape among those the site met, or else one the object has.
-		if add := v.Add(); add != nil {
-			next := c.a.NewLabel()
-			c.addAlong(v, add, next)
-			c.a.Jmp(added)
-			c.a.Bind(next)
-		}
-		for _, add := range v.Adds() {
-			next := c.a.NewLabel()
-			c.addAlong(v, add, next)
-			c.a.Jmp(added)
-			c.a.Bind(next)
-		}
-		if v.Add() != nil && v.Add().Define {
-			// A literal's field: added so, or by Go.
-			c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
-			c.a.Bind(added)
-			return
-		}
-	}
-	var disp int32
-	if v.Upvalue {
-		// A captured binding's cell, which holds any value.
-		if r := c.gpr(v.Args[0], scratchA); r != scratchA {
-			c.a.MovRR(scratchA, r)
-		}
-	} else if v.Global {
-		// A global binding's cell, found as a read finds it, and
-		// writable: its attributes are its object's shape's, at the cell's
-		// position.
-		if r := c.gpr(v.Args[0], scratchA); r != scratchA {
-			c.a.MovRR(scratchA, r)
-		}
-		cell := v.Args[0]
-		switch cell.Op {
-		case ssa.OpGlobalCell:
-			c.a.Load(scratchB, regCtx, abi.OffGlobal)
-		case ssa.OpLexCell:
-			c.a.Load(scratchB, regCtx, abi.OffGlobalLex)
-		case ssa.OpBindingCell:
-			c.movImm(scratchB, cell.Const.Bits)
-		default:
-			panic("mir: a global binding's write of no binding's cell")
-		}
-		c.a.Load(scratchB, scratchB, c.enc.ObjectShape)
-		c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
-		c.a.LoadU8(scratchB, scratchB, int32(cell.Index)*c.enc.KeySize+c.enc.PropertyFlags)
-		c.a.OpImm(amd64.And, scratchB, int32(c.enc.PropNotWritable), false)
-		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.PropWritable), false)
-		guard.jump(amd64.CondNE)
-	} else if v.Type == ssa.Bool {
-		// A megamorphic site's write whose misses Go makes, on the branch
-		// its result, true there, controls (ssa's OpPropWrite).
-		disp = c.property(v, guardLabel(c, miss))
-	} else {
-		disp = c.property(v, guard)
-	}
-	for _, s := range v.Args[2:] {
-		// A live value read from this cell keeps its pointer word there:
-		// unless it is none, a primitive's (storeChecks).
-		other := c.a.NewLabel()
-		c.a.Op(amd64.Cmp, c.gpr(s, scratchB), scratchA, true)
-		c.a.Jcc(amd64.CondNE, other)
-		c.a.Load(scratchB, scratchA, c.enc.RefOffset)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		guard.jump(amd64.CondNE)
-		c.a.Bind(other)
-	}
-	scalar, viaGo, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	if noRef {
-		c.a.Op(amd64.Xor, scratchC, scratchC, false)
-		c.a.CmpMem(scratchC, scratchA, disp+c.enc.RefOffset, true)
-		c.a.Jcc(amd64.CondE, scalar)
-	} else {
-		c.a.MovQFromX(scratchC, xScratch1)
-		c.a.Load(scratchB, scratchA, disp+c.enc.RefOffset)
-		c.a.Op(amd64.Or, scratchB, scratchC, true)
-		c.a.Jcc(amd64.CondE, scalar)
-	}
-	// A pointer word written or overwritten: while the collector marks,
-	// with Go's write barrier (valueStore).
-	c.a.MovQToX(xScratch0, c.gpr(x, scratchB))
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.markingLoaded(scratchB)
-	c.a.Jcc(amd64.CondNE, viaGo)
-	c.a.Bind(scalar)
-	c.a.Store(scratchA, disp+c.enc.NumOffset, c.gpr(x, scratchB))
-	c.a.Store(scratchA, disp+c.enc.RefOffset, scratchC)
-	c.a.Bind(done)
-	c.a.Bind(added)
-	if v.Type == ssa.Bool {
-		// Stored: false; a miss, true.
-		stored := c.a.NewLabel()
-		c.movImm(scratchA, 0)
-		c.setG(v, scratchA)
-		c.a.Bind(stored)
-		c.addCold(amd64Cold{kind: amd64ColdPropMissBool, l0: miss, l1: stored, v: v})
-	}
-	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done, i0: disp})
-}
-
-// valueStore stores a value into a cell while the collector marks, as
-// V8's code calls its write barrier: the cell at scratchA + disp, the
-// value's words in xScratch0 and scratchC. Its number word is stored as any
-// is, its pointer word with Go's write barrier (refStore). Every
-// allocatable register is saved across it, and none of the scratch ones.
-func (c *compiler) valueStore(disp int32) {
-	c.a.MovQFromX(scratchB, xScratch0)
-	c.a.Store(scratchA, disp+c.enc.NumOffset, scratchB)
-	c.a.OpImm(amd64.Add, scratchA, disp+c.enc.RefOffset, true)
-	c.refStore()
+	c.heapPropStore(v, guard)
 }
 
 // refStore stores a pointer word while the collector marks, with Go's
@@ -14182,7 +12691,7 @@ func (c *compiler) appendingCall() {
 	fail := guardLabel(c, toGo)
 	// The key, an index in [0, 2**32), as index makes it, and the array's
 	// length.
-	c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+c.enc.NumOffset)
+	c.a.Load(scratchA, regCtx, abi.OffGoArgs+size+goArgNum)
 	c.a.MovQToX(xScratch0, scratchA)
 	c.a.Cvttsd2si(scratchA, xScratch0)
 	c.a.Cvtsi2sd(xScratch1, scratchA, true)
@@ -14192,51 +12701,61 @@ func (c *compiler) appendingCall() {
 	c.a.MovRR(scratchB, scratchA)
 	c.a.ShiftImm(amd64.Shr, scratchB, 32, true)
 	fail.jump(amd64.CondNE)
-	c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
+	c.a.LoadU32(scratchC, regCtx, abi.OffGoArgs+goArgNum)
+	c.refToPtr(scratchB, scratchC)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrLen)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	hole := c.a.NewLabel()
 	c.a.Jcc(amd64.CondB, hole)
 	fail.jump(amd64.CondNE)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems+16)
+	c.refToPtr(scratchB, scratchC)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	fail.jump(amd64.CondE)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadU32(scratchB, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	fail.jump(amd64.CondAE)
 	c.arrayGuards(scratchC, protos, fail)
-	// The length one more, then the element at the old one: the address
-	// past it, less a value.
-	c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-	c.a.Load(scratchA, scratchC, c.enc.ObjectElems+8)
-	c.a.OpImm(amd64.Add, scratchA, 1, true)
-	c.a.Store(scratchC, c.enc.ObjectElems+8, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchB, regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset)
+	// The length one more (both ArrayHeader.Length and ValueArrayHeader.InitLen),
+	// then the boxed f64 number at the old index.
+	c.a.LoadU32(scratchC, regCtx, abi.OffGoArgs+goArgNum)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ArrLen)
+	c.a.Lea32(scratchB, scratchA, 1)
+	c.a.Store32(scratchC, c.enc.ArrLen, scratchB)
+	c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchB)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+	c.refToPtr(scratchC, scratchC)
+	c.a.Store32(scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchB)
+	c.a.LeaIdx(scratchA, scratchC, scratchA, 8, 0)
+	c.a.Load(scratchB, regCtx, abi.OffGoArgs+2*size+goArgNum)
 	c.a.MovQToX(xScratch0, scratchB)
 	c.boxF64(xScratch0, scratchB)
-	c.a.Store(scratchA, c.enc.NumOffset-16, scratchB)
-	c.storeImm(scratchA, c.enc.RefOffset-16, 0, scratchB)
+	c.a.Store(scratchA, 0, scratchB)
 	c.storeImm(regCtx, abi.OffGoStatus, 0, scratchB)
 	c.a.Load(scratchA, regCtx, abi.OffGoSite)
 	c.a.JmpReg(scratchA)
 	// A key below the length: a hole, which the number fills as V8's code
 	// stores into a holey array's, where the array may take an append; any
-	// other element Go writes. A hole has no pointer word, nor does the
-	// number: no barrier.
+	// other element Go writes. A number needs no barrier.
 	c.a.Bind(hole)
-	c.a.Load(scratchB, scratchC, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchB, c.enc.Uninitialized)
+	c.refToPtr(scratchB, scratchC)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	fail.jump(amd64.CondE)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
+	c.a.Load(scratchB, scratchA, 0)
+	c.cmpWord(scratchB, c.holeWord())
 	fail.jump(amd64.CondNE)
 	c.a.MovQToX(xScratch1, scratchA)
 	c.arrayGuards(scratchC, protos, fail)
 	c.a.MovQFromX(scratchA, xScratch1)
-	c.a.Load(scratchB, regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset)
+	c.a.Load(scratchB, regCtx, abi.OffGoArgs+2*size+goArgNum)
 	c.a.MovQToX(xScratch0, scratchB)
 	c.boxF64(xScratch0, scratchB)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+	c.a.Store(scratchA, 0, scratchB)
 	c.storeImm(regCtx, abi.OffGoStatus, 0, scratchB)
 	c.a.Load(scratchA, regCtx, abi.OffGoSite)
 	c.a.JmpReg(scratchA)
@@ -14250,17 +12769,17 @@ func (c *compiler) appendingCall() {
 	c.a.Jmp(c.saving)
 }
 
-// arrayGuards checks that array p may take an element where it has none
+// arrayGuards checks that array Ref p may take an element where it has none
 // -- appended at its length, or stored into a hole -- as Go's jitStoreElem
 // would store it: an Array, extensible, its length writable, its elements
-// dense, so that no index is a property of its own, and its prototypes the
-// function's (ssa.Func's ArrayProtos), as they were, holding no element nor
-// index that could intercept the store. It uses scratchA and scratchB.
+// dense, and its prototypes the function's (ssa.Func's ArrayProtos), as
+// they were. It uses scratchA and scratchB.
 func (c *compiler) arrayGuards(p amd64.Reg, protos [2]ssa.Holder, fail guardTo) {
-	c.a.LoadU8(scratchB, p, c.enc.ObjectClass)
+	c.refToPtr(scratchA, p)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	fail.jump(amd64.CondNE)
-	c.a.LoadU8(scratchB, p, c.enc.ObjectFlags)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags)
 	want := c.enc.FlagExtensible | c.enc.FlagLengthWritable
 	c.a.OpImm(amd64.And, scratchB, int32(want|c.enc.FlagSparse|c.enc.FlagShared), false)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(want), false)
@@ -14294,6 +12813,7 @@ func (c *compiler) goSavingKeep(op uint64, keep int, stub *amd64.Label) {
 // it to (Fail): no site tests GoStatus.
 func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 	st.Saved = true
+	st.Safepoint = c.safepointAt(c.safePos, c.safeAtBlock)
 	if !c.callingUsed {
 		c.calling, c.callingUsed = c.a.NewLabel(), true
 	}
@@ -14303,9 +12823,11 @@ func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 	back := c.a.NewLabel()
 	left := c.goLeave()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
+	c.a.Store(regCtx, abi.OffFrameMap, scratchC)
 	c.a.LeaLabel(scratchA, back)
 	c.a.Jmp(c.calling)
 	c.a.Bind(back)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.returned()
 	c.goBack(left)
 	if stub != nil {
@@ -14328,10 +12850,13 @@ func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 // restored here, through the routine such calls share (goLive), which
 // saves nothing. Refused, it goes to stub once it has restored them.
 func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.Label) {
+	st.Safepoint = c.safepointForSaves(v)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
 		if sv.float {
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
+		} else if sv.wide {
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
 		} else {
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
@@ -14346,6 +12871,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 	direct := target != 0 && !c.goCallBig
 	left := c.goLeave()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
+	c.a.Store(regCtx, abi.OffFrameMap, scratchC)
 	c.a.LeaLabel(scratchA, back)
 	if direct {
 		c.frameOut()
@@ -14373,10 +12899,10 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 			other := c.a.NewLabel()
 			c.a.Load(scratchA, regCtx, abi.OffStackTop)
 			c.a.Load(scratchA, scratchA, 0)
-			c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+			c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
 			c.a.AddMem(scratchA, regCtx, abi.OffStackBase)
-			c.a.Load(scratchA, scratchA, c.enc.RefOffset)
-			c.movImm(scratchC, uint64(b))
+			c.a.Load(scratchA, scratchA, 0)
+			c.movImm(scratchC, c.enc.TagObject|uint64(uint32(b)))
 			c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 			c.a.Jcc(amd64.CondNE, other)
 			c.movImm(scratchB, c.enc.GoStubs[abi.GoStubBuiltin])
@@ -14399,6 +12925,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		c.a.Jmp(*routine)
 	}
 	c.a.Bind(back)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.returned()
 	c.goRestoreSaves(v, direct, false)
 	c.goBack(left)
@@ -14425,6 +12952,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 // the way of its refusal or its catch (amd64ColdGoRestore), refused true,
 // which alone reads back what only the refusal reads (saved's cold).
 func (c *compiler) goRestoreSaves(v *ssa.Value, direct, refused bool) {
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	if direct {
 		// The frame's registers, which the routine does not read again.
 		c.a.Load(regLocals, regCtx, abi.OffLocals)
@@ -14436,6 +12964,8 @@ func (c *compiler) goRestoreSaves(v *ssa.Value, direct, refused bool) {
 			// Read after the call by its refusal alone.
 		case sv.float:
 			c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
+		case sv.wide:
+			c.spillLoadWide(amd64.Reg(sv.reg), sv.slot)
 		default:
 			c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 		}
@@ -14484,6 +13014,7 @@ func (c *compiler) catchStub(v *ssa.Value) amd64.Label {
 // entry, which reads the frame's registers, as Go's going on there after
 // an exit would.
 func (c *compiler) catchTo(k catchStub) {
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	then := c.a.NewLabel()
 	c.exitThen(k.state, abi.ExitHost, &then)
 	c.a.Bind(then)
@@ -14494,24 +13025,9 @@ func (c *compiler) catchTo(k catchStub) {
 		return
 	}
 	keep := c.keepDisp(k.keep)
-	c.a.Load(scratchB, c.kvr(), keep+c.enc.NumOffset)
+	c.a.Load(scratchB, c.kvr(), keep)
 	base, disp := c.slotAddr(k.reg, false, scratchA)
 	c.a.Store(base, disp, scratchB)
-	marked, done := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchA, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchA, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, marked)
-	for _, marking := range []bool{false, true} {
-		if marking {
-			c.a.Bind(marked)
-		}
-		c.a.Load(scratchC, c.kvr(), keep+c.enc.RefOffset)
-		base, disp := c.slotAddr(k.reg, true, scratchA)
-		c.a.Lea(scratchA, base, disp)
-		c.ptrStore(marking)
-		c.a.Jmp(done)
-	}
-	c.a.Bind(done)
 	c.catchJump(k)
 }
 
@@ -14535,10 +13051,13 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 		return
 	}
 	st, _ := c.goState(op, 0, nil, nil)
+	st.Safepoint = c.safepointForSaves(v)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
 		if sv.float {
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
+		} else if sv.wide {
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
 		} else {
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
@@ -14547,6 +13066,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 	back, fail := c.a.NewLabel(), c.a.NewLabel()
 	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
+	c.a.Store(regCtx, abi.OffFrameMap, scratchC)
 	c.a.LeaLabel(scratchA, back)
 	c.movImm(scratchB, c.enc.GoFast)
 	c.a.JmpReg(scratchB)
@@ -14560,6 +13080,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 }
 
 func (c *compiler) goLiveRestore(v *ssa.Value, refused bool) {
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	for _, sv := range c.savesOf(v) {
@@ -14568,6 +13089,8 @@ func (c *compiler) goLiveRestore(v *ssa.Value, refused bool) {
 			// What its state reads, read by its refusal's exit alone.
 		case sv.float:
 			c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
+		case sv.wide:
+			c.spillLoadWide(amd64.Reg(sv.reg), sv.slot)
 		default:
 			c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 		}
@@ -14613,11 +13136,11 @@ func (c *compiler) savingCall(stub bool) {
 	vs := c.enc.ValueSize
 	c.frameOut()
 	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
-	if stub && len(gprs)+len(fprs) <= 2*(abi.MaxGoArgs-1) {
+	if stub && len(gprs)+len(fprs) <= 2*(abi.MaxGoArgs-2) {
 		// Non-reentering routines (GoStubPow, GoStubMod, GoStubCharCode)
-		// neither call JavaScript, refuse, nor touch ctx.GoArgs[0..MaxGoArgs-2],
+		// neither call JavaScript, refuse, nor touch ctx.GoArgs[0..MaxGoArgs-3],
 		// so their saved registers fit there with no stack snapshot or
-		// stackTop update (GoArgs[MaxGoArgs-1] holds GoStubCharCode's args).
+		// stackTop update (GoArgs[MaxGoArgs-2..MaxGoArgs-1] hold GoStubCharCode's args).
 		for i, r := range gprs {
 			c.a.Store(regCtx, abi.OffGoArgs+int32(i)*8, amd64.Reg(r))
 		}
@@ -14642,31 +13165,15 @@ func (c *compiler) savingCall(stub bool) {
 	}
 	at := c.snapshotDisp()
 	n := int32(len(gprs) + len(fprs))
-	// A float register's slot in one 16-byte store, its high half zeroed
-	// first; a general one's pointer word from a register zeroed once the
-	// words are stored, a 7-byte store where a zero immediate's is 11.
-	pair := c.enc.NumOffset == 0 && c.enc.RefOffset == 8
 	for i, r := range gprs {
 		c.a.Store(c.kvr(), at+int32(i)*vs+c.enc.NumOffset, amd64.Reg(r))
 	}
 	for i, r := range fprs {
-		k := int32(len(gprs) + i)
-		if pair {
-			c.a.MovQX(amd64.XReg(r), amd64.XReg(r))
-			c.a.StoreVec(c.kvr(), at+k*vs, amd64.XReg(r))
-			continue
-		}
-		c.a.StoreSD(c.kvr(), at+k*vs+c.enc.NumOffset, amd64.XReg(r))
-		c.a.StoreImm(c.kvr(), at+k*vs+c.enc.RefOffset, 0)
+		c.a.StoreSD(c.kvr(), at+int32(len(gprs)+i)*vs+c.enc.NumOffset, amd64.XReg(r))
 	}
-	// The registers saved, any allocatable one is free: t the zero, then
-	// the link, the frame's end, and the top past it.
+	// The registers saved, any allocatable one is free: t holds the link,
+	// the frame's end, and the top past it.
 	t := amd64.Reg(c.gprs[0])
-	c.a.Op(amd64.Xor, t, t, false)
-	for i := range gprs {
-		c.a.Store(c.kvr(), at+int32(i)*vs+c.enc.RefOffset, t)
-	}
-	c.a.Store(c.kvr(), at+n*vs+c.enc.RefOffset, t)
 	c.a.Load(regLocals, regCtx, abi.OffStackTop)
 	c.a.Load(t, regLocals, 0)
 	c.a.Store(c.kvr(), at+n*vs+c.enc.NumOffset, t)
@@ -14700,6 +13207,7 @@ func (c *compiler) savingCall(stub bool) {
 		c.a.JmpReg(scratchA)
 	}
 	c.a.Bind(back)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	c.a.Load(scratchC, c.kvr(), at+n*vs+c.enc.NumOffset)
@@ -14738,165 +13246,20 @@ func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
 	// the last where null is set, none (holder).
 	for _, h := range chain {
 		c.movImm(scratchA, uint64(h.Object))
-		c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
-		c.cmpWord(scratchB, uint64(h.Shape))
-		guard.jump(amd64.CondNE)
-	}
-}
-
-// addAlong adds the property a write's cache adds (ssa.PropertyAdd), as
-// the VM's appendTransition does, when the object may take it -- of the
-// shape it is added to, extensible, its prototypes those the cache found
-// nothing on that intercepts the write, room in its table -- and goes to
-// miss otherwise, before it writes anything. It writes the length, the
-// next shape, a pointer, and the entry past the last, the value's pointer
-// word from xScratch1: while the collector marks, the pointers with Go's
-// write barrier (addAlongMarking). An object that may take it but for the
-// room Go gives room and adds it to where the write may call Go so
-// (ssa.Value's RoomCall, addRoom), which leaves at the write's exit
-// where Go does not. It uses every scratch register.
-func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label) {
-	x := v.Args[1]
-	if c.enc.ValueSize != 16 {
-		// The offset is a shift.
-		c.a.Jmp(miss)
-		return
-	}
-	o := c.gpr(v.Args[0], scratchA)
-	c.a.Load(scratchB, o, c.enc.ObjectShape)
-	c.cmpWord(scratchB, uint64(add.From))
-	c.a.Jcc(amd64.CondNE, miss)
-	c.a.LoadU8(scratchB, o, c.enc.ObjectFlags)
-	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagExtensible), false)
-	c.a.Jcc(amd64.CondE, miss)
-	// The prototype chain the cache found, as the VM's propCache.adds
-	// checks it: each prototype's layout, which says the next, as From says
-	// the first, and the last's none (holder); none for a literal's field,
-	// which its prototypes do not intercept; none where the code depends
-	// on the chain's validity cell (chainDep).
-	if !add.Define {
-		var chainBuf [8]ssa.Holder
-		if chain := add.ChainInto(chainBuf[:0]); len(chain) == 0 || !c.chainDep(chain[0]) {
-			for _, h := range chain {
-				c.movImm(scratchC, uint64(h.Object))
-				c.a.Load(scratchB, scratchC, c.enc.ObjectShape)
-				c.cmpWord(scratchB, uint64(h.Shape))
-				c.a.Jcc(amd64.CondNE, miss)
-			}
+		c.refToPtr(scratchC, scratchA)
+		if id := c.constShapeID(h.Shape); id != 0 {
+			c.a.LoadU32(scratchB, scratchC, c.enc.HeaderAux32)
+			c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+			guard.jump(amd64.CondNE)
+		} else {
+			c.movImm(scratchB, uint64(h.Shape))
+			c.a.LoadU32(scratchB, scratchB, c.enc.ShapeRecordID)
+			c.a.Op(amd64.Test, scratchB, scratchB, false)
+			guard.jump(amd64.CondE)
+			c.a.CmpMem(scratchB, scratchC, c.enc.HeaderAux32, false)
+			guard.jump(amd64.CondNE)
 		}
 	}
-	// Room: the table's length below its capacity. Where it has none, the
-	// write's call of Go gives it room and adds the property (addRoom),
-	// or else it misses, as for any other object.
-	marked, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.LoadU32(scratchB, o, c.enc.ObjectPropsLen)
-	c.a.LoadU32(scratchC, o, c.enc.ObjectPropsCap)
-	c.a.Op(amd64.Cmp, scratchB, scratchC, true)
-	if v.RoomCall() && v.RoomAdd(add) && c.enc.CallGo != 0 {
-		full := c.a.NewLabel()
-		c.a.Jcc(amd64.CondAE, full)
-		c.addCold(amd64Cold{kind: amd64ColdAddRoom, l0: full, l1: done, l2: c.stubLabel(v.State, exitKind(v.Aux)), v: v, add: add})
-	} else {
-		c.a.Jcc(amd64.CondAE, miss)
-	}
-	// The collector not marking; while it marks, the pointers are stored
-	// with Go's write barrier (addAlongMarking).
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.markingLoaded(scratchC)
-	c.a.Jcc(amd64.CondNE, marked)
-	c.addCold(amd64Cold{kind: amd64ColdAddAlongMarking, l0: marked, l1: done, v: v, add: add})
-	// The length, then the shape, which has the key, then the value, at
-	// the old length times a value's size, 16.
-	if c.insideAdd(add) {
-		// The place is the shape's to say: past From's properties, in the
-		// object.
-		c.a.OpImm(amd64.Add, scratchB, 1, true)
-		c.a.Store32(o, c.enc.ObjectPropsLen, scratchB)
-		c.storeImm(o, c.enc.ObjectShape, uint64(add.Next), scratchB)
-		c.a.Lea(scratchC, o, c.enc.ObjectRoom+(add.Slot-1)*c.enc.ValueSize)
-	} else {
-		c.a.MovRR(scratchC, scratchB)
-		c.a.OpImm(amd64.Add, scratchB, 1, true)
-		c.a.Store32(o, c.enc.ObjectPropsLen, scratchB)
-		c.storeImm(o, c.enc.ObjectShape, uint64(add.Next), scratchB)
-		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-		c.a.Load(scratchB, o, c.enc.ObjectProps)
-		c.a.Op(amd64.Add, scratchC, scratchB, true)
-	}
-	// The pointer word first: making a lazy value's number word may use
-	// xScratch1.
-	c.a.MovQFromX(scratchB, xScratch1)
-	c.a.Store(scratchC, c.enc.RefOffset, scratchB)
-	c.a.Store(scratchC, c.enc.NumOffset, c.gpr(x, scratchA))
-	c.a.Bind(done)
-}
-
-// addRoom is addAlong's addition, add, to an object that has no room for
-// it, every other check made: Go gives the object room and adds the
-// property (ssa.GoAddProp), whether or not the collector marks, and the
-// code goes on past the write, the object of the next shape. The call's
-// description says where Go reads its operands (goState) -- the receiver,
-// the value, where the code keeps them, and the next shape, a constant,
-// the key in the operation's index -- so that the call is the routine's
-// jump and little more; one it cannot say, the code writes to the
-// context's GoArgs itself, the value's pointer word from xScratch1. No
-// reference live after the write was read from a property table, which
-// Go moves (ssa's roomChecks). Where Go refuses, the code leaves at stub,
-// the write's exit, nothing changed: the interpreter adds the property
-// there, once.
-func (c *compiler) addRoom(v *ssa.Value, add *ssa.PropertyAdd, stub amd64.Label) {
-	recv := v.Args[0]
-	if recv.Op == ssa.OpObjectOf {
-		// The receiver as a value, whose pointer word is the object.
-		recv = recv.Args[0]
-	}
-	st, written := c.goState(uint64(ssa.GoAddProp)|uint64(v.Key)<<abi.GoOpIndexShift, 0, v, []*ssa.Value{recv, v.Args[1], v.Args[1]})
-	st.Args[2], written[2] = abi.GoCallArg{Kind: abi.GoArgConst, Word: uint64(add.Next)}, false
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	if written[1] {
-		// The pointer word first: making a lazy value's number word may
-		// use xScratch1.
-		c.a.MovQFromX(scratchB, xScratch1)
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.RefOffset, scratchB)
-		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, c.gpr(v.Args[1], scratchA))
-	}
-	if written[0] {
-		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
-	}
-	c.goCalling(st, &stub)
-}
-
-// addAlongMarking is addAlong's add while the collector marks, the table's
-// length in scratchB, the value's pointer word in xScratch1: the length,
-// then the shape and the value's pointer word with Go's write barrier
-// (refStore), which keeps neither a scratch register nor xScratch1 -- the
-// entry's address and the pointer word wait in the context's GoArgs,
-// integers the collector does not read, the value kept by its source --
-// then done.
-func (c *compiler) addAlongMarking(v *ssa.Value, add *ssa.PropertyAdd, done amd64.Label) {
-	x := v.Args[1]
-	o := c.gpr(v.Args[0], scratchA)
-	c.a.MovRR(scratchC, scratchB)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Store32(o, c.enc.ObjectPropsLen, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.Load(scratchB, o, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.NumOffset, scratchC)
-	c.a.MovQFromX(scratchB, xScratch1)
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchB)
-	c.a.Lea(scratchA, o, c.enc.ObjectShape)
-	c.movImm(scratchC, uint64(add.Next))
-	c.refStore()
-	// The number word, then the pointer word: making a lazy value's number
-	// word may use xScratch1.
-	c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-	c.a.Store(scratchC, c.enc.NumOffset, c.gpr(x, scratchA))
-	c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
-	c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
-	c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-	c.refStore()
-	c.a.Jmp(done)
 }
 
 // property finds the property a property operation names and leaves the
@@ -14917,47 +13280,62 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 	}
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
+		// Compute objPtr once into scratchA and reuse it for both the shape
+		// guard and slot addressing.
+		p := c.gpr(v.Args[0], scratchA)
+		c.refToPtr(scratchA, p)
 		// The shape the site knows, inline, unless an earlier operation
 		// checked it (ssa.Value's Known); any other, out of line.
 		if !v.Known {
 			scan := c.a.NewLabel()
-			p := c.gpr(v.Args[0], scratchA)
-			c.a.Load(scratchB, p, c.enc.ObjectShape)
-			c.movImm(scratchA, v.Const.Bits)
-			c.a.Op(amd64.Cmp, scratchB, scratchA, true)
-			if !v.Megamorphic() {
-				guard.jump(amd64.CondNE)
+			if id := c.constShapeID(uintptr(v.Const.Bits)); id != 0 {
+				c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
+				c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+				if !v.Megamorphic() {
+					guard.jump(amd64.CondNE)
+				} else {
+					c.a.Jcc(amd64.CondNE, scan)
+					gl, gf := encodeGuard(v, guard)
+					c.addCold(amd64Cold{kind: amd64ColdPropScan, v: v, l0: scan, l1: found, l2: gl, flags: gf})
+				}
 			} else {
-				c.a.Jcc(amd64.CondNE, scan)
-				gl, gf := encodeGuard(v, guard)
-				c.addCold(amd64Cold{kind: amd64ColdPropScan, v: v, l0: scan, l1: found, l2: gl, flags: gf})
+				c.movImm(scratchB, v.Const.Bits)
+				c.a.LoadU32(scratchB, scratchB, c.enc.ShapeRecordID)
+				c.a.Op(amd64.Test, scratchB, scratchB, false)
+				if !v.Megamorphic() {
+					guard.jump(amd64.CondE)
+				} else {
+					c.a.Jcc(amd64.CondE, scan)
+				}
+				c.a.CmpMem(scratchB, scratchA, c.enc.HeaderAux32, false)
+				if !v.Megamorphic() {
+					guard.jump(amd64.CondNE)
+				} else {
+					c.a.Jcc(amd64.CondNE, scan)
+					gl, gf := encodeGuard(v, guard)
+					c.addCold(amd64Cold{kind: amd64ColdPropScan, v: v, l0: scan, l1: found, l2: gl, flags: gf})
+				}
 			}
 		}
-		p := c.gpr(v.Args[0], scratchA)
-		// A write that compares another live cell needs the address.
-		// Other monomorphic accesses carry the slot displacement.
 		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v)
 		if c.insideDep(uintptr(v.Const.Bits)) {
-			// In the object, whose shape says so.
+			// In the object, past ObjectHeader (ObjectRoom), whose shape says so.
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
 			if c.pairedCell(v) || c.tableCell(v) {
 				// What reads the cell knows its slot from the table's start.
-				c.a.Lea(scratchA, p, c.enc.ObjectRoom)
+				c.a.Lea(scratchA, scratchA, c.enc.ObjectRoom)
 				c.a.Bind(found)
 				return int32(v.Index) * c.enc.ValueSize
 			}
 			if slot {
-				if p != scratchA {
-					c.a.MovRR(scratchA, p)
-				}
 				c.a.Bind(found)
 				return at
 			}
-			c.a.Lea(scratchA, p, at)
+			c.a.Lea(scratchA, scratchA, at)
 			c.a.Bind(found)
 			return 0
 		}
-		c.a.Load(scratchA, p, c.enc.ObjectProps)
+		c.heapObjPropsPtr(scratchA, scratchA)
 		if slot {
 			c.a.Bind(found)
 			return int32(v.Index) * c.enc.ValueSize
@@ -14982,22 +13360,13 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 }
 
 // scan searches an object's small table for the key a property operation
-// names, as the VM's own small objects are searched, unrolled, and goes to
-// found with the address of its value in scratchA; the entry must be plain
-// data, and writable for a write. A read searches a function's too, whose
-// prototype the VM's caches never learn (synthesized): RayTrace calls
-// methods as Flog.RayTracer.Vector.prototype.subtract(...), and the read
-// left native code at every call. A property the VM makes on demand, which
-// the table may not hold yet, is not found, and Go reads it. Anything else
-// fails.
-//
-// Too large to search, the megamorphic cache's (mega) -- at mega, if not
-// 0, the site's probe -- and, for a read that has met more than its cases
-// hold (ssa.Value's Megamorphic), not its own either: one that may yet
-// learn a case leaves, to learn it.
+// names, as the VM's own small objects are searched, and goes to found
+// with the address of its 8-byte Value in scratchA; the entry must be plain
+// data, and writable for a write.
 func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 	p := c.gpr(v.Args[0], scratchA)
-	c.a.LoadU8(scratchB, p, c.enc.ObjectClass)
+	c.refToPtr(scratchA, p)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassObject), false)
 	if v.Op == ssa.OpPropWrite {
 		guard.jump(amd64.CondNE)
@@ -15008,7 +13377,7 @@ func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 		guard.jump(amd64.CondNE)
 		c.a.Bind(object)
 	}
-	c.a.LoadU32(scratchB, p, c.enc.ObjectPropsLen)
+	c.heapObjPropsLen(scratchB, scratchA, scratchC)
 	c.a.OpImm(amd64.Cmp, scratchB, abi.MaxScan, true)
 	if c.enc.Mega && mega == 0 && v.Megamorphic() {
 		mega = c.a.NewLabel()
@@ -15021,25 +13390,25 @@ func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 	} else {
 		guard.jump(amd64.CondA)
 	}
-	// No properties, no shape -- but the megamorphic cache's, which names a
-	// property its prototypes have or none has: a leaf's child, read of an
-	// empty object; or a property a write adds, as to an object
-	// Object.create has just made.
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	if mega != 0 && v.Megamorphic() {
 		c.a.Jcc(amd64.CondE, mega)
 	} else {
 		guard.jump(amd64.CondE)
 	}
-	c.a.Load(scratchA, p, c.enc.ObjectShape)
+	c.a.LoadU32(scratchA, scratchA, c.enc.HeaderAux32)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	guard.jump(amd64.CondE)
+	c.a.Load(scratchC, regCtx, abi.OffShapeTable)
+	c.a.Load(scratchC, scratchC, 0)
+	c.a.LoadIdx(scratchA, scratchC, scratchA, 8, 0)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	guard.jump(amd64.CondE)
 	c.a.Load(scratchA, scratchA, c.enc.ShapeKeys)
 	mask, want := int32(c.enc.PropNotData), int32(0)
 	if v.Op == ssa.OpPropWrite {
 		mask, want = int32(c.enc.PropNotWritable), int32(c.enc.PropWritable)
 	}
-	// A loop over the keys, those left in scratchB (> 0): the slow path's few
-	// dozen bytes, where it had been unrolled into hundreds, at every site
-	// -- a third of all the code made.
 	loop, hit := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(loop)
 	c.a.LoadU32(scratchC, scratchA, c.enc.PropertyKey)
@@ -15049,13 +13418,6 @@ func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
 	c.a.Jcc(amd64.CondNE, loop)
 	if mega != 0 && v.Megamorphic() {
-		// Not its own: a prototype's, which the megamorphic cache may
-		// have, as V8's megamorphic loads look further rather than
-		// deoptimize. Box2D's contacts, of seven classes, each read
-		// IsSensor of their base class's prototype, and the read left
-		// native code for the shapes past its cases. Or a write's
-		// addition, which the cache may name too, as V8's megamorphic
-		// stores take a transition the stub cache holds.
 		c.a.Jmp(mega)
 	} else {
 		guard.jump(amd64.CondE)
@@ -15065,23 +13427,22 @@ func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 	c.a.OpImm(amd64.And, scratchC, mask, false)
 	c.a.OpImm(amd64.Cmp, scratchC, want, false)
 	guard.jump(amd64.CondNE)
-	// The value at the key's position: the table's length less the keys
-	// that were left, the one found among them.
-	p = c.gpr(v.Args[0], scratchC)
-	c.a.LoadU32(scratchC, p, c.enc.ObjectPropsLen)
-	c.a.Op(amd64.Sub, scratchC, scratchB, true)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+	// The value at the key's position: propsLen - remaining.
 	p = c.gpr(v.Args[0], scratchA)
-	c.a.Load(scratchA, p, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchA, scratchC, true)
+	c.refToPtr(scratchA, p)
+	c.a.MovQToX(xScratch0, scratchB)
+	c.heapObjPropsLen(scratchC, scratchA, scratchB)
+	c.a.MovQFromX(scratchB, xScratch0)
+	c.a.Op(amd64.Sub, scratchC, scratchB, true)
+	c.heapObjPropsPtr(scratchA, scratchA)
+	c.a.LeaIdx(scratchA, scratchA, scratchC, 8, 0)
 	c.a.Jmp(found)
 }
 
 // mega looks the property v names up in the megamorphic cache
 // (abi.MegaCache) for the receiver's shape, by the probe the code's sites
 // share (megaProbe), and goes to found with the address of its value in
-// scratchA, or fails: Go fills the entry at the exit. A probe of its own
-// at every site, unrolled, had been a few hundred bytes of each read's.
+// scratchA, or fails: Go fills the entry at the exit.
 func (c *compiler) mega(v *ssa.Value, guard guardTo, found amd64.Label) {
 	write := b2i(v.Op == ssa.OpPropWrite)
 	if !c.probeUsed[write] {
@@ -15104,24 +13465,16 @@ func (c *compiler) mega(v *ssa.Value, guard guardTo, found amd64.Label) {
 }
 
 // megaProbe is the probe of the megamorphic cache a function's sites share
-// (mega), for a read or a write: the receiver in scratchA, the key and its
-// hash's part in the context (abi.Context's ProbeKey, ProbeHash), it goes
-// back (ProbeBack) with the address of the value in scratchA -- the
-// receiver's own data property, plain, and writable for a write; or, for a
-// read, a prototype's, along the entry's chain, each prototype the one it
-// names with its shape, or none of them, the value undefined
-// (abi.MegaAbsent); or, for a write, the property the entry adds, none of
-// the prototypes having it (megaAdd) -- or 0. It uses every scratch
-// register, xScratch2, and for a read xScratch1: a write's value's pointer
-// word waits there.
+// (mega), for a read or a write: the receiver Object Ref in scratchA, the
+// key and its hash's part in the context (ProbeKey, ProbeHash), it goes
+// back (ProbeBack) with the address of the 8-byte Value in scratchA or 0.
+// It uses every scratch register, xScratch0, xScratch1 and xScratch2.
 func (c *compiler) megaProbe(write bool) {
 	fail := c.a.NewLabel()
 	c.a.MovQToX(xScratch2, scratchA)
-	c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
-	// abi.MegaSet's hash, of the shape's number: an object of no shape
-	// misses, as it does in Go.
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, fail)
+	c.refToPtr(scratchB, scratchA)
+	c.a.LoadU32(scratchB, scratchB, c.enc.HeaderAux32)
+	c.heapShapePtr(scratchB, scratchB, scratchC, fail)
 	c.a.LoadU32(scratchC, scratchB, c.enc.ShapeNum)
 	c.a.LoadU32(scratchA, regCtx, abi.OffProbeHash)
 	c.a.Op(amd64.Xor, scratchC, scratchA, false)
@@ -15148,22 +13501,18 @@ func (c *compiler) megaProbe(write bool) {
 	c.a.Jmp(fail)
 	c.a.Bind(hit)
 	c.a.LoadU32(scratchC, scratchA, abi.OffMegaIndex)
-	var add amd64.Label
 	if write {
 		c.a.Op(amd64.Test, scratchC, scratchC, false)
 		c.a.Jcc(amd64.CondNS, fail)
-		if c.enc.ObjectPropsCap != 0 && c.enc.FlagExtensible != 0 && c.enc.ValueSize == 16 {
-			// Writable and absent: an addition (abi.MegaEntry's Next).
-			add = c.a.NewLabel()
-			c.a.MovRR(scratchB, scratchC)
-			c.a.OpImm(amd64.And, scratchB, abi.MegaAbsent, false)
-			c.a.Jcc(amd64.CondNE, add)
-		}
+		// Absent+writable is a property addition (megaAdd).
+		add := c.a.NewLabel()
+		c.a.TestImm(scratchC, abi.MegaAbsent, false)
+		c.a.Jcc(amd64.CondNE, add)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(add)
+			c.megaAdd(fail)
+		})
 	} else {
-		// A prototype's: the live chain, checked by shape from the
-		// receiver's prototype on, the last the holder; or, absent, all of
-		// them, the last's prototype none; or, with abi.MegaCell set, the
-		// chain's validity cell (OffMegaChain) and the holder (OffMegaNext).
 		own, cell, cellAbsent, loop, holder, absent, end := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 		c.a.MovQToX(xScratch1, scratchC)
 		c.a.Load(scratchB, scratchA, abi.OffMegaChain)
@@ -15177,36 +13526,48 @@ func (c *compiler) megaProbe(write bool) {
 		c.a.OpImm(amd64.Cmp, scratchC, abi.MegaAbsent, false)
 		c.a.Jcc(amd64.CondAE, absent)
 		c.a.Bind(loop)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
 		c.a.Jcc(amd64.CondE, fail)
-		c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
-		c.a.CmpMem(scratchC, scratchA, abi.OffLinkShape, true)
+		c.a.Load(scratchC, scratchA, abi.OffLinkShape)
+		c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		c.a.Jcc(amd64.CondE, fail)
+		c.a.MovQToX(xScratch0, scratchB)
+		c.refToPtr(scratchB, scratchB)
+		c.a.CmpMem(scratchC, scratchB, c.enc.HeaderAux32, false)
 		c.a.Jcc(amd64.CondNE, fail)
 		c.a.Load(scratchC, scratchA, abi.MegaLinkSize+abi.OffLinkShape)
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, holder)
 		c.a.OpImm(amd64.Add, scratchA, abi.MegaLinkSize, true)
+		c.a.MovQFromX(scratchB, xScratch0)
 		c.loadProto(scratchB, scratchB)
 		c.a.Jmp(loop)
 		c.a.Bind(holder)
+		// scratchB holds cage pointer of holder object.
 		c.a.MovQFromX(scratchC, xScratch1)
-		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-		c.a.Load(scratchA, scratchB, c.enc.ObjectProps)
-		c.a.Op(amd64.Add, scratchA, scratchC, true)
+		c.heapObjPropsPtr(scratchA, scratchB)
+		c.a.LeaIdx(scratchA, scratchA, scratchC, 8, 0)
 		c.a.JmpMem(regCtx, abi.OffProbeBack)
 		c.a.Bind(absent)
 		c.a.Load(scratchC, scratchA, abi.OffLinkShape)
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, end)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
 		c.a.Jcc(amd64.CondE, fail)
-		c.a.CmpMem(scratchC, scratchB, c.enc.ObjectShape, true)
+		c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		c.a.Jcc(amd64.CondE, fail)
+		c.a.MovQToX(xScratch0, scratchB)
+		c.refToPtr(scratchB, scratchB)
+		c.a.CmpMem(scratchC, scratchB, c.enc.HeaderAux32, false)
 		c.a.Jcc(amd64.CondNE, fail)
+		c.a.MovQFromX(scratchB, xScratch0)
 		c.loadProto(scratchB, scratchB)
 		c.a.OpImm(amd64.Add, scratchA, abi.MegaLinkSize, true)
 		c.a.Jmp(absent)
 		c.a.Bind(end)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
 		c.a.Jcc(amd64.CondNE, fail)
 		c.movImm(scratchA, c.enc.UndefinedCell)
 		c.a.JmpMem(regCtx, abi.OffProbeBack)
@@ -15217,10 +13578,10 @@ func (c *compiler) megaProbe(write bool) {
 		c.a.TestImm(scratchC, abi.MegaAbsent, false)
 		c.a.Jcc(amd64.CondNE, cellAbsent)
 		c.a.OpImm(amd64.And, scratchC, abi.MegaCell-1, false)
-		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
 		c.a.Load(scratchA, scratchA, abi.OffMegaNext)
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
-		c.a.Op(amd64.Add, scratchA, scratchC, true)
+		c.refToPtr(scratchA, scratchA)
+		c.heapObjPropsPtr(scratchA, scratchA)
+		c.a.LeaIdx(scratchA, scratchA, scratchC, 8, 0)
 		c.a.JmpMem(regCtx, abi.OffProbeBack)
 		c.a.Bind(cellAbsent)
 		c.movImm(scratchA, c.enc.UndefinedCell)
@@ -15229,106 +13590,122 @@ func (c *compiler) megaProbe(write bool) {
 		c.a.MovQFromX(scratchC, xScratch1)
 	}
 	c.a.OpImm(amd64.And, scratchC, abi.MegaWritable-1, false)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
 	c.a.MovQFromX(scratchA, xScratch2)
-	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchA, scratchC, true)
+	c.refToPtr(scratchA, scratchA)
+	c.heapObjPropsPtr(scratchA, scratchA)
+	c.a.LeaIdx(scratchA, scratchA, scratchC, 8, 0)
 	c.a.JmpMem(regCtx, abi.OffProbeBack)
-	if add != 0 {
-		c.a.Bind(add)
-		c.megaAdd(fail)
-	}
 	c.a.Bind(fail)
 	c.movImm(scratchA, 0)
 	c.a.JmpMem(regCtx, abi.OffProbeBack)
 }
 
-// megaAdd is megaProbe's addition, the entry's address in scratchA, the
-// receiver in xScratch2 -- the entry's address waits in the context's
-// GoArgs, an integer the collector does not read, xScratch1 holding the
-// value's pointer word: where none of the receiver's prototypes has the
-// key -- all of them of the shapes the entry names, the last's
-// prototype none -- and the receiver is extensible, with
-// room in its table, the property is added as addAlong adds one: the
-// length one more, the shape the entry's Next, which has the key, and back
-// with the address of the entry past the old length in scratchA, for the
-// write to store the value at, as at any other it finds. While the
-// collector marks, the shape is stored through Go's write barrier
-// (refStore), which keeps no scratch register nor xScratch1: the value's
-// address and its pointer word wait in GoArgs too. The write's store of the
-// value has its own barrier.
-// Anything else goes to fail, before it writes anything.
+// megaAdd is megaProbe's property addition on the 8-byte engine heap:
+// verifies the prototype chain matches abi.OffMegaChain, checks extensible
+// and capacity (inline or out-of-line PropStore), advances property count
+// and shape recordID, and returns the new slot's address in scratchA.
+// Preserves xScratch1 and xScratch2.
 func (c *compiler) megaAdd(fail amd64.Label) {
-	absent, end, marked := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, scratchA)
+	absent, end, ool := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.storeGoArgPtr(0, scratchA)
 	c.a.Load(scratchA, scratchA, abi.OffMegaChain)
 	c.a.MovQFromX(scratchB, xScratch2)
 	c.loadProto(scratchB, scratchB)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, end)
 	c.a.Bind(absent)
 	c.a.Load(scratchC, scratchA, abi.OffLinkShape)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, end)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	c.a.Jcc(amd64.CondE, fail)
-	c.a.CmpMem(scratchC, scratchB, c.enc.ObjectShape, true)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, fail)
+	c.a.MovQToX(xScratch0, scratchB)
+	c.refToPtr(scratchB, scratchB)
+	c.a.CmpMem(scratchC, scratchB, c.enc.HeaderAux32, false)
 	c.a.Jcc(amd64.CondNE, fail)
-	c.loadProto(scratchB, scratchB)
 	c.a.OpImm(amd64.Add, scratchA, abi.MegaLinkSize, true)
+	c.a.MovQFromX(scratchB, xScratch0)
+	c.loadProto(scratchB, scratchB)
 	c.a.Jmp(absent)
 	c.a.Bind(end)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	c.a.Jcc(amd64.CondNE, fail)
-	c.a.MovQFromX(scratchA, xScratch2)
-	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectFlags)
-	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagExtensible), false)
+	// Extensible, with backing storage and room, as addAlong checks it.
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.refToPtr(scratchB, scratchB)
+	c.a.TestMem8(scratchB, c.enc.ObjectFlags, uint8(c.enc.FlagExtensible))
 	c.a.Jcc(amd64.CondE, fail)
-	c.a.LoadU32(scratchB, scratchA, c.enc.ObjectPropsLen)
-	c.a.LoadU32(scratchC, scratchA, c.enc.ObjectPropsCap)
-	c.a.Op(amd64.Cmp, scratchB, scratchC, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.ObjVals)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, fail)
+	c.a.LoadU8(scratchA, scratchB, c.enc.ObjValn)
+	c.a.OpImm(amd64.Cmp, scratchA, 255, false)
+	c.a.Jcc(amd64.CondE, ool)
+	// Inline properties: ObjValn < ObjInlineCap.
+	c.a.LoadU8(scratchC, scratchB, c.enc.ObjInlineCap)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, false)
 	c.a.Jcc(amd64.CondAE, fail)
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.markingLoaded(scratchC)
-	c.a.Jcc(amd64.CondNE, marked)
-	// The length, then the shape, then the entry's address: the old length
-	// times a value's size, 16, past the table's start.
-	c.a.MovRR(scratchC, scratchB)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Store32(scratchA, c.enc.ObjectPropsLen, scratchB)
-	c.a.Load(scratchB, regCtx, abi.OffGoArgs+c.enc.RefOffset)
-	c.a.Load(scratchB, scratchB, abi.OffMegaNext)
-	c.a.Store(scratchA, c.enc.ObjectShape, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchA, scratchC, true)
-	c.a.JmpMem(regCtx, abi.OffProbeBack)
-	c.a.Bind(marked)
-	c.a.MovRR(scratchC, scratchB)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Store32(scratchA, c.enc.ObjectPropsLen, scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.Load(scratchB, scratchA, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.NumOffset, scratchC)
-	c.a.MovQFromX(scratchB, xScratch1)
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.ValueSize+c.enc.NumOffset, scratchB)
-	c.a.Lea(scratchA, scratchA, c.enc.ObjectShape)
-	c.a.Load(scratchC, regCtx, abi.OffGoArgs+c.enc.RefOffset)
+	c.a.Load(scratchC, regCtx, abi.OffGoArgs+goArgRef)
 	c.a.Load(scratchC, scratchC, abi.OffMegaNext)
-	c.refStore()
-	c.a.Load(scratchB, regCtx, abi.OffGoArgs+c.enc.ValueSize+c.enc.NumOffset)
-	c.a.MovQToX(xScratch1, scratchB)
-	c.a.Load(scratchA, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, fail)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, fail)
+	c.a.Store32(scratchB, c.enc.HeaderAux32, scratchC)
+	c.a.MovRR(scratchC, scratchA)
+	c.a.OpImm(amd64.Add, scratchC, 1, false)
+	c.a.Store8(scratchB, c.enc.ObjValn, scratchC)
+	c.heapObjPropsPtr(scratchC, scratchB)
+	c.a.LeaIdx(scratchA, scratchC, scratchA, 8, 0)
+	c.a.JmpMem(regCtx, abi.OffProbeBack)
+	// Out-of-line PropStore: VAInitLen < VAAllocCap.
+	c.a.Bind(ool)
+	c.a.MovQToX(xScratch0, scratchB) // save objPtr
+	c.a.LoadU32(scratchB, scratchB, c.enc.ObjVals)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadU32(scratchA, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen)
+	c.a.LoadU32(scratchC, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, false)
+	c.a.Jcc(amd64.CondAE, fail)
+	c.a.Load(scratchC, regCtx, abi.OffGoArgs+goArgRef)
+	c.a.Load(scratchC, scratchC, abi.OffMegaNext)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, fail)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, fail)
+	c.a.MovQFromX(scratchB, xScratch0)
+	c.a.Store32(scratchB, c.enc.HeaderAux32, scratchC)
+	c.a.LoadU32(scratchB, scratchB, c.enc.ObjVals)
+	c.refToPtr(scratchB, scratchB)
+	c.a.MovRR(scratchC, scratchA)
+	c.a.OpImm(amd64.Add, scratchC, 1, false)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
 	c.a.JmpMem(regCtx, abi.OffProbeBack)
 }
 
-// keyAt checks that the object in scratchA has a property at v's index
-// (ssa.Value's Index), of v's key, leaving its shape's keys in scratchB for
-// the attributes there. It uses scratchC.
+// keyAt checks that the object Ref in scratchA has a property at v's index
+// (ssa.Value's Index), of v's key, leaving the object's cage pointer in
+// scratchA and its shape's keys in scratchB for the attributes there. It uses
+// scratchC.
 func (c *compiler) keyAt(v *ssa.Value, guard guardTo) {
-	c.a.LoadU32(scratchB, scratchA, c.enc.ObjectPropsLen)
+	c.refToPtr(scratchA, scratchA)
+	c.heapObjPropsLen(scratchB, scratchA, scratchC)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(v.Index), true)
 	guard.jump(amd64.CondBE)
-	c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
+	c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	guard.jump(amd64.CondE)
+	c.a.Load(scratchC, regCtx, abi.OffShapeTable)
+	c.a.Load(scratchC, scratchC, 0)
+	c.a.LoadIdx(scratchB, scratchC, scratchB, 8, 0)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	guard.jump(amd64.CondE)
 	c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
 	c.a.LoadU32(scratchC, scratchB, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(v.Key), false)
@@ -15336,30 +13713,37 @@ func (c *compiler) keyAt(v *ssa.Value, guard guardTo) {
 }
 
 // stringBytes compares two strings of one length, in code units, by their
-// bytes, as the VM does (String.Equals): their pointers are in xScratch1
-// and scratchC, the length in scratchA. A rope, which Go flattens, and a
-// string longer than abi.MaxEqualUnits exit; strings of different byte
-// lengths differ. The loop borrows regLocals and regStack, as remainder
-// does, and reloads them from the context before it leaves.
+// bytes, as the VM does (String.Equals): their engine-heap StringHeader
+// cage pointers are in xScratch1 and scratchC, the length in scratchA.
+// Non-flat strings (Cons, Slice, Extern) and strings longer than
+// abi.MaxEqualUnits exit; strings of different byte lengths differ.
 func (c *compiler) stringBytes(exit, yes, no amd64.Label) {
 	// regLocals and regStack its byte registers, read back from the
 	// context at its ends.
-	c.frameOut()
 	c.a.OpImm(amd64.Cmp, scratchA, abi.MaxEqualUnits, true)
 	c.a.Jcc(amd64.CondA, exit)
 	c.a.MovQFromX(scratchA, xScratch1)
-	for _, s := range []amd64.Reg{scratchA, scratchC} {
-		c.a.Load(scratchB, s, c.enc.StringLeft)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondNE, exit)
-	}
-	c.a.Load(scratchB, scratchC, c.enc.StringData+8)
-	c.a.Load(scratchA, scratchA, c.enc.StringData+8)
-	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	// Verify both strings are flat (KindFlatASCII or KindFlatUTF8 = KindFlatASCII+1)
+	// and compute each string's payload address (StringHdrSize or StringHdrSize+8).
+	c.a.LoadU8(scratchB, scratchA, c.enc.HeaderKind)
+	c.a.OpImm(amd64.Sub, scratchB, int32(c.enc.KindFlatASCII), false)
+	c.a.OpImm(amd64.Cmp, scratchB, 1, false)
+	c.a.Jcc(amd64.CondA, exit)
+	c.a.LeaIdx(scratchB, scratchA, scratchB, 8, c.enc.StringHdrSize)
+	c.a.MovQToX(xScratch0, scratchB) // x data ptr
+	c.a.LoadU8(scratchB, scratchC, c.enc.HeaderKind)
+	c.a.OpImm(amd64.Sub, scratchB, int32(c.enc.KindFlatASCII), false)
+	c.a.OpImm(amd64.Cmp, scratchB, 1, false)
+	c.a.Jcc(amd64.CondA, exit)
+	c.a.LeaIdx(scratchB, scratchC, scratchB, 8, c.enc.StringHdrSize)
+	c.a.MovQToX(xScratch1, scratchB) // y data ptr
+	c.a.LoadU32(scratchB, scratchC, c.enc.StrByteLen)
+	c.a.LoadU32(scratchA, scratchA, c.enc.StrByteLen)
+	c.a.Op(amd64.Cmp, scratchA, scratchB, false)
 	c.a.Jcc(amd64.CondNE, no)
-	c.a.MovQFromX(scratchA, xScratch1)
-	c.a.Load(scratchA, scratchA, c.enc.StringData)
-	c.a.Load(scratchC, scratchC, c.enc.StringData)
+	c.a.MovQFromX(scratchA, xScratch0)
+	c.a.MovQFromX(scratchC, xScratch1)
+	c.frameOut()
 	words, bytes, same, differ := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.Bind(words)
 	c.a.OpImm(amd64.Cmp, scratchB, 8, true)
@@ -15417,80 +13801,18 @@ func (c *compiler) keepSource(x *ssa.Value) {
 	}
 }
 
-// keepRef is a tagged value's pointer word, read where it came from
-// (pointerWord), or 0 for a primitive's (ssa's OpKeepRef); read while the
-// collector marks too, which only writes would need a barrier for.
+// keepRef leaves x's 8-byte Value as v (under the 8-byte engine heap,
+// there is no separate pointer word).
 func (c *compiler) keepRef(v *ssa.Value) {
 	x := v.Args[0]
-	c.pointerWord(x, c.gpr(x, scratchA))
-	c.setG(v, scratchB)
+	c.setG(v, c.gpr(x, scratchA))
 }
 
-// keep copies a value, its pointer word read before (keepRef), into the
-// context's keep cell v.Index, and leaves the cell's address as v (ssa's
-// OpKeep). The keeps a store makes are a run of values one after another
-// (core's keepRuns), between which nothing could change the collector's
-// phase: the run tests the write-barrier flag once, at its first keep, and
-// while the collector marks goes to a copy of itself that stores each
-// pointer word with Go's write barrier (refStore). A keep had moved its
-// number word through an SSE register around its own test, and made its
-// cell's address in three instructions: thirteen of them, where a store
-// and a call keep four values or more.
+// keep copies an 8-byte Value into the frame's keep cell v.Index, and
+// leaves the cell's address as v (ssa's OpKeep).
 func (c *compiler) keep(v *ssa.Value) {
-	run := c.keepRun(v)
-	if run&keepFirst != 0 {
-		c.keepCold, c.keeping = c.a.NewLabel(), c.keeping[:0]
-		c.movImm(scratchB, c.enc.WriteBarrier)
-		c.a.TestMem8(scratchB, 0, 0xFF)
-		c.a.Jcc(amd64.CondNE, c.keepCold)
-	}
-	c.keeping = append(c.keeping, v)
-	c.keepStore(v, false)
-	if run&keepLast != 0 {
-		done := c.a.NewLabel()
-		c.a.Bind(done)
-		start := int32(len(c.coldKeeps))
-		c.coldKeeps = append(c.coldKeeps, c.keeping...)
-		c.addCold(amd64Cold{kind: amd64ColdKeep, l0: c.keepCold, l1: done, i0: start, i1: int32(len(c.keeping))})
-	}
-}
-
-// keepStore is keep's for v: its value's number word, then its pointer
-// word -- with Go's write barrier, if marking -- into its cell, and the
-// cell's address as v.
-func (c *compiler) keepStore(v *ssa.Value, marking bool) {
 	at := c.keepDisp(v.Index)
-	if len(v.Args) == 1 {
-		// Its pointer word read here, where its ref had read it
-		// (ssa's fuseKeepRefs): into scratchB, the number word after.
-		x := v.Args[0]
-		w := c.gpr(x, scratchA)
-		ref := scratchC
-		if !c.pairedCell(x.Shadow) {
-			c.pointerWord(x, w)
-			ref = scratchB
-		}
-		c.a.Store(c.kvr(), at+c.enc.NumOffset, w)
-		if marking {
-			if ref != scratchC {
-				c.a.MovRR(scratchC, ref)
-			}
-			c.a.Lea(scratchA, c.kvr(), at+c.enc.RefOffset)
-			c.refStore()
-		} else {
-			c.a.Store(c.kvr(), at+c.enc.RefOffset, ref)
-		}
-		c.cellAddr(v, at)
-		return
-	}
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, c.gpr(v.Args[0], scratchB))
-	if marking {
-		c.gprInto(v.Args[1], scratchC)
-		c.a.Lea(scratchA, c.kvr(), at+c.enc.RefOffset)
-		c.refStore()
-	} else {
-		c.a.Store(c.kvr(), at+c.enc.RefOffset, c.gpr(v.Args[1], scratchC))
-	}
+	c.a.Store(c.kvr(), at, c.gpr(v.Args[0], scratchB))
 	c.cellAddr(v, at)
 }
 
@@ -15505,67 +13827,23 @@ func (c *compiler) cellAddr(v *ssa.Value, at int32) {
 	c.setG(v, d)
 }
 
-// bigUnbox is the BigInt a tagged value is (ssa's OpBigUnbox), one held in
-// the value, which it guards: its number word's high bits the tag, and a
-// source its pointer word is read from (keepSource), whose distance from
-// ShortBigHigh is the BigInt's high bits.
+// bigUnbox is the BigInt a tagged value is (ssa's OpBigUnbox), using the
+// engine-heap ShortBigInt / HeapBigInt layout (amd64_heap.go).
 func (c *compiler) bigUnbox(v *ssa.Value, guard guardTo) {
-	x := v.Args[0]
-	low := 64 - c.enc.ShortBigLowBits
-	r := c.gpr(x, scratchB)
-	c.a.MovRR(scratchA, r)
-	c.a.ShiftImm(amd64.Shr, scratchA, c.enc.ShortBigLowBits, true)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ShortBigTag>>c.enc.ShortBigLowBits), true)
-	guard.jump(amd64.CondNE)
-	c.keepSource(x)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	guard.jump(amd64.CondE)
-	c.a.Load(scratchA, scratchC, c.enc.RefOffset)
-	c.movImm(scratchB, c.enc.ShortBigHigh)
-	c.a.Op(amd64.Sub, scratchA, scratchB, true)
-	c.a.ShiftImm(amd64.Shl, scratchA, c.enc.ShortBigLowBits, true)
-	if r = c.gpr(x, scratchC); r != scratchC {
-		c.a.MovRR(scratchC, r)
-	}
-	c.a.ShiftImm(amd64.Shl, scratchC, low, true)
-	c.a.ShiftImm(amd64.Shr, scratchC, low, true)
-	c.a.Op(amd64.Or, scratchA, scratchC, true)
-	c.setG(v, scratchA)
+	c.heapBigUnbox(v, guard)
 }
 
-// bigBox is an unboxed BigInt as a value (ssa's OpBigBox): its low bits and
-// the tag its number word, which is v, and ShortBigHigh past its high bits
-// its pointer word -- a Uint64's past the int64 range in the wide encoding
-// (bigBoxWords) -- both written to the context's keep cell
-// v.Index; while the collector marks, with Go's write barrier
-// (valueStore), as keep writes one.
+// bigBox boxes an unboxed BigInt into keep cell v.Index (amd64_heap.go).
 func (c *compiler) bigBox(v *ssa.Value) {
-	viaGo, done := c.a.NewLabel(), c.a.NewLabel()
-	at := c.keepDisp(v.Index)
-	c.bigBoxWords(v)
-	c.a.MovQToX(xScratch0, scratchA)
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.a.TestMem8(scratchB, 0, 0xFF)
-	c.a.Jcc(amd64.CondNE, viaGo)
-	c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchC)
-	c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchA)
-	c.a.Bind(done)
-	c.setG(v, scratchA)
-	c.cold = append(c.cold, func() {
-		c.a.Bind(viaGo)
-		c.a.Lea(scratchA, c.kvr(), at)
-		c.valueStore(0)
-		// The scratch registers are Go's across its write barrier.
-		c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
-		c.a.Jmp(done)
-	})
+	c.heapBigBox(v)
 }
 
 // holder finds the property a read whose receiver's shape it knows names
 // -- on a prototype, which it checks, or the receiver's own -- into
-// scratchA, the address of its value; and, for a read that met objects of
-// several shapes, as V8's polymorphic inline caches do, for whichever of
-// them the receiver's is (ssa.PropertyCase). Any other shape fails.
+// scratchA, the address of its 8-byte Value; and, for a read that met
+// objects of several shapes, as V8's polymorphic inline caches do, for
+// whichever of them the receiver's is (ssa.PropertyCase). Any other shape
+// fails.
 func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 	var first ssa.HolderChain
 	if v.Holders() != nil {
@@ -15578,27 +13856,12 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 		c.knownHolder(v, &first)
 		return
 	}
-	// The cases: the value's own, then the rest it met (v.Cases), taken
-	// in turn rather than listed anew, which allocated at every read.
 	rest := v.Cases()
 	ncases := 1 + len(rest)
-	// At a megamorphic site (ssa.Value's Megamorphic), a receiver of a
-	// shape not among the cases has its own table searched (scan), as V8's
-	// megamorphic loads look further rather than deoptimize, and leaves
-	// only if the property is not its own: RayTrace's IntersectionInfo,
-	// given its properties in more orders than the cases hold, some on its
-	// prototype, left its readers at every one. A receiver whose
-	// prototypes are no longer the case's -- a method added to one, or
-	// taken off -- is searched so too, rather than leave: the megamorphic
-	// cache has the chain as it is now (mega). At any other site either
-	// fails, as V8's map checks deoptimize: the interpreter makes the
-	// operation, and its cache learns the shape.
 	wide := v.Megamorphic()
 	done, scan, mega := c.a.NewLabel(), c.a.NewLabel(), amd64.Label(0)
 	stale := scan
 	if wide && c.enc.Mega && v.Op != ssa.OpPropWrite {
-		// Prototypes no longer the case's, the megamorphic cache's chain;
-		// the receiver's own table, the case's shape says, has no key.
 		mega = c.a.NewLabel()
 		stale = mega
 		gl, gf := encodeGuard(v, guard)
@@ -15608,64 +13871,89 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 		gl, gf := encodeGuard(v, guard)
 		c.addCold(amd64Cold{kind: amd64ColdHolderScan, v: v, l0: scan, l1: done, l2: mega, l3: gl, flags: gf})
 	}
-	miss := func(to amd64.Label) {
+	missCond := func(cond amd64.Cond, to amd64.Label) {
 		if wide {
-			c.a.Jcc(amd64.CondNE, to)
+			c.a.Jcc(cond, to)
 		} else {
-			guard.jump(amd64.CondNE)
+			guard.jump(cond)
 		}
 	}
+	p := c.gpr(v.Args[0], scratchA)
+	c.refToPtr(scratchC, p)
+	c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
 	for i := range ncases {
 		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index), Holders: first.Holders, More: first.More}
 		if i > 0 {
 			k = rest[i-1]
 		}
 		next := c.a.NewLabel()
-		p := c.gpr(v.Args[0], scratchA)
-		c.a.Load(scratchB, p, c.enc.ObjectShape)
-		c.cmpWord(scratchB, uint64(k.Shape))
-		if i == ncases-1 {
-			miss(scan)
-		} else {
-			c.a.Jcc(amd64.CondNE, next)
-		}
-		if p != scratchA {
-			c.a.MovRR(scratchA, p)
-		}
-		// The holders, the prototypes from the receiver's on: those a cache
-		// holds, then those past them (More). A layout says its object's
-		// prototype, and one a cache remembers is given a new identity for
-		// a new prototype (the VM's setProto), so that the receiver's
-		// layout says the first holder, and each holder's the next: only
-		// the holders' layouts are compared, as the VM's propCache.holder
-		// compares them, not each prototype read through its object's --
-		// and none where the code depends on the chain's validity cell
-		// (chainDep), which the VM invalidates before any of them changes:
-		// the last holder's table is the property's. A megamorphic site
-		// compares them still, to search where they changed.
-		if !wide && c.chainDep(k.Holders[0]) {
-			c.movImm(scratchA, uint64(chainLast(k.Holders, k.More).Object))
-		}
-		for j := 0; j < len(k.Holders)+len(k.More) && (wide || k.Holders[0].Cell == 0); j++ {
-			var h ssa.Holder
-			if j < len(k.Holders) {
-				h = k.Holders[j]
+		if id := c.constShapeID(k.Shape); id != 0 {
+			c.a.OpImm(amd64.Cmp, scratchA, int32(id), false)
+			if i == ncases-1 {
+				missCond(amd64.CondNE, scan)
 			} else {
-				h = k.More[j-len(k.Holders)]
+				c.a.Jcc(amd64.CondNE, next)
 			}
-			if h.Object == 0 {
-				break
-			}
-			c.movImm(scratchA, uint64(h.Object))
-			c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
-			c.cmpWord(scratchB, uint64(h.Shape))
-			miss(stale)
-		}
-		if k.Holders[0].Object == 0 && c.insideDep(k.Shape) {
-			c.a.OpImm(amd64.Add, scratchA, c.enc.ObjectRoom+k.Index*c.enc.ValueSize, true)
 		} else {
-			c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
-			c.a.OpImm(amd64.Add, scratchA, k.Index*c.enc.ValueSize, true)
+			c.movImm(scratchB, uint64(k.Shape))
+			c.a.LoadU32(scratchB, scratchB, c.enc.ShapeRecordID)
+			c.a.Op(amd64.Test, scratchB, scratchB, false)
+			if i == ncases-1 {
+				missCond(amd64.CondE, scan)
+			} else {
+				c.a.Jcc(amd64.CondE, next)
+			}
+			c.a.Op(amd64.Cmp, scratchA, scratchB, false)
+			if i == ncases-1 {
+				missCond(amd64.CondNE, scan)
+			} else {
+				c.a.Jcc(amd64.CondNE, next)
+			}
+		}
+		if k.Holders[0].Object == 0 {
+			c.a.MovRR(scratchA, scratchC)
+			if c.insideDep(k.Shape) {
+				c.a.OpImm(amd64.Add, scratchA, c.enc.ObjectRoom+k.Index*c.enc.ValueSize, true)
+			} else {
+				c.heapObjPropsPtr(scratchA, scratchA)
+				if k.Index != 0 {
+					c.a.OpImm(amd64.Add, scratchA, k.Index*c.enc.ValueSize, true)
+				}
+			}
+		} else {
+			if !wide && c.chainDep(k.Holders[0]) {
+				c.movImm(scratchA, uint64(chainLast(k.Holders, k.More).Object))
+			}
+			for j := 0; j < len(k.Holders)+len(k.More) && (wide || k.Holders[0].Cell == 0); j++ {
+				var h ssa.Holder
+				if j < len(k.Holders) {
+					h = k.Holders[j]
+				} else {
+					h = k.More[j-len(k.Holders)]
+				}
+				if h.Object == 0 {
+					break
+				}
+				c.movImm(scratchA, uint64(h.Object))
+				c.refToPtr(scratchC, scratchA)
+				if id := c.constShapeID(h.Shape); id != 0 {
+					c.a.LoadU32(scratchB, scratchC, c.enc.HeaderAux32)
+					c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+					missCond(amd64.CondNE, stale)
+				} else {
+					c.movImm(scratchB, uint64(h.Shape))
+					c.a.LoadU32(scratchB, scratchB, c.enc.ShapeRecordID)
+					c.a.Op(amd64.Test, scratchB, scratchB, false)
+					missCond(amd64.CondE, stale)
+					c.a.CmpMem(scratchB, scratchC, c.enc.HeaderAux32, false)
+					missCond(amd64.CondNE, stale)
+				}
+			}
+			c.refToPtr(scratchA, scratchA)
+			c.heapObjPropsPtr(scratchA, scratchA)
+			if k.Index != 0 {
+				c.a.OpImm(amd64.Add, scratchA, k.Index*c.enc.ValueSize, true)
+			}
 		}
 		if i < ncases-1 {
 			c.a.Jmp(done)
@@ -15688,8 +13976,11 @@ func (c *compiler) knownHolder(v *ssa.Value, h *ssa.HolderChain) {
 		last = x
 	}
 	c.movImm(scratchA, uint64(last.Object))
-	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
-	c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
+	c.refToPtr(scratchA, scratchA)
+	c.heapObjPropsPtr(scratchA, scratchA)
+	if v.Index != 0 {
+		c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
+	}
 }
 
 // remainder is JavaScript's % of two integers, by integer division: both
@@ -15895,9 +14186,12 @@ func (c *compiler) mathCall(v *ssa.Value) {
 		st, _ := c.goState(uint64(v.Index), 0, nil, nil)
 		saves := c.savesOf(v)
 		for _, sv := range saves {
-			if sv.float {
+			switch {
+			case sv.float:
 				c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
-			} else {
+			case sv.wide:
+				c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
+			default:
 				c.spillStore(sv.slot, amd64.Reg(sv.reg))
 			}
 		}
@@ -15912,9 +14206,12 @@ func (c *compiler) mathCall(v *ssa.Value) {
 		c.a.Load(regLocals, regCtx, abi.OffLocals)
 		c.a.Load(regStack, regCtx, abi.OffStack)
 		for _, sv := range saves {
-			if sv.float {
+			switch {
+			case sv.float:
 				c.spillLoadSD(amd64.XReg(sv.reg), sv.slot)
-			} else {
+			case sv.wide:
+				c.spillLoadWide(amd64.Reg(sv.reg), sv.slot)
+			default:
 				c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 			}
 		}
@@ -15942,6 +14239,8 @@ func (c *compiler) mathStubLive(v *ssa.Value, stub uint64) {
 			// a refusal alone, which there is none of.
 		case sv.float:
 			c.spillStoreSD(sv.slot, amd64.XReg(sv.reg))
+		case sv.wide:
+			c.spillStoreWide(sv.slot, amd64.Reg(sv.reg))
 		default:
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
@@ -15953,6 +14252,7 @@ func (c *compiler) mathStubLive(v *ssa.Value, stub uint64) {
 	c.movImm(scratchB, stub)
 	c.a.JmpReg(scratchB)
 	c.a.Bind(back)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	c.restoreSavesOf(v, false)
@@ -16077,15 +14377,19 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 		return
 	}
 	array, have, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.cmpWord(c.gpr(a, scratchA), c.enc.String)
+	w := c.gpr(a, scratchA)
+	c.heapCmpTag(w, scratchB, c.enc.TagString)
 	c.a.Jcc(amd64.CondNE, array)
 	c.knownReference(v, a, guard)
-	c.a.Load(scratchC, scratchC, c.enc.StringLength)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchC, scratchC, c.enc.StrLength)
 	c.a.Jmp(have)
 	c.a.Bind(array)
-	c.reference(v, a, c.enc.Object, guard)
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
-	if v.Index != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ObjectShape != 0 {
+	c.reference(v, a, c.enc.TagObject, guard)
+	// Keep Object Ref in scratchC for amd64ColdLengthTyped and shapeLengthCases.
+	c.refToPtr(scratchA, scratchC)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
+	if v.Index != 0 && v.IC != nil && len(v.IC.Cases) != 0 {
 		notObj := c.a.NewLabel()
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassObject), false)
 		c.a.Jcc(amd64.CondNE, notObj)
@@ -16097,13 +14401,11 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 	c.a.Jcc(amd64.CondNE, typed)
 	gl, gf := encodeGuard(v, guard)
 	c.addCold(amd64Cold{kind: amd64ColdLengthTyped, v: v, l0: typed, l1: have, l2: done, l3: gl, flags: gf})
-	p := scratchA
-	c.a.MovRR(p, scratchC)
-	c.a.Load(scratchC, p, c.enc.ObjectElems+8)
-	c.a.LoadU8(scratchB, p, c.enc.ObjectFlags)
-	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagSparse), false)
+	// scratchA already holds the cage pointer of the ArrayHeader.
+	c.a.LoadU32(scratchC, scratchA, c.enc.ArrLen)
+	c.a.TestMem8(scratchA, c.enc.ObjectFlags, c.enc.FlagSparse)
 	c.a.Jcc(amd64.CondE, have)
-	c.a.LoadU32(scratchB, p, c.enc.ObjectArrayLen)
+	c.a.LoadU32(scratchB, scratchA, c.enc.ArrArrayLen)
 	c.a.Op(amd64.Cmp, scratchB, scratchC, true)
 	c.a.Jcc(amd64.CondBE, have)
 	c.a.MovRR(scratchC, scratchB)
@@ -16113,7 +14415,7 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 	c.setX(v, xScratch0)
 }
 
-// argumentsLength reads the length of the arguments object in scratchC,
+// argumentsLength reads the length of the arguments object Ref in scratchC,
 // its class in scratchB (length): the number its shape, one of v's cases',
 // has at the case's Index, in xScratch0, then on to done; any other
 // object, or a length no number, is the guard's failure.
@@ -16124,18 +14426,27 @@ func (c *compiler) argumentsLength(v *ssa.Value, done amd64.Label, guard guardTo
 }
 
 func (c *compiler) shapeLengthCases(v *ssa.Value, done amd64.Label, guard guardTo) {
-	c.a.Load(scratchA, scratchC, c.enc.ObjectShape)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	guard.jump(amd64.CondE)
 	cases := v.IC.Cases
 	for i, cs := range cases {
 		next := c.a.NewLabel()
-		c.cmpWord(scratchA, uint64(cs.Shape))
+		if id := c.constShapeID(cs.Shape); id != 0 {
+			c.a.OpImm(amd64.Cmp, scratchA, int32(id), false)
+		} else {
+			c.movImm(scratchB, uint64(cs.Shape))
+			c.a.LoadU32(scratchB, scratchB, c.enc.ShapeRecordID)
+			c.a.Op(amd64.Cmp, scratchA, scratchB, false)
+		}
 		if i == len(cases)-1 {
 			guard.jump(amd64.CondNE)
 		} else {
 			c.a.Jcc(amd64.CondNE, next)
 		}
-		c.a.Load(scratchB, scratchC, c.enc.ObjectProps)
-		c.a.Load(scratchB, scratchB, int32(cs.Index)*c.enc.ValueSize+c.enc.NumOffset)
+		c.heapObjPropsPtr(scratchB, scratchC)
+		c.a.Load(scratchB, scratchB, int32(cs.Index)*c.enc.ValueSize)
 		c.cmpWord(scratchB, abi.NumberLimit)
 		guard.jump(amd64.CondAE)
 		c.a.MovQToX(xScratch0, scratchB)
@@ -16146,14 +14457,14 @@ func (c *compiler) shapeLengthCases(v *ssa.Value, done amd64.Label, guard guardT
 
 // stringCode is charCodeAt called on a string: the callee must be the
 // intrinsic and the index an integer below the string's length, and
-// anything else exits; the code unit is a byte of an ASCII string's UTF-8,
-// or one of the code units a string caches, or Go's (stringUnit).
+// anything else exits; the code unit is a byte of an ASCII string, or Go's
+// (stringUnit).
 func (c *compiler) stringCode(v *ssa.Value, guard guardTo) {
-	if !c.reference(v, v.Args[0], c.enc.Object, guard) {
+	if !c.reference(v, v.Args[0], c.enc.TagObject, guard) {
 		return
 	}
-	c.a.Load(scratchB, regCtx, abi.OffCharCode+c.enc.RefOffset)
-	c.a.Op(amd64.Cmp, scratchC, scratchB, true)
+	c.a.LoadU32(scratchB, regCtx, abi.OffCharCode)
+	c.a.Op(amd64.Cmp, scratchC, scratchB, false)
 	guard.jump(amd64.CondNE)
 	if !c.stringUnit(v, v.Args[1], v.Args[2], guard) {
 		return
@@ -16223,8 +14534,7 @@ func (c *compiler) substringChar(v *ssa.Value) {
 	c.a.Load(scratchB, regCtx, abi.OffCharStrings)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	fail.jump(amd64.CondE)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
 	c.a.Jmp(done)
 	c.a.Bind(none)
 	c.movImm(scratchA, 0)
@@ -16232,17 +14542,15 @@ func (c *compiler) substringChar(v *ssa.Value) {
 	c.setG(v, scratchA)
 }
 
-// stringKeyUnit reads the code unit of v's string, a flat one, at v's key,
-// a number, for s.codePointAt(i) and s.at(i) (ssa.OpStringCodePointOr,
-// OpStringAtOr): the index in scratchA -- below 0, where rel, counting from
-// the string's end -- the address of its unit in scratchB and the unit in
-// scratchA, and, where units, how many units are left from it in scratchC;
-// anything else jumps to none. It uses every scratch register, xScratch0
-// and xScratch1.
+// stringKeyUnit reads the code unit of v's string, a flat ASCII one, at v's
+// key, a number, for s.codePointAt(i) and s.at(i) (ssa.OpStringCodePointOr,
+// OpStringAtOr): the unit in scratchA, and where units, 1 in scratchC
+// (ASCII cannot start a surrogate pair); anything else jumps to none. It
+// uses every scratch register, xScratch0 and xScratch1.
 func (c *compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none amd64.Label) {
 	fail := guardLabel(c, none)
 	s, key := v.Args[0], v.Args[1]
-	if s.Shadow == nil && c.origin.At(s) < 0 {
+	if c.heapNoRef(s) {
 		// A primitive, never a string's reference.
 		c.a.Jmp(none)
 		return
@@ -16264,10 +14572,15 @@ func (c *compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none amd64.Label
 		fail.jump(amd64.CondAE)
 		c.a.MovQToX(xScratch0, w)
 	}
-	c.reference(v, s, c.enc.String, fail)
-	c.a.Load(scratchB, scratchC, c.enc.StringLeft)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.reference(v, s, c.enc.TagString, fail)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU8(scratchB, scratchC, 0)
+	kindOK := c.a.NewLabel()
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.KindFlatASCII), false)
+	c.a.Jcc(amd64.CondE, kindOK)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.KindFlatASCII)+1, false)
 	fail.jump(amd64.CondNE)
+	c.a.Bind(kindOK)
 	// An integer: truncated and back, the key itself (NaN and anything past
 	// 2**63 are not); -0 is 0.
 	c.a.Cvttsd2si(scratchA, xScratch0)
@@ -16275,7 +14588,7 @@ func (c *compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none amd64.Label
 	c.a.SSEOp(amd64.UcomiSD, xScratch1, xScratch0)
 	fail.jump(amd64.CondNE)
 	fail.jump(amd64.CondP)
-	c.a.Load(scratchB, scratchC, c.enc.StringLength)
+	c.a.LoadU32(scratchB, scratchC, c.enc.StrLength)
 	if rel {
 		nonNegative := c.a.NewLabel()
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
@@ -16286,36 +14599,37 @@ func (c *compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none amd64.Label
 	// Below the length, unsigned: an index still below 0 is past it.
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	fail.jump(amd64.CondAE)
-	ascii, done := c.a.NewLabel(), c.a.NewLabel()
-	c.a.LoadU8(scratchB, scratchC, c.enc.StringASCII)
-	c.a.Op(amd64.Test, scratchB, scratchB, false)
-	c.a.Jcc(amd64.CondNE, ascii)
-	c.a.Load(scratchB, scratchC, c.enc.StringU16)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.MovQToX(xScratch0, scratchB) // save len
+	c.a.LoadU8(scratchB, scratchC, 0)
+	utf8, done := c.a.NewLabel(), c.a.NewLabel()
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.KindFlatASCII), false)
+	c.a.Jcc(amd64.CondNE, utf8)
+	c.a.Lea(scratchB, scratchC, c.enc.StringHdrSize)
+	c.a.Op(amd64.Add, scratchB, scratchA, true)
+	c.a.LoadU8(scratchA, scratchB, 0)
 	direct := none
 	if units {
 		direct = c.a.NewLabel()
-	}
-	c.a.Jcc(amd64.CondE, direct)
-	if units {
-		c.a.Load(scratchC, scratchC, c.enc.StringLength)
-		c.a.Op(amd64.Sub, scratchC, scratchA, true)
-	}
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.LoadU16(scratchA, scratchB, 0)
-	c.a.Jmp(done)
-	c.a.Bind(ascii)
-	c.a.Load(scratchB, scratchC, c.enc.StringData)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.LoadU8(scratchA, scratchB, 0)
-	if units {
 		one := c.a.NewLabel()
 		c.addCold(amd64Cold{kind: amd64ColdThreeByteUnit, l0: direct, l1: one, l2: none})
 		c.a.Bind(one)
-		// Neither an ASCII nor a three-byte unit can begin a pair.
+		// Neither an ASCII nor a three-byte unit can begin a surrogate pair.
 		c.movImm(scratchC, 1)
 	}
+	c.a.Jmp(done)
+	c.a.Bind(utf8)
+	// KindFlatUTF8String: read the cached UTF-16 RawArray at StringHdrSize,
+	// or decode fixed-width 3-byte WTF-8 out of line when units is true.
+	c.a.LoadU32(scratchB, scratchC, c.enc.StringHdrSize)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	c.a.Jcc(amd64.CondE, direct)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LeaIdx(scratchB, scratchB, scratchA, 2, c.enc.StringHdrSize)
+	if units {
+		c.a.MovQFromX(scratchC, xScratch0)
+		c.a.Op(amd64.Sub, scratchC, scratchA, true)
+	}
+	c.a.LoadU16(scratchA, scratchB, 0)
 	c.a.Bind(done)
 }
 
@@ -16364,8 +14678,7 @@ func (c *compiler) stringAtOr(v *ssa.Value) {
 	c.a.Load(scratchB, regCtx, abi.OffCharStrings)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, none)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
 	c.a.Jmp(done)
 	c.a.Bind(none)
 	c.movImm(scratchA, 0)
@@ -16375,20 +14688,20 @@ func (c *compiler) stringAtOr(v *ssa.Value) {
 
 // cursorCell is ssa.OpCursorCell into v's register: of a cursor, its
 // state's iterator's cell (Index 0) where the state is not done, walks no
-// array, is no for...in's and its next's pointer word is Const's, 0
-// otherwise; or its next's cell (Index 1). It uses every scratch
+// array, is no for...in's and its next's Value matches Const's Object Ref,
+// 0 otherwise; or its next's cell (Index 1). It uses every scratch
 // register.
 func (c *compiler) cursorCell(v *ssa.Value) {
 	x := v.Args[0]
 	none, done := c.a.NewLabel(), c.a.NewLabel()
-	c.pointerWord(x, c.gpr(x, scratchA))
+	w := c.gpr(x, scratchA)
 	if v.Index == 1 {
+		c.heapExoticData(scratchB, w, scratchC)
 		c.a.Lea(scratchA, scratchB, c.enc.IterState+c.enc.IterNext)
 		c.setG(v, scratchA)
 		return
 	}
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, none)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, none)
 	c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassCursor, c.enc.IterState, guardLabel(c, none))
 	c.a.LoadU8(scratchC, scratchB, c.enc.IterDone)
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
@@ -16396,11 +14709,11 @@ func (c *compiler) cursorCell(v *ssa.Value) {
 	c.a.LoadU8(scratchC, scratchB, c.enc.IterForIn)
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondNE, none)
-	c.a.Load(scratchC, scratchB, c.enc.IterArr)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.IterArr)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondNE, none)
-	c.a.Load(scratchC, scratchB, c.enc.IterNext+c.enc.RefOffset)
-	c.cmpWord(scratchC, v.Const.Bits)
+	c.a.Load(scratchC, scratchB, c.enc.IterNext)
+	c.cmpWord(scratchC, c.enc.TagObject|uint64(uint32(v.Const.Bits)))
 	c.a.Jcc(amd64.CondNE, none)
 	c.a.Lea(scratchA, scratchB, c.enc.IterIter)
 	c.a.Jmp(done)
@@ -16429,15 +14742,21 @@ func (c *compiler) typeofCell(v *ssa.Value) {
 	for _, k := range []struct {
 		word uint64
 		i    int
-	}{{c.enc.String, ssa.TypeofString}, {c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
-		{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}, {c.enc.Symbol, ssa.TypeofSymbol}} {
+	}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
+		{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
 		c.cmpWord(w, k.word)
 		c.a.Jcc(amd64.CondE, at[k.i])
 	}
+	c.heapCmpTag(w, scratchA, c.enc.TagString)
+	c.a.Jcc(amd64.CondE, at[ssa.TypeofString])
+	c.heapCmpTag(w, scratchA, c.enc.TagSymbol)
+	c.a.Jcc(amd64.CondE, at[ssa.TypeofSymbol])
+	c.heapCmpTag(w, scratchA, c.enc.TagHeapBigInt)
+	c.a.Jcc(amd64.CondE, at[ssa.TypeofBigInt])
 	object := c.a.NewLabel()
-	c.cmpWord(w, c.enc.Object)
+	c.heapCmpTag(w, scratchA, c.enc.TagObject)
 	c.a.Jcc(amd64.CondE, object)
-	c.cmpWord(w, c.enc.HeapBigTag)
+	c.cmpWord(w, c.enc.ShortBigBase)
 	c.a.Jcc(amd64.CondAE, at[ssa.TypeofBigInt])
 	c.a.Jmp(none)
 	c.a.Bind(object)
@@ -16447,8 +14766,9 @@ func (c *compiler) typeofCell(v *ssa.Value) {
 	} else {
 		fail := guardLabel(c, none)
 		c.sourceRef(a, fail)
-		c.a.Op(amd64.Test, scratchC, scratchC, true)
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
 		fail.jump(amd64.CondE)
+		c.refToPtr(scratchC, scratchC)
 		c.a.LoadU8(scratchA, scratchC, c.enc.ObjectFlags)
 		c.a.OpImm(amd64.And, scratchA, int32(c.enc.FlagHTMLDDA), false)
 		c.a.Jcc(amd64.CondNE, at[ssa.TypeofUndefined])
@@ -16625,30 +14945,23 @@ func (c *compiler) digits(x *ssa.Value, other amd64.Label) {
 		c.a.Jmp(other)
 		return
 	}
-	dot := abi.OffGoArgs + int32(unsafe.Sizeof(abi.GoArg{}))
-	c.cmpWord(c.gpr(x, scratchA), c.enc.String)
+	dot, first, endPtr := abi.OffNumberTemps, abi.OffNumberTemps+8, abi.OffNumberTemps+16
+	c.heapExtractRef(scratchC, c.gpr(x, scratchA), scratchB, c.enc.TagString, other)
+	c.refToPtr(scratchC, scratchC)
+	c.a.LoadU8(scratchA, scratchC, 0)
+	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.KindFlatASCII), false)
 	c.a.Jcc(amd64.CondNE, other)
-	c.sourceRef(x, guardLabel(c, other))
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, other)
-	c.a.Load(scratchA, scratchC, c.enc.StringLeft)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondNE, other)
-	c.a.LoadU8(scratchA, scratchC, c.enc.StringASCII)
-	c.a.Op(amd64.Test, scratchA, scratchA, false)
-	c.a.Jcc(amd64.CondE, other)
 	// One to maxDigits bytes: its length, less one, at most maxDigits-1
 	// unsigned.
-	c.a.Load(scratchA, scratchC, c.enc.StringLength)
+	c.a.LoadU32(scratchA, scratchC, c.enc.StrLength)
 	c.a.OpImm(amd64.Sub, scratchA, 1, true)
 	c.a.OpImm(amd64.Cmp, scratchA, maxDigits-1, true)
 	c.a.Jcc(amd64.CondA, other)
-	c.a.Load(scratchB, scratchC, c.enc.StringData)
+	c.a.Lea(scratchB, scratchC, c.enc.StringHdrSize)
 	c.a.LeaIdx(scratchA, scratchB, scratchA, 1, 1)
-	c.a.Store(regCtx, abi.OffSpillTemp, scratchA)
+	c.a.Store(regCtx, endPtr, scratchA)
 	c.movImm(scratchA, 0)
 	c.a.Store(regCtx, dot, scratchA)
-	first := dot + int32(unsafe.Sizeof(abi.GoArg{}))
 	c.a.LoadU8(scratchC, scratchB, 0)
 	c.a.Store(regCtx, first, scratchC)
 	digits, sign := c.a.NewLabel(), c.a.NewLabel()
@@ -16658,7 +14971,7 @@ func (c *compiler) digits(x *ssa.Value, other amd64.Label) {
 	c.a.Jcc(amd64.CondNE, digits)
 	c.a.Bind(sign)
 	c.a.Lea(scratchB, scratchB, 1)
-	c.a.CmpMem(scratchB, regCtx, abi.OffSpillTemp, true)
+	c.a.CmpMem(scratchB, regCtx, endPtr, true)
 	c.a.Jcc(amd64.CondE, other)
 	c.a.Bind(digits)
 	loop, next, point := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
@@ -16672,7 +14985,7 @@ func (c *compiler) digits(x *ssa.Value, other amd64.Label) {
 	c.a.LeaIdx(scratchA, scratchC, scratchA, 2, 0)
 	c.a.Bind(next)
 	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.CmpMem(scratchB, regCtx, abi.OffSpillTemp, true)
+	c.a.CmpMem(scratchB, regCtx, endPtr, true)
 	c.a.Jcc(amd64.CondB, loop)
 	c.a.Cvtsi2sd(xScratch0, scratchA, true)
 	// Past a point, k = the end less where the digits after it start, at
@@ -16719,12 +15032,9 @@ func (c *compiler) digits(x *ssa.Value, other amd64.Label) {
 // used as its divisor are both exactly representable in float64.
 const maxDigits = 15
 
-// freeze is ssa.OpFreeze: the building byte of the string v's operand is,
-// if it is one and the byte is set, cleared; nothing else is touched. A read
-// freezes whatever string a binding holds, and the empty string, which every
-// runtime shares, is what most bindings start as: a byte stored regardless
-// would bounce its cache line between them, as strFreeze says. It uses
-// scratchA to scratchC.
+// freeze is ssa.OpFreeze: if v's operand is a building string
+// (StrFlagBuilding in Header.Aux16), clears its building bit so later appends
+// will not mutate it in place. A byte flag, no pointer: no write barrier.
 func (c *compiler) freeze(v *ssa.Value) {
 	x := v.Args[0]
 	var w amd64.Reg
@@ -16735,17 +15045,13 @@ func (c *compiler) freeze(v *ssa.Value) {
 		w = c.gpr(x, scratchA)
 	}
 	done := c.a.NewLabel()
-	c.movImm(scratchB, c.enc.String)
-	c.a.Op(amd64.Cmp, w, scratchB, true)
-	c.a.Jcc(amd64.CondNE, done)
-	c.pointerWord(x, w)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagString, done)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadU8(scratchC, scratchB, c.enc.HeaderAux16)
+	c.a.TestImm(scratchC, abi.StrFlagBuilding, false)
 	c.a.Jcc(amd64.CondE, done)
-	c.a.LoadU8(scratchC, scratchB, c.enc.StringBuilding)
-	c.a.Op(amd64.Test, scratchC, scratchC, false)
-	c.a.Jcc(amd64.CondE, done)
-	c.movImm(scratchC, 0)
-	c.a.Store8(scratchB, c.enc.StringBuilding, scratchC)
+	c.a.OpImm(amd64.And, scratchC, ^int32(abi.StrFlagBuilding), false)
+	c.a.Store8(scratchB, c.enc.HeaderAux16, scratchC)
 	c.a.Bind(done)
 }
 
@@ -16768,11 +15074,7 @@ func (c *compiler) forInDone(v *ssa.Value) {
 		w = c.gpr(x, scratchA)
 	}
 	done := c.a.NewLabel()
-	c.cmpWord(w, c.enc.Object)
-	c.a.Jcc(amd64.CondNE, done)
-	c.pointerWord(x, w)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, done)
+	c.heapExtractRef(scratchB, w, scratchC, c.enc.TagObject, done)
 	c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassCursor, c.enc.IterState, guardLabel(c, done))
 	c.a.LoadU8(scratchC, scratchB, c.enc.IterForIn)
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
@@ -16796,59 +15098,47 @@ func (c *compiler) charAddr(guard guardTo) {
 	c.a.Load(scratchB, regCtx, abi.OffCharStrings)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	guard.jump(amd64.CondE)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
 }
 
 // stringUnit reads the code unit at index key of str, a string, into
 // scratchA, failing for any other value or an index past its end, and
 // reports whether the code goes on. The unit is a byte of a flat ASCII
-// string's UTF-8 or one of the code units a flat string caches; of a rope,
-// or of a string whose units are not made, Go reads it (stringUnitGo), or
-// where the code cannot call Go, it fails. It uses scratchB and scratchC.
+// string; non-ASCII or non-flat strings go to Go (stringUnitGo), or fail
+// where the code cannot call Go. It uses scratchB and scratchC.
 func (c *compiler) stringUnit(v, str, key *ssa.Value, guard guardTo) bool {
 	return c.stringUnitPast(v, str, key, guard, guardTo{})
 }
 
 // stringUnitPast is stringUnit, an index past the string's end going to
-// past, if not nil, the string in scratchC and the index in scratchA.
+// past, if not nil, the string Ref in scratchC and the index in scratchA.
 func (c *compiler) stringUnitPast(v, str, key *ssa.Value, guard, past guardTo) bool {
 	if past.c == nil {
 		past = guard
 	}
-	if !c.reference(v, str, c.enc.String, guard) {
+	if !c.reference(v, str, c.enc.TagString, guard) {
 		return false
 	}
 	c.index(key, guard)
-	c.a.Load(scratchB, scratchC, c.enc.StringLength)
-	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	// Keep String Ref in scratchC for past/stringUnitGo; resolve cage pointer once in scratchB.
+	c.refToPtr(scratchB, scratchC)
+	c.a.CmpMem(scratchA, scratchB, c.enc.StrLength, false)
 	past.jump(amd64.CondAE)
-	units, done := c.a.NewLabel(), c.a.NewLabel()
+	done := c.a.NewLabel()
 	slow := guard
 	if c.enc.CallGo != 0 {
 		slow = c.stringUnitGo(done)
 	}
-	c.a.Load(scratchB, scratchC, c.enc.StringLeft)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	slow.jump(amd64.CondNE)
-	c.a.LoadU8(scratchB, scratchC, c.enc.StringASCII)
-	c.a.Op(amd64.Test, scratchB, scratchB, false)
-	c.a.Jcc(amd64.CondE, units)
-	c.a.Load(scratchB, scratchC, c.enc.StringData)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
+	nonASCII := c.a.NewLabel()
+	c.a.MovQToX(xScratch0, scratchC) // save String Ref for cold nonASCII / stringUnitGo
+	c.a.LoadU8(scratchC, scratchB, c.enc.HeaderKind)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.KindFlatASCII), false)
+	c.a.Jcc(amd64.CondNE, nonASCII)
+	c.a.LeaIdx(scratchB, scratchB, scratchA, 1, c.enc.StringHdrSize)
 	c.a.LoadU8(scratchA, scratchB, 0)
-	c.a.Jmp(done)
-	c.a.Bind(units)
-	c.a.Load(scratchB, scratchC, c.enc.StringU16)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	direct := c.a.NewLabel()
-	c.a.Jcc(amd64.CondE, direct)
-	c.a.Op(amd64.Add, scratchA, scratchA, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	c.a.LoadU16(scratchA, scratchB, 0)
-	fail, _ := slow.label()
-	c.addCold(amd64Cold{kind: amd64ColdThreeByteUnit, l0: direct, l1: done, l2: fail})
 	c.a.Bind(done)
+	sl, sf := encodeGuard(v, slow)
+	c.addCold(amd64Cold{kind: amd64ColdStringUTF8, l0: nonASCII, l1: done, l2: sl, v: v, flags: sf})
 	return true
 }
 
@@ -16932,23 +15222,30 @@ func (c *compiler) keyBits(key *ssa.Value) {
 }
 
 // element turns the index in scratchA into the address of an array's
-// element there, in scratchA, and its number word, in scratchB, failing
+// element there, in scratchA, and its 8-byte Value, in scratchB, failing
 // unless the element is present and holds a number. It uses scratchC.
-func (c *compiler) element(array *ssa.Value, fail guardTo) {
-	p := c.gpr(array, scratchC)
-	c.a.Load(scratchB, p, c.enc.ObjectElems+8)
+// elementPtr is element when array's cage pointer is already in scratchC.
+func (c *compiler) elementPtr(fail guardTo) {
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	fail.jump(amd64.CondAE)
-	c.a.Load(scratchB, p, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
+	c.a.Load(scratchB, regCtx, abi.OffCageBase)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
+	c.a.Load(scratchB, scratchA, 0)
 	c.cmpWord(scratchB, abi.NumberLimit)
 	fail.jump(amd64.CondAE)
 }
 
-// indexedOf finds an array or a typed array (OpIndexedOf), into v's
-// register: what an element read or written as a number takes, telling
+func (c *compiler) element(array *ssa.Value, fail guardTo) {
+	p := c.gpr(array, scratchC)
+	c.refToPtr(scratchC, p)
+	c.elementPtr(fail)
+}
+
+// indexedOf finds an array or a typed array Object Ref (OpIndexedOf), into
+// v's register: what an element read or written as a number takes, telling
 // the two apart as it runs (typedElement).
 func (c *compiler) indexedOf(v *ssa.Value, guard guardTo) {
 	if !c.objectOf(v, guard) {
@@ -16959,7 +15256,8 @@ func (c *compiler) indexedOf(v *ssa.Value, guard guardTo) {
 		return
 	}
 	ok := c.a.NewLabel()
-	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
+	c.refToPtr(scratchA, scratchC)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	c.a.Jcc(amd64.CondE, ok)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
@@ -16968,28 +15266,39 @@ func (c *compiler) indexedOf(v *ssa.Value, guard guardTo) {
 	c.setG(v, scratchC)
 }
 
-// typedArray jumps to typed unless the object array, from OpIndexedOf, is
-// an Array. It uses scratchB.
-func (c *compiler) typedArray(array *ssa.Value, typed amd64.Label) {
-	c.a.LoadU8(scratchB, c.gpr(array, scratchB), c.enc.ObjectClass)
+// typedArray jumps to typed unless the object Ref array, from OpIndexedOf,
+// is an Array. It uses scratchB.
+// typedArrayPtr is typedArray, leaving array's cage pointer in scratchC.
+func (c *compiler) typedArrayPtr(array *ssa.Value, typed amd64.Label) {
+	c.refToPtr(scratchC, c.gpr(array, scratchC))
+	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	c.a.Jcc(amd64.CondNE, typed)
 }
 
-// arrayClass jumps to array if the object of an element read or write of
-// a number compiled for a typed array's element type (ssa.TypedKindOf),
+func (c *compiler) typedArray(array *ssa.Value, typed amd64.Label) {
+	c.refToPtr(scratchB, c.gpr(array, scratchB))
+	c.a.LoadU8(scratchB, scratchB, c.enc.ObjectClass)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
+	c.a.Jcc(amd64.CondNE, typed)
+}
+
+// arrayClass jumps to array if the object Ref of an element read or write
+// of a number compiled for a typed array's element type (ssa.TypedKindOf),
 // from OpIndexedOf, is an Array, whose element it makes out of line. It
 // uses scratchB.
 func (c *compiler) arrayClass(of *ssa.Value, array amd64.Label) {
-	c.a.LoadU8(scratchB, c.gpr(of, scratchB), c.enc.ObjectClass)
+	c.refToPtr(scratchB, c.gpr(of, scratchB))
+	c.a.LoadU8(scratchB, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassArray), false)
 	c.a.Jcc(amd64.CondE, array)
 }
 
-// typedClass fails unless the object array, from OpIndexedOf, is a typed
-// array. It uses scratchB.
+// typedClass fails unless the object Ref array, from OpIndexedOf, is a
+// typed array. It uses scratchB.
 func (c *compiler) typedClass(array *ssa.Value, fail guardTo) {
-	c.a.LoadU8(scratchB, c.gpr(array, scratchB), c.enc.ObjectClass)
+	c.refToPtr(scratchB, c.gpr(array, scratchB))
+	c.a.LoadU8(scratchB, scratchB, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
 	fail.jump(amd64.CondNE)
 }
@@ -17024,7 +15333,7 @@ func (c *compiler) typedElement(array, key *ssa.Value, store bool, fail guardTo,
 		retry = c.a.NewLabel()
 		c.a.Bind(retry)
 	}
-	c.a.Load(scratchC, c.gpr(array, scratchC), c.enc.ObjectExt+c.enc.ObjectData+8)
+	c.heapExoticData(scratchC, c.gpr(array, scratchC), scratchB)
 	c.typedView(scratchC, scratchB, stale, fail)
 	// The key an integer -- not NaN, which converts to 1<<63 -- below the
 	// length, compared unsigned: a negative one is past it. An int32 key
@@ -17140,10 +15449,10 @@ func (c *compiler) typedSeen(v *ssa.Value, again amd64.Label) {
 	c.a.Bt(scratchA, scratchC)
 	c.a.MovQFromX(scratchA, xScratch1)
 	c.a.Jcc(amd64.CondB, known)
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
+	c.storeGoArgObj(0, c.gpr(v.Args[0], scratchC), scratchA)
 	c.movImm(scratchA, uint64(cell))
-	c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.RefOffset, scratchA)
+	c.storeGoArgPtr(1, scratchA)
+	c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgNum, 0)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	c.goSaving(uint64(ssa.GoTypedSeen), &stub)
 	c.a.Jmp(again)
@@ -17153,27 +15462,20 @@ func (c *compiler) typedSeen(v *ssa.Value, again amd64.Label) {
 // elemStore stores any value in an Array's element (OpElemStore), as
 // propStore stores one in a property: the element there, a hole the array
 // may take an element at, or one at its length where it has room
-// (storeCell), the cells the store's checks name compared with its cell
-// first -- before an append grows the length, which a check that exits
-// would leave grown -- a pointer word written or overwritten with Go's
-// write barrier while the collector marks (valueStore). What it does not
-// store -- a typed array's element, past the dense elements -- Go stores
-// (ssa.GoElemStore); where the store has checks, references live after it
-// read from elements, only if none was read from the array's storage
-// (storageFree), which Go's store could write over, or move as it grows
-// the array: the store exits otherwise. It uses every scratch register and
-// xScratch0 to xScratch2.
+// (storeCell), firing the StickyImmix element barrier if storing a heap
+// Ref. What it does not store -- a typed array's element, past the dense
+// elements -- Go stores (ssa.GoElemStore). It uses every scratch register
+// and xScratch0 to xScratch2.
 func (c *compiler) elemStore(v *ssa.Value) {
 	x := v.Args[2]
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	slow, done := c.a.NewLabel(), c.a.NewLabel()
-	checked := len(v.Args) > 3
-	if c.enc.CallGo == 0 || checked && c.enc.ValueSize != 16 {
+	if c.enc.CallGo == 0 {
 		slow = stub
 	}
 	fail := guardLabel(c, slow)
 	typed := c.a.NewLabel()
-	fresh := v.Index == ssa.StoreFresh && c.enc.ValueSize == 16
+	fresh := v.Index == ssa.StoreFresh
 	// An object an OpArrayOf of ArrayOfArguments found is an Array or an
 	// unmapped arguments object, never a typed array: storeCell stores
 	// into the second's element there, and arrayGuards, which take an
@@ -17181,26 +15483,6 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	noTyped := fresh || untyped(v)
 	if !noTyped {
 		c.typedArray(v.Args[0], typed)
-	}
-	// The value's pointer word, as propStore finds it, in xScratch2.
-	noRef := x.Shadow == nil && c.origin.At(x) < 0
-	if !noRef {
-		var w amd64.Reg
-		if remat(x) {
-			c.materialize(x, scratchA)
-			w = scratchA
-		} else {
-			w = c.gpr(x, scratchA)
-		}
-		number, have := c.a.NewLabel(), c.a.NewLabel()
-		c.cmpWord(w, abi.NumberLimit)
-		c.a.Jcc(amd64.CondB, number)
-		c.pointerWord(x, w)
-		c.a.Jmp(have)
-		c.a.Bind(number)
-		c.movImm(scratchB, 0)
-		c.a.Bind(have)
-		c.a.MovQToX(xScratch2, scratchB)
 	}
 	// The element's cell, in scratchA.
 	c.indexBounded(v.Args[1], fail)
@@ -17211,32 +15493,34 @@ func (c *compiler) elemStore(v *ssa.Value) {
 		c.storeCell(v, stub, slow, found)
 	}
 	c.a.Bind(found)
-	c.cellChecks(v.Args[3:], stub)
-	scalar, viaGo := c.a.NewLabel(), c.a.NewLabel()
-	if noRef {
-		c.a.Op(amd64.Xor, scratchC, scratchC, false)
-		c.a.CmpMem(scratchC, scratchA, c.enc.RefOffset, true)
-		c.a.Jcc(amd64.CondE, scalar)
+	var w amd64.Reg
+	if remat(x) {
+		c.materialize(x, scratchB)
+		w = scratchB
 	} else {
-		c.a.MovQFromX(scratchC, xScratch2)
-		c.a.Load(scratchB, scratchA, c.enc.RefOffset)
-		c.a.Op(amd64.Or, scratchB, scratchC, true)
-		c.a.Jcc(amd64.CondE, scalar)
+		w = c.gpr(x, scratchB)
 	}
-	// A pointer word written or overwritten: while the collector marks,
-	// with Go's write barrier (valueStore).
-	c.a.MovQToX(xScratch0, c.gpr(x, scratchB))
-	c.movImm(scratchB, c.enc.WriteBarrier)
-	c.markingLoaded(scratchB)
-	c.a.Jcc(amd64.CondNE, viaGo)
-	c.a.Bind(scalar)
-	c.a.Store(scratchA, c.enc.NumOffset, c.gpr(x, scratchB))
-	c.a.Store(scratchA, c.enc.RefOffset, scratchC)
+	c.a.Store(scratchA, 0, w)
+	if !fresh && !c.heapNoRef(x) {
+		// Fast check before computing storeRef and index: skip barrier unless HeapRef.
+		c.a.MovRR(scratchC, w)
+		c.a.ShiftImm(amd64.Shr, scratchC, 48, true)
+		c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.HeapRefPrefix), false)
+		c.a.Jcc(amd64.CondNE, done)
+		c.a.MovQToX(xScratch1, scratchA) // save slotAddr
+		c.refToPtr(scratchA, c.gpr(v.Args[0], scratchA))
+		c.a.LoadU32(scratchA, scratchA, c.enc.ArrElems)
+		c.refToPtr(scratchB, scratchA)
+		c.a.MovQFromX(scratchC, xScratch1)
+		c.a.Op(amd64.Sub, scratchC, scratchB, true)
+		c.a.ShiftImm(amd64.Shr, scratchC, 3, true)
+		c.a.OpImm(amd64.Sub, scratchA, c.enc.ValueArrayHdrSize/8, true)
+		c.heapElemBarrierNoTag(scratchA, scratchC)
+	}
 	c.a.Bind(done)
 	if !noTyped {
 		c.addCold(amd64Cold{kind: amd64ColdElemStoreTyped, l0: typed, l1: done, l2: slow, v: v})
 	}
-	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done})
 	if slow == stub {
 		return
 	}
@@ -17297,12 +15581,12 @@ func (c *compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub amd64.
 		return
 	}
 	c.a.Bind(slow)
-	size := int32(unsafe.Sizeof(abi.GoArg{}))
-	c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
+	c.storeGoArgObj(0, c.gpr(v.Args[0], scratchC), scratchA)
 	c.keyBits(v.Args[1])
-	c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
+	c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
+	c.a.StoreImm(regCtx, abi.OffGoArgs+goArgSize+goArgRef, 0)
 	c.goSaving(uint64(ssa.GoTypedRead), &stub)
-	c.a.LoadSD(d, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+	c.a.LoadSD(d, regCtx, abi.OffGoArgs+goArgNum)
 	c.a.Jmp(done)
 }
 
@@ -17470,112 +15754,60 @@ func (c *compiler) typedWrite(v *ssa.Value, done, slow, again amd64.Label, inX2,
 // elements and not a hole (whose word is the uninitialized marker's). It
 // uses scratchB and scratchC.
 func (c *compiler) elementCell(array *ssa.Value, fail guardTo) {
-	p := c.gpr(array, scratchC)
-	c.a.Load(scratchB, p, c.enc.ObjectElems+8)
+	c.refToPtr(scratchC, c.gpr(array, scratchC))
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	fail.jump(amd64.CondAE)
-	c.a.Load(scratchB, p, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchB, c.enc.Uninitialized)
+	c.a.Load(scratchB, regCtx, abi.OffCageBase)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
+	c.a.Load(scratchB, scratchA, 0)
+	c.cmpWord(scratchB, c.holeWord())
 	fail.jump(amd64.CondE)
 }
 
-// cellChecks has a store of the cell in scratchA go to stub where one of
-// checks, the references live after it (ssa's storeChecks), was read from
-// that cell, which holds its pointer word -- unless it holds none, a
-// primitive's. It keeps scratchA, and uses scratchB.
-func (c *compiler) cellChecks(checks []*ssa.Value, stub amd64.Label) {
-	for _, s := range checks {
-		other := c.a.NewLabel()
-		c.a.Op(amd64.Cmp, c.gpr(s, scratchB), scratchA, true)
-		c.a.Jcc(amd64.CondNE, other)
-		c.a.Load(scratchB, scratchA, c.enc.RefOffset)
-		c.a.Op(amd64.Test, scratchB, scratchB, true)
-		c.a.Jcc(amd64.CondNE, stub)
-		c.a.Bind(other)
-	}
-}
+// cellChecks is a no-op under the 8-byte engine heap (values are
+// self-contained and do not carry separate pointer-word cells).
+func (c *compiler) cellChecks(checks []*ssa.Value, stub amd64.Label) {}
 
-// storageFree has a store with checks (ssa's storeChecks), which Go is
-// to make, go to stub unless no reference live after it, its checks,
-// points into array's storage -- its elements' cells, up to its capacity --
-// which Go's store may write over, or move as it grows the array; any
-// other cell, another array's, an object's property's, Go's store leaves
-// as it is. A typed array has no cells. It uses scratchA, scratchB and
-// scratchC.
-func (c *compiler) storageFree(array *ssa.Value, checks []*ssa.Value, stub amd64.Label) {
-	if len(checks) == 0 {
-		return
-	}
-	free := c.a.NewLabel()
-	p := c.gpr(array, scratchC)
-	if !argumentsOf(array) {
-		// An unmapped arguments object's elements are cells as an
-		// Array's are.
-		c.a.LoadU8(scratchA, p, c.enc.ObjectClass)
-		c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassArray), false)
-		c.a.Jcc(amd64.CondNE, free)
-	}
-	c.a.Load(scratchA, p, c.enc.ObjectElems)
-	c.a.Load(scratchB, p, c.enc.ObjectElems+16)
-	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
-	c.a.Op(amd64.Add, scratchB, scratchA, true)
-	for _, s := range checks {
-		next := c.a.NewLabel()
-		r := c.gpr(s, scratchC)
-		c.a.Op(amd64.Cmp, r, scratchA, true)
-		c.a.Jcc(amd64.CondB, next)
-		c.a.Op(amd64.Cmp, r, scratchB, true)
-		c.a.Jcc(amd64.CondB, stub)
-		c.a.Bind(next)
-	}
-	c.a.Bind(free)
-}
+// storageFree is a no-op under the 8-byte engine heap.
+func (c *compiler) storageFree(array *ssa.Value, checks []*ssa.Value, stub amd64.Label) {}
 
 // storeCell is elementCell for a store of any value (elemStore): a hole
 // is stored into as well, as V8's code stores into a holey array's, where
 // the array may take an element it has none of (arrayGuards), the cell's
-// address in scratchA at found. A hole has no pointer word: the store's
-// barrier is the value's alone. Holes had each been a call of Go
+// address in scratchA at found. Holes had each been a call of Go
 // (ssa.GoElemStore): AWFY's Storage fills new Array(4) with its trees,
 // 5.5 million such stores a run, Havlak 3.6 million. So, where appends, is
 // a store at the array's length where it has room, as appendingCall
 // appends a number: the length one more, the cell the one past the old
-// last element -- whatever an earlier element there left in it, which the
-// store's barrier overwrites as Go's append would. A store with checks
-// makes them on the cell before the length grows (cellChecks), going to
-// stub at one that fails: one exiting after had left it grown, and such a
-// store had not appended, its every append leaving native code --
-// Typescript's getParameterList filling result, [] at first, with
-// result[result.length] = parameterSymbol, a parameter it read from
-// args.members live past the store, at each parameter. v is the store,
-// its array v.Args[0] and its checks v.Args[3:]; a cell it does not find
-// goes to slow.
+// last element. v is the store, its array v.Args[0]; a cell it does not
+// find goes to slow.
 func (c *compiler) storeCell(v *ssa.Value, stub, slow, found amd64.Label) {
 	array := v.Args[0]
 	fail := guardLabel(c, slow)
 	// Elements an array literal's arrays share (FlagShared) are written
 	// by none of them: Go gives the array a copy of its own first.
-	c.a.TestMem8(c.gpr(array, scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
+	c.refToPtr(scratchC, c.gpr(array, scratchC))
+	c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagShared)
 	fail.jump(amd64.CondNE)
 	protos := c.f.ArrayProtos
-	if protos[0].Object == 0 || c.enc.ValueSize != 16 {
+	if protos[0].Object == 0 {
 		c.elementCell(array, fail)
 		return
 	}
-	p := c.gpr(array, scratchC)
-	c.a.Load(scratchB, p, c.enc.ObjectElems+8)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	end := c.a.NewLabel()
 	c.a.Jcc(amd64.CondAE, end)
 	c.addCold(amd64Cold{kind: amd64ColdStoreCellEnd, l0: end, l1: found, l2: slow, l3: stub, v: v})
-	c.a.Load(scratchB, p, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	c.a.Load(scratchB, scratchA, c.enc.NumOffset)
-	c.cmpWord(scratchB, c.enc.Uninitialized)
+	c.a.Load(scratchB, regCtx, abi.OffCageBase)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
+	c.a.Load(scratchB, scratchA, 0)
+	c.cmpWord(scratchB, c.holeWord())
 	hole := c.a.NewLabel()
 	c.a.Jcc(amd64.CondE, hole)
 	c.addCold(amd64Cold{kind: amd64ColdStoreCellHole, l0: hole, l1: found, l2: slow, v: v})
@@ -17588,19 +15820,24 @@ func (c *compiler) storeCell(v *ssa.Value, stub, slow, found amd64.Label) {
 // array is an Array no code but the loop's has, and the element is defined
 // there whatever its prototypes hold.
 func (c *compiler) freshCell(array *ssa.Value, fail guardTo) {
-	p := c.gpr(array, scratchC)
-	c.a.Load(scratchB, p, c.enc.ObjectElems+8)
+	c.refToPtr(scratchC, c.gpr(array, scratchC))
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
 	fail.jump(amd64.CondNE)
-	c.a.Load(scratchB, p, c.enc.ObjectElems+16)
-	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	c.a.LoadU32(scratchB, scratchC, c.enc.ArrElems)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
+	fail.jump(amd64.CondE)
+	c.refToPtr(scratchB, scratchB)
+	c.a.LoadU32(scratchC, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	fail.jump(amd64.CondAE)
-	c.a.MovRR(scratchB, scratchA)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Store(p, c.enc.ObjectElems+8, scratchB)
-	c.a.Load(scratchB, p, c.enc.ObjectElems)
-	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+	c.a.Lea(scratchC, scratchA, 1)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
+	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.refToPtr(scratchB, c.gpr(array, scratchB))
+	c.a.Store32(scratchB, c.enc.ArrLen, scratchC)
+	c.a.Store32(scratchB, c.enc.ArrArrayLen, scratchC)
 }
 
 // guardFor is a guard of v's for code that may keep it: a jump to the stub
@@ -17626,15 +15863,18 @@ func (c *compiler) iterClosed(v *ssa.Value, guard guardTo) {
 		guard = guardLabel(c, open)
 	}
 	fail, _ := guard.label()
-	c.pointerWord(x, c.gpr(x, scratchA))
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	w := c.gpr(x, scratchA)
+	c.heapCmpTag(w, scratchC, c.enc.TagObject)
+	guard.jump(amd64.CondNE)
+	c.a.MovRR32(scratchB, w)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	guard.jump(amd64.CondE)
 	c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassCursor, c.enc.IterState, guard)
 	c.a.LoadU8(scratchC, scratchB, c.enc.IterDone)
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondNE, ok)
-	c.a.Load(scratchC, scratchB, c.enc.IterArr)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.LoadU32(scratchC, scratchB, c.enc.IterArr)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	guard.jump(amd64.CondE)
 	// An array's, while nothing up its iterator's chain has a return
 	// method: the chain's validity cell, found at Const's address, is
@@ -17659,21 +15899,26 @@ func (c *compiler) iterClosed(v *ssa.Value, guard guardTo) {
 	}
 }
 
-// cursorOf is ssa.OpCursorOf: its operand's pointer word not 0, an object
-// of the cursors' class, as iterStep finds a cursor, or v's exit. A step
-// the guard is for (CallSite's Cursor) is made natively only where the
+// cursorOf is ssa.OpCursorOf: its operand's TagObject Ref non-zero, an
+// object of the cursors' class, as iterStep finds a cursor, or v's exit. A
+// step the guard is for (CallSite's Cursor) is made natively only where the
 // cursor's state is known (IterState), and so is the guard.
 func (c *compiler) cursorOf(v *ssa.Value, guard guardTo) {
 	if c.enc.IterState == 0 {
 		return
 	}
 	x := v.Args[0]
-	c.pointerWord(x, c.gpr(x, scratchA))
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	w := c.gpr(x, scratchA)
+	c.heapCmpTag(w, scratchC, c.enc.TagObject)
+	guard.jump(amd64.CondNE)
+	c.a.MovRR32(scratchB, w)
+	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	guard.jump(amd64.CondE)
-	c.a.LoadU8(scratchC, scratchB, c.enc.ObjectClass)
+	c.refToPtr(scratchC, scratchB)
+	c.a.LoadU8(scratchC, scratchC, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.ClassCursor), false)
 	guard.jump(amd64.CondNE)
+	c.heapExoticData(scratchB, scratchB, scratchC)
 	c.cursorGuard, c.cursorEnd = v, c.a.Len()
 }
 
@@ -17781,14 +16026,16 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		case 2:
 			c.movImm(d, v.Const.Bits)
 		case 3:
-			c.a.Load(d, c.gpr(arg(0), d), c.enc.ObjectExt+c.enc.ObjectData+8)
+			c.heapFuncDataUnchecked(d, c.gpr(arg(0), d), scratchB)
 			c.a.Load(d, d, c.enc.FuncClosure)
 			c.a.Load(d, d, c.enc.ClosureUpvalues)
 		default:
 			c.a.Load(d, c.kvr(), base)
 		}
-		c.a.Load(d, d, int32(v.Index)*8)
-		c.a.Load(d, d, c.enc.UpvalueSlot)
+		c.a.LoadU32(d, d, int32(v.Index)*4)
+		c.refToPtr(d, d)
+		c.a.LoadU32(d, d, c.enc.HeaderAux32)
+		c.refToPtr(d, d)
 		c.setG(v, d)
 	case ssa.OpConstF64:
 		// Made in its own register: 0 by xorpd, any other loaded from the
@@ -17842,11 +16089,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// A megamorphic read's receiver: 0 where it is no object,
 			// whose cell is then none (OpPropCell's Try).
 			zero, done := c.a.NewLabel(), c.a.NewLabel()
-			if a := v.Args[0]; a.Shadow != nil || c.origin.At(a) >= 0 {
-				jump := guardLabel(c, zero)
-				c.cmpWord(c.gpr(a, scratchA), c.enc.Object)
-				jump.jump(amd64.CondNE)
-				c.sourceRef(a, jump)
+			if c.reference(v, v.Args[0], c.enc.Object, guardLabel(c, zero)) {
 				c.a.Jmp(done)
 			}
 			c.a.Bind(zero)
@@ -17868,7 +16111,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		if v.Index == 1 {
 			// A typed array of the prototype at Const.Bits.
 			p := c.gpr(arg(0), scratchA)
-			c.a.LoadU8(scratchB, p, c.enc.ObjectClass)
+			c.refToPtr(scratchB, p)
+			c.a.LoadU8(scratchB, scratchB, c.enc.ObjectClass)
 			c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
 			guard.jump(amd64.CondNE)
 			c.loadProtoPlain(scratchB, p)
@@ -17889,7 +16133,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// (ssa's escape.go): the chain from its prototype on, as a read's
 		// holders are checked (holder), then the last one's table.
 		c.protoChain(v.Holders().List(), guard, false)
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+		c.refToPtr(scratchA, scratchA)
+		c.heapObjPropsPtr(scratchA, scratchA)
 		c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 		c.setG(v, scratchA)
 	case ssa.OpChainCheck:
@@ -17900,36 +16145,29 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpProtoIs:
 		// A construction's receiver's prototype, as constructGuards checks
 		// it, against the one the code was compiled for.
-		p := c.gpr(arg(0), scratchC)
-		if p != scratchC {
-			c.a.MovRR(scratchC, p)
+		p := c.gpr(arg(0), scratchA)
+		if p != scratchA {
+			c.a.MovRR(scratchA, p)
 		}
-		c.a.LoadU32(scratchB, scratchC, c.enc.ObjectPropsLen)
-		c.a.OpImm(amd64.Cmp, scratchB, int32(v.Index), true)
-		guard.jump(amd64.CondBE)
-		c.a.Load(scratchB, scratchC, c.enc.ObjectShape)
-		c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
-		c.a.LoadU32(scratchB, scratchB, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
-		c.a.OpImm(amd64.Cmp, scratchB, int32(v.Key), false)
-		guard.jump(amd64.CondNE)
-		c.a.Load(scratchB, scratchC, c.enc.ObjectProps)
-		c.a.Load(scratchC, scratchB, int32(v.Index)*c.enc.ValueSize+c.enc.RefOffset)
-		c.cmpWord(scratchC, v.Const.Bits)
+		c.keyAt(v, guard)
+		c.heapObjPropsPtr(scratchB, scratchA)
+		c.a.Load(scratchC, scratchB, int32(v.Index)*c.enc.ValueSize)
+		c.cmpWord(scratchC, c.enc.TagObject|uint64(uint32(v.Const.Bits)))
 		guard.jump(amd64.CondNE)
 	case ssa.OpAccessorIs:
 		// The cell's accessor pair, and its getter's or its setter's
 		// function.
 		p := c.gpr(arg(0), scratchA)
-		c.a.Load(scratchB, p, c.enc.NumOffset)
-		c.cmpWord(scratchB, c.enc.Accessor)
+		c.a.Load(scratchC, p, c.enc.NumOffset)
+		c.heapCmpTag(scratchC, scratchB, c.enc.TagAccessor)
 		guard.jump(amd64.CondNE)
-		c.a.Load(scratchB, p, c.enc.RefOffset)
+		c.refToPtr(scratchC, scratchC)
 		at := c.enc.AccessorGetter
 		if v.Index == 1 {
 			at = c.enc.AccessorSetter
 		}
-		c.a.Load(scratchB, scratchB, at)
-		c.cmpWord(scratchB, v.Const.Bits)
+		c.a.LoadU32(scratchC, scratchC, at)
+		c.cmpWord(scratchC, v.Const.Bits)
 		guard.jump(amd64.CondNE)
 	case ssa.OpCall:
 		c.call(v, c.guardFor(v))
@@ -17998,7 +16236,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.MovRR(scratchA, regStack)
 		c.a.Load(scratchB, regCtx, abi.OffStackBase)
 		c.a.Op(amd64.Sub, scratchA, scratchB, true)
-		c.a.ShiftImm(amd64.Shr, scratchA, 4, true)
+		c.a.ShiftImm(amd64.Shr, scratchA, 3, true)
 		c.a.OpImm(amd64.Add, scratchA, int32(v.Index), true)
 		c.a.Load(scratchB, regCtx, abi.OffStackEnd)
 		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
@@ -18131,7 +16369,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.movImm(scratchA, v.Const.Bits)
 			c.a.CmpMem(scratchA, regCtx, abi.OffGlobal, true)
 			guard.jump(amd64.CondNE)
-			c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+			c.refToPtr(scratchA, scratchA)
+			c.heapObjPropsPtr(scratchA, scratchA)
 			c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 			c.setG(v, scratchA)
 			break
@@ -18165,7 +16404,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.LoadU8(scratchB, scratchB, int32(v.Index)*c.enc.KeySize+c.enc.PropertyFlags)
 		c.a.OpImm(amd64.And, scratchB, int32(c.enc.PropNotData|c.enc.PropUninit), false)
 		guard.jump(amd64.CondNE)
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+		c.heapObjPropsPtr(scratchA, scratchA)
 		c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 		c.setG(v, scratchA)
 	case ssa.OpLexCell:
@@ -18176,7 +16415,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		guard.jump(amd64.CondE)
 		c.keyAt(v, guard)
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+		c.heapObjPropsPtr(scratchA, scratchA)
 		c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 		c.a.Load(scratchB, scratchA, c.enc.NumOffset)
 		c.cmpWord(scratchB, c.enc.Uninitialized)
@@ -18187,16 +16426,22 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// the one Go found the intrinsic in: the call compares what it
 		// holds with the intrinsic (stringCode), which a call made
 		// meanwhile may have replaced.
-		c.cmpWord(c.gpr(arg(0), scratchA), c.enc.String)
+		c.heapCmpTag(c.gpr(arg(0), scratchA), scratchB, c.enc.TagString)
 		guard.jump(amd64.CondNE)
 		c.a.Load(scratchA, regCtx, abi.OffStringProto)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		guard.jump(amd64.CondE)
-		c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
+		c.refToPtr(scratchA, scratchA)
+		c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
 		c.a.Load(scratchC, regCtx, abi.OffStringShape)
-		c.a.Op(amd64.Cmp, scratchB, scratchC, true)
+		c.a.Op(amd64.Test, scratchC, scratchC, true)
+		guard.jump(amd64.CondE)
+		c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		guard.jump(amd64.CondE)
+		c.a.Op(amd64.Cmp, scratchB, scratchC, false)
 		guard.jump(amd64.CondNE)
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+		c.heapObjPropsPtr(scratchA, scratchA)
 		c.a.Load(scratchB, regCtx, abi.OffCharCodeAtOffset)
 		c.a.Op(amd64.Add, scratchA, scratchB, true)
 		c.setG(v, scratchA)
@@ -18204,18 +16449,22 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// A string's method where String.prototype has it, its shape the
 		// one the code was compiled for, which says where; or another
 		// primitive's where the prototype the realm fixed for it has it: a
-		// BigInt's, its number word from HeapBigTag up; a number's, below
-		// NumberLimit; a boolean's, true's or false's. Where a prototype of
-		// the kind's has it, the holders from the kind's prototype on are
-		// checked as a read's are (protoChain), the last's table read.
+		// BigInt's, short or heap-tagged; a number's, below NumberLimit; a
+		// boolean's, true's or false's. Where a prototype of the kind's has
+		// it, the holders from the kind's prototype on are checked as a
+		// read's are (protoChain), the last's table read.
 		var chain []ssa.Holder
 		if h := v.Holders(); h != nil {
 			chain = h.List()
 		}
 		switch w := c.gpr(arg(0), scratchA); v.Primitive() {
 		case ssa.PrimitiveBigInt:
-			c.cmpWord(w, c.enc.HeapBigTag)
-			guard.jump(amd64.CondB)
+			ok := c.a.NewLabel()
+			c.cmpWord(w, c.enc.ShortBigBase)
+			c.a.Jcc(amd64.CondAE, ok)
+			c.heapCmpTag(w, scratchB, c.enc.TagHeapBigInt)
+			guard.jump(amd64.CondNE)
+			c.a.Bind(ok)
 		case ssa.PrimitiveNumber:
 			c.cmpWord(w, abi.NumberLimit)
 			guard.jump(amd64.CondAE)
@@ -18227,7 +16476,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			guard.jump(amd64.CondNE)
 			c.a.Bind(yes)
 		default:
-			c.cmpWord(w, c.enc.String)
+			c.heapCmpTag(w, scratchB, c.enc.TagString)
 			guard.jump(amd64.CondNE)
 			if len(chain) == 0 {
 				c.a.Load(scratchA, regCtx, abi.OffStringMethods)
@@ -18239,15 +16488,25 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.protoChain(chain[:len(chain)-1], guard, false)
 			c.movImm(scratchA, uint64(chain[len(chain)-1].Object))
 		}
-		c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
-		c.cmpWord(scratchB, v.Const.Bits)
-		guard.jump(amd64.CondNE)
-		c.a.Load(scratchB, scratchA, c.enc.ObjectShape)
-		c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
+		c.refToPtr(scratchA, scratchA)
+		c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)
+		if id := c.constShapeID(uintptr(v.Const.Bits)); id != 0 {
+			c.a.OpImm(amd64.Cmp, scratchB, int32(id), false)
+			guard.jump(amd64.CondNE)
+		} else {
+			c.movImm(scratchC, v.Const.Bits)
+			c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+			c.a.Op(amd64.Test, scratchC, scratchC, false)
+			guard.jump(amd64.CondE)
+			c.a.Op(amd64.Cmp, scratchB, scratchC, false)
+			guard.jump(amd64.CondNE)
+		}
+		c.movImm(scratchC, v.Const.Bits)
+		c.a.Load(scratchB, scratchC, c.enc.ShapeKeys)
 		c.a.LoadU32(scratchB, scratchB, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
 		c.a.OpImm(amd64.Cmp, scratchB, int32(v.Key), false)
 		guard.jump(amd64.CondNE)
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+		c.heapObjPropsPtr(scratchA, scratchA)
 		c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 		c.setG(v, scratchA)
 	case ssa.OpStringCode:
@@ -18281,12 +16540,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoadCell:
 		d := c.gdst(v)
 		if cell := arg(0); c.pairedCell(cell) {
-			// The guard left the table in A. Keep the reference in C
-			// across the next tag check or write-barrier test.
+			// The guard left the table in A.
 			at := int32(cell.Index) * c.enc.ValueSize
-			if c.useFlags[v.ID]&propNeedsRef != 0 {
-				c.a.Load(scratchC, scratchA, at+c.enc.RefOffset)
-			}
 			c.a.Load(d, scratchA, at+c.enc.NumOffset)
 			c.setG(v, d)
 			break
@@ -18311,11 +16566,14 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		if !v.Known {
-			c.typedArray(arg(0), typed)
+			c.typedArrayPtr(arg(0), typed)
 			c.addCold(amd64Cold{kind: amd64ColdElemReadTyped, l0: typed, l1: done, v: v})
+			c.indexBounded(arg(1), c.guardFor(v))
+			c.elementPtr(c.guardFor(v))
+		} else {
+			c.indexBounded(arg(1), c.guardFor(v))
+			c.element(arg(0), c.guardFor(v))
 		}
-		c.indexBounded(arg(1), c.guardFor(v))
-		c.element(arg(0), c.guardFor(v))
 		d := c.xdst(v)
 		c.a.MovQToX(d, scratchB)
 		c.setX(v, d)
@@ -18339,14 +16597,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpElemWrite:
 		done, typed := c.a.NewLabel(), c.a.NewLabel()
 		slow := c.stubLabel(v.State, exitKind(v.Aux))
-		if c.enc.CallGo != 0 && (len(v.Args) == 3 || c.enc.ValueSize == 16) {
+		if c.enc.CallGo != 0 {
 			// Any other store Go makes if it can (ssa.GoElemWrite): the
-			// array, the key and the value in the context's GoArgs. One
-			// with checks (ssa's storeChecks), references live after it
-			// read from elements, only where none was read from the
-			// array's storage, which Go's store could write over, or move
-			// as it grows the array (storageFree): it exits otherwise, as
-			// elemStore's does.
+			// array, the key and the value in the context's GoArgs.
 			stub := slow
 			slow = c.a.NewLabel()
 			c.addCold(amd64Cold{kind: amd64ColdElemWriteSlow, l0: slow, l1: done, l2: stub, v: v})
@@ -18363,10 +16616,10 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Bind(done)
 			break
 		}
-		fresh := v.Index == ssa.StoreFresh && c.enc.ValueSize == 16
+		fresh := v.Index == ssa.StoreFresh
 		if !fresh && !untyped(v) {
 			c.addCold(amd64Cold{kind: amd64ColdElemWriteTyped, l0: typed, l1: done, l2: slow, v: v})
-			c.typedArray(arg(0), typed)
+			c.typedArrayPtr(arg(0), typed)
 		}
 		c.indexBounded(arg(1), fail)
 		if fresh {
@@ -18374,10 +16627,13 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// needs writing, as for an existing numeric element.
 			c.freshCell(arg(0), fail)
 		} else {
+			if untyped(v) {
+				c.refToPtr(scratchC, c.gpr(arg(0), scratchC))
+			}
 			// Shared elements (FlagShared) are Go's to copy before the store.
-			c.a.TestMem8(c.gpr(arg(0), scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
+			c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagShared)
 			fail.jump(amd64.CondNE)
-			c.element(arg(0), fail)
+			c.elementPtr(fail)
 		}
 		c.boxF64(c.xmm(arg(2), xScratch0), scratchB)
 		c.a.Store(scratchA, c.enc.NumOffset, scratchB)
@@ -18722,7 +16978,7 @@ func (c *compiler) compare(v *ssa.Value) {
 }
 
 // looseNullish is x == null: x's word is null's or undefined's, or x is an
-// object with [[IsHTMLDDA]], found through its origin as objectOf finds it.
+// object with [[IsHTMLDDA]].
 func (c *compiler) looseNullish(v *ssa.Value, guard guardTo, to *target) {
 	a := v.Args[0]
 	t := c.tests(to, false)
@@ -18731,13 +16987,11 @@ func (c *compiler) looseNullish(v *ssa.Value, guard guardTo, to *target) {
 		c.cmpWord(w, word)
 		c.a.Jcc(amd64.CondE, t.yes)
 	}
-	c.cmpWord(w, c.enc.Object)
+	c.heapCmpTag(w, scratchA, c.enc.TagObject)
 	c.a.Jcc(amd64.CondNE, t.no)
-	if c.knownReference(v, a, guard) {
-		c.a.LoadU8(scratchA, scratchC, c.enc.ObjectFlags)
-		c.a.OpImm(amd64.And, scratchA, int32(c.enc.FlagHTMLDDA), false)
-		c.jumpIf(t, amd64.CondNE)
-	}
+	c.refToPtr(scratchC, w)
+	c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
+	c.jumpIf(t, amd64.CondNE)
 	c.setBool(v, to, t, 1)
 }
 
@@ -18776,28 +17030,28 @@ func (c *compiler) strictConst(v *ssa.Value, guard guardTo, to *target) bool {
 	}
 	t := c.tests(to, true)
 	yes, no := t.yes, t.no
-	w := c.gpr(x, scratchA)
-	c.cmpWord(w, c.enc.String)
-	c.a.Jcc(amd64.CondNE, no)
-	if x.Shadow == nil && c.origin.At(x) < 0 {
-		// A primitive, never a string's reference.
+	if c.heapNoRef(x) {
 		c.jumpTo(t, no)
 		c.setBool(v, to, t, 1)
 		return true
 	}
-	if !c.knownReference(v, x, guard) {
-		c.setBool(v, to, t, 1)
-		return true
-	}
-	c.a.Load(scratchA, scratchC, c.enc.StringLength)
-	c.a.OpImm(amd64.Cmp, scratchA, int32(len(k)), true)
+	w := c.gpr(x, scratchA)
+	c.heapCmpTag(w, scratchB, c.enc.TagString)
+	c.a.Jcc(amd64.CondNE, no)
+	c.refToPtr(scratchC, w)
+	c.a.LoadU32(scratchA, scratchC, c.enc.StrLength)
+	c.a.OpImm(amd64.Cmp, scratchA, int32(len(k)), false)
 	c.a.Jcc(amd64.CondNE, no)
 	if len(k) > 0 {
+		// k is pure ASCII, so any non-ASCII string (ByteLen != len(k)) cannot match.
+		c.a.LoadU32(scratchA, scratchC, c.enc.StrByteLen)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(len(k)), false)
+		c.a.Jcc(amd64.CondNE, no)
 		rope := c.a.NewLabel()
-		c.a.Load(scratchA, scratchC, c.enc.StringLeft)
-		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.LoadU8(scratchA, scratchC, c.enc.HeaderKind)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.KindFlatASCII), false)
 		c.a.Jcc(amd64.CondNE, rope)
-		c.a.Load(scratchB, scratchC, c.enc.StringData)
+		c.a.Lea(scratchB, scratchC, c.enc.StringHdrSize)
 		chunk := func(at, size int) {
 			var u uint64
 			for i := size - 1; i >= 0; i-- {
@@ -18830,13 +17084,10 @@ func (c *compiler) strictConst(v *ssa.Value, guard guardTo, to *target) bool {
 	return true
 }
 
-// eqTagged is OpEqTagged: x == y or x === y by the two words, and for two
-// objects by their pointers, found as objectOf finds an object's. What
-// most comparisons meet is inline -- one word, a number or an object; two
-// words, numbers or not -- and the rest out of line: two strings, the
-// constants a word may be, loose equality's null and undefined. All of it
-// inline had made the comparison 500 bytes a site, of the code's hottest,
-// whose size decides how much of it the op cache holds.
+// eqTagged is OpEqTagged: x == y or x === y by the two 8-byte NaN-boxed
+// words. Equal bit patterns are equal unless NaN; unequal bit patterns
+// compare numbers (+0/-0) inline, and delegate distinct-Ref Strings,
+// HeapBigInts, and loose coercions to cold paths or GoEqual.
 func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 	if (v.Op == ssa.OpEqWord || v.Index == 1) && c.strictConst(v, guard, to) {
 		return
@@ -18856,68 +17107,60 @@ func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 	wx, wy := c.gpr(x, scratchA), c.gpr(y, scratchB)
 	c.a.Op(amd64.Cmp, wx, wy, true)
 	c.a.Jcc(amd64.CondNE, differ)
-	// One word: a number (NaN unequal to itself), objects, or, out of
-	// line, a primitive or strings.
+	// Equal 64-bit words: a number (NaN unequal to itself), or any
+	// non-number 8-byte Value (oddball, same-Ref object/string/symbol/
+	// HeapBigInt, or same ShortBigInt) which always equals itself.
 	c.cmpWord(wx, abi.NumberLimit)
 	c.a.Jcc(amd64.CondB, number)
-	// The words are one: x's an object's or a string's is y's too.
-	notObject := c.a.NewLabel()
-	c.cmpWord(wx, c.enc.Object)
-	c.a.Jcc(amd64.CondNE, notObject)
-	if c.knownReference(v, x, guard) {
-		c.a.MovQToX(xScratch1, scratchC)
-		if c.knownReference(v, y, guard) {
-			c.a.MovQFromX(scratchA, xScratch1)
-			c.a.Op(amd64.Cmp, scratchA, scratchC, true)
-			c.a.Jcc(amd64.CondE, yes)
-			c.a.Jmp(no)
-		}
-	}
-	// Two strings, inline as far as one string, which an interned
-	// property name or literal compared with itself is; their lengths and
-	// units out of line, with every other word's constants.
-	c.a.Bind(notObject)
-	for _, w := range [2]uint64{c.enc.Null, c.enc.Undefined} {
-		// x === undefined, which most tests of a value against one are.
-		c.cmpWord(wx, w)
-		c.a.Jcc(amd64.CondE, yes)
-	}
-	notString, units := c.a.NewLabel(), c.a.NewLabel()
-	c.cmpWord(wx, c.enc.String)
-	c.a.Jcc(amd64.CondNE, notString)
-	if c.knownReference(v, x, guard) {
-		c.a.MovQToX(xScratch1, scratchC)
-		if c.knownReference(v, y, guard) {
-			c.a.MovQFromX(scratchA, xScratch1)
-			c.a.Op(amd64.Cmp, scratchA, scratchC, true)
-			c.a.Jcc(amd64.CondE, yes)
-			c.a.Jmp(units)
-			c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, l0: units, l1: exit, l2: yes, l3: no})
-		}
-	}
-	c.addCold(amd64Cold{kind: amd64ColdEqNotString, v: v, l0: notString, l1: exit, l2: yes})
+	c.a.Jmp(yes)
 	c.a.Bind(number)
 	c.a.MovQToX(xScratch0, wx)
 	c.a.SSEOp(amd64.UcomiSD, xScratch0, xScratch0)
 	c.a.Jcc(amd64.CondP, no)
 	c.a.Jmp(yes)
-	// Two words: two numbers compare as numbers; anything else is
-	// strictly unequal. Loosely, null and undefined equal each other and
-	// an object with [[IsHTMLDDA]] alone, with nothing converted, and two
-	// booleans are as strictly: x == false of a boolean x, which had left
-	// for Go each time x was true; any other two are Go's -- out of line.
+	// Unequal 64-bit words.
 	c.a.Bind(differ)
-	other := no
-	if v.Index != 1 {
-		loose := c.a.NewLabel()
-		other = loose
-		gl, gf := encodeGuard(v, guard)
-		c.addCold(amd64Cold{kind: amd64ColdEqLoose, v: v, l0: loose, l1: exit, l2: yes, l3: no, l4: gl, flags: gf})
+	if v.Op == ssa.OpEqWord || v.Index == 1 {
+		// Strict === of unequal bit patterns: equal only for +0/-0, or
+		// two distinct-Ref Strings or HeapBigInts (checked via GoEqual).
+		notNum := c.a.NewLabel()
+		c.cmpWord(wx, abi.NumberLimit)
+		c.a.Jcc(amd64.CondAE, notNum)
+		c.cmpWord(wy, abi.NumberLimit)
+		c.a.Jcc(amd64.CondAE, no)
+		c.a.MovQToX(xScratch0, wx)
+		c.a.MovQToX(xScratch1, wy)
+		c.a.SSEOp(amd64.UcomiSD, xScratch0, xScratch1)
+		c.a.Jcc(amd64.CondP, no)
+		c.a.Jcc(amd64.CondE, yes)
+		c.a.Jmp(no)
+		c.a.Bind(notNum)
+		c.a.MovRR(scratchC, wx)
+		c.a.ShiftImm(amd64.Shr, scratchC, 32, true)
+		c.a.MovRR(scratchA, wy)
+		c.a.ShiftImm(amd64.Shr, scratchA, 32, true)
+		c.a.Op(amd64.Cmp, scratchC, scratchA, false)
+		c.a.Jcc(amd64.CondNE, no)
+		c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagString>>32)), false)
+		units := c.a.NewLabel()
+		c.a.Jcc(amd64.CondE, units)
+		c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, v: v, l0: units, l1: exit, l2: yes, l3: no})
+		c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagHeapBigInt>>32)), false)
+		c.a.Jcc(amd64.CondE, exit)
+		c.jumpTo(t, no)
+		c.setBool(v, to, t, 1)
+		return
 	}
+	// Loose == of unequal bit patterns: two numbers compare as numbers;
+	// null/undefined/HTMLDDA, booleans, distinct objects/symbols, and
+	// distinct strings go to amd64ColdEqLoose.
+	loose, units := c.a.NewLabel(), c.a.NewLabel()
+	c.addCold(amd64Cold{kind: amd64ColdEqLoose, v: v, l0: loose, l1: exit, l2: yes, l3: no, l4: units})
+	c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, v: v, l0: units, l1: exit, l2: yes, l3: no})
 	c.cmpWord(wx, abi.NumberLimit)
-	c.a.Jcc(amd64.CondAE, other)
+	c.a.Jcc(amd64.CondAE, loose)
 	c.cmpWord(wy, abi.NumberLimit)
-	c.a.Jcc(amd64.CondAE, other)
+	c.a.Jcc(amd64.CondAE, loose)
 	c.a.MovQToX(xScratch0, wx)
 	c.a.MovQToX(xScratch1, wy)
 	c.a.SSEOp(amd64.UcomiSD, xScratch0, xScratch1)
@@ -18937,8 +17180,7 @@ func (c *compiler) truth(v *ssa.Value, guard guardTo, to *target) {
 	c.a.OpImm(amd64.Cmp, scratchA, 0x1FFF, false)
 	c.a.Jcc(amd64.CondNE, number)
 	// A boolean, which most tests meet that are not of numbers; an object,
-	// true unless it is Annex B's [[IsHTMLDDA]], through its pointer, where
-	// it came from; null.
+	// true unless it is Annex B's [[IsHTMLDDA]]; null.
 	for _, w := range [2]struct {
 		word uint64
 		to   amd64.Label
@@ -18947,14 +17189,12 @@ func (c *compiler) truth(v *ssa.Value, guard guardTo, to *target) {
 		c.a.Jcc(amd64.CondE, w.to)
 	}
 	notObject := c.a.NewLabel()
-	c.cmpWord(r, c.enc.Object)
+	c.heapCmpTag(r, scratchA, c.enc.TagObject)
 	c.a.Jcc(amd64.CondNE, notObject)
-	if c.knownReference(v, v.Args[0], guard) {
-		c.a.LoadU8(scratchA, scratchC, c.enc.ObjectFlags)
-		c.a.OpImm(amd64.And, scratchA, int32(c.enc.FlagHTMLDDA), false)
-		c.a.Jcc(amd64.CondNE, no)
-		c.a.Jmp(yes)
-	}
+	c.refToPtr(scratchC, r)
+	c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
+	c.a.Jcc(amd64.CondNE, no)
+	c.a.Jmp(yes)
 	c.a.Bind(notObject)
 	other := c.a.NewLabel()
 	c.cmpWord(r, c.enc.Null)

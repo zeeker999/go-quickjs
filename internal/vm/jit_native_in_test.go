@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"runtime"
 	"slices"
 	"testing"
@@ -36,7 +35,7 @@ func jitInRunForTest(t *testing.T, setup, src string, refused ...string) (string
 	if err != nil {
 		return "throws " + err.Error(), n
 	}
-	return v.String().Go(), n
+	return r.strGo(v.String()), n
 }
 
 // jitInWantForTest is src's answer by the interpreter, the Go table's.
@@ -51,7 +50,7 @@ func jitInWantForTest(t *testing.T, setup, src string) string {
 	if err != nil {
 		return "throws " + err.Error()
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestJITInCalls has optimized code call functions the JIT does not take
@@ -203,7 +202,7 @@ func TestJITInNested(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			ins, fall, att, reg := r.JITInCounts()
@@ -288,7 +287,7 @@ func TestJITInNestedReads(t *testing.T) {
 	want := func() string {
 		r := newTestRuntime(t, Config{}.withNative(false))
 		defer r.Close()
-		r.global.setOwnRaw(r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(*Runtime, Value, []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(*Runtime, Value, []Value) (Value, error) {
 			return Undefined, nil
 		})), propDefault)
 		if _, err := r.Run(compileForTest(t, setup)); err != nil {
@@ -298,7 +297,7 @@ func TestJITInNestedReads(t *testing.T) {
 		if err != nil {
 			return "throws " + err.Error()
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}()
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
@@ -309,7 +308,7 @@ func TestJITInNestedReads(t *testing.T) {
 			defer r.Close()
 			r.SetJITWarmUp(1, 1)
 			probes, closed := 0, 0
-			r.global.setOwnRaw(r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+			r.objSetOwnRaw(r.global, r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 				probes++
 				if probes%5 == 0 {
 					// Under the levels: the cache flushed, and their callers'
@@ -345,7 +344,7 @@ func TestJITInNestedReads(t *testing.T) {
 			if err != nil {
 				got = "throws " + err.Error()
 			} else {
-				got = v.String().Go()
+				got = r.strGo(v.String())
 			}
 			if got != want {
 				i := 0
@@ -442,7 +441,7 @@ func TestJITInRebinds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %.300s, want %.300s", got, want)
 			}
 			ins, fall, _, ends := r.JITInCounts()
@@ -501,7 +500,7 @@ func TestJITInLearnsTargets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("got %s, want %s", got, want)
 			}
 			ins, fall, att, reg := r.JITInCounts()
@@ -601,7 +600,7 @@ func TestJITInFromInlined(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				i := 0
 				for i < len(got) && i < len(want) && got[i] == want[i] {
 					i++
@@ -673,7 +672,7 @@ func TestJITFrameStrideAndDepthWord(t *testing.T) {
 						break
 					}
 					end := si + cur.frameEnd()
-					walk = append(walk, level{base, end, math.Float64bits(r.stack[end-3].num)})
+					walk = append(walk, level{base, end, uint64(r.stack[end-6])})
 					w, ok2 := r.jitRegWalk(base)
 					if !ok2 {
 						break
@@ -787,8 +786,8 @@ func TestJITInMakeFramesDoesNotPinOuterRun(t *testing.T) {
 		if jitOn {
 			r.SetJITWarmUp(1, 1)
 		}
-		r.global.setOwnRaw(r.atoms.intern("pinHost"), Obj(r.newNativeFunc("pinHost", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
-			if jitOn && len(args) > 0 && args[0].IsNumber() && int(args[0].num)%17 == 5 {
+		r.objSetOwnRaw(r.global, r.atoms.intern("pinHost"), Obj(r.newNativeFunc("pinHost", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+			if jitOn && len(args) > 0 && args[0].IsNumber() && int(args[0].Number())%17 == 5 {
 				epoch += 4 * jitFlushAge
 				setEpoch(epoch)
 				rt.jit.flush()
@@ -809,7 +808,7 @@ func TestJITInMakeFramesDoesNotPinOuterRun(t *testing.T) {
 		}
 		var n [4]uint64
 		n[0], n[1], n[2], n[3] = r.JITInCounts()
-		return v.String().Go(), n, r
+		return r.strGo(v.String()), n, r
 	}
 	want, _, wantRT := run(t, false, false)
 	wantRT.Close()
@@ -925,7 +924,7 @@ func TestJITInEndTailCallKeepsCallerWindow(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("got %.200s, want %.200s", got, want)
 				}
 				ins, fall, att, ends := r.JITInCounts()
@@ -996,7 +995,7 @@ func TestJITInFromInlinedOfNativeCallee(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				i := 0
 				for i < len(got) && i < len(want) && got[i] == want[i] {
 					i++

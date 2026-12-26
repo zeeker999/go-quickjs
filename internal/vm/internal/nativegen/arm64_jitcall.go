@@ -1,14 +1,15 @@
 package nativegen
 
 import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
 
 // jitCall is amd64's (amd64_jitcall.go): rC the address of the function's
-// Value, rK the level's context, rCtx its native context; on at cont with
-// x0 the level's context, as from jitBack; to leaf with r9 the callee's
+// 8-byte Value, rK the level's context, rCtx its native context; on at cont
+// with x0 the level's context, as from jitBack; to leaf with r9 the callee's
 // register code and the flags of its kind's compare with regLeafArg; to
 // fail with rK the level's context.
 func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
@@ -17,21 +18,12 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Store(rCtx, scr(sSaved), ZR)
 	a.Store(rCtx, scr(sV1), rC)
 	a.Load(r9, rC, 0)
-	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, fail)
-	a.Load(rS, rC, 8)
-	a.LoadU16(rD, rS, offObjFlags)
-	a.TstImm(rD, uint64(objHasData), false)
-	a.BCond(EQ, fail)
-	a.Load(rD, rS, sizeObj+offExtData)
-	g.cmpMem(rD, rCtx, ncFuncT)
-	a.BCond(NE, fail)
-	a.Load(rD, rS, sizeObj+offExtData+8)
+	g.valToFuncData(rD, r9, r8, fail)
 	a.LoadU8(r8, rD, offFDBound)
 	a.Cbnz(r8, fail, false)
-	a.Load(rT, rD, off("funcData.extra"))
+	a.Load(rT, rD, offFDExtra)
 	a.Cbnz(rT, fail, true)
-	a.Load(rC, rD, offFdClosure)
+	a.Load(rC, rD, offFDClosure)
 	a.Cbz(rC, fail, true)
 	a.Store(rCtx, scr(sV0), rC)
 	a.Load(rS, rCtx, ncRT)
@@ -64,7 +56,7 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	}
 	// Room, a frame, no interrupt due, as jitIn's; rS the runtime.
 	a.Load(rD, rS, offRtStackTop)
-	a.AddImm(rD, rD, 2, true)
+	a.AddImm(rD, rD, bytecode.RFrameRecRegs, true)
 	a.Store(rCtx, scr(sBase), rD)
 	a.LoadS32(r8, r9, offRCNumRegs)
 	a.Op(Add, r8, r8, rD, true)
@@ -88,10 +80,17 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Adr(rT, cont)
 	a.Store(rK, abi.OffGoResume, rT)
 	g.jitSetUp()
-	// The callee's window: its function, its this.
+	// The callee's window: its function, its this. Raise stackHigh past the
+	// window slots written before bridgeCheck/enter can bail to failN.
 	a.Load(rD, rCtx, scr(sBase))
+	a.AddImm(rW, rD, 2, true)
+	hiOK := a.NewLabel()
+	g.cmpMem(rW, r9, offRtStackHigh)
+	a.BCond(LE, hiOK)
+	a.Store(r9, offRtStackHigh, rW)
+	a.Bind(hiOK)
 	a.Load(rT, r9, offRtStack)
-	a.AddLsl(rD, rT, rD, 4)
+	a.AddLsl(rD, rT, rD, 3)
 	a.Store(rCtx, scr(sWin), rD)
 	g.jitCopy(0, func() { a.Load(rC, rCtx, scr(sV1)) })
 	g.jitCopy(1, func() {
@@ -105,6 +104,10 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.AddImm(rW, rCtx, int64(off("nativeCtx.jitE")+offERC), true)
 	a.Load(rC, rCtx, scr(sRC))
 	g.ptrTo()
+	// Store callee Object Ref into jitE.callee for regFrameEnter.
+	a.Load(rC, rCtx, scr(sV1))
+	a.LoadU32(rC, rC, 0)
+	a.Store32(rCtx, off("nativeCtx.jitE")+offECallee, rC)
 	// The level's context again: the barrier's slow path (ptrTo) uses rK.
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(rD, rD, abi.OffIn)
@@ -141,16 +144,16 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	g.incMem(r8, 0, 1)
 	a.Bind(plain)
 	inputs()
-	g.jitting, g.entFast, g.callCount = true, true, s.count
+	g.jitting, g.callCount = true, s.count
 	g.enter(enterCall, failN)
 	a.Bind(bridged)
 	a.MovImm(rW, 0)
 	g.bridging = true
 	g.enter(enterCall, failN)
-	g.jitting, g.entFast, g.bridging, g.callCount = false, false, false, 0
-	for len(g.calls) != 0 || len(g.near) != 0 {
-		fs := append(g.near, g.calls...)
-		g.near, g.calls = nil, nil
+	g.jitting, g.bridging, g.callCount = false, false, 0
+	for len(g.late) != 0 || len(g.calls) != 0 || len(g.near) != 0 {
+		fs := append(append(g.late, g.near...), g.calls...)
+		g.late, g.near, g.calls = nil, nil, nil
 		for _, f := range fs {
 			f()
 		}

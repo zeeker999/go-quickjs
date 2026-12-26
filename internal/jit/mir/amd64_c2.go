@@ -412,6 +412,8 @@ func (c *compiler) c2Want(catch, kept bool) {
 // in.
 func (c *compiler) c2Routine(l amd64.Label) bool {
 	return c.refStoringUsed && l == c.refStoring ||
+		c.rememberObjUsed && l == c.rememberObj ||
+		c.elemBarrierUsed && l == c.elemBarrier ||
 		c.probeUsed[0] && l == c.probe[0] || c.probeUsed[1] && l == c.probe[1] ||
 		c.numberUsed && (l == c.numberStr || l == c.numberInt32) ||
 		c.stringAddUsed && l == c.stringAddStr || c.refClearUsed && l == c.refClear || c.c2RtOf(l)

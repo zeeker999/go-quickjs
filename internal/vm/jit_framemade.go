@@ -135,20 +135,27 @@ func jitMadeRoomOf(made ssa.FrameMade, n int) int {
 func (r *Runtime) jitFillMade(pool *abi.ObjectPool) {
 	src := (*jitPoolSource)(pool.Source)
 	clear(pool.Objects[:])
-	pool.Count, pool.Proto = 0, nil
+	clear(pool.Refs[:])
+	pool.Count, pool.Proto, pool.ProtoRef = 0, nil, 0
+	if r.jit != nil {
+		prev := r.jit.fillingPool
+		r.jit.fillingPool = pool
+		defer func() { r.jit.fillingPool = prev }()
+	}
 	realm, room, n := src.realm, int(pool.Room), int(pool.Size)
 	if src.made == ssa.MadeRest {
 		for i := range n {
-			a := newArrayObject(realm.proto.array, room)
-			e := a.elemsOf()
+			a := r.newArrObj(realm.proto.array, room)
+			e := r.objElems(a)
+			r.objSetElemsLen(a, 0)
 			for j := range e {
 				e[j] = elemHole
 			}
-			a.extOf().elems = e[:0]
 			r.ensureShape(a)
-			pool.Objects[i] = unsafe.Pointer(a)
+			pool.Refs[i] = uint32(a)
+			pool.Count = uint64(i + 1)
 		}
-		pool.Count, pool.Proto = uint64(n), unsafe.Pointer(realm.proto.array)
+		pool.ProtoRef = uint32(realm.proto.array)
 		return
 	}
 	if t := realm.argsLayouts[0]; t == nil || t.proto != realm.proto.object {
@@ -163,9 +170,14 @@ func (r *Runtime) jitFillMade(pool *abi.ObjectPool) {
 		return
 	}
 	for i := range n {
-		ao := newArgumentsStorage(t, room)
-		ao.setProperties(0, realm.throwTypeErrorPair, realm.arrayValuesFn)
-		pool.Objects[i] = unsafe.Pointer(&ao.Object)
+		o := r.newShapedLiteral(t, ClassArguments, 3)
+		r.objEnsureElemsCap(o, room)
+		r.objSetElemsLen(o, 0)
+		r.objAppendVal(o, Int(0))
+		r.objAppendVal(o, realm.throwTypeErrorPair)
+		r.objAppendVal(o, Obj(realm.arrayValuesFn))
+		pool.Refs[i] = uint32(o)
+		pool.Count = uint64(i + 1)
 	}
-	pool.Count, pool.Proto = uint64(n), unsafe.Pointer(realm.proto.object)
+	pool.ProtoRef = uint32(realm.proto.object)
 }

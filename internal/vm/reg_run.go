@@ -82,6 +82,10 @@ type regCode struct {
 	// the call's, or the global object for a plain call where it coerces
 	// its this. In the padding after typed.
 	jitIn bool
+	// applyFast marks untyped wide non-suspending non-constructor closures
+	// without direct eval whose regTyped lookup is settled (nil), allowing
+	// native applyW to enter them directly without calling nativeApply.
+	applyFast bool
 	// leafArg is the parameter a regLeafArg body returns, and leafVal the
 	// value a regLeafConst body does.
 	leafArg int32
@@ -168,6 +172,23 @@ func (r *Runtime) runReg(f *frame, c *regCode, start int) (Value, error) {
 	var w bytecode.RInstr
 	for {
 		w = regAt(code, pc)
+		if heapRecordEnabled {
+			prevPC := pc
+			if pc = regTable[w.Op()](regs, w, pc, st); pc < 0 {
+				if pc == regDone {
+					r.heapRecStep(st, regs, w, prevPC, pc)
+					break
+				}
+				pc = ^pc
+				w = regAt(code, pc)
+				if pc = regSlowTable[w.Op()](regs, w, pc, st); pc < 0 {
+					r.heapRecStep(st, regs, w, prevPC, pc)
+					break
+				}
+			}
+			r.heapRecStep(st, regs, w, prevPC, pc)
+			continue
+		}
 		if pc = regTable[w.Op()](regs, w, pc, st); pc < 0 {
 			if pc == regDone {
 				break

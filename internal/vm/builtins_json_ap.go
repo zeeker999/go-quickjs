@@ -11,7 +11,7 @@ func (e *jsonEncoder) apply(holder Value, key Atom, v Value) (Value, error) {
 		if err != nil {
 			return Undefined, err
 		}
-		if isCallable(tj) {
+		if e.rt.isCallable(tj) {
 			e.argv[0] = Str(e.rt.keyText(key))
 			v, err = e.rt.callDirect(tj, v, e.argv[:1])
 			if err != nil {

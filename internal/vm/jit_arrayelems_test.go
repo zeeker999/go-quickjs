@@ -64,8 +64,8 @@ func TestJITArrayElements(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.String().Go() != want.String().Go() {
-					t.Errorf("%s, the interpreter %s", got.String().Go(), want.String().Go())
+				if r.strGo(got.String()) != r.strGo(want.String()) {
+					t.Errorf("%s, the interpreter %s", r.strGo(got.String()), r.strGo(want.String()))
 				}
 				if known < c.arrays {
 					t.Errorf("%d accesses of a known Array in any compile, want %d", known, c.arrays)

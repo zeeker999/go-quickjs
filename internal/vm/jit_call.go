@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
@@ -327,7 +328,7 @@ type jitRegTargets struct {
 	n       int
 	generic bool
 	sites   [jitCallTargets]ssa.CallSite
-	objs    [jitCallTargets]*Object
+	objs    [jitCallTargets]Object
 	cls     [jitCallTargets]*closure
 }
 
@@ -372,7 +373,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				same = jitRegSameTemplate(l.nativeCalls, rpc, e.callee, e.cl)
 				byCode = same >= 0
 			}
-			if !q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, byCode, false) {
+			if !q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, 0, byCode, false) {
 				t.generic = true
 			}
 			switch {
@@ -381,7 +382,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				// written anew, never in place (jitLearnedByCode); or by
 				// its code, of a closure that died: of this one now.
 				l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, e.cl, e.callee)
-			case same < 0 && t.n != 0 && l != nil && !at.has(func(x *jitInline) bool { return x.obj.is(e.callee) }):
+			case same < 0 && t.n != 0 && l != nil && !at.has(func(x *jitInline) bool { return x.byCode && x.sameCode(e.cl) || x.obj.is(e.callee) }):
 				x := jitLearn(rpc, e.cl, e.callee)
 				x.byCode = byCode
 				l.nativeCalls = append(l.nativeCalls, x)
@@ -393,7 +394,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// (jitRegViaSeen) -- what a site the interpreter had made the
 			// call's own (callThrough) taught.
 			n := t.n
-			if !q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, false, true) {
+			if !q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, 0, false, true) {
 				t.generic = true
 			}
 			if t.n > n && !at.has(func(x *jitInline) bool { return x.via && x.obj.is(e.callee) }) {
@@ -402,7 +403,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				l.nativeCalls = append(l.nativeCalls, x)
 			}
 		} else {
-			unfilled = e.callee == nil
+			unfilled = e.callee == 0
 		}
 	}
 	if !newW && w.Op() != bytecode.RApplyArgs {
@@ -421,7 +422,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				if fe.via {
 					if method && argc >= 1 && l != nil {
 						n := t.n
-						if !q.addTarget(t, pc, argc, method, fe.o, fe.cl, rc, nil, nil, false, true) {
+						if !q.addTarget(t, pc, argc, method, fe.o, fe.cl, rc, nil, 0, false, true) {
 							t.generic = true
 						}
 						if t.n > n && !at.has(func(x *jitInline) bool { return x.via && x.obj.is(fe.o) }) {
@@ -448,14 +449,14 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				}
 				byCode := fe.byCode || same >= 0 || jitRegMadeByIn(q.cl, fe.cl, calls) || l != nil && jitLearnedTemplateByCode(l.nativeCalls, fe.cl)
 				n := t.n
-				if !q.addTarget(t, pc, argc, method, fe.o, fe.cl, rc, nil, nil, byCode, false) {
+				if !q.addTarget(t, pc, argc, method, fe.o, fe.cl, rc, nil, 0, byCode, false) {
 					t.generic = true
 				}
 				switch {
 				case same >= 0 && (!l.nativeCalls[same].byCode || l.nativeCalls[same].closure() == nil) && t.n != 0:
 					l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, fe.cl, fe.o)
 				case same < 0 && t.n > n && l != nil && !at.has(func(x *jitInline) bool {
-					return x.byCode && x.sameCode(fe.cl) || fe.o != nil && x.obj.is(fe.o)
+					return x.byCode && x.sameCode(fe.cl) || fe.o != 0 && x.obj.is(fe.o)
 				}):
 					x := jitLearn(rpc, fe.cl, fe.o)
 					x.byCode = byCode
@@ -477,7 +478,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 		// the first compile (regNowTarget).
 		if g, cl, rc := src.now(int(rpc), w, true); cl != nil {
 			if n := t.n; rc != nil {
-				q.addTarget(t, pc, argc, method, g, cl, rc, nil, nil, false, true)
+				q.addTarget(t, pc, argc, method, g, cl, rc, nil, 0, false, true)
 				if t.n > n {
 					x := jitLearn(rpc, cl, g)
 					x.via = true
@@ -497,7 +498,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 		// RegExp's runBlock0, whose loops each call Exec.
 		if o, cl, rc := src.now(int(rpc), w, false); cl != nil {
 			if n := t.n; rc != nil {
-				q.addTarget(t, pc, argc, method, o, cl, rc, nil, nil, false, false)
+				q.addTarget(t, pc, argc, method, o, cl, rc, nil, 0, false, false)
 				if t.n > n {
 					l.nativeCalls = append(l.nativeCalls, jitLearn(rpc, cl, o))
 				}
@@ -519,7 +520,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				continue
 			}
 			n := t.n
-			q.addTarget(t, pc, argc, method, c.o, c.cl, rc, nil, nil, false, false)
+			q.addTarget(t, pc, argc, method, c.o, c.cl, rc, nil, 0, false, false)
 			if t.n > n && !at.has(func(x *jitInline) bool { return x.obj.is(c.o) }) {
 				l.nativeCalls = append(l.nativeCalls, jitLearn(rpc, c.cl, c.o))
 			}
@@ -553,7 +554,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// One learned by its code is of its template (jitInline's
 			// tmpl), its object any of its closures' or none.
 			cl, o, parent := x.closure(), x.object(), x.parentClass()
-			if cl != nil && (o != nil || x.byCode) && (parent != nil || !x.parent.set()) {
+			if cl != nil && (o != 0 || x.byCode) && (parent != 0 || !x.parent.set()) {
 				q.addTarget(t, pc, argc, method, o, cl, src.reg(cl), x.pool, parent, x.byCode && !x.via, x.via)
 			}
 		}
@@ -630,7 +631,7 @@ func (a *jitLearnedAtCall) has(f func(x *jitInline) bool) bool {
 
 // regAddTarget adds to t the native call of o, cl's, running rc, at the
 // program's instruction pc (regCallSite), unless t has it (addTarget).
-func (f *jitRegFeedback) regAddTarget(t *jitRegTargets, pc, argc int, method bool, o *Object, cl *closure, rc *regCode, pool *abi.ObjectPool, parent *Object, byCode, via bool) {
+func (f *jitRegFeedback) regAddTarget(t *jitRegTargets, pc, argc int, method bool, o Object, cl *closure, rc *regCode, pool *abi.ObjectPool, parent Object, byCode, via bool) {
 	q := f.callCtx()
 	q.addTarget(t, pc, argc, method, o, cl, rc, pool, parent, byCode, via)
 }
@@ -640,13 +641,13 @@ func (f *jitRegFeedback) regAddTarget(t *jitRegTargets, pc, argc int, method boo
 // code, or one called through Function.prototype.call where the other is
 // not (via). A call by code takes the place of one of an object of the
 // same function. It reports whether the target is represented in t.
-func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o *Object, cl *closure, rc *regCode, pool *abi.ObjectPool, parent *Object, byCode, via bool) bool {
+func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o Object, cl *closure, rc *regCode, pool *abi.ObjectPool, parent Object, byCode, via bool) bool {
 	for i := 0; i < t.n; i++ {
 		s := &t.sites[i]
 		if (s.Via != 0) != via {
 			return false
 		}
-		if s.ByCode != 0 && jitRegSameCode(*s, cl) || s.Callee == uintptr(unsafe.Pointer(o)) && !byCode {
+		if s.ByCode != 0 && jitRegSameCode(*s, cl) || s.Callee == uintptr(o) && !byCode {
 			return true
 		}
 		if byCode && jitRegSameClosureCode(t.cls[i], cl) {
@@ -656,7 +657,7 @@ func (q *jitCallCtx) addTarget(t *jitRegTargets, pc, argc int, method bool, o *O
 			copy(t.objs[i:t.n], t.objs[i+1:t.n])
 			copy(t.cls[i:t.n], t.cls[i+1:t.n])
 			t.n--
-			t.sites[t.n], t.objs[t.n], t.cls[t.n] = ssa.CallSite{}, nil, nil
+			t.sites[t.n], t.objs[t.n], t.cls[t.n] = ssa.CallSite{}, 0, nil
 			break
 		}
 	}
@@ -748,17 +749,22 @@ func (r *Runtime) jitRegSeenCalleesAtInto(cl *closure, rc *bytecode.RegCode, rea
 // appended where out has it not; out as it was otherwise.
 func (r *Runtime) jitRegTakeSeenCallee(cl *closure, key Atom, c *propCache, out []jitCallee) []jitCallee {
 	h := c.p1
-	if c.p2 != nil {
+	if c.p2 != 0 {
 		h = c.p2
 	}
-	if c.shape == nil || c.shape == noShape || c.shape == dictShape || c.getter || h == nil || c.idx < 0 || int(c.idx) >= int(h.valn) {
+	if c.shape == nil || c.shape == noShape || c.shape == dictShape || c.getter || h == 0 || h == absentHolder {
 		return out
 	}
-	prop := h.propAt(c.idx)
-	if prop.key != key || prop.flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || !prop.value.IsObject() {
+	sh := r.objShape(h)
+	if sh == nil || c.idx < 0 || int(c.idx) >= int(r.objValn(h)) || int(c.idx) >= len(sh.keys) {
 		return out
 	}
-	mo, mc := r.jitCallableClosure(cl, prop.value.Object())
+	pk := sh.keys[c.idx]
+	val := r.objValAt(h, int(c.idx))
+	if pk.key != key || pk.flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || !val.IsObject() {
+		return out
+	}
+	mo, mc := r.jitCallableClosure(cl, val.Object())
 	if mc == nil {
 		return out
 	}
@@ -820,8 +826,12 @@ func jitRegOwnTemplate(caller, cl *closure) bool {
 	if caller == nil || cl == nil || cl.realm != caller.realm || cl.closureCode == nil {
 		return false
 	}
-	for _, k := range caller.consts {
-		if t := k.template(); t != nil && t.closureCode == cl.closureCode {
+	consts := caller.fn.Constants
+	if caller.reg != nil && caller.reg.rc.Constants != nil {
+		consts = caller.reg.rc.Constants
+	}
+	for _, k := range consts {
+		if k.Kind == bytecode.ConstFunction && k.Fn == cl.fn {
 			return true
 		}
 	}
@@ -843,7 +853,7 @@ func jitRegOwnTemplate(caller, cl *closure) bool {
 // construction's
 // (pool), a call through Function.prototype.call's (via) or a loop's
 // (forEach), whose objects their code reads.
-func jitRegSameTemplate(list []jitInline, rpc int32, o *Object, cl *closure) int {
+func jitRegSameTemplate(list []jitInline, rpc int32, o Object, cl *closure) int {
 	if cl == nil {
 		return -1
 	}
@@ -862,7 +872,7 @@ func jitRegSameTemplate(list []jitInline, rpc int32, o *Object, cl *closure) int
 // jitRegSameCode reports whether site, checked by its function's code,
 // calls cl's.
 func jitRegSameCode(site ssa.CallSite, cl *closure) bool {
-	return site.ByCode == uintptr(unsafe.Pointer(cl.fn)) && site.Env == uintptr(unsafe.Pointer(cl.env)) && site.Realm == uintptr(unsafe.Pointer(cl.realm))
+	return site.ByCode == uintptr(unsafe.Pointer(cl.fn)) && site.Env == uintptr(cl.env) && site.Realm == uintptr(unsafe.Pointer(cl.realm))
 }
 
 // jitRegCallKind reports whether e, a call site's cache, holds a callee the
@@ -877,14 +887,14 @@ func jitRegCallKind(e *regCallCache) bool {
 	}
 	switch e.kind &^ regCallMarks {
 	case regCallEnter, regCallThis, regCallObjThis:
-		return e.callee != nil && e.cl != nil
+		return e.callee != 0 && e.cl != nil
 	}
 	return false
 }
 
 // jitRegCallKnown reports whether l, what a function's register code
 // learned, knows that its call at register pc rpc calls o.
-func jitRegCallKnown(l *jitEntry, rpc int32, o *Object) bool {
+func jitRegCallKnown(l *jitEntry, rpc int32, o Object) bool {
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
 		if x.pc == rpc && x.obj.is(o) {
@@ -915,18 +925,18 @@ func (r *Runtime) jitRegCallSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, 
 // arrowBound), so the call learns it from the function it called, as V8's
 // call feedback holds the closure whatever its context; nil for any
 // other.
-func (r *Runtime) jitRegSharedArrow(callee Value, argc int) (*Object, *closure) {
+func (r *Runtime) jitRegSharedArrow(callee Value, argc int) (Object, *closure) {
 	if !callee.IsObject() {
-		return nil, nil
+		return 0, nil
 	}
 	o := callee.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || !fd.arrow || fd.closure == nil || fd.extra == nil || fd.extra.lexThisRef == nil || !fd.extra.lexThisRef.init {
-		return nil, nil
+		return 0, nil
 	}
 	cl := fd.closure
 	if cl.reg == nil || !r.jitRegCallable(o, cl, cl.reg, argc) {
-		return nil, nil
+		return 0, nil
 	}
 	return o, cl
 }
@@ -950,7 +960,7 @@ func (r *Runtime) jitRegCallKnownTarget(l *jitEntry, caller *closure, rpc int, c
 		return false
 	}
 	o := callee.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.bound || fd.native != nil {
 		return false
 	}
@@ -993,7 +1003,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			return false
 		}
 	}
-	var o, parent *Object
+	var o, parent Object
 	var cl *closure
 	switch w.Op() {
 	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
@@ -1003,7 +1013,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		}
 		ce := &calls[w.C()]
 		if !jitRegCallKind(ce) || ce.rc != ce.cl.reg || !r.jitRegCallable(ce.callee, ce.cl, ce.rc, int(w.X())) {
-			if o, cl = r.jitRegSharedArrow(callee, int(w.X())); o == nil {
+			if o, cl = r.jitRegSharedArrow(callee, int(w.X())); o == 0 {
 				return false
 			}
 			break
@@ -1013,12 +1023,12 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		// The function f.apply(x, arguments) called, which no cache holds:
 		// callee, if apply was the realm's -- learned once the forwards
 		// settle (jitRegForwardSeen).
-		if !callee.IsObject() || r.applyFn == nil || !applied && (!r.stack[jitRegWindowOf(f, c)+int(w.B())+1].IsObject() ||
+		if !callee.IsObject() || r.applyFn == 0 || !applied && (!r.stack[jitRegWindowOf(f, c)+int(w.B())+1].IsObject() ||
 			r.stack[jitRegWindowOf(f, c)+int(w.B())+1].Object() != r.applyFn) {
 			return false
 		}
 		o = callee.Object()
-		if fd := o.fn(); fd != nil && fd.closure != nil && r.jitRegCallable(o, fd.closure, fd.closure.reg, 0) {
+		if fd := r.objFn(o); fd != nil && fd.closure != nil && r.jitRegCallable(o, fd.closure, fd.closure.reg, 0) {
 			cl = fd.closure
 		}
 		if learned, done := r.jitRegForwardSeen(f, c, e, rpc, o, cl); done || cl == nil {
@@ -1180,11 +1190,11 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 // a loop's (forEach) -- what a compile asks of its function: a list of
 // its own, the one given left as it was, which a snapshot's copy may hold
 // while a worker reads it (jitSnapshot's derivations).
-func jitLearnedByCode(list []jitInline, i int, cl *closure, o *Object) []jitInline {
+func jitLearnedByCode(list []jitInline, i int, cl *closure, o Object) []jitInline {
 	out := slices.Clone(list)
 	x := &out[i]
 	x.byCode = true
-	if cl != nil && o != nil {
+	if cl != nil && o != 0 {
 		if x.forEach {
 			x.cb, x.cbObj = jitWeakClosureOf(cl), jitWeakObjOf(o)
 		} else {
@@ -1212,8 +1222,8 @@ func jitLearnedByCode(list []jitInline, i int, cl *closure, o *Object) []jitInli
 // it makes for each record at its sixteen sites had its code compiled
 // again sixteen times, the rest of each invocation run in baseline
 // code. It is list itself where none is learned so.
-func jitLearnedByCodeAll(list []jitInline, cl *closure, o *Object) []jitInline {
-	if cl == nil || o == nil {
+func jitLearnedByCodeAll(list []jitInline, cl *closure, o Object) []jitInline {
+	if cl == nil || o == 0 {
 		return list
 	}
 	var out []jitInline
@@ -1266,9 +1276,9 @@ func jitRegGenericNew(l *jitEntry, rpc int) bool {
 // jitRegCallee is the function the call at register pc rpc of c, whose
 // window starts at wb, calls, read before Go makes the call, which writes
 // its result over it: call_w's and call_method_w's, nil for any other.
-func (r *Runtime) jitRegCallee(c *regCode, wb, rpc int) *Object {
+func (r *Runtime) jitRegCallee(c *regCode, wb, rpc int) Object {
 	if rpc >= len(c.rc.Code) {
-		return nil
+		return 0
 	}
 	switch w := regAt(c.code, rpc); w.Op() {
 	case bytecode.RCallW, bytecode.RCallMW:
@@ -1276,7 +1286,7 @@ func (r *Runtime) jitRegCallee(c *regCode, wb, rpc int) *Object {
 			return r.stack[i].Object()
 		}
 	}
-	return nil
+	return 0
 }
 
 // jitRegGenericSeen learns in l, after Go made the call at register pc rpc
@@ -1289,8 +1299,8 @@ func (r *Runtime) jitRegCallee(c *regCode, wb, rpc int) *Object {
 // that learns no function to call natively there had left native code at
 // each such call, the exit teaching nothing: x.toString() of objects and
 // numbers, at every number. A call whose sites are none is Go's already.
-func jitRegGenericSeen(l *jitEntry, rpc int, o *Object) bool {
-	fd := o.fn()
+func (r *Runtime) jitRegGenericSeen(l *jitEntry, rpc int, o Object) bool {
+	fd := r.objFn(o)
 	if l == nil || fd == nil || fd.closure != nil && !fd.bound || slices.Contains(l.genericCalls, int32(rpc)) {
 		return false
 	}
@@ -1337,10 +1347,10 @@ func (r *Runtime) jitRegLeafMissed(f *frame, c *regCode, l *jitEntry, wb, rpc in
 	}
 	o := callee.Object()
 	e := &calls[w.C()]
-	if e.kind&^regCallMarks != regCallNative || e.callee == nil || o == r.callFn {
+	if e.kind&^regCallMarks != regCallNative || e.callee == 0 || o == r.callFn {
 		return false
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.native == nil || fd.bound {
 		return false
 	}
@@ -1421,7 +1431,7 @@ func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	}
 	o := callee.Object()
 	var cl *closure
-	if fd := o.fn(); fd != nil {
+	if fd := r.objFn(o); fd != nil {
 		cl = fd.closure
 	}
 	met := slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool {
@@ -1491,7 +1501,7 @@ func (r *Runtime) jitRegInlinePolyMissed(f *frame, c *regCode, wb, rpc int) bool
 	}
 	o := callee.Object()
 	var cl *closure
-	if fd := o.fn(); fd != nil {
+	if fd := r.objFn(o); fd != nil {
 		cl = fd.closure
 	}
 	if slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool {
@@ -1532,7 +1542,7 @@ func (r *Runtime) jitRegCallRepeats(f *frame, c *regCode, e *jitRegEntry, rpc in
 	if e == nil || e.life == nil || e.invalid || e.code == nil || !e.life.reopt || rpc >= len(c.rc.Code) {
 		return false
 	}
-	var o *Object
+	var o Object
 	var cl *closure
 	switch w := regAt(c.code, rpc); w.Op() {
 	case bytecode.RCallW, bytecode.RCallMW:
@@ -1550,13 +1560,13 @@ func (r *Runtime) jitRegCallRepeats(f *frame, c *regCode, e *jitRegEntry, rpc in
 			return false
 		}
 		o = callee.Object()
-		if fd := o.fn(); fd != nil {
+		if fd := r.objFn(o); fd != nil {
 			cl = fd.closure
 		}
 	default:
 		return false
 	}
-	if o == nil || cl == nil {
+	if o == 0 || cl == nil {
 		return false
 	}
 	is := func(p int32, byCode bool, obj jitWeakObj, tcl jitWeakClosure) bool {
@@ -1616,7 +1626,7 @@ func (r *Runtime) jitRegCallSettling(l *jitEntry, c *regCode, rpc int, x jitInli
 func (r *Runtime) jitRegCallTarget(l *jitEntry, w bytecode.RInstr, x jitInline) bool {
 	if w.Op() == bytecode.RNewW {
 		o := x.object()
-		if o == nil {
+		if o == 0 {
 			// Died while the call settled: as never met.
 			return false
 		}
@@ -1634,13 +1644,13 @@ func (r *Runtime) jitRegCallTarget(l *jitEntry, w bytecode.RInstr, x jitInline) 
 // it: the nearest instruction before rpc that writes reg (its A) is that
 // read (regDefined). nil for any other. What it finds is a guess the
 // construction checks.
-func (f *jitRegFeedback) regConstructorNow(rpc, reg int) *Object {
+func (f *jitRegFeedback) regConstructorNow(rpc, reg int) Object {
 	for q := rpc - 1; q >= 0 && q < len(f.rc.Code); q-- {
 		if int(f.rc.Code[q].A()) == reg {
 			return f.regConstructorAt(q, reg)
 		}
 	}
-	return nil
+	return 0
 }
 
 // regNowTarget is the function a call at register pc rpc, w, that the
@@ -1650,24 +1660,24 @@ func (f *jitRegFeedback) regConstructorNow(rpc, reg int) *Object {
 // function (regConstructorNow), of typed code its typed twin's
 // (jitTypedCallee). cl is nil for none; rc nil where it has no register
 // code.
-func (f *jitRegFeedback) regNowTarget(rpc int, w bytecode.RInstr, method bool) (*Object, *closure, *regCode) {
+func (f *jitRegFeedback) regNowTarget(rpc int, w bytecode.RInstr, method bool) (Object, *closure, *regCode) {
 	reg := int(w.A())
 	for q := rpc - 1; q >= 0 && q < len(f.rc.Code); q-- {
 		if int(f.rc.Code[q].A()) == reg {
 			return f.regNowTargetAt(q, w, method)
 		}
 	}
-	return nil, nil, nil
+	return 0, nil, nil
 }
 
 // regNowTargetAt is regNowTarget's of q, the nearest instruction before
 // the call that writes its window's first register.
-func (f *jitRegFeedback) regNowTargetAt(q int, w bytecode.RInstr, method bool) (*Object, *closure, *regCode) {
+func (f *jitRegFeedback) regNowTargetAt(q int, w bytecode.RInstr, method bool) (Object, *closure, *regCode) {
 	r := f.fb.r
 	if method {
 		g, cl := f.regViaAt(q)
 		if cl == nil {
-			return nil, nil, nil
+			return 0, nil, nil
 		}
 		rc := cl.reg
 		if rc == nil {
@@ -1676,12 +1686,12 @@ func (f *jitRegFeedback) regNowTargetAt(q int, w bytecode.RInstr, method bool) (
 		return g, cl, rc
 	}
 	o := f.regConstructorAt(q, int(w.A()))
-	if o == nil {
-		return nil, nil, nil
+	if o == 0 {
+		return 0, nil, nil
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.bound || fd.native != nil {
-		return nil, nil, nil
+		return 0, nil, nil
 	}
 	cl := fd.closure
 	rc := cl.reg
@@ -1711,15 +1721,15 @@ func jitCallUnfilled(calls []regCallCache, w bytecode.RInstr, method bool, argc 
 	if jitRegCallKind(e) || e.kind&regCallThrough != 0 && method && argc >= 1 && e.cl != nil && e.rc != nil && learned {
 		return false
 	}
-	return e.callee == nil
+	return e.callee == 0
 }
 
 // regConstructorAt is regConstructorNow's of q, the nearest instruction
 // before the call that writes reg.
-func (f *jitRegFeedback) regConstructorAt(q, reg int) *Object {
+func (f *jitRegFeedback) regConstructorAt(q, reg int) Object {
 	v, ok := f.regDefined(q+1, reg)
 	if !ok || !v.IsObject() {
-		return nil
+		return 0
 	}
 	return v.Object()
 }
@@ -1729,52 +1739,52 @@ func (f *jitRegFeedback) regConstructorAt(q, reg int) *Object {
 // that fills the window read the method of G, the value its register held
 // then as the binding read before it holds it now (regDefined), and the
 // method G has now is the realm's Function.prototype.call -- or nil.
-func (f *jitRegFeedback) regViaNow(rpc, win int) (*Object, *closure) {
-	if f.fb.r.callFn == nil || f.fb.cl == nil {
-		return nil, nil
+func (f *jitRegFeedback) regViaNow(rpc, win int) (Object, *closure) {
+	if f.fb.r.callFn == 0 || f.fb.cl == nil {
+		return 0, nil
 	}
 	for q := rpc - 1; q >= 0 && q < len(f.rc.Code); q-- {
 		if int(f.rc.Code[q].A()) == win {
 			return f.regViaAt(q)
 		}
 	}
-	return nil, nil
+	return 0, nil
 }
 
 // regViaAt is regViaNow's of q, the nearest instruction before the call
 // that writes its window's register.
-func (f *jitRegFeedback) regViaAt(q int) (*Object, *closure) {
+func (f *jitRegFeedback) regViaAt(q int) (Object, *closure) {
 	r := f.fb.r
 	cl := f.fb.cl
 	w := f.rc.Code[q]
-	if r.callFn == nil || cl == nil || w.Op() != bytecode.RGetMethodW {
-		return nil, nil
+	if r.callFn == 0 || cl == nil || w.Op() != bytecode.RGetMethodW {
+		return 0, nil
 	}
 	site := int(w.C())
 	if site >= len(f.rc.SiteName) || int(f.rc.SiteName[site]) >= len(cl.names) {
-		return nil, nil
+		return 0, nil
 	}
 	v, ok := f.regDefined(q, int(w.B()))
 	if !ok || !v.IsObject() {
-		return nil, nil
+		return 0, nil
 	}
 	g := v.Object()
 	key := cl.names[f.rc.SiteName[site]]
-	for o, depth := g, 0; o != nil && depth < 8; o, depth = o.proto(), depth+1 {
-		prop := o.getOwnVisible(key)
+	for o, depth := g, 0; o != 0 && depth < 8; o, depth = r.objProto(o), depth+1 {
+		prop := r.objGetOwnVisible(o, key)
 		if !prop.ok() {
 			continue
 		}
 		if prop.flags()&propAccessor != 0 || !prop.value().IsObject() || prop.value().Object() != r.callFn {
-			return nil, nil
+			return 0, nil
 		}
-		fd := g.fn()
+		fd := r.objFn(g)
 		if fd == nil || fd.closure == nil || fd.bound || fd.native != nil {
-			return nil, nil
+			return 0, nil
 		}
 		return g, fd.closure
 	}
-	return nil, nil
+	return 0, nil
 }
 
 // jitRegSeedConstruct has l, what a function's register code learned,
@@ -1789,7 +1799,7 @@ func (f *jitRegFeedback) regViaAt(q int) (*Object, *closure) {
 // TestJITRegArrayAlloc where the compile came early in the loop. new
 // Array(n) is learned at a call of Go alone, which gives its pool the room
 // of the length it met, or none past what a pool holds (jitRegAllocLength).
-func (r *Runtime) jitRegSeedConstruct(l *jitEntry, rpc int32, o *Object, argc int) {
+func (r *Runtime) jitRegSeedConstruct(l *jitEntry, rpc int32, o Object, argc int) {
 	if o == r.proto.arrayCtor {
 		if argc == 0 {
 			l.nativeCalls = append(l.nativeCalls, jitInline{pc: rpc, obj: jitWeakObjOf(o), pool: r.jitNewPool(o)})
@@ -1822,7 +1832,7 @@ func (r *Runtime) jitRegSeedConstruct(l *jitEntry, rpc int32, o *Object, argc in
 // native, for jitRegCallSeen to learn of o as of any call. Learned one at a
 // time, and guessed before any was, the first target a forwarder met had it
 // inlined in its callers for that target alone (jitRegForwardTarget).
-func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, o *Object, cl *closure) (learned, done bool) {
+func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, o Object, cl *closure) (learned, done bool) {
 	l := r.jitRegLearnedFor(f, e)
 	if l == nil {
 		return false, true
@@ -2054,7 +2064,7 @@ func (r *Runtime) jitRegCalleeAsk(callee Value, caller *closure, rpc int) {
 	if r.jit == nil || !callee.IsObject() {
 		return
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	if fd == nil || fd.closure == nil || fd.bound || fd.native != nil || fd.closure.reg == nil ||
 		r.jit.calleeAsked == uintptr(unsafe.Pointer(fd.closure)) {
 		return
@@ -2083,11 +2093,11 @@ func (r *Runtime) jitRegCalleeAsk(callee Value, caller *closure, rpc int) {
 // function native callers may call: the next compile's to call natively
 // (regCallSite's via). It reports whether it learned one.
 func (r *Runtime) jitRegViaSeen(f *frame, e *jitRegEntry, rpc int, callee, recv Value, argc int) bool {
-	if e == nil || e.invalid || r.callFn == nil || argc < 1 || !callee.IsObject() || callee.Object() != r.callFn || !recv.IsObject() {
+	if e == nil || e.invalid || r.callFn == 0 || argc < 1 || !callee.IsObject() || callee.Object() != r.callFn || !recv.IsObject() {
 		return false
 	}
 	o := recv.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if !r.jitNativeTargetOf(fd, f.cl, false) {
 		return false
 	}
@@ -2132,29 +2142,29 @@ func (r *Runtime) jitRegViaSeen(f *frame, e *jitRegEntry, rpc int, callee, recv 
 // constructed by Go at every construction, AWFY's CD, Json and Havlak
 // hundreds of thousands of times a run, and a derived class's at every
 // construction until now: AWFY's Json and DeltaBlue.
-func (r *Runtime) jitRegConstructable(o *Object, argc int) bool {
-	fd := o.fn()
-	if fd == nil || fd.closure == nil || fd.bound || fd.extra != nil || proxyOf(o) != nil {
+func (r *Runtime) jitRegConstructable(o Object, argc int) bool {
+	fd := r.objFn(o)
+	if fd == nil || fd.closure == nil || fd.bound || fd.extra != nil || r.proxyOf(o) != nil {
 		return false
 	}
 	cl := fd.closure
 	switch fd.ctorKind {
 	case ctorBase:
-		if fd.fieldInit() != nil || cl.fn.Kind != bytecode.KindNormal && cl.fn.Kind != bytecode.KindConstructor {
+		if fd.fieldInit() != 0 || cl.fn.Kind != bytecode.KindNormal && cl.fn.Kind != bytecode.KindConstructor {
 			return false
 		}
 	case ctorDerived:
 		// A class without a constructor of its own whose parent native
 		// code constructs is constructed with that parent's code
 		// (jitRegDerivedBase).
-		if cl.fn.Kind != bytecode.KindDerivedConstructor || fd.superCtor() != o || o.class != ClassFunction ||
-			jitRegForwardsSuper(cl.reg) && r.jitRegDerivedBase(o, argc) != nil {
+		if cl.fn.Kind != bytecode.KindDerivedConstructor || fd.superCtor() != o || r.objClass(o) != ClassFunction ||
+			jitRegForwardsSuper(cl.reg) && r.jitRegDerivedBase(o, argc) != 0 {
 			return false
 		}
 	default:
 		return false
 	}
-	if cl.reg == nil || jitRegReadsNewTarget(cl, cl.reg) || o.findOwn(atomPrototype) < 0 {
+	if cl.reg == nil || jitRegReadsNewTarget(cl, cl.reg) || r.objFindOwn(o, atomPrototype) < 0 {
 		return false
 	}
 	return r.jitRegTarget(o, cl, cl.reg, argc)
@@ -2175,14 +2185,14 @@ func jitRegReadsNewTarget(cl *closure, c *regCode) bool {
 // constructor is the one a class without one has, the closure of the
 // class it extends, parent (jitRegDerivedBase); ok false for a
 // construction Go makes.
-func (r *Runtime) jitRegConstructTarget(o *Object, argc int) (cl *closure, parent *Object, ok bool) {
+func (r *Runtime) jitRegConstructTarget(o Object, argc int) (cl *closure, parent Object, ok bool) {
 	if r.jitRegConstructable(o, argc) {
-		return o.fn().closure, nil, true
+		return r.objFn(o).closure, 0, true
 	}
-	if p := r.jitRegDerivedBase(o, argc); p != nil {
-		return p.fn().closure, p, true
+	if p := r.jitRegDerivedBase(o, argc); p != 0 {
+		return r.objFn(p).closure, p, true
 	}
-	return nil, nil, false
+	return nil, 0, false
 }
 
 // jitRegDerivedBase is the class a class o extends, if o's constructor is
@@ -2196,16 +2206,16 @@ func (r *Runtime) jitRegConstructTarget(o *Object, argc int) (cl *closure, paren
 // (FindNonDefaultConstructorOrConstruct). AWFY's Havlak constructs a
 // DictIdEntry, a DictEntry's subclass, for each entry of its dictionaries,
 // and DeltaBlue an EditConstraint, a UnaryConstraint's.
-func (r *Runtime) jitRegDerivedBase(o *Object, argc int) *Object {
-	fd := o.fn()
-	if fd == nil || fd.closure == nil || fd.native != nil || fd.bound || fd.ctorKind != ctorDerived || fd.fieldInit() != nil ||
-		fd.closure.realm != r.Realm || o.class != ClassFunction || o.findOwn(atomPrototype) < 0 || !jitRegForwardsSuper(fd.closure.reg) {
-		return nil
+func (r *Runtime) jitRegDerivedBase(o Object, argc int) Object {
+	fd := r.objFn(o)
+	if fd == nil || fd.closure == nil || fd.native != nil || fd.bound || fd.ctorKind != ctorDerived || fd.fieldInit() != 0 ||
+		fd.closure.realm != r.Realm || r.objClass(o) != ClassFunction || r.objFindOwn(o, atomPrototype) < 0 || !jitRegForwardsSuper(fd.closure.reg) {
+		return 0
 	}
-	if p := o.proto(); p != nil && r.jitRegConstructable(p, argc) {
+	if p := r.objProto(o); p != 0 && r.jitRegConstructable(p, argc) {
 		return p
 	}
-	return nil
+	return 0
 }
 
 // jitRegForwardsSuper reports whether c is the register code of the
@@ -2228,15 +2238,15 @@ func jitRegForwardsSuper(c *regCode) bool {
 // jitRegCallable reports whether native callers may call o, cl's function
 // object, whose register code is rc, with argc arguments (regCallSite): a
 // function a call does not throw for, which a class's constructor is.
-func (r *Runtime) jitRegCallable(o *Object, cl *closure, rc *regCode, argc int) bool {
+func (r *Runtime) jitRegCallable(o Object, cl *closure, rc *regCode, argc int) bool {
 	return !isClassConstructorKind(cl.fn.Kind) && r.jitRegTarget(o, cl, rc, argc)
 }
 
 // jitRegTarget reports whether native callers may call or construct with
 // o, cl's function object, whose register code is rc, with argc arguments
 // (jitRegCallable, jitRegConstructable).
-func (r *Runtime) jitRegTarget(o *Object, cl *closure, rc *regCode, argc int) bool {
-	fd := o.fn()
+func (r *Runtime) jitRegTarget(o Object, cl *closure, rc *regCode, argc int) bool {
+	fd := r.objFn(o)
 	if fd == nil || !r.jitRegTargetFree(fd, cl, rc) {
 		return false
 	}
@@ -2283,7 +2293,7 @@ func (r *Runtime) jitRegTargetFree(fd *funcData, cl *closure, rc *regCode) bool 
 // constructor's, an arrow's sharing a derived constructor's this), one the
 // JIT does not compile, or past the arguments a sloppy callee's frame keeps
 // for f.arguments.
-func (f *jitRegFeedback) regCallSite(pc int, o *Object, cl *closure, rc *regCode, argc int, method bool, pool *abi.ObjectPool, parent *Object, byCode, via bool) (ssa.CallSite, bool) {
+func (f *jitRegFeedback) regCallSite(pc int, o Object, cl *closure, rc *regCode, argc int, method bool, pool *abi.ObjectPool, parent Object, byCode, via bool) (ssa.CallSite, bool) {
 	q := f.callCtx()
 	return q.callSite(pc, o, cl, rc, argc, method, pool, parent, byCode, via)
 }
@@ -2324,7 +2334,7 @@ func (q *jitCallCtx) window(pc int) int {
 }
 
 // callSite is regCallSite's, of q's source.
-func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc int, method bool, pool *abi.ObjectPool, parent *Object, byCode, via bool) (ssa.CallSite, bool) {
+func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc int, method bool, pool *abi.ObjectPool, parent Object, byCode, via bool) (ssa.CallSite, bool) {
 	src := q.src
 	realm := src.realm()
 	if via {
@@ -2334,7 +2344,7 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		// arguments given them past the receiver in its context (FrameArgs,
 		// mir's windowArgs) -- not an arrow reading its this, nor a
 		// construction.
-		if !method || argc < 1 || pool != nil || byCode || realm.callFn == nil {
+		if !method || argc < 1 || pool != nil || byCode || realm.callFn == 0 {
 			return ssa.CallSite{}, false
 		}
 		facts := src.target(o, cl, rc)
@@ -2346,10 +2356,10 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		k.links = append(k.links, l)
 		k.holders = append(k.holders, o, realm.callFn)
 		site := ssa.CallSite{
-			Callee: uintptr(unsafe.Pointer(o)), Closure: uintptr(unsafe.Pointer(cl)),
+			Callee: uintptr(o), Closure: uintptr(unsafe.Pointer(cl)),
 			Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
 			Argc: argc, Method: true, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
-			Window: q.window(pc), Via: uintptr(unsafe.Pointer(realm.callFn)),
+			Window: q.window(pc), Via: uintptr(realm.callFn),
 			// x may be a primitive, which a sloppy G's this is coerced
 			// from by Go.
 			Coerce:    rc.coerceThis,
@@ -2395,7 +2405,7 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		k.holders = append(k.holders, o)
 	}
 	site := ssa.CallSite{
-		Callee: uintptr(unsafe.Pointer(o)), Closure: uintptr(unsafe.Pointer(cl)),
+		Callee: uintptr(o), Closure: uintptr(unsafe.Pointer(cl)),
 		Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
 		Argc: argc, Method: method, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
 		Window: q.window(pc),
@@ -2420,14 +2430,14 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		// whose address the code compares, the code holds itself from its
 		// install (holdFns, which says why its environment and its realm
 		// need no hold).
-		site.ByCode, site.Env, site.Realm = uintptr(unsafe.Pointer(cl.fn)), uintptr(unsafe.Pointer(cl.env)), uintptr(unsafe.Pointer(cl.realm))
+		site.ByCode, site.Env, site.Realm = uintptr(unsafe.Pointer(cl.fn)), uintptr(cl.env), uintptr(unsafe.Pointer(cl.realm))
 		site.Callee, site.Closure = 0, 0
 		// One made in a construction captured its new.target
 		// (jitRegTargetFree refuses it by its object).
 		site.MakersNewTarget = arrow && cl.fn.UsesNewTarget
 	}
 	if forward {
-		site.Argc, site.Forward, site.Apply = 2, true, uintptr(unsafe.Pointer(realm.applyFn))
+		site.Argc, site.Forward, site.Apply = 2, true, uintptr(realm.applyFn)
 		k.holders = append(k.holders, realm.applyFn)
 	}
 	if cl.fn.HasTailCall {
@@ -2450,8 +2460,8 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		// a class's with no constructor of its own, run with its parent's
 		// code, while o's prototype is still that parent (Parent).
 		site.Derived = cl.fn.Kind == bytecode.KindDerivedConstructor
-		if parent != nil {
-			site.Parent = uintptr(unsafe.Pointer(parent))
+		if parent != 0 {
+			site.Parent = uintptr(parent)
 			k.holders = append(k.holders, parent)
 		}
 		return site, true
@@ -2469,10 +2479,10 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		site.PlainThis = true
 		if rc.coerceThis {
 			g := realm.global
-			if g == nil {
+			if g == 0 {
 				return ssa.CallSite{}, false
 			}
-			site.Global = uintptr(unsafe.Pointer(g))
+			site.Global = uintptr(g)
 			k.holders = append(k.holders, g)
 		}
 	case rc.coerceThis:
@@ -2536,7 +2546,7 @@ func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bo
 	src := q.src
 	// Each read once: died since it was learned, as never learned.
 	active, obj, parent := x.activeClass(), x.object(), x.parentClass()
-	if active == nil || obj == nil || parent == nil && x.parent.set() {
+	if active == 0 || obj == 0 || parent == 0 && x.parent.set() {
 		return ssa.CallSite{}, false
 	}
 	p, skip, cl := src.superTarget(active, argc)
@@ -2549,17 +2559,17 @@ func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bo
 	k.links = append(k.links, l)
 	k.holders = append(k.holders, obj, active)
 	site := ssa.CallSite{
-		Callee: uintptr(unsafe.Pointer(obj)), Closure: uintptr(unsafe.Pointer(cl)),
+		Callee: uintptr(obj), Closure: uintptr(unsafe.Pointer(cl)),
 		Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
 		Argc: argc, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
 		Window: q.p.Code[pc].Left.Slot + 1,
-		Super:  true, Active: uintptr(unsafe.Pointer(active)), Derived: cl.fn.Kind == bytecode.KindDerivedConstructor,
+		Super:  true, Active: uintptr(active), Derived: cl.fn.Kind == bytecode.KindDerivedConstructor,
 		// A parent that keeps its arguments is given them in its context,
 		// as any native callee (FrameArgs).
 		FrameArgs: rc.args,
 	}
-	if parent != nil {
-		site.Parent = uintptr(unsafe.Pointer(parent))
+	if parent != 0 {
+		site.Parent = uintptr(parent)
 		k.holders = append(k.holders, parent)
 	}
 	return site, true
@@ -2573,28 +2583,28 @@ func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bo
 // which the frames Go makes of a native callee's level do not have -- or, p
 // a class with no constructor of its own, the code of the one it extends,
 // skip, as V8 skips a default derived constructor. nil where there is none.
-func (r *Runtime) jitRegSuperTarget(d *Object, argc int) (p, skip *Object, cl *closure) {
-	dfd := d.fn()
-	if dfd == nil || dfd.closure == nil || dfd.ctorKind != ctorDerived || dfd.superCtor() != d || dfd.fieldInit() != nil {
-		return nil, nil, nil
+func (r *Runtime) jitRegSuperTarget(d Object, argc int) (p, skip Object, cl *closure) {
+	dfd := r.objFn(d)
+	if dfd == nil || dfd.closure == nil || dfd.ctorKind != ctorDerived || dfd.superCtor() != d || dfd.fieldInit() != 0 {
+		return 0, 0, nil
 	}
-	code := func(o *Object) *closure {
-		fd := o.fn()
-		if fd == nil || fd.native != nil || o.class != ClassFunction || !r.jitRegConstructable(o, argc) {
+	code := func(o Object) *closure {
+		fd := r.objFn(o)
+		if fd == nil || fd.native != nil || r.objClass(o) != ClassFunction || !r.jitRegConstructable(o, argc) {
 			return nil
 		}
 		return fd.closure
 	}
-	if p = d.proto(); p == nil {
-		return nil, nil, nil
+	if p = r.objProto(d); p == 0 {
+		return 0, 0, nil
 	}
 	if cl = code(p); cl != nil {
-		return p, nil, cl
+		return p, 0, cl
 	}
-	if q := r.jitRegDerivedBase(p, argc); q != nil {
-		return p, q, q.fn().closure
+	if q := r.jitRegDerivedBase(p, argc); q != 0 {
+		return p, q, r.objFn(q).closure
 	}
-	return nil, nil, nil
+	return 0, 0, nil
 }
 
 // jitRegArrowBeforeSuper reports whether fn, a derived constructor whose
@@ -2645,7 +2655,7 @@ func jitRegArrowBeforeSuper(rc *bytecode.RegCode, fn *bytecode.Function) bool {
 // parent it constructs with, which native code calls from the next compile
 // on (regSuperSites).
 func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int) {
-	if e == nil || e.invalid || f.callee == nil || rpc >= len(c.rc.Code) || regAt(c.code, rpc).Op() != bytecode.RSuperCall {
+	if e == nil || e.invalid || f.callee == 0 || rpc >= len(c.rc.Code) || regAt(c.code, rpc).Op() != bytecode.RSuperCall {
 		return
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
@@ -2660,7 +2670,7 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 		}
 	}
 	p, skip, cl := r.jitRegSuperTarget(f.callee, int(regAt(c.code, rpc).B()))
-	if p == nil || cl.reg == nil {
+	if p == 0 || cl.reg == nil {
 		return
 	}
 	r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
@@ -2706,7 +2716,7 @@ type jitRegLevel struct {
 	// or nil; class the class it constructs with, where that has no
 	// constructor of its own and called is the one it extends
 	// (jit.ConstructedOf).
-	called, class *Object
+	called, class Object
 	// construct marks a construction's callee; inline marks an inlined
 	// callee's level; records marks a level made from its frame record.
 	construct, inline, records bool
@@ -2752,16 +2762,16 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 // callee's own call in tail position gave its frame to another, whose call
 // wrote it. Otherwise, or for an inlined callee or a generator's
 // resumption, the window's.
-func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
-	if o := l.called; o != nil && !l.inline && l.gen == nil {
+func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) Object {
+	if o := l.called; o != 0 && !l.inline && l.gen == nil && r.runsClosure(o, l.cl) {
 		r.stack[l.wb] = Obj(o)
 		return o
 	}
 	if !l.inline && l.gen == nil && !l.records && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
 		c := r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]
 		held, word := jit.CalledFunction(c)
-		if o := jitCalledObject(held, word, l.cl); o != nil {
-			l.class = (*Object)(jit.Constructed(c))
+		if o := r.jitCalledObject(held, word, l.cl); o != 0 {
+			l.class = Object(jit.Constructed(c))
 			r.stack[l.wb] = Obj(o)
 			return o
 		}
@@ -2769,7 +2779,7 @@ func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
 	if v := r.stack[l.wb]; v.IsObject() {
 		return v.Object()
 	}
-	return nil
+	return 0
 }
 
 // jitRegPlainReceiver writes to register 1 of the window at wb, a frame of
@@ -2785,7 +2795,7 @@ func (r *Runtime) jitRegPlainReceiver(callee Value, cl *closure, wb int) {
 	if !callee.IsObject() || cl == nil || cl.reg == nil {
 		return
 	}
-	fd := callee.Object().fn()
+	fd := r.objFn(callee.Object())
 	if fd == nil || fd.closure != cl {
 		return
 	}
@@ -2881,10 +2891,10 @@ func (r *Runtime) jitRegLevelOfChain(x *jitChainLevel, callerStack uintptr, l *j
 		return false
 	}
 	wb, ok := r.jitStackIndex(x.window)
-	if !ok || wb < 2 {
+	if !ok || wb < bytecode.RFrameRecRegs {
 		return false
 	}
-	*l = jitRegLevel{ctx: x.ctx, e: e, wb: wb, base: uint64(wb), back: uintptr(jitSlotWord(&r.stack[wb-2])), window: x.window, stack: x.stack, records: true}
+	*l = jitRegLevel{ctx: x.ctx, e: e, wb: wb, base: uint64(wb), back: uintptr(jitSlotWord(&r.stack[wb-bytecode.RFrameRecRegs])), window: x.window, stack: x.stack, records: true}
 	p := r.jitLevelHeader(l, abi.LevelClosure)
 	if p == nil {
 		return false
@@ -2899,8 +2909,8 @@ func (r *Runtime) jitRegLevelOfChain(x *jitChainLevel, callerStack uintptr, l *j
 	l.cl, l.c = cl, cl.reg
 	if ci, ok := r.jitStackIndex(callerStack); ok && x.callerSt != nil {
 		held, word := jit.CalledFunctionOf(x.callerSt, unsafe.Pointer(&r.stack[ci]))
-		l.called = jitCalledObject(held, word, cl)
-		l.class = (*Object)(jit.ConstructedOf(x.callerSt, unsafe.Pointer(&r.stack[ci])))
+		l.called = r.jitCalledObject(held, word, cl)
+		l.class = Object(jit.ConstructedOf(x.callerSt, unsafe.Pointer(&r.stack[ci])))
 	}
 	if h := r.jitTest.levelFound; h != nil {
 		h(r, x.ctx, e)
@@ -2933,8 +2943,8 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 	f := &r.cur[off]
 	f.cl = l.cl
 	f.callee = r.jitRegLevelCallee(l)
-	if o := f.callee; o != nil {
-		if fd := o.fn(); fd != nil && fd.arrow && fd.extra != nil && fd.extra.lexThisRef == nil {
+	if o := f.callee; o != 0 {
+		if fd := r.objFn(o); fd != nil && fd.arrow && fd.extra != nil && fd.extra.lexThisRef == nil {
 			// An arrow's receiver is the this it captured, as the
 			// interpreter's call gives it (regCallThis): an arrow that
 			// reads none, called natively by Function.prototype.call
@@ -2951,7 +2961,7 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || f.native != "" || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != 0 || f.native != "" || f.args != nil {
 		regClearFrame(f)
 	}
 	f.newTarget = Undefined
@@ -2963,17 +2973,17 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		// it (jitDerivedFrame).
 		if l.inline {
 			// Inlined at its construction, of the function in its window.
-			if f.callee != nil {
+			if f.callee != 0 {
 				f.newTarget = Obj(f.callee)
 			}
 		} else {
 			// Read by the level itself (jitLevelHeader): its code's
 			// frame layout at its operands' first.
 			if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
-				f.newTarget = Obj(*(**Object)(unsafe.Pointer(p)))
-			} else if l.class != nil {
+				f.newTarget = Obj(Object(*p))
+			} else if l.class != 0 {
 				f.newTarget = Obj(l.class)
-			} else if f.callee != nil {
+			} else if f.callee != 0 {
 				f.newTarget = Obj(f.callee)
 			}
 			if l.cl.fn.Kind == bytecode.KindDerivedConstructor {
@@ -3023,7 +3033,7 @@ func (r *Runtime) jitCtxArgs(c *abi.Context) []Value {
 func (r *Runtime) jitRegPopLevel(f *frame, wb int, gen bool) {
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.frameDepth--
 	if gen {
@@ -3222,6 +3232,9 @@ func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 	}
 	r.frameDepth = n.depthBefore
 	r.stackTop = n.top
+	if n.top > r.stackHigh {
+		r.stackHigh = n.top
+	}
 	if !pin || r.jitRegLevelKept(root, n.l.e) {
 		n.l.e.levels--
 	} else {
@@ -3344,6 +3357,9 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 			shown = r.jitRegPopShown(shown, shownN[k])
 		}
 		r.stackTop = top
+		if top > r.stackHigh {
+			r.stackHigh = top
+		}
 	}
 	for k := range levels {
 		// Gone on in natively once the call is done, or unwound by Go at
@@ -3586,7 +3602,7 @@ func (r *Runtime) jitRegLazyDonePin(pin bool) {
 		f := s.regLazyFrames[k]
 		f.regKind = 0
 		if len(f.openUpvalues) != 0 {
-			regCloseUpvalues(f)
+			r.regCloseUpvalues(f)
 		}
 		e := s.regLazyLevels[k].e
 		if e == nil {
@@ -3830,7 +3846,7 @@ type jitUnwind struct {
 	nested    jitNestedCall
 	ce        *jitRegEntry
 	genObject uint64
-	rec       [2]Value
+	rec       [bytecode.RFrameRecRegs]Value
 	below     *jitRegLevel
 }
 
@@ -4090,6 +4106,7 @@ func (r *Runtime) jitRegUnwindFrom(idx int, top *jitTopAnswer) (_ Value, _ error
 			var done bool
 			pc, v, done, err = r.jitRegGoOnAt(f, l.c, l.e, l.wb, 0, l.ctx, next(k).back)
 			if err == nil && !done {
+				r.stackTop = l.wb + int(l.c.numRegs)
 				v, err = r.runRegFor(f, l.c, pc)
 			}
 		default:
@@ -4349,6 +4366,9 @@ func (r *Runtime) jitRegTopEnd(n *jitNestedCall, l *jitRegLevel, genObject uint6
 	}
 	r.frameDepth = n.depthBefore
 	r.stackTop = n.top
+	if n.top > r.stackHigh {
+		r.stackHigh = n.top
+	}
 	s.ctxTop = n.ctxTop
 	t := s.ssaCtxs[l.ctx]
 	jitLevelOf(t).SetBase(l.base)
@@ -4406,6 +4426,9 @@ func (r *Runtime) jitRegTopResume(idx, k int, l *jitRegLevel, ce *jitRegEntry, v
 	s.regPending = jitGoPending{}
 	jitHeaderBack(cc, ce.code.Frame())
 	r.stackTop = r.jitLevelTop(cc, ce)
+	if r.stackTop > r.stackHigh {
+		r.stackHigh = r.stackTop
+	}
 	return r.jitResumeIn(s.ssaCtxs[idx], t)
 }
 
@@ -4517,6 +4540,7 @@ func (r *Runtime) jitRegFinishLevelAt(f *frame, l *jitRegLevel, c *abi.Context, 
 	}
 	s.regPaused = paused
 	if err == nil && !done {
+		r.stackTop = l.wb + int(l.c.numRegs)
 		v, err = r.runRegFor(f, l.c, pc)
 	}
 	return v, err
@@ -4605,6 +4629,7 @@ func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.P
 	if o := r.jitTest.ssaOptimized; o != nil {
 		o(cl.fn, f)
 	}
+	rf.fb.fillShapeIDs(f)
 	mc, err := mir.CompileWith(&w.MIR, f, r.jit.enc, r.jit.opts)
 	return rf, f, looped, mc, err
 }
@@ -4780,7 +4805,7 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 // where the word says (abi.GoOpWindow), the built-in called on them in
 // place. It reports whether it made the call, and handled, false where
 // it leaves the call to jitCallGo's way.
-func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, st *abi.GoCallState, root int, rootWin uintptr, o *Object, fd *funcData) (ok, handled bool) {
+func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, st *abi.GoCallState, root int, rootWin uintptr, o Object, fd *funcData) (ok, handled bool) {
 	s := r.jit
 	// The run's context, its own level's run, with no view standing and
 	// no level of the bridge's (jitCallBuiltinGo): the callee's level,
@@ -4821,7 +4846,7 @@ func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, st *abi.GoCallState, ro
 
 // jitRegBuiltinPutOffMade is jitRegBuiltinPutOff's call of the built-in o
 // it found, its function data fd, at register pc rpc, instruction w.
-func (r *Runtime) jitRegBuiltinPutOffMade(run *abi.Context, root int, rootWin uintptr, depth uint64, l *jitRegLevel, rpc int, w bytecode.RInstr, method, tail bool, o *Object, fd *funcData) (ok, handled bool) {
+func (r *Runtime) jitRegBuiltinPutOffMade(run *abi.Context, root int, rootWin uintptr, depth uint64, l *jitRegLevel, rpc int, w bytecode.RInstr, method, tail bool, o Object, fd *funcData) (ok, handled bool) {
 	s := r.jit
 	c := l.c
 	d := int(abi.DepthOf(depth))
@@ -4960,7 +4985,7 @@ func (r *Runtime) jitRegGivesUp(root int, rootWin uintptr, l *jitRegLevel) bool 
 // after which the runtime stopped or the code is invalid or due to be
 // compiled again, Go finishes at the exit native code then takes
 // (regPending).
-func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, cl *closure, rpc int, w bytecode.RInstr, method bool, o *Object, fd *funcData) bool {
+func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, cl *closure, rpc int, w bytecode.RInstr, method bool, o Object, fd *funcData) bool {
 	s := r.jit
 	argc := int(w.X())
 	top := r.stackTop
@@ -5014,6 +5039,9 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 		jitClearArgs(r.stack, top, end)
 	}
 	r.stackTop = top
+	if top > r.stackHigh {
+		r.stackHigh = top
+	}
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared || run.f == nil && run.e != nil && run.e.life != nil && run.e.life.reopt {
 		// What reads the level's frame for its closure alone: a stand-in
@@ -5106,8 +5134,7 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 	var ok bool
 	if k == 1 {
 		if st, id := rr.e.code.CallMarkedAt(l.back); st != nil && id == rr.e.self {
-			call := &r.stack[wb-1]
-			we, wst, wwin, wstk, ok = rr.e, st, uintptr(call.ref), uintptr(jitSlotWord(call)), true
+			we, wst, wwin, wstk, ok = rr.e, st, uintptr(jitSlotWord(&r.stack[wb-1])), uintptr(jitSlotWord(&r.stack[wb-2])), true
 			if h := r.jitTest.markerCheck; h != nil {
 				// The test's check of what the walk would have found.
 				h(r, l.back, we, wst)
@@ -5151,7 +5178,7 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 		if slot < 0 || uint(wi+int(slot)) >= uint(len(r.stack)) {
 			return 0, false
 		}
-		ccl := (*closure)(r.stack[wi+int(slot)].ref)
+		ccl := (*closure)(jitSlotPtr(&r.stack[wi+int(slot)]))
 		if ccl == nil || ccl.reg == nil {
 			return 0, false
 		}
@@ -5179,8 +5206,8 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkLevel)
 	}
-	if l.called = jitRegCalledBy(wst, cstack, cl); l.called != nil {
-		l.class = (*Object)(jit.ConstructedOf(wst, cstack))
+	if l.called = r.jitRegCalledBy(wst, cstack, cl); l.called != 0 {
+		l.class = Object(jit.ConstructedOf(wst, cstack))
 	}
 	rr.f.pc = uint32(cwSt.PC) + 1
 	r.jitRegConstructs(l, caller, at)
@@ -5236,7 +5263,7 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 	if stackLen == 0 {
 		return 0, false
 	}
-	const vs = unsafe.Sizeof(Value{})
+	const vs = unsafe.Sizeof(Value(0))
 	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
 	limit := uintptr(stackLen) * vs
 	winOff := win - base
@@ -5244,7 +5271,7 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 		return 0, false
 	}
 	wb := int(winOff / vs)
-	if wb < 2 {
+	if wb < bytecode.RFrameRecRegs {
 		return 0, false
 	}
 	// No context yet: its header read in its frame, not in a context's
@@ -5260,7 +5287,7 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 	if cSlot < 0 || dSlot < 0 || uint(si+int(cSlot)) >= uint(stackLen) || uint(si+int(dSlot)) >= uint(stackLen) {
 		return 0, false
 	}
-	cl := (*closure)(r.stack[si+int(cSlot)].ref)
+	cl := (*closure)(jitSlotPtr(&r.stack[si+int(cSlot)]))
 	// The closure's function the code's: the same register code, which
 	// each holds strongly (jitRegEntry's rc, regCode's rc) -- no deref of
 	// the code's weak key at every call of Go. Register code made anew for
@@ -5276,7 +5303,7 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 	l.ctx = root + k
 	l.e = e
 	l.wb = wb
-	l.back = uintptr(jitSlotWord(&r.stack[wb-2]))
+	l.back = uintptr(jitSlotWord(&r.stack[wb-bytecode.RFrameRecRegs]))
 	l.base = uint64(wb)
 	l.window = win
 	l.stack = stk
@@ -5289,53 +5316,64 @@ func (r *Runtime) jitRegRunTopAt(run *abi.Context, root int, rootWin uintptr, l 
 // jitRegCalledBy is the function the call whose state is st, made by the
 // level whose operands' first is stack, found its callee to be
 // (jit.CalledFunctionOf), where that callee runs closure cl, or nil.
-func jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *closure) *Object {
+func (r *Runtime) jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *closure) Object {
 	if st == nil || len(st.Callees) == 0 {
-		return nil
+		return 0
 	}
 	if !st.Which && st.Callees[0] != 0 && st.Callees[0]&abi.CalleePair == 0 {
-		return jitCalledObject(*(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[0])), 0, cl)
+		return r.jitCalledObject(nil, st.Callees[0], cl)
 	}
 	held, word := jit.CalledFunctionOf(st, stack)
-	return jitCalledObject(held, word, cl)
+	return r.jitCalledObject(held, word, cl)
 }
 
 // jitCalledObject is the function object a native call found its callee to
-// be, as jit.CalledFunctionOf has it -- held, or the address word alone --
+// be, as jit.CalledFunctionOf has it -- held, or the ref word alone --
 // where that function is the one closure cl, which the callee's level runs,
-// is of, and nil otherwise: the callee gave its frame to another function
+// is of, and 0 otherwise: the callee gave its frame to another function
 // by a call in tail position, whose object is in the window's register 0
 // where it is needed.
-//
-// The address is compared, before anything is read through it, with that of
-// the object cl was allocated with (closureObject), which cl keeps alive:
-// the object the call found may have been collected since the callee gave its
-// frame away, its memory freed or another object's.
-func jitCalledObject(held unsafe.Pointer, word uintptr, cl *closure) *Object {
-	o := (*Object)(held)
-	if o == nil {
-		if o = closureObject(cl, word); o == nil {
-			return nil
-		}
+// isCalleeOf reports whether o is a live, committed KindFunction object whose
+// ExternSlot is owned by o and whose closure (or linked asm.js twin) equals cl.
+// A collected function's ExternSlot is released on sweep (either minor or
+// major GC), so a stale or reused weak LevelCallCallee Ref never matches.
+func (r *Runtime) isCalleeOf(o Object, cl *closure) bool {
+	if o == 0 || cl == nil || r.heap == nil {
+		return false
 	}
-	if !runsClosure(o, cl) {
-		return nil
+	ref := heap.Ref(o)
+	if !r.heap.IsCommittedImmix(ref) {
+		return false
 	}
-	return o
+	hdr := r.heap.Header(ref)
+	if hdr.Kind != heap.KindFunction || !hdr.HasExtern() {
+		return false
+	}
+	extID := r.heap.FunctionHeader(ref).Extern
+	fd, ok := r.heap.GetExternForOwner(extID, ref).(*funcData)
+	if !ok || fd == nil || fd.closure == nil {
+		return false
+	}
+	if fd.closure == cl {
+		return true
+	}
+	t := fd.closure.regTyped
+	return t != nil && t.typedExt().twin == cl
 }
 
-// closureObject is the function object closure cl was allocated with
-// (scriptFuncObject), where that object is at address at, and nil where it
-// is not. Every function with a body of its own is made so
-// (TestClosureObject). A closure made with no object -- a program's own, a
-// template's, a linked asm.js function's twin (asmTwin) -- is never what a
-// call that checks its callee's code runs, whose callee's level runs the
-// closure of the object it checked (mir's byCode).
-func closureObject(cl *closure, at uintptr) *Object {
-	if at == 0 || uintptr(unsafe.Pointer(cl))-unsafe.Offsetof(scriptFuncObject{}.cl) != at {
-		return nil
+func (r *Runtime) jitCalledObject(held unsafe.Pointer, word uintptr, cl *closure) Object {
+	ref := uintptr(held)
+	if ref == 0 {
+		ref = word
 	}
-	return &(*scriptFuncObject)(unsafe.Add(unsafe.Pointer(cl), -int(unsafe.Offsetof(scriptFuncObject{}.cl)))).Object
+	if ref == 0 {
+		return 0
+	}
+	o := Object(ref)
+	if !r.isCalleeOf(o, cl) {
+		return 0
+	}
+	return o
 }
 
 // jitRegNoGensBelow reports whether the k levels from the one whose window
@@ -5415,7 +5453,7 @@ func (r *Runtime) jitNestedArith(ctx *abi.Context, l *jitRegLevel, depth uint64)
 		}
 		o := v.Object()
 		symKey := r.atoms.internSymbol(r.wellKnown.toPrimitive)
-		m, ok := plainConversion[struct{}](o, symKey, hintNumber)
+		m, ok := plainConversion[struct{}](r, o, symKey, hintNumber)
 		if !ok {
 			// A nullish symbol or a built-in prototype can still leave
 			// valueOf a plain data property.
@@ -5428,7 +5466,7 @@ func (r *Runtime) jitNestedArith(ctx *abi.Context, l *jitRegLevel, depth uint64)
 		if !ok || !m.IsObject() {
 			return false
 		}
-		fd := m.Object().fn()
+		fd := r.objFn(m.Object())
 		if fd == nil || fd.closure == nil || fd.closure.reg == nil || fd.closure.reg.rc.PureCalls {
 			return false
 		}

@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"slices"
 	"sync"
@@ -77,7 +76,7 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 	end := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1)
 	for i := root; i < len(s.regRuns) && i < end; i++ {
 		run := &s.regRuns[i]
-		if f := run.f; f != nil && f.callee != nil && run.given && run.wb < len(r.stack) {
+		if f := run.f; f != nil && f.callee != 0 && run.given && run.wb < len(r.stack) {
 			if v := r.stack[run.wb]; !v.IsObject() || v.Object() != f.callee {
 				return n, fmt.Errorf("run %d (%s, given): register 0 of its window is not its frame's function", i, f.cl.fn.Name)
 			}
@@ -188,8 +187,8 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) erro
 		if !ok {
 			return 0, false
 		}
-		if core := si + e.frameEnd() - 3; core >= 0 && core < len(r.stack) {
-			return math.Float64bits(r.stack[core].num), true
+		if p := jitStackHeaderAt(r, si, e.code.Frame(), abi.LevelDepth); p != nil {
+			return *p, true
 		}
 		return 0, false
 	}

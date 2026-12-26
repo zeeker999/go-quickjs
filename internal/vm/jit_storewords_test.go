@@ -45,7 +45,7 @@ func TestJITStoreWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := r.strGo(v.String())
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking %v", marking), func(t *testing.T) {
 			if marking {
@@ -57,7 +57,7 @@ func TestJITStoreWords(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("%s", firstDifference(got, want))
 			}
 			if r.JITStats().SSAEntries == 0 {
@@ -66,9 +66,9 @@ func TestJITStoreWords(t *testing.T) {
 			// The last store over a pointer was a number's: the pointer's word
 			// went, which no script sees, and with it the barrier that shades
 			// what it held.
-			o := r.global.getOwn(r.atoms.intern("last")).value().Object()
-			if q := o.getOwn(r.atoms.intern("q")).value(); !q.IsNumber() || q.ref != nil {
-				t.Errorf("a number over a pointer left its pointer word: %v, %v", q.num, q.ref)
+			o := r.objGetOwn(r.global, r.atoms.intern("last")).value().Object()
+			if q := r.objGetOwn(o, r.atoms.intern("q")).value(); !q.IsNumber() {
+				t.Errorf("a number over a pointer left a non-number value: %#x", uint64(q))
 			}
 		})
 	}

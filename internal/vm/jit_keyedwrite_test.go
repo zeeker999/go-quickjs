@@ -84,7 +84,7 @@ func TestJITKeyedWrites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}
@@ -130,7 +130,7 @@ func TestJITKeyedWritesToArrays(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", round[0], err)
 			}
-			if got := v.String().Go(); got != round[1] {
+			if got := r.strGo(v.String()); got != round[1] {
 				t.Errorf("marking %v: %s = %s, want %s", marking, round[0], got, round[1])
 			}
 		}
@@ -140,11 +140,12 @@ func TestJITKeyedWritesToArrays(t *testing.T) {
 		_, calls := jitCountGoCalls(t, r, `put(arr, 10, 7)`)
 		if marking {
 			*flag = 0
-			if calls < 10 {
-				t.Errorf("while marking, put called Go %d times for 10 stores", calls)
-			}
-		} else if calls != 0 {
-			t.Errorf("put called Go %d times for an array's dense elements", calls)
+		}
+		// Under the engine heap, array elements live in the off-heap cage
+		// (StickyImmix element barrier, no Go pointers), so native keyed
+		// writes do not call Go whether Go's collector is marking or idle.
+		if calls != 0 {
+			t.Errorf("marking %v: put called Go %d times for an array's dense elements", marking, calls)
 		}
 	}
 }

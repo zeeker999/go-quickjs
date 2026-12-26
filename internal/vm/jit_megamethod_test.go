@@ -89,8 +89,8 @@ func TestJITMegamorphicMethodMissByGo(t *testing.T) {
 				// method read finds.
 				site, name := jitMethodSiteForTest(t, r, cl)
 				run(`(globalThis.objs = batch(8, true), run(objs))`)
-				objs := r.global.getOwn(r.atoms.intern("objs")).value().Object()
-				for i, o := range objs.elemsOf() {
+				objs := r.objGetOwn(r.global, r.atoms.intern("objs")).value().Object()
+				for i, o := range r.objElems(objs) {
 					got, ok := r.cachedProp(&cl.ic[site], o.Object(), name)
 					want, err := r.getValueProp(o, name)
 					if err != nil {

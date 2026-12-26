@@ -171,7 +171,65 @@ func nativeRunSrc(t testing.TB, src string, native bool) string {
 	if r.frameDepth != 0 {
 		t.Fatalf("native %v: frame depth %d left", native, r.frameDepth)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
+}
+
+// nativeWarmExits is how often a fast case's operation may exit while
+// the caches it reads fill, in a run of a thousand of it; a test whose
+// fast case grows what it writes to raises it for the growth's exits.
+var nativeWarmExits int64 = 8
+
+// nativeCheck runs src by the Go table and by the native handlers,
+// marking and not, and fails on a different answer or different exits;
+// where fast is non-empty, it runs fastSrc natively too and fails where
+// any of those operations exited past their caches' filling.
+func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
+	t.Helper()
+	nativeCounting(t)
+	want := nativeRunSrc(t, src, false)
+	var exits [2][256]int64
+	nativeStill(t, "the runs marking and not", func() {
+		for i, marking := range []bool{false, true} {
+			nativeMarking(t, marking)
+			before := nativeExitOps(t)
+			if got := nativeRunSrc(t, src, true); got != want {
+				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
+			}
+			after := nativeExitOps(t)
+			for op := range after {
+				exits[i][op] = after[op] - before[op]
+			}
+		}
+	})
+	nativeMarking(t, false)
+	if exits[0] != exits[1] {
+		for op := range exits[0] {
+			if exits[0][op] != exits[1][op] {
+				t.Errorf("%s: %d exits, %d while marking", bytecode.ROp(op), exits[0][op], exits[1][op])
+			}
+		}
+	}
+	if len(fast) == 0 {
+		return
+	}
+	want = nativeRunSrc(t, fastSrc, false)
+	var before, after [256]int64
+	nativeStill(t, "the fast case", func() {
+		before = nativeExitOps(t)
+		if got := nativeRunSrc(t, fastSrc, true); got != want {
+			t.Errorf("native fast case: %s, want %s", got, want)
+		}
+		after = nativeExitOps(t)
+	})
+	for _, op := range fast {
+		// A few while the caches fill, none after.
+		if n := after[op] - before[op]; n > nativeWarmExits {
+			t.Errorf("%s exited %d times", op, n)
+		}
+	}
+	if atomic.LoadInt64(&nativeCountsOf(t).enters) == 0 {
+		t.Error("nothing ran natively")
+	}
 }
 
 // nativeRunKernel runs a kernel and returns its answer and how many
@@ -554,7 +612,7 @@ func TestRegNativeConcurrent(t *testing.T) {
 				if err != nil {
 					return "", err
 				}
-				out = append(out, v.String().Go())
+				out = append(out, r.strGo(v.String()))
 			}
 		}
 		if r.frameDepth != 0 {
@@ -634,7 +692,7 @@ func TestRegNativeOpMix(t *testing.T) {
 			}
 			after = nativeExitOps(t)
 			var ops int64
-			fmt.Sscan(v.String().Go(), &ops)
+			fmt.Sscan(r.strGo(v.String()), &ops)
 			return max(ops, 1)
 		}
 		for i := range regTable {

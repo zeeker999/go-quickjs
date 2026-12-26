@@ -53,7 +53,7 @@ func objectHasOwnProperty(rt *Runtime, this Value, args []Value) (Value, error) 
 
 // leafHasOwnProperty is its leaf's check: whether hasOwnProperty, called
 // on this with args, runs no script and cannot throw.
-func leafHasOwnProperty(_ *Runtime, this Value, args []Value) bool {
+func leafHasOwnProperty(r *Runtime, this Value, args []Value) bool {
 	if len(args) != 0 && args[0].IsObject() {
 		return false
 	}
@@ -61,7 +61,7 @@ func leafHasOwnProperty(_ *Runtime, this Value, args []Value) bool {
 		return !this.IsNullish()
 	}
 	o := this.Object()
-	return proxyOf(o) == nil && o.class != ClassModuleNamespace
+	return r.proxyOf(o) == nil && r.objClass(o) != ClassModuleNamespace
 }
 
 // objectLeaves gives the realm's Object.prototype.hasOwnProperty its
@@ -70,11 +70,11 @@ func leafHasOwnProperty(_ *Runtime, this Value, args []Value) bool {
 func objectLeaves[_ any](r *Runtime) {
 	isArrayLeaf[struct{}](r)
 	createLeaf[struct{}](r)
-	m := r.proto.object.getOwn(r.atoms.intern("hasOwnProperty"))
+	m := r.objGetOwn(r.proto.object, r.atoms.intern("hasOwnProperty"))
 	if !m.ok() || !m.value().IsObject() {
 		return
 	}
-	if o := m.value().Object(); o.fn() != nil && o.fn().native != nil {
+	if o := m.value().Object(); r.objFn(o) != nil && r.objFn(o).native != nil {
 		setElemOp(r, o, elemObjHasOwn)
 	}
 }

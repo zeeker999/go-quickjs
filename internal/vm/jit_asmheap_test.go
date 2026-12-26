@@ -5,7 +5,6 @@ package vm
 import (
 	"runtime"
 	"testing"
-	"weak"
 )
 
 // A module's heap goes with its typed code: once the program lets the
@@ -49,7 +48,7 @@ func TestJITAsmHeapNotKept(t *testing.T) {
 	if len(r.asmHeaps) == 0 {
 		t.Fatal("no heap kept current")
 	}
-	probe := weak.Make(r.global.getOwn(r.atoms.intern("heapProbe")).value().Object())
+	probe := watchObject(r, r.objGetOwn(r.global, r.atoms.intern("heapProbe")).value().Object())
 	if _, err := r.Run(compileForTest(t, `m = null; heapProbe = null; Mod = null;`)); err != nil {
 		t.Fatal(err)
 	}
@@ -60,9 +59,10 @@ func TestJITAsmHeapNotKept(t *testing.T) {
 	setEpoch(1000 + 2*jitFlushAge)
 	r.jit.flush()
 	for i := 0; i < 3; i++ {
+		r.heap.CollectMajor()
 		runtime.GC()
 	}
-	if probe.Value() != nil {
+	if probe.alive() {
 		t.Fatal("the module's buffer is alive")
 	}
 	// A buffer's change lets go of the heaps collected.

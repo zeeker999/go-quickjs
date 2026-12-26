@@ -128,7 +128,7 @@ func TestJITBigInt64(t *testing.T) {
 	// Native BigInt sites that held: some of each function's are learned
 	// and none failed since.
 	for _, name := range []string{"squares", "down", "stores"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		e := jitCodeForTest(r, name)
 		if e == nil {
 			t.Fatalf("%s has no code", name)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -21,26 +22,32 @@ import (
 type Realm struct {
 	rt    *Runtime
 	realm *vm.Realm
+	root  *heap.RootCell
 }
 
 // NewRealm makes a realm with its own global object and built-ins. The host's
 // globals -- whatever Set added to the runtime's own realm -- are not in it
 // until they are set on it too.
 func (r *Runtime) NewRealm(opts ...RealmOption) (*Realm, error) {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return nil, ErrClosed
 	}
+	defer g.Exit()
 	var c realmConfig
 	for _, o := range opts {
 		o(&c)
 	}
 	if c.sandbox != nil && (c.sandbox.rt != r.rt || !c.sandbox.v.IsObject()) {
+		g.Complete()
 		return nil, errors.New("quickjs: a realm's sandbox must be an object of its runtime")
 	}
-	re := &Realm{rt: r, realm: r.rt.NewRealm()}
+	vmRealm := r.rt.NewRealm()
+	re := &Realm{rt: r, realm: vmRealm, root: r.rt.NewRealmRoot(vmRealm)}
 	if c.sandbox != nil {
 		r.rt.Contextify(re.realm, c.sandbox.v.Object())
 	}
+	g.Complete()
 	return re, nil
 }
 
@@ -90,7 +97,7 @@ func (re *Realm) Global() Value {
 	if re.rt.closed {
 		return Value{}
 	}
-	return Value{v: vmObj(re.realm.Global()), rt: re.rt.rt}
+	return wrapValue(re.rt.rt, vmObj(re.realm.Global()))
 }
 
 // Eval runs src as a script of the realm, returning its completion value, as
@@ -111,9 +118,11 @@ func (re *Realm) EvalFileContext(ctx context.Context, name, src string) (Value, 
 // errors.
 func (re *Realm) Set(name string, v any) error {
 	r := re.rt
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return ErrClosed
 	}
+	defer g.Exit()
 	var err error
 	r.rt.InRealm(re.realm, func() {
 		var val vm.Value
@@ -121,5 +130,6 @@ func (re *Realm) Set(name string, v any) error {
 			err = r.wrapError(r.rt.DefineProp(re.realm.Global(), r.rt.Intern(name), val))
 		}
 	})
+	g.Complete()
 	return err
 }

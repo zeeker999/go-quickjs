@@ -82,7 +82,7 @@ func TestClassConstructionsOnTrees(t *testing.T) {
 		r.Close()
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
 	if len(r.thisCells) <= 300 {
@@ -105,7 +105,7 @@ func TestDerivedConstructionAllocations(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	makeFn := r.global.getOwn(r.atoms.intern("make")).value()
+	makeFn := r.objGetOwn(r.global, r.atoms.intern("make")).value()
 	const n = 10000
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)

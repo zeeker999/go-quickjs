@@ -52,8 +52,8 @@ func jitFeedbackSumForTest(cl *closure) uint64 {
 				// holder's layout or the transition's.
 				idx = 0
 			}
-			h := uint64(uintptr(unsafe.Pointer(x.shape)))*31 + uint64(uintptr(unsafe.Pointer(x.p1)))*37 +
-				uint64(uintptr(unsafe.Pointer(x.s1)))*41 + uint64(uintptr(unsafe.Pointer(x.p2)))*43 +
+			h := uint64(uintptr(unsafe.Pointer(x.shape)))*31 + uint64(uintptr(x.p1))*37 +
+				uint64(uintptr(unsafe.Pointer(x.s1)))*41 + uint64(uintptr(x.p2))*43 +
 				uint64(uintptr(unsafe.Pointer(x.s2)))*47 + uint64(uintptr(unsafe.Pointer(x.next)))*53 + uint64(uint32(idx))*59
 			if x.getter {
 				h++
@@ -212,7 +212,7 @@ func runLearnCase(t *testing.T, k learnCase, native bool) {
 	if fn == "" {
 		fn = "f"
 	}
-	cl := globalObject(r, fn).fn().closure
+	cl := r.objFn(globalObject(r, fn)).closure
 	sum, count := jitFeedbackSumForTest(cl), cl.jitLearned
 	run(k.learn)
 	if jitFeedbackSumForTest(cl) == sum {
@@ -491,18 +491,21 @@ func TestJITLearningOracle(t *testing.T) {
 // closure and fills the second three when second is called.
 func learnCancelForTest(t *testing.T, r *Runtime) (*closure, func()) {
 	t.Helper()
-	cl := globalObject(r, "f").fn().closure
+	cl := r.objFn(globalObject(r, "f")).closure
 	// f never runs, so that its caches learn from the fills below alone, and
 	// has its tables as a first run makes them.
 	r.regOf(cl)
 	c := &cl.ic[0]
 	var layouts [3]shape
 	protos := make([]Object, 16)
+	for i := range protos {
+		protos[i] = Object(i + 1)
+	}
 	protoLayouts := make([]shape, 16)
 	const base = 5
 	fill := func(i, at int) {
 		learns := r.jitLearnsNow()
-		r.fillCache(c, propCache{shape: &layouts[i], idx: 1, fills: c.fills + 1, p1: &protos[base+at], s1: &protoLayouts[base+at]}, true)
+		r.fillCache(c, propCache{shape: &layouts[i], idx: 1, fills: c.fills + 1, p1: protos[base+at], s1: &protoLayouts[base+at]}, true)
 		r.regFilled(cl, learns)
 	}
 	for i, at := range []int{6, 7, -4} {
@@ -527,7 +530,7 @@ func TestJITLearningPureMethodRead(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	g := globalObject(r, "g").fn()
+	g := r.objFn(globalObject(r, "g"))
 	cl := g.closure
 	if cl.reg == nil || cl.reg.rc.Leaf != bytecode.LeafPure {
 		t.Fatalf("g's body is not a pure one (%v): the test's premise changed", cl.reg.rc.Leaf)

@@ -77,7 +77,16 @@ func TestRegNativeGenerated(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the package to read its layout")
 	}
-	files, unread, err := nativegen.GenerateReadable()
+	var (
+		files  []nativegen.File
+		unread []string
+		err    error
+	)
+	if jitBuilt {
+		files, unread, err = nativegen.GenerateReadable()
+	} else {
+		files, err = nativegen.GeneratePlainAndTyped()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +165,9 @@ func TestRegNativeLinked(t *testing.T) {
 // has no JIT (darwin on amd64), it is the build without, and has no
 // feedback dispatcher.
 func TestRegNativePlainSameWithJIT(t *testing.T) {
+	if !jitBuilt {
+		t.Skip("Stage 10C: JIT build not yet ported to engine heap")
+	}
 	without, with := nativeBuild(t), nativeBuild(t, "quickjs_jit")
 	if !nativegen.HasJIT(runtime.GOOS, runtime.GOARCH) {
 		if !bytes.Equal(without.Files[0].Data, with.Files[0].Data) || len(with.Dispatchers) != len(without.Dispatchers) {

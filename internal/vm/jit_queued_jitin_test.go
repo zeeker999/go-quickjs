@@ -47,7 +47,7 @@ func TestJITQueuedCalleeRunsByJitIn(t *testing.T) {
 		if err != nil || !fv.IsObject() {
 			t.Fatalf("T's run: %v, %v", fv, err)
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		key := r.jitRegKeyOf(cl)
 		goCalls := func() uint64 {
 			ops := r.RegNativeStats().GoCallOps

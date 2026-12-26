@@ -126,6 +126,9 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		// makes it -- one that runs nothing without a frame -- without
 		// its dispatch's questions of every kind of call before it.
 		ok = r.jitMaybePlain(ctx) && r.jitGoCallPlain(ctx) || r.jitGoCall(ctx)
+		if ok {
+			jitClearGoArgs(ctx, st)
+		}
 	case op == ssa.GoLeaf:
 		// A leaf's call, its function checked by the code (jitLeafCall).
 		ok = r.jitLeafCall(ctx)
@@ -187,10 +190,10 @@ func (r *Runtime) jitGoAppend(ctx *abi.Context) bool {
 		return r.jitGoBigAdd(ctx, a, b)
 	}
 	if a.IsBigInt() || b.IsBigInt() {
-		if !jitAddOperand(a, b) || !jitAddOperand(b, a) {
+		if !r.jitAddOperand(a, b) || !r.jitAddOperand(b, a) {
 			return false
 		}
-	} else if !jitPlainOperand(a) || !jitPlainOperand(b) {
+	} else if !r.jitPlainOperand(a) || !r.jitPlainOperand(b) {
 		return false
 	}
 	if r.meter != nil {
@@ -235,13 +238,8 @@ func (r *Runtime) jitGoAdd(ctx *abi.Context) bool {
 	if ctx.GoOp&abi.GoOpPrefix != 0 {
 		if r.meter == nil && a.IsString() && b.IsString() {
 			p, s := a.String(), b.String()
-			if p.length+s.length > maxStringLength {
+			if r.strLen(p)+r.strLen(s) > maxStringLength {
 				return false
-			}
-			if head := asciiHead(p, s); head != nil {
-				head.putPrefix(p, s)
-				*jitGoKept(ctx) = b
-				return true
 			}
 			v, err := r.prependString(p, s)
 			if err != nil {
@@ -268,13 +266,13 @@ func (r *Runtime) jitGoAdd(ctx *abi.Context) bool {
 		if a.IsBigInt() && b.IsBigInt() {
 			return r.jitGoBigAdd(ctx, a, b)
 		}
-		if !jitAddOperand(a, b) || !jitAddOperand(b, a) {
+		if !r.jitAddOperand(a, b) || !r.jitAddOperand(b, a) {
 			return false
 		}
-	} else if !jitPlainOperand(a) || !jitPlainOperand(b) {
+	} else if !r.jitPlainOperand(a) || !r.jitPlainOperand(b) {
 		return false
 	}
-	if r.meter != nil || a.IsString() && b.IsString() && a.String().length+b.String().length > maxStringLength-64 {
+	if r.meter != nil || a.IsString() && b.IsString() && r.strLen(a.String())+r.strLen(b.String()) > maxStringLength-64 {
 		return false
 	}
 	v, err := jitAddHook[struct{}](r, a, b)

@@ -47,11 +47,11 @@ func jitForInArrayChecked(t *testing.T) {
 	}
 	r := jitAgreesForTest(t, forInKeyReadSetup+forInArraySum, rounds...)
 	v, err := r.Run(compileForTest(t, `run()`))
-	if err != nil || v.String().Go() != forInKeyReadWant {
+	if err != nil || r.strGo(v.String()) != forInKeyReadWant {
 		t.Fatalf("run() = %v, %v; want %s", v, err, forInKeyReadWant)
 	}
 	v, calls := jitCountGoCalls(t, r, `''+sumKeys(arr100, 1000)`)
-	if v.String().Go() != "4950000" {
+	if r.strGo(v.String()) != "4950000" {
 		t.Fatalf("sumKeys(arr100, 1000) = %v", v)
 	}
 	// A thousand loops of a hundred keys each: their cursors Go makes, their
@@ -66,11 +66,11 @@ func jitForInArrayChecked(t *testing.T) {
 	// The keys it recorded name their indices.
 	for i := range 100 {
 		s := r.intStrings[i]
-		if s == nil {
+		if s == 0 {
 			t.Fatalf("no string of %d", i)
 		}
 		if e := r.keyFind(s); e != nil && (e.none || e.atom != r.atoms.indexAtom(uint32(i))) {
-			t.Fatalf("the key %q recorded as %+v", s.Go(), e)
+			t.Fatalf("the key %q recorded as %+v", r.strGo(s), e)
 		}
 	}
 	if got := strings.Count(forInKeyReadWant, "|"); got < 20 {

@@ -48,7 +48,7 @@ function tree(d) { return f({ big: mk(2000 * d) }); }`,
 		r := newTestRuntime(t, Config{JIT: jit, MemoryLimit: 1 << 30})
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		var most int64
-		r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			if err := r.measureMemory(0); err != nil {
 				return Undefined, err
 			}
@@ -143,10 +143,10 @@ function drive(n) { return f({ big: mk(n) }, n); }
 					before = r.RegNativeStats()
 				}
 				// Each array is some 10 MB of the limit's 16.
-				_, err := r.Call(fn, Undefined, []Value{Float(150000)})
+				_, err := r.Call(fn, Undefined, []Value{Float(300000)})
 				r.ClearStop()
 				if !errors.Is(err, ErrMemoryLimit) {
-					t.Errorf("drive(150000): %v, want the memory limit's error", err)
+					t.Errorf("drive(300000): %v, want the memory limit's error", err)
 				}
 				if jit {
 					if st := r.RegNativeStats(); st.Polls == before.Polls {

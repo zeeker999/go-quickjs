@@ -4,7 +4,6 @@ package vm
 
 import (
 	"testing"
-	"unsafe"
 )
 
 // lengthSetup's functions write arrays' lengths, as microbench's
@@ -83,7 +82,7 @@ func TestJITLengthWrites(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", round[0], err)
 			}
-			if got := v.String().Go(); got != round[1] {
+			if got := r.strGo(v.String()); got != round[1] {
 				t.Errorf("marking %v: %s = %s, want %s", marking, round[0], got, round[1])
 			}
 		}
@@ -99,12 +98,12 @@ func TestJITLengthWrites(t *testing.T) {
 			t.Errorf("marking %v: shorten called Go %d times", marking, calls)
 		}
 		a := v.Object()
-		if n := len(a.elemsOf()); n != 0 {
+		if n := len(r.objElems(a)); n != 0 {
 			t.Fatalf("shortened to %d elements", n)
 		}
-		for i, e := range a.elemsOf()[:cap(a.elemsOf())] {
-			if e.num != 0 || e.ref != nil {
-				t.Errorf("marking %v: element %d past the length holds %#x %v", marking, i, *(*uint64)(unsafe.Pointer(&e.num)), e.ref)
+		for i, e := range r.objElems(a)[:cap(r.objElems(a))] {
+			if e != 0 && e != Undefined && e != elemHole {
+				t.Errorf("marking %v: element %d past the length holds %#x", marking, i, uint64(e))
 				break
 			}
 		}
@@ -119,7 +118,7 @@ func TestJITLengthWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != `0:[]0` {
+		if got := r.strGo(v.String()); got != `0:[]0` {
 			t.Fatalf("collecting: %s, want 0:[]0", got)
 		}
 	}

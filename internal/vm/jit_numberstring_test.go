@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -85,7 +84,7 @@ func TestJITNumberString(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", c, err)
 				}
-				if got, w := gv.String().Go(), wv.String().Go(); got != w {
+				if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 					t.Fatalf("%s: got %q, interpreter %q", c, got, w)
 				}
 			}
@@ -175,7 +174,7 @@ func TestJITNumberStringCalls(t *testing.T) {
 						if err != nil {
 							t.Fatalf("%s: %v", c, err)
 						}
-						if got, w := gv.String().Go(), wv.String().Go(); got != w {
+						if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 							t.Fatalf("%s: got %q, interpreter %q", c, got, w)
 						}
 					}
@@ -270,7 +269,7 @@ func TestJITNumberStringRuntimes(t *testing.T) {
 				}
 				return n
 			}
-			if want := fmt.Sprintf("%d,%d", sum(1), sum(0)); v.String().Go() != want {
+			if want := fmt.Sprintf("%d,%d", sum(1), sum(0)); r.strGo(v.String()) != want {
 				errs <- fmt.Errorf("runtime %d: %v, want %s", g, v, want)
 			}
 		}()
@@ -309,7 +308,6 @@ func TestJITNumberStringAppendKept(t *testing.T) {
 				for i := range x.b {
 					x.b[i] = '#'
 				}
-				x.s, x.length, x.ascii = unsafe.String(&x.b[0], 6), 6, true
 				held = append(held, x)
 			}
 		}
@@ -344,7 +342,7 @@ func TestJITNumberStringAppendKept(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != "" {
+		if got := r.strGo(v.String()); got != "" {
 			t.Error(got)
 		}
 		collecting = true

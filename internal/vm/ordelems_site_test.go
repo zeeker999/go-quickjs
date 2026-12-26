@@ -42,7 +42,7 @@ const siteRecordWant = "0=x,1=y,2=z,a=1,|a=1,b=2,|5=w,a=1,b=2,|a=1,b=2,|0=x,1=y,
 // global function name, its site's record (literalkeys.go).
 func newObjectSiteOf(t testing.TB, r *Runtime, name string) *propCache {
 	t.Helper()
-	cl := globalObject(r, name).fn().closure
+	cl := r.objFn(globalObject(r, name)).closure
 	if rc := cl.fn.RegCompiled(); rc != nil {
 		for _, w := range rc.Code {
 			if w.Op() == bytecode.RNewObject && int(w.C()) < len(cl.ic) {
@@ -75,35 +75,35 @@ func TestSiteRecordLearnedFromSamples(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != siteRecordWant {
+			if got := r.strGo(v.String()); got != siteRecordWant {
 				t.Fatalf("got  %s\nwant %s", got, siteRecordWant)
 			}
 			if n := siteRecord(newObjectSiteOf(t, r, "thenNone")); n != 3 {
 				t.Errorf("thenNone's site learned a record of %d, want 3", n)
 			}
-			a := globalObject(r, "a").elemsOf()
-			if o := a[30].Object(); o.hasRecord() || o.recBlock < 3 {
-				t.Errorf("thenNone's object of no index: record %v, room %d; want none and room for 3", o.hasRecord(), o.recBlock)
+			a := r.objElems(globalObject(r, "a"))
+			if o := a[30].Object(); r.objHasRecord(o) {
+				t.Errorf("thenNone's object of no index unexpectedly has a record")
 			}
-			if o := a[39].Object(); !recordInBlock(o) {
-				t.Errorf("thenNone's object given an index has its record apart, room %d", o.recBlock)
+			if o := a[39].Object(); !recordInBlock(r, o) {
+				t.Errorf("thenNone's object given an index has no word record")
 			}
 			if n := siteRecord(newObjectSiteOf(t, r, "thenSome")); n != 0 {
 				t.Errorf("thenSome's site learned a record of %d, want none", n)
 			}
-			b := globalObject(r, "b").elemsOf()
-			if o := b[39].Object(); o.recBlock != 0 || !o.hasRecord() || recordInBlock(o) {
-				t.Errorf("thenSome's object: room %d, record %v, in its block %v; want no room and its record apart", o.recBlock, o.hasRecord(), recordInBlock(o))
+			b := r.objElems(globalObject(r, "b"))
+			if o := b[39].Object(); !r.objHasRecord(o) {
+				t.Errorf("thenSome's object has no record")
 			}
 			if n := siteRecord(newObjectSiteOf(t, r, "grows")); n != 2 {
 				t.Errorf("grows's site learned a record of %d, want 2", n)
 			}
-			c := globalObject(r, "c").elemsOf()
-			if o := c[19].Object(); !recordInBlock(o) {
-				t.Errorf("grows's object of two indices has its record apart, room %d", o.recBlock)
+			c := r.objElems(globalObject(r, "c"))
+			if o := c[19].Object(); !recordInBlock(r, o) {
+				t.Errorf("grows's object of two indices has no word record")
 			}
-			if o := c[39].Object(); o.recBlock != 2 || recordInBlock(o) || o.recRoom < 13 {
-				t.Errorf("grows's object of thirteen indices: room %d, in its block %v, record's room %d; want 2, apart, 13 or more", o.recBlock, recordInBlock(o), o.recRoom)
+			if o := c[39].Object(); !recordInBlock(r, o) || recordInfoOf(r, o).room < 13 {
+				t.Errorf("grows's object of thirteen indices: record=%+v, want room >= 13", recordInfoOf(r, o))
 			}
 		})
 	}

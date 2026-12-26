@@ -60,9 +60,9 @@ func TestRegNativeLeafMissRetries(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, nativeLeafMissSource+tc.source)); err != nil {
 				t.Fatal(err)
 			}
-			caller := r.global.getOwn(r.atoms.intern("leafValue")).value().Object().fn().closure
-			callee := r.global.getOwn(r.atoms.intern("leaf")).value().Object()
-			c, rc := r.regOf(caller), r.regOf(callee.fn().closure)
+			caller := r.objFn(r.objGetOwn(r.global, r.atoms.intern("leafValue")).value().Object()).closure
+			callee := r.objGetOwn(r.global, r.atoms.intern("leaf")).value().Object()
+			c, rc := r.regOf(caller), r.regOf(r.objFn(callee).closure)
 			if rc.leaf != tc.leaf || tc.leaf == regLeafCode && rc.leafUp == 0 {
 				t.Fatalf("leaf kind %d, captured slot %d", rc.leaf, rc.leafUp)
 			}

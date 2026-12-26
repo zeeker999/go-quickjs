@@ -439,14 +439,14 @@ func jitOctaneCorpusForTest(t *testing.T, dir string) (*Runtime, []*closure) {
 		}
 		return fns;
 	})();`)
-	arr := r.global.getOwn(r.atoms.intern("__corpus")).value().Object()
+	arr := r.objGetOwn(r.global, r.atoms.intern("__corpus")).value().Object()
 	var cls []*closure
 	seen := map[*bytecode.Function]bool{}
-	for _, v := range arr.elemsOf() {
+	for _, v := range r.objElems(arr) {
 		if !v.IsObject() {
 			continue
 		}
-		fd := v.Object().fn()
+		fd := r.objFn(v.Object())
 		if fd == nil || fd.closure == nil {
 			continue
 		}

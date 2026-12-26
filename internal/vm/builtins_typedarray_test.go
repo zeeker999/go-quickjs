@@ -46,7 +46,7 @@ func TestTypedArrayNumericSourceSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1,2|2,4|-1,0|true|3,4|1" {
+	if got := r.strGo(v.String()); got != "1,2|2,4|-1,0|true|3,4|1" {
 		t.Fatalf("typed array source: %s", got)
 	}
 }
@@ -83,7 +83,7 @@ func TestTypedArrayFromSnapshotsBeforeConstruction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "true|1,2,4|false|true|1,2,4|true|7,8" {
+	if got := r.strGo(v.String()); got != "true|1,2,4|false|true|1,2,4|true|7,8" {
 		t.Fatalf("typed array from snapshot: %s", got)
 	}
 }
@@ -102,7 +102,7 @@ func TestTypedArrayFromChunkOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "131073,1,65536,65537,131072,131073" {
+	if got := r.strGo(v.String()); got != "131073,1,65536,65537,131072,131073" {
 		t.Fatalf("typed array chunk order: %s", got)
 	}
 }
@@ -126,7 +126,7 @@ func TestTypedArrayFromUnmappedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1,2|3,4|5,6|7,8" {
+	if got := r.strGo(v.String()); got != "1,2|3,4|5,6|7,8" {
 		t.Fatalf("unmapped typed array snapshots: %s", got)
 	}
 }
@@ -160,7 +160,7 @@ func TestTypedArrayFromUnmappedInterrupt(t *testing.T) {
 		if (checked == elemInt32) != (budget == 8) {
 			t.Fatalf("budget %d: checked kind %d", budget, checked)
 		}
-		if borrowed := &list[0] == &src.Object().elemsOf()[0]; borrowed != (budget == 8) {
+		if borrowed := &list[0] == &r.objElems(src.Object())[0]; borrowed != (budget == 8) {
 			t.Fatalf("budget %d: borrowed %v", budget, borrowed)
 		}
 	}
@@ -203,7 +203,7 @@ func TestTypedArraySetSameType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "1,1,2,3,5|3,4,5,4,5|10,20,20,30|1,0,128,127,1,0,192,127|0,-1,2|RangeError|-1,5"; got != want {
+	if got, want := r.strGo(v.String()), "1,1,2,3,5|3,4,5,4,5|10,20,20,30|1,0,128,127,1,0,192,127|0,-1,2|RangeError|-1,5"; got != want {
 		t.Fatalf("set: %s, want %s", got, want)
 	}
 }
@@ -252,7 +252,7 @@ func TestTypedArraySetConversions(t *testing.T) {
 		t.Fatal(err)
 	}
 	const errors = "TypeError|TypeError|RangeError|"
-	if got, want := v.String().Go(), errors+errors+"-1,2,-3,4|0,2,0,4|-1,2,-3,4|-4,3,-2,1|1,1,255,128,3|18446744073709551615,18446744073709551614"; got != want {
+	if got, want := r.strGo(v.String()), errors+errors+"-1,2,-3,4|0,2,0,4|-1,2,-3,4|-4,3,-2,1|1,1,255,128,3|18446744073709551615,18446744073709551614"; got != want {
 		t.Fatalf("set: %s, want %s", got, want)
 	}
 }
@@ -263,8 +263,8 @@ func TestTypedArraySetExternalOverlap(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	b := []byte{1, 2, 3, 4, 0, 0, 0, 0}
-	from := &typedArrayData{buffer: r.NewArrayBufferOf(b[:4], true, false).Object(), kind: elemUint8, fixedLength: 4}
-	to := &typedArrayData{buffer: r.NewArrayBufferOf(b, true, false).Object(), kind: elemUint16, fixedLength: 4}
+	from := &typedArrayData{rt: r, buffer: r.NewArrayBufferOf(b[:4], true, false).Object(), kind: elemUint8, fixedLength: 4}
+	to := &typedArrayData{rt: r, buffer: r.NewArrayBufferOf(b, true, false).Object(), kind: elemUint16, fixedLength: 4}
 	if err := r.setFromTypedArray(to, 4, 0, from); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestTypedArrayConstructorCopiesView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "1|7c35|1|7f800035|1|7ff0000000000035|TypeError|TypeError"; got != want {
+	if got, want := r.strGo(v.String()), "1|7c35|1|7f800035|1|7ff0000000000035|TypeError|TypeError"; got != want {
 		t.Fatalf("typed array copy: %s, want %s", got, want)
 	}
 }
@@ -346,7 +346,7 @@ func TestTypedArrayPrimitiveStores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "41,42,43" {
+	if got := r.strGo(v.String()); got != "41,42,43" {
 		t.Fatalf("conversion observed the wrong prefix: %s", got)
 	}
 }
@@ -361,7 +361,7 @@ func TestTypedArrayDenseSourcePolls(t *testing.T) {
 	}
 	r.SetContext(context.Background())
 	method := Obj(r.arrayValuesFn)
-	elems := src.Object().elemsOf()
+	elems := r.objElems(src.Object())
 	for _, budget := range []int{3, 4, 17, 18, 19, interruptCheckInterval - 1, interruptCheckInterval} {
 		r.interruptCounter = budget
 		list, ok := r.denseTypedSource(elemInt32, src, method)
@@ -383,7 +383,7 @@ func TestTypedArrayDenseSourcePolls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dst := converted.Object().dataOf().(*typedArrayData)
+	dst := r.objData(converted.Object()).(*typedArrayData)
 	if got := dst.getElem(len(elems) - 1); !got.StrictEquals(Int(1)) {
 		t.Fatalf("last element: %v", got)
 	}
@@ -424,7 +424,7 @@ func TestTypedArrayFromIterableStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "0.5,1.5,2.5|99|65535|65536|99|-1,7|0|42|11" {
+	if got := r.strGo(v.String()); got != "0.5,1.5,2.5|99|65535|65536|99|-1,7|0|42|11" {
 		t.Fatalf("typed array from iterable: %s", got)
 	}
 }

@@ -38,10 +38,10 @@ type SSACode struct {
 	calls   []*abi.CallState
 	goCalls []*abi.GoCallState
 	// homes are the homes its entries read, by PC (mir's Code.EntryHomes),
-	// which Run and CopyHomes fill; valueSize, numOffset and refOffset are
-	// its encoding's, for them.
-	homes                           []abi.EntryHome
-	valueSize, numOffset, refOffset int32
+	// which Run and CopyHomes fill; valueSize and numOffset are its
+	// encoding's, for them.
+	homes                []abi.EntryHome
+	valueSize, numOffset int32
 	// footprint is what the code holds (Footprint), which never changes
 	// while it is open.
 	footprint int
@@ -131,7 +131,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 		calls: c.Calls, goCalls: c.GoCalls, homes: c.EntryHomes, frame: c.Frame}
 	if len(c.EntryHomes) != 0 {
 		enc := c.Encoding()
-		s.valueSize, s.numOffset, s.refOffset = enc.ValueSize, enc.NumOffset, enc.RefOffset
+		s.valueSize, s.numOffset = enc.ValueSize, enc.NumOffset
 	}
 	s.footprint = footprint(len(code), cap(entries), c)
 	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
@@ -231,7 +231,6 @@ func (s *SSACode) CopyHomes(pc int, ctx *abi.Context) {
 		from := unsafe.Add(ctx.Locals, int(h.Reg*s.valueSize))
 		to := unsafe.Add(ctx.Stack, int(h.Home*s.valueSize))
 		*(*uint64)(unsafe.Add(to, int(s.numOffset))) = *(*uint64)(unsafe.Add(from, int(s.numOffset)))
-		*(*unsafe.Pointer)(unsafe.Add(to, int(s.refOffset))) = *(*unsafe.Pointer)(unsafe.Add(from, int(s.refOffset)))
 	}
 }
 

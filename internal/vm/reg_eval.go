@@ -15,7 +15,7 @@ func (r *Runtime) regDirectEval(f *frame, c *regCode, pc int, w bytecode.RInstr,
 	var args []Value
 	if aux&bytecode.RDirectEvalSpread != 0 {
 		if l := regs[a+2]; l.IsObject() {
-			args = l.Object().elemsOf()
+			args = r.objElems(l.Object())
 		}
 	} else {
 		args = regs[a+2 : a+2+int(w.C())]
@@ -35,7 +35,7 @@ func (r *Runtime) regDirectEval(f *frame, c *regCode, pc int, w bytecode.RInstr,
 	case !src.IsString():
 		v = src
 	default:
-		v, err = r.regEval(f, c, regs, c.fn.EvalScopes[aux&^bytecode.RDirectEvalSpread], src.String().Go())
+		v, err = r.regEval(f, c, regs, c.fn.EvalScopes[aux&^bytecode.RDirectEvalSpread], r.strGo(src.String()))
 	}
 	if err != nil {
 		return err
@@ -68,17 +68,16 @@ func (r *Runtime) regEval(f *frame, c *regCode, regs *[1 << 16]Value, scope byte
 // f's scope: regEval's, and a debugger's evaluation in a paused frame's.
 func (r *Runtime) regEvalCode(f *frame, c *regCode, regs *[1 << 16]Value, fn *bytecode.Function) (Value, error) {
 	cl := r.prepareIn(fn, f.cl.env)
-	cl.upvalues = make([]*upvalue, len(fn.Upvalues))
+	cl.upvalues = make([]upvalue, len(fn.Upvalues))
 	for i, desc := range fn.Upvalues {
 		switch {
 		case desc.FromParent:
-			cl.upvalues[i] = regOpenUpvalue(f, &regs[c.rc.LocalReg[desc.Index]])
+			cl.upvalues[i] = r.regOpenUpvalue(f, &regs[c.rc.LocalReg[desc.Index]])
 		case int(desc.Index) < len(f.cl.upvalues):
 			cl.upvalues[i] = f.cl.upvalues[desc.Index]
 		default:
 			// As evalIn: nothing to bind to reads as undefined.
-			cl.upvalues[i] = &upvalue{}
-			cl.upvalues[i].slot = &cl.upvalues[i].closed
+			cl.upvalues[i] = r.newClosedUpval(Undefined)
 		}
 	}
 	// What the code shares of the frame's this, read from its register 1.
@@ -88,13 +87,11 @@ func (r *Runtime) regEvalCode(f *frame, c *regCode, regs *[1 << 16]Value, fn *by
 
 // regOpenUpvalue is the upvalue open on register slot of frame f, opened
 // where none is, as regClosure opens one.
-func regOpenUpvalue(f *frame, slot *Value) *upvalue {
-	for _, u := range f.openUpvalues {
-		if u.slot == slot {
-			return u
-		}
+func (r *Runtime) regOpenUpvalue(f *frame, slot *Value) upvalue {
+	if u := r.openOn(f, slot); u != 0 {
+		return u
 	}
-	u := &upvalue{slot: slot}
+	u := r.newOpenUpvalPtr(slot)
 	f.openUpvalues = append(f.openUpvalues, u)
 	return u
 }
@@ -104,7 +101,7 @@ func regOpenUpvalue(f *frame, slot *Value) *upvalue {
 // arguments, home object and the scopes of its with statements and its
 // eval's variables.
 func (r *Runtime) evalLinked(caller *frame, cl *closure) (Value, error) {
-	callee := newObject(r.proto.function, ClassFunction)
+	callee := r.newObj(r.proto.function, ClassFunction)
 	fd := &funcData{
 		closure: cl,
 		name:    "eval",
@@ -116,12 +113,12 @@ func (r *Runtime) evalLinked(caller *frame, cl *closure) (Value, error) {
 		},
 	}
 	fd.extra.setNewTarget(caller.newTarget)
-	if caller.callee != nil {
-		if outer := caller.callee.fn(); outer != nil {
+	if caller.callee != 0 {
+		if outer := r.objFn(caller.callee); outer != nil {
 			fd.cls = outer.cls
 		}
 	}
-	callee.setData(fd)
+	r.objSetData(callee, fd)
 	if verifyShapes {
 		checkScopes(cl.fn, fd.extra)
 	}
@@ -135,10 +132,11 @@ func (r *Runtime) evalLinked(caller *frame, cl *closure) (Value, error) {
 
 // regWithPush is with_push.
 func (r *Runtime) regWithPush(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	var o *Object
+	var o Object
 	if w.B() == bytecode.WithPushEvalScope {
 		// The body's eval bindings live inside the parameters' scope.
-		o = &Object{class: ClassObject, flags: objExtensible | objEvalVars}
+		o = r.newObj(0, ClassObject)
+		r.objAddFlags(o, objEvalVars)
 		f.evalVars = o
 	} else if v := regs[w.A()]; v.IsObject() {
 		o = v.Object()
@@ -168,7 +166,7 @@ func (r *Runtime) regWithPop(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 	f.withScopes = f.withScopes[:len(f.withScopes)-1]
 	if len(f.withScopes) == 0 {
 		f.withScopes = nil
-		f.scope[0] = nil
+		f.scope[0] = 0
 	}
 	return nil
 }
@@ -191,11 +189,11 @@ func (r *Runtime) regWithWrite(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 // regWithFind is the probe with_get, with_get_this, with_delete, with_set
 // and with_resolve make of the name Names[B]: the with object that has it,
 // found or not in the register Aux.
-func (r *Runtime) regWithFind(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) (*Object, Atom, bool, error) {
+func (r *Runtime) regWithFind(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) (Object, Atom, bool, error) {
 	name := regName(f.cl, c, pc, w.B())
 	o, found, err := r.withFound(f.withScopes, name, int(w.C()))
 	if err != nil {
-		return nil, name, false, err
+		return 0, name, false, err
 	}
 	regs[regAuxAt(c, pc)] = Bool(found)
 	return o, name, found, nil
@@ -206,15 +204,15 @@ func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 	if len(f.withScopes) == 1 && w.C() != 0 {
 		o := f.withScopes[0]
 		name := regName(f.cl, c, pc, w.B())
-		if o.valn == 0 {
-			if withAbsent(o, name) {
+		if r.objValn(o) == 0 {
+			if r.withAbsent(o, name) {
 				regs[regAuxAt(c, pc)] = False
 				return nil
 			}
 		} else if p, ok := r.withData(o, name); ok {
 			regs[regAuxAt(c, pc)] = Bool(p.ok())
 			if p.ok() {
-				regWithResult(w, regs, o, p.value())
+				r.regWithResult(w, regs, o, p.value())
 			}
 			return nil
 		}
@@ -227,19 +225,19 @@ func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 	if err != nil {
 		return err
 	}
-	regWithResult(w, regs, o, v)
+	r.regWithResult(w, regs, o, v)
 	return nil
 }
 
 // regWithResult gives a call the scope object as its receiver even
 // when the property came from a prototype.
-func regWithResult(w bytecode.RInstr, regs *[1 << 16]Value, o *Object, v Value) {
+func (r *Runtime) regWithResult(w bytecode.RInstr, regs *[1 << 16]Value, o Object, v Value) {
 	regs[w.A()] = v
 	if w.Op() == bytecode.RWithGetThis {
 		// The bindings a direct eval declared are no object a script
 		// sees: a call through one has no receiver.
 		regs[w.A()+1] = Obj(o)
-		if o.flags&objEvalVars != 0 {
+		if r.objFlags(o)&objEvalVars != 0 {
 			regs[w.A()+1] = Undefined
 		}
 	}

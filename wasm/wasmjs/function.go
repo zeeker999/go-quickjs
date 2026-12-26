@@ -4,10 +4,12 @@ package wasmjs
 
 import (
 	"context"
+	"runtime"
 	"strconv"
 	"time"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/engine"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/module"
@@ -70,7 +72,7 @@ func (a *api) hostFrames(frames []engine.Frame) []vm.HostFrame {
 		if int(f.Func) < len(inst.Module.Functions) {
 			h.FuncStart = inst.Module.Functions[f.Func].Code.Offset
 		}
-		if o := a.wrappers.get(unsafe.Pointer(inst)); o != nil {
+		if o := a.wrappers.get(unsafe.Pointer(inst)); o != 0 {
 			h.This = vm.Obj(o)
 		}
 		out = append(out, h)
@@ -90,8 +92,8 @@ func (a *api) exportedFunction(v vm.Value) *engine.Function {
 // functionObject returns the exported function of f, made the first time it
 // is asked for: a function named by f's index, of length its parameter
 // count, which is not a constructor.
-func (a *api) functionObject(f *engine.Function) *vm.Object {
-	if o := a.wrappers.get(unsafe.Pointer(f)); o != nil {
+func (a *api) functionObject(f *engine.Function) vm.Object {
+	if o := a.wrappers.get(unsafe.Pointer(f)); o != 0 {
 		return o
 	}
 	s := &funcSlot{fn: f, a: a}
@@ -211,7 +213,7 @@ func (a *api) runError(err error) error {
 // the RangeError of the stack's exhaustion, prefixed as t names if a trap
 // of the API's own.
 func (a *api) trapError(prefix string, e *engine.Trap) error {
-	var o *vm.Object
+	var o vm.Object
 	if e.Code == engine.TrapStackOverflow {
 		o = a.rt.NewError("RangeError", "Maximum call stack size exceeded").Object()
 	} else {
@@ -268,7 +270,12 @@ func (a *api) wasmError(err error) error {
 // exported function of it is named by.
 func (a *api) hostFunction(callable vm.Value, c module.CanonicalIndex, index uint32) *engine.Function {
 	sig := module.Canonical(c).Func
+	var root *heap.RootCell
+	if callable.NeedsHostRoot() {
+		root = a.rt.NewHostRoot(callable)
+	}
 	fn := engine.NewHostFunction(c, "", func(ctx context.Context, caller *engine.Instance, args, results []engine.Val) error {
+		runtime.KeepAlive(root)
 		if sc := stackOf(ctx); sc != nil {
 			// Wasm running on a suspendable stack calls out through the
 			// runtime's goroutine, which alone runs script.

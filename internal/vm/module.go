@@ -53,11 +53,11 @@ type Module struct {
 	// object, so that an unqualified name finds a module binding first and a
 	// global otherwise -- which is the opposite of what a namespace needs, and
 	// why the two are different objects.
-	env *Object
+	env Object
 	// ns is the module namespace object, built on first use, and deferredNS
 	// the one `import defer` binds.
-	ns         *Object
-	deferredNS *Object
+	ns         Object
+	deferredNS Object
 
 	// imports records what the module needs, resolved during linking.
 	imports []moduleImport
@@ -102,7 +102,13 @@ type Module struct {
 	native bool
 	// synthetic is, for a module a host defined with DefineSyntheticModule,
 	// what gives its exports their values: what it runs instead of a body.
-	synthetic func() ([]NativeExport, error)
+	synthetic  func() ([]NativeExport, error)
+	hostLocals []Atom
+	hostEval   func([]Object) ([]Value, error)
+	// Engine heap RecordModule metadata (Stage 10B).
+	recordID   uint32
+	recordRT   *Runtime
+	recordDead bool
 }
 
 // moduleImport is one resolved import binding.
@@ -138,7 +144,7 @@ func (r *Runtime) SetModuleLoader(fn ModuleLoader) {
 
 // ModuleNamespace returns a module's namespace object, for a host that wants to
 // read its exports.
-func (r *Runtime) ModuleNamespace(m *Module) (*Object, error) { return r.namespaceObject(m) }
+func (r *Runtime) ModuleNamespace(m *Module) (Object, error) { return r.namespaceObject(m) }
 
 // newModule prepares a compiled module for linking.
 func (r *Runtime) newModule(specifier string, fn *bytecode.Function) *Module {
@@ -147,10 +153,11 @@ func (r *Runtime) newModule(specifier string, fn *bytecode.Function) *Module {
 		fn:        fn,
 		// The environment inherits from the global object, so an unqualified
 		// name finds a module binding first and a global otherwise.
-		env:     newObject(r.global, ClassObject),
+		env:     r.newObj(r.global, ClassObject),
 		exports: make(map[string]string),
 	}
 	r.defToStringTag(m.env, "Module")
+	r.registerModuleRecord(m)
 	return m
 }
 
@@ -309,7 +316,7 @@ func (r *Runtime) linkLoaded(m *Module) error {
 	// function it declares before its body has run.
 	if m.initFn != nil {
 		cl := r.prepareIn(m.initFn, m.env)
-		if _, err := r.run(cl, Undefined, nil, Undefined, nil); err != nil {
+		if _, err := r.run(cl, Undefined, nil, Undefined, 0); err != nil {
 			m.state, m.err = ModuleFailed, err
 			return err
 		}
@@ -407,7 +414,7 @@ func (r *Runtime) loaderError(specifier string, err error) error {
 		return t
 	}
 	o := r.newError(errType, fmt.Sprintf("cannot resolve %q: %s", specifier, err.Error()))
-	o.dataOf().(*Thrown).cause = err
+	r.objData(o).(*Thrown).cause = err
 	return r.throw(Obj(o))
 }
 
@@ -430,7 +437,7 @@ func (r *Runtime) bindImport(m *Module, imp moduleImport, src *Module) error {
 		if err != nil {
 			return err
 		}
-		m.env.setOwnRaw(r.atoms.intern(imp.local), s, moduleBindingFlags(imp.local))
+		r.objSetOwnRaw(m.env, r.atoms.intern(imp.local), s, moduleBindingFlags(imp.local))
 		return nil
 	}
 	if imp.namespace {
@@ -442,7 +449,7 @@ func (r *Runtime) bindImport(m *Module, imp moduleImport, src *Module) error {
 		if err != nil {
 			return err
 		}
-		m.env.setOwnRaw(r.atoms.intern(imp.local), Obj(ns), moduleBindingFlags(imp.local))
+		r.objSetOwnRaw(m.env, r.atoms.intern(imp.local), Obj(ns), moduleBindingFlags(imp.local))
 		return nil
 	}
 	name := imp.imported
@@ -457,7 +464,7 @@ func (r *Runtime) bindImport(m *Module, imp moduleImport, src *Module) error {
 }
 
 // bindResolved installs the binding an export resolved to.
-func (r *Runtime) bindResolved(env *Object, as string, b *exportBinding) error {
+func (r *Runtime) bindResolved(env Object, as string, b *exportBinding) error {
 	if b.local == nsBindingName || b.local == deferredNSBindingName {
 		// The export is another module's namespace rather than one of its
 		// bindings.
@@ -469,7 +476,7 @@ func (r *Runtime) bindResolved(env *Object, as string, b *exportBinding) error {
 		if err != nil {
 			return err
 		}
-		env.setOwnRaw(r.atoms.intern(as), Obj(ns), moduleBindingFlags(as))
+		r.objSetOwnRaw(env, r.atoms.intern(as), Obj(ns), moduleBindingFlags(as))
 		return nil
 	}
 	r.forwardBinding(env, as, b.module, b.local)
@@ -487,15 +494,15 @@ func (r *Runtime) requireExportFrom(m *Module, specifier, name string) (*exportB
 
 // forwardBinding installs an accessor that reads through to another module's
 // binding, which is what makes an import live.
-func (r *Runtime) forwardBinding(env *Object, as string, src *Module, local string) {
+func (r *Runtime) forwardBinding(env Object, as string, src *Module, local string) {
 	key := r.atoms.intern(local)
-	getter := r.newNativeFunc("get "+as, 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return rt.readModuleBinding(src, key, as)
-	})
+	bindObj := r.newObjExt(0, ClassObject, 0)
+	r.objSetData(bindObj, &nsBindingGetterData{src: src, key: key, exported: as})
+	getter := r.newNativeFuncWith("get "+as, 0, nsBindingGetterFn, Obj(bindObj))
 	// An imported binding is read-only; assigning to one is a TypeError, which
 	// falls out of defining no setter in strict mode, and module code is
 	// always strict.
-	r.defineAccessor(env, r.atoms.intern(as), getter, nil, moduleBindingFlags(as))
+	r.defineAccessor(env, r.atoms.intern(as), getter, 0, moduleBindingFlags(as))
 }
 
 // readModuleBinding reads another module's binding, which is what both an
@@ -567,6 +574,7 @@ func (r *Runtime) EvaluateModule(m *Module) (Value, error) {
 		return Undefined, err
 	}
 	m.topLevel = cap
+	r.touchModule(m)
 
 	var stack []*Module
 	if _, evalErr := r.innerModuleEvaluation(m, &stack, 0); evalErr != nil {
@@ -576,7 +584,7 @@ func (r *Runtime) EvaluateModule(m *Module) (Value, error) {
 			mod.state, mod.err, mod.evalFailed = ModuleFailed, evalErr, true
 			mod.asyncEval = false
 		}
-		if _, err := r.call(cap.reject, Undefined, []Value{thrownValue(evalErr)}); err != nil {
+		if _, err := r.call(cap.reject, Undefined, []Value{r.thrownValue(evalErr)}); err != nil {
 			return Undefined, err
 		}
 		return Obj(cap.promise), nil
@@ -680,6 +688,9 @@ func (r *Runtime) innerModuleEvaluation(m *Module, stack *[]*Module, index int) 
 // finishes before it returns -- or, for a synthetic module, gives its exports
 // their values.
 func (r *Runtime) executeModuleBody(m *Module) error {
+	if m.hostEval != nil {
+		return r.executeHostModule(m)
+	}
 	if m.synthetic != nil {
 		var exports []NativeExport
 		var err error
@@ -694,13 +705,48 @@ func (r *Runtime) executeModuleBody(m *Module) error {
 			if _, ok := m.exports[e.Name]; !ok {
 				return r.throwReferenceError("the module %q does not export %q", m.Specifier, e.Name)
 			}
-			m.env.setOwnRaw(r.atoms.intern(e.Name), e.Value, propEnumerable)
+			r.objSetOwnRaw(m.env, r.atoms.intern(e.Name), e.Value, propEnumerable)
 		}
 		return nil
 	}
 	cl := r.prepareIn(m.fn, m.env)
 	// Module code has undefined as its top-level `this`.
-	_, err := r.run(cl, Undefined, nil, Undefined, nil)
+	_, err := r.run(cl, Undefined, nil, Undefined, 0)
+	return err
+}
+
+func (r *Runtime) executeHostModule(m *Module) error {
+	var err error
+	r.hostCall(func() {
+		for _, k := range m.hostLocals {
+			r.objSetOwnRaw(m.env, k, Undefined, 0)
+		}
+		namespaces := make([]Object, len(m.requests))
+		for i, request := range m.requests {
+			var dep *Module
+			dep, err = r.loadDependency(request, m.Specifier)
+			if err != nil {
+				return
+			}
+			namespaces[i], err = r.namespaceObject(dep)
+			if err != nil {
+				return
+			}
+		}
+		var values []Value
+		values, err = m.hostEval(namespaces)
+		if err != nil {
+			return
+		}
+		for i, v := range values {
+			if i < len(m.hostLocals) {
+				r.objSetOwnRaw(m.env, m.hostLocals[i], v, 0)
+			}
+		}
+	})
+	if r.stopped != nil {
+		return r.stopped
+	}
 	return err
 }
 
@@ -709,21 +755,29 @@ func (r *Runtime) executeModuleBody(m *Module) error {
 // The body suspends at its first await, and what happens when it finishes is
 // arranged here: the modules waiting on it are run then, and the promise for
 // the graph settles.
+func asyncModuleFulfilledFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	m := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*Module)
+	rt.asyncModuleFulfilled(m)
+	return Undefined, nil
+}
+
+func asyncModuleRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
+	m := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*Module)
+	rt.asyncModuleRejected(m, arg(a, 0))
+	return Undefined, nil
+}
+
 func (r *Runtime) executeAsyncModule(m *Module) error {
 	cl := r.prepareIn(m.fn, m.env)
-	gen, err := r.newGenerator(cl, Undefined, nil, nil, true, Undefined)
+	gen, err := r.newGenerator(cl, Undefined, nil, 0, true, Undefined)
 	if err != nil {
 		return err
 	}
-	promise := r.runAsync(genOf(gen))
-	onFulfilled := r.newNativeFunc("", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-		rt.asyncModuleFulfilled(m)
-		return Undefined, nil
-	})
-	onRejected := r.newNativeFunc("", 1, func(rt *Runtime, _ Value, a []Value) (Value, error) {
-		rt.asyncModuleRejected(m, arg(a, 0))
-		return Undefined, nil
-	})
+	promise := r.runAsync(r.genOf(gen))
+	modObj := r.newObjExt(0, ClassObject, 0)
+	r.objSetData(modObj, m)
+	onFulfilled, onRejected := r.newNativeFuncPairWith(0, 1,
+		asyncModuleFulfilledFn, asyncModuleRejectedFn, Obj(modObj))
 	r.promiseThen(r.toPromise(promise), Obj(onFulfilled), Obj(onRejected))
 	return nil
 }
@@ -753,11 +807,11 @@ func (r *Runtime) asyncModuleFulfilled(m *Module) {
 			continue
 		case hasTLA(mod):
 			if err := r.executeAsyncModule(mod); err != nil {
-				r.asyncModuleRejected(mod, thrownValue(err))
+				r.asyncModuleRejected(mod, r.thrownValue(err))
 			}
 		default:
 			if err := r.executeModuleBody(mod); err != nil {
-				r.asyncModuleRejected(mod, thrownValue(err))
+				r.asyncModuleRejected(mod, r.thrownValue(err))
 				continue
 			}
 			mod.state = ModuleEvaluated
@@ -827,26 +881,36 @@ func (r *Runtime) HasModule(specifier string) bool {
 	return ok
 }
 
+// ModuleResultHold keeps a module evaluation promise marked as handled by the
+// host until Release is called, without allocating an escaping Go closure.
+type ModuleResultHold struct {
+	p   *promiseData
+	was bool
+}
+
+// Release restores the promise's unhandled state if it is still pending.
+func (h ModuleResultHold) Release() {
+	if h.p != nil && h.p.state == promisePending {
+		h.p.handled = h.was
+	}
+}
+
 // HoldModuleResult marks a promise from EvaluateModule as one the host is
-// waiting on, until the returned function is called: a rejection meanwhile is
+// waiting on, until the returned hold is released: a rejection meanwhile is
 // the host's, which ModuleResult gives it as the evaluation's error, not one
 // for OnUnhandledRejection. Once released, a promise still pending is as any
 // other, reported if it rejects with nothing to take it.
-func (r *Runtime) HoldModuleResult(promise Value) (release func()) {
+func (r *Runtime) HoldModuleResult(promise Value) ModuleResultHold {
 	if !promise.IsObject() {
-		return func() {}
+		return ModuleResultHold{}
 	}
-	p, _ := promise.Object().dataOf().(*promiseData)
+	p, _ := r.objData(promise.Object()).(*promiseData)
 	if p == nil {
-		return func() {}
+		return ModuleResultHold{}
 	}
 	was := p.handled
 	p.handled = true
-	return func() {
-		if p.state == promisePending {
-			p.handled = was
-		}
-	}
+	return ModuleResultHold{p: p, was: was}
 }
 
 // ModuleResult reports what a promise from EvaluateModule has settled to: the
@@ -856,7 +920,7 @@ func (r *Runtime) ModuleResult(promise Value) error {
 	if !promise.IsObject() {
 		return nil
 	}
-	p, _ := promise.Object().dataOf().(*promiseData)
+	p, _ := r.objData(promise.Object()).(*promiseData)
 	if p == nil || p.state != promiseRejected {
 		return nil
 	}
@@ -895,8 +959,8 @@ func (r *Runtime) resolvedNameOf(request, referrer string) string {
 //
 // Module code resolves against its own environment, which inherits from the
 // global object; everything else resolves directly against the global object.
-func (c *closure) scope() *Object {
-	if c.env != nil {
+func (c *closure) scope() Object {
+	if c.env != 0 {
 		return c.env
 	}
 	return c.realm.globalScope()
@@ -913,15 +977,15 @@ func (r *Runtime) importCall(phase uint32, specifier, options Value) Value {
 	result := r.newPromise()
 	spec, err := r.toString(specifier)
 	if err != nil {
-		r.rejectPromise(result, thrownValue(err))
+		r.rejectPromise(result, r.thrownValue(err))
 		return Obj(result)
 	}
 	typ, err := r.importAttributes(options)
 	if err != nil {
-		r.rejectPromise(result, thrownValue(err))
+		r.rejectPromise(result, r.thrownValue(err))
 		return Obj(result)
 	}
-	request := bytecode.ModuleRequest(spec.Go(), typ)
+	request := bytecode.ModuleRequest(r.strGo(spec), typ)
 	// The module is resolved against the code that asked for it, as a static
 	// import is against its module -- found now, as the jobs that load it
 	// run with nothing on the stack.
@@ -939,54 +1003,83 @@ func (r *Runtime) importCall(phase uint32, specifier, options Value) Value {
 
 // importEvaluated settles import()'s promise with the module's namespace once
 // the module has been evaluated.
-func (r *Runtime) importEvaluated(request, referrer string, result *Object) {
+func (r *Runtime) importEvaluated(request, referrer string, result Object) {
 	// The module is fetched and evaluated in a job rather than here. A host's
 	// loading is asynchronous even when this one's is not, and the difference
 	// is observable: the code that asked for the module runs to the end of its
 	// turn before the module is evaluated, so a dynamic import cannot preempt
 	// the evaluation it was written inside.
-	r.enqueueJob(func() {
-		r.whenFetched(request, referrer, func(err error) {
-			if err != nil {
-				r.rejectPromise(result, thrownValue(r.wrapEvalError(err)))
-				return
-			}
-			// A module that will not load, parse or link fails the way a static
-			// import of it would, as an error the script can catch and inspect --
-			// not as a Go error the host would have to interpret.
-			mod, err := r.loadDependency(request, referrer)
-			if err != nil {
-				r.rejectPromise(result, thrownValue(r.wrapEvalError(err)))
-				return
-			}
-			if err := r.Link(mod); err != nil {
-				r.rejectPromise(result, thrownValue(r.wrapEvalError(err)))
-				return
-			}
-			// Evaluation hands back a promise for the whole graph: a module that
-			// awaits at the top level has not finished when this returns, and the
-			// namespace is only handed over once it has.
-			done, err := r.EvaluateModule(mod)
-			if err != nil {
-				r.rejectPromise(result, thrownValue(err))
-				return
-			}
-			onFulfilled := r.newNativeFunc("", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-				ns, err := rt.namespaceObject(mod)
-				if err != nil {
-					rt.rejectPromise(result, thrownValue(rt.wrapEvalError(err)))
-					return Undefined, nil
-				}
-				rt.resolvePromise(result, Obj(ns))
-				return Undefined, nil
-			})
-			onRejected := r.newNativeFunc("", 1, func(rt *Runtime, _ Value, a []Value) (Value, error) {
-				rt.rejectPromise(result, arg(a, 0))
-				return Undefined, nil
-			})
-			r.promiseThen(r.toPromise(done), Obj(onFulfilled), Obj(onRejected))
-		})
+	r.microtasks = append(r.microtasks, job{
+		kind:  jobImportEvaluated,
+		realm: r.Realm,
+		ctx:   r.asyncCtx,
+		obj:   result,
+		str0:  request,
+		str1:  referrer,
 	})
+}
+
+type importEvalState struct {
+	mod    *Module
+	result Object
+}
+
+func importEvalFulfilledFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	st := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*importEvalState)
+	ns, err := rt.namespaceObject(st.mod)
+	if err != nil {
+		rt.rejectPromise(st.result, rt.thrownValue(rt.wrapEvalError(err)))
+		return Undefined, nil
+	}
+	rt.resolvePromise(st.result, Obj(ns))
+	return Undefined, nil
+}
+
+func importEvalRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
+	st := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*importEvalState)
+	rt.rejectPromise(st.result, arg(a, 0))
+	return Undefined, nil
+}
+
+func (r *Runtime) runImportEvaluated(request, referrer string, result Object) {
+	r.whenFetched(request, referrer, fetchContinuation{
+		kind:     fetchContEvaluated,
+		request:  request,
+		referrer: referrer,
+		result:   result,
+	})
+}
+
+func (r *Runtime) runImportEvaluatedFetched(request, referrer string, result Object, err error) {
+	if err != nil {
+		r.rejectPromise(result, r.thrownValue(r.wrapEvalError(err)))
+		return
+	}
+	// A module that will not load, parse or link fails the way a static
+	// import of it would, as an error the script can catch and inspect --
+	// not as a Go error the host would have to interpret.
+	mod, err := r.loadDependency(request, referrer)
+	if err != nil {
+		r.rejectPromise(result, r.thrownValue(r.wrapEvalError(err)))
+		return
+	}
+	if err := r.Link(mod); err != nil {
+		r.rejectPromise(result, r.thrownValue(r.wrapEvalError(err)))
+		return
+	}
+	// Evaluation hands back a promise for the whole graph: a module that
+	// awaits at the top level has not finished when this returns, and the
+	// namespace is only handed over once it has.
+	done, err := r.EvaluateModule(mod)
+	if err != nil {
+		r.rejectPromise(result, r.thrownValue(err))
+		return
+	}
+	stObj := r.newObjExt(0, ClassObject, 0)
+	r.objSetData(stObj, &importEvalState{mod: mod, result: result})
+	onFulfilled, onRejected := r.newNativeFuncPairWith(0, 1,
+		importEvalFulfilledFn, importEvalRejectedFn, Obj(stObj))
+	r.promiseThen(r.toPromise(done), Obj(onFulfilled), Obj(onRejected))
 }
 
 // importMeta returns the running module's import.meta object, creating it on
@@ -1000,17 +1093,17 @@ func (r *Runtime) importEvaluated(request, referrer string, result *Object) {
 // It lives in the module's environment under a name beginning with the
 // character the synthesized bindings use, which no source name may contain, so
 // it is neither exported nor visible to the module's own code.
-func (r *Runtime) importMeta(env *Object) Value {
-	if env == nil {
+func (r *Runtime) importMeta(env Object) Value {
+	if env == 0 {
 		return Undefined
 	}
 	key := r.atoms.intern("*meta*")
-	if p := env.getOwn(key); p.ok() {
+	if p := r.objGetOwn(env, key); p.ok() {
 		return p.value()
 	}
-	o := newObject(nil, ClassObject)
+	o := r.newObj(0, ClassObject)
 	meta := Obj(o)
-	env.setOwnRaw(key, meta, 0)
+	r.objSetOwnRaw(env, key, meta, 0)
 	// What a module is told about itself is the host's to decide: the
 	// specification leaves the object empty and names nothing to put in it.
 	if r.onImportMeta != nil {
@@ -1020,7 +1113,7 @@ func (r *Runtime) importMeta(env *Object) Value {
 }
 
 // moduleOfEnv is the specifier of the module whose environment this is.
-func (r *Runtime) moduleOfEnv(env *Object) string {
+func (r *Runtime) moduleOfEnv(env Object) string {
 	for _, m := range r.modules {
 		if m.env == env {
 			return m.Specifier
@@ -1035,7 +1128,7 @@ func (r *Runtime) moduleOfEnv(env *Object) string {
 // with the module's resolved specifier and the object to fill in. The
 // specification says nothing about what belongs there -- a host that serves
 // modules over HTTP and one that reads them from disk have different answers.
-func (r *Runtime) OnImportMeta(fn func(specifier string, meta *Object)) {
+func (r *Runtime) OnImportMeta(fn func(specifier string, meta Object)) {
 	r.onImportMeta = fn
 }
 
@@ -1084,7 +1177,7 @@ func (r *Runtime) importAttributes(options Value) (string, error) {
 		}
 		switch name := r.atoms.name(key); name {
 		case "type":
-			typ = v.String().Go()
+			typ = r.strGo(v.String())
 		default:
 			if unsupported == "" {
 				unsupported = name
@@ -1137,25 +1230,25 @@ func (r *Runtime) makeTypedModule(specifier, typ, source, resolved string) (*Mod
 	var v Value
 	switch typ {
 	case "json":
-		var doc *String
+		var doc String
 		if r.meter != nil {
-			doc = NewString(source)
+			doc = r.newString(source)
 		}
 		if v, _, err = r.parseJSON(source, false, doc); err != nil {
 			return nil, err
 		}
 	case "text":
-		v = Str(NewString(source))
+		v = Str(r.newString(source))
 	case "bytes":
-		buf := newObject(r.arrayBufferProto, ClassArrayBuffer)
-		buf.setData(&arrayBufferData{bytes: []byte(source), immutable: true})
-		o := newObject(r.typedArrayProtoFor(elemUint8), ClassTypedArray)
-		o.setData(r.cacheView(&typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(source)}))
+		buf := r.newObj(r.arrayBufferProto, ClassArrayBuffer)
+		r.objSetData(buf, &arrayBufferData{bytes: []byte(source), immutable: true})
+		o := r.newObj(r.typedArrayProtoFor(elemUint8), ClassTypedArray)
+		r.objSetData(o, r.cacheView(&typedArrayData{buffer: buf, kind: elemUint8, fixedLength: len(source)}))
 		v = Obj(o)
 	}
 	m := r.newModule(key, nil)
 	m.state = ModuleEvaluated
-	m.env.setOwnRaw(r.atoms.intern("default"), v, propEnumerable)
+	r.objSetOwnRaw(m.env, r.atoms.intern("default"), v, propEnumerable)
 	m.exports["default"] = "default"
 	if r.modules == nil {
 		r.modules = make(map[string]*Module)

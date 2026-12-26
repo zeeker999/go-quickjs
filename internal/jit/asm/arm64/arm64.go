@@ -1324,6 +1324,13 @@ func (a *Asm) AddLsl(dst, n, m Reg, s uint8) {
 	a.emit(uint32(Add) | sf(true) | uint32(m)<<16 | uint32(s&63)<<10 | uint32(n)<<5 | uint32(dst))
 }
 
+// AddUxtw is dst = n + uint64(uint32(m))<<s, 64 bits (ADD, extended register,
+// UXTW, 0 <= s <= 4): zero-extends a 32-bit compressed heap Ref and scales it
+// onto the cage base in one instruction.
+func (a *Asm) AddUxtw(dst, n, m Reg, s uint8) {
+	a.emit(0x8B204000 | uint32(m)<<16 | uint32(s&7)<<10 | uint32(n)<<5 | uint32(dst))
+}
+
 // EorLsl is dst = n ^ m<<s, 64 bits (EOR, shifted register).
 func (a *Asm) EorLsl(dst, n, m Reg, s uint8) {
 	a.emit(uint32(Eor) | sf(true) | uint32(m)<<16 | uint32(s&63)<<10 | uint32(n)<<5 | uint32(dst))

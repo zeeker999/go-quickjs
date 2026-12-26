@@ -57,7 +57,7 @@ func TestJITKeptProgramCallsByTemplate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 		}
@@ -152,7 +152,7 @@ func TestJITByTemplateClosuresDiffer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 		}

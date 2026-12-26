@@ -8,7 +8,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-	"weak"
 )
 
 // jitFlushForTest has the cache's clocks (jitEpochNow, jitFlushNow) stand
@@ -31,7 +30,7 @@ func jitNoFlushForTest(t *testing.T) {
 
 // jitGlobalClosure is the closure the global name holds.
 func jitGlobalClosure(r *Runtime, name string) *closure {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 }
 
 // Code that has gone unused is flushed, whatever room the budget has, and
@@ -73,7 +72,7 @@ func TestJITFlushesUnusedCode(t *testing.T) {
 	if e := s.regCache[r.jitRegKeyOf(fl)]; e == nil || e.code == nil || len(e.life.nativeCalls) == 0 {
 		t.Fatalf("f's code does not call g natively: %+v", e)
 	}
-	probe := weak.Make(r.global.getOwn(r.atoms.intern("probe")).value().Object())
+	probe := watchObject(r, r.objGetOwn(r.global, r.atoms.intern("probe")).value().Object())
 	if _, err := r.Run(compileForTest(t, `probe = null; g = null;`)); err != nil {
 		t.Fatal(err)
 	}
@@ -93,9 +92,9 @@ func TestJITFlushesUnusedCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		runtime.GC()
+		r.heap.CollectMajor()
 	}
-	if probe.Value() != nil {
+	if probe.alive() {
 		t.Fatal("the array g read is alive, kept by f's flushed code")
 	}
 	for i := 0; i < 300; i++ {
@@ -441,6 +440,9 @@ func TestJITCollectedFunctionsLetGo(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		if code, _, _ := gone(); code >= 40 {
 			break
+		}
+		if r.heap != nil {
+			r.heap.CollectMajor()
 		}
 		runtime.GC()
 		time.Sleep(time.Millisecond)

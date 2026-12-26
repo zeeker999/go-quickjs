@@ -1,4 +1,4 @@
-//go:build amd64 || arm64
+//go:build (amd64 || arm64) && quickjs_native_v1
 
 package vm
 
@@ -20,64 +20,7 @@ import (
 // collector idle and as while it marks: the same answers, the same exits
 // marking or not, and none of the operations a path is for where the
 // program meets only what the path answers.
-
-// nativeWarmExits is how often a fast case's operation may exit while
-// the caches it reads fill, in a run of a thousand of it; a test whose
-// fast case grows what it writes to raises it for the growth's exits.
-var nativeWarmExits int64 = 8
-
-// nativeCheck runs src by the Go table and by the native handlers,
-// marking and not, and fails on a different answer or different exits;
-// where fast is non-empty, it runs fastSrc natively too and fails where
-// any of those operations exited past their caches' filling.
-func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
-	t.Helper()
-	nativeCounting(t)
-	want := nativeRunSrc(t, src, false)
-	var exits [2][256]int64
-	nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			before := nativeExitOps(t)
-			if got := nativeRunSrc(t, src, true); got != want {
-				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
-			}
-			after := nativeExitOps(t)
-			for op := range after {
-				exits[i][op] = after[op] - before[op]
-			}
-		}
-	})
-	nativeMarking(t, false)
-	if exits[0] != exits[1] {
-		for op := range exits[0] {
-			if exits[0][op] != exits[1][op] {
-				t.Errorf("%s: %d exits, %d while marking", bytecode.ROp(op), exits[0][op], exits[1][op])
-			}
-		}
-	}
-	if len(fast) == 0 {
-		return
-	}
-	want = nativeRunSrc(t, fastSrc, false)
-	var before, after [256]int64
-	nativeStill(t, "the fast case", func() {
-		before = nativeExitOps(t)
-		if got := nativeRunSrc(t, fastSrc, true); got != want {
-			t.Errorf("native fast case: %s, want %s", got, want)
-		}
-		after = nativeExitOps(t)
-	})
-	for _, op := range fast {
-		// A few while the caches fill, none after.
-		if n := after[op] - before[op]; n > nativeWarmExits {
-			t.Errorf("%s exited %d times", op, n)
-		}
-	}
-	if atomic.LoadInt64(&nativeCountsOf(t).enters) == 0 {
-		t.Error("nothing ran natively")
-	}
-}
+// nativeWarmExits and nativeCheck live in native_test.go.
 
 // TestRegNativeExitCalls runs instructions the code leaves to Go by its
 // call of their Go handlers (nativeCallH): handlers that go on, that give
@@ -1156,12 +1099,12 @@ func TestRegNativeArrayLength(t *testing.T) {
 		if n := after[bytecode.RSetProp] - before[bytecode.RSetProp]; n > nativeWarmExits {
 			t.Errorf("marking %v: set_prop exited %d times", marking, n)
 		}
-		es := v.Object().extAt().elems
+		es := r.objElems(v.Object())
 		if len(es) != 1 {
 			t.Fatalf("marking %v: %d elements, want 1", marking, len(es))
 		}
 		for i, e := range es[1:6:6] {
-			if e != (Value{}) {
+			if e != 0 && e != elemHole && e != Undefined {
 				t.Errorf("marking %v: slot %d past the length holds %v", marking, i+1, e)
 			}
 		}
@@ -1237,7 +1180,7 @@ func TestNativeComparesRunsNoCycleCame(t *testing.T) {
 			cycle := marking && attempt == 0
 			fn := compileForTest(t, src)
 			r := newTestRuntime(t, nativeConfig(true))
-			r.global.setOwnRaw(r.atoms.intern("tick"), Obj(r.newNativeFunc("tick", 0, func(*Runtime, Value, []Value) (Value, error) {
+			r.objSetOwnRaw(r.global, r.atoms.intern("tick"), Obj(r.newNativeFunc("tick", 0, func(*Runtime, Value, []Value) (Value, error) {
 				if cycle {
 					nativeSettled()
 				}
@@ -1245,7 +1188,7 @@ func TestNativeComparesRunsNoCycleCame(t *testing.T) {
 			})), propDefault)
 			before := nativeExitOps(t)[bytecode.RCallW]
 			v, err := r.Run(fn)
-			if err != nil || v.String().Go() != polyStoreWant {
+			if err != nil || r.strGo(v.String()) != polyStoreWant {
 				t.Fatalf("marking %v: %v, %v; want %s", marking, v, err, polyStoreWant)
 			}
 			exits[attempt][i] = nativeExitOps(t)[bytecode.RCallW] - before
@@ -1348,10 +1291,10 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 					r := newTestRuntime(t, nativeConfig(native))
 					defer r.Close()
 					dda := r.NewObject()
-					dda.MarkHTMLDDA()
-					r.global.setOwnRaw(r.atoms.intern("dda"), Obj(dda), propDefault)
+					r.MarkHTMLDDA(dda)
+					r.objSetOwnRaw(r.global, r.atoms.intern("dda"), Obj(dda), propDefault)
 					v, err := r.Run(compileForTest(t, source.String()))
-					if err != nil || v.String().Go() != want {
+					if err != nil || r.strGo(v.String()) != want {
 						t.Errorf("native %v, marking %v: got %v, %v; want %s", native, marking, v, err, want)
 					}
 					if native {
@@ -1363,7 +1306,7 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 						loop.WriteString("if (!captures.obj() && !captures.number() && !captures.undef()) sum++; } String(sum)")
 						before := atomic.LoadInt64(&nativeCountsOf(t).calls)
 						v, err := r.Run(compileForTest(t, loop.String()))
-						if err != nil || v.String().Go() != "10000" {
+						if err != nil || r.strGo(v.String()) != "10000" {
 							t.Errorf("marking %v: fast predicates got %v, %v", marking, v, err)
 						}
 						if n := atomic.LoadInt64(&nativeCountsOf(t).calls) - before; n > 96 {
@@ -1377,7 +1320,7 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 	function numeric(x) { return typeof x === "number" ? 1 : 0 }
 	function negated(x) { return !(typeof x === "number") }
 	[number(), other(), second(), numeric(1), numeric("1"), negated(1), negated("1")].join()`))
-					if err != nil || v.String().Go() != "false,true,false,1,0,false,true" {
+					if err != nil || r.strGo(v.String()) != "false,true,false,1,0,false,true" {
 						t.Errorf("missing arguments and result forms: got %v, %v", v, err)
 					}
 					v, err = r.Run(compileForTest(t, `
@@ -1389,7 +1332,7 @@ func TestRegNativeTypeofJumps(t *testing.T) {
 	 return error + "," + predicate();
 	}
 	checkTDZ()`))
-					if err != nil || v.String().Go() != "ReferenceError,false" {
+					if err != nil || r.strGo(v.String()) != "ReferenceError,false" {
 						t.Errorf("TDZ predicate: got %v, %v", v, err)
 					}
 				})

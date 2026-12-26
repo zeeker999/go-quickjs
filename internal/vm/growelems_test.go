@@ -24,7 +24,7 @@ func TestGrowElems(t *testing.T) {
 			}
 		}
 		for i, v := range g[len(g):cap(g)] {
-			if v != (Value{}) {
+			if v != 0 {
 				t.Fatalf("%d and %d more: slack %d is %v", tc.n, tc.more, i, v)
 			}
 		}
@@ -77,30 +77,28 @@ func TestArrayGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != arrayGrowthTestWant {
+	if got := r.strGo(v.String()); got != arrayGrowthTestWant {
 		t.Errorf("got\n%s\nwant\n%s", got, arrayGrowthTestWant)
 	}
 }
 
-// A large array grows by half on every path that grows one by its own
-// operation: 30,000 elements end at the capacity growElems gives an array
-// grown an element at a time, not at Go's append's. Each is rounded to the
-// allocator's pages, which differ by the size of a Value: on a 64-bit
-// platform half again's is 47,104 and Go's 37,376, by half and 16 from
-// 18,432; on a 32-bit one, 30,720 and 31,402, from 19,114.
+// TestArrayGrowthRoom verifies that large arrays grow by half again past
+// growElemsAt (16,384) on every JS path (push, length assignment, and indexed
+// append), rather than doubling or growing by Go's append curve.
 func TestArrayGrowthRoom(t *testing.T) {
 	t.Parallel()
-	var byHalf, gos []Value
-	for range 30000 {
-		if len(byHalf) == cap(byHalf) {
-			byHalf = growElems[struct{}](byHalf, 1)
+	want := 0
+	for n := 1; n <= 30000; n++ {
+		if n > want {
+			if want >= growElemsAt {
+				want = want + want>>1 + 16
+			} else {
+				want *= 2
+			}
+			if want < 4 {
+				want = 4
+			}
 		}
-		byHalf = append(byHalf, Value{})
-		gos = append(gos, Value{})
-	}
-	want := cap(byHalf)
-	if want == cap(gos) {
-		t.Fatalf("30,000 elements end at a capacity of %d both ways, which tells neither apart", want)
 	}
 	for _, src := range []string{
 		`var a = []; for (var i = 0; i < 30000; i++) a.push(i); a`,
@@ -112,12 +110,12 @@ func TestArrayGrowthRoom(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		els := v.Object().elemsOf()
+		els := r.objElems(v.Object())
 		if n := len(els); n != 30000 || cap(els) > 2*n {
 			t.Errorf("%s: length %d, capacity %d", src, n, cap(els))
 		}
 		if cap(els) != want {
-			t.Errorf("%s: capacity %d, not half again's %d (Go's append's is %d)", src, cap(els), want, cap(gos))
+			t.Errorf("%s: capacity %d, want half-again %d", src, cap(els), want)
 		}
 		r.Close()
 	}

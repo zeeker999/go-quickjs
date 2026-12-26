@@ -3,11 +3,11 @@
 package vm
 
 import (
-	"math"
 	"reflect"
 	"strconv"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -219,8 +219,11 @@ func jitSetView(v, run *abi.Context, lv jitViewLevel, st uintptr) {
 // wrote them, any level's.
 func (r *Runtime) jitViewArgs(v *abi.Context) {
 	if args, ok := r.jitArgArea(v); ok {
-		v.Argc = uint64(len(args))
-		copy(v.Args[:], unsafe.Slice((*abi.GoArg)(unsafe.Pointer(unsafe.SliceData(args))), len(args)))
+		n := min(len(args), len(v.Args))
+		v.Argc = uint64(n)
+		for i := range n {
+			v.Args[i] = abi.GoArg{Num: uint64(args[i])}
+		}
 	}
 }
 
@@ -331,7 +334,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 		if !ok {
 			return 0, false
 		}
-		caller = jitViewLevel{window: r.stack[at-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: tw.e}
+		caller = jitViewLevel{window: jitSlotPtr(&r.stack[at-1]), region: unsafe.Pointer(&r.stack[ri]), e: tw.e}
 		cat, in := r.jitScanRecordAt(jitScanLevel{region: tw.stack, window: tw.window, e: tw.e})
 		if !in || n == 2 && cat != cb || n > 2 && cat <= cb {
 			return 0, false
@@ -348,7 +351,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 		vr.from = k - 1
 	}
 	s.setViewTop(vr, idx, vr.from, k, jitViewSiteTop)
-	vr.callee, vr.back = cb, uintptr(math.Float64bits(r.stack[cb-2].num))
+	vr.callee, vr.back = cb, uintptr(r.stack[cb-bytecode.RFrameRecRegs])
 	r.jitViewIn(s.ssaCtxs[k], run)
 	for i := vr.from; i <= k; i++ {
 		r.jitViewArgs(s.ssaCtxs[i])
@@ -397,9 +400,9 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 		if !ok {
 			return r.jitViewsFailed(idx, "a caller's operands off the stack")
 		}
-		cur = jitViewLevel{window: r.stack[at-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
+		cur = jitViewLevel{window: jitSlotPtr(&r.stack[at-1]), region: unsafe.Pointer(&r.stack[ri]), e: w.e}
 	}
-	if len(chain) == 0 || uintptr(r.stack[chain[len(chain)-1].base-1].ref) != root {
+	if len(chain) == 0 || uintptr(r.stack[chain[len(chain)-1].base-1]) != root {
 		return r.jitViewsFailed(idx, "no frame record names the run's level")
 	}
 	n := len(chain)
@@ -430,8 +433,8 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 	// that the top's are in the top's view (jitViewBack puts them back
 	// where native code reads them on).
 	out := chain[n-1].base
-	if ri, ok := r.jitStackIndex(uintptr(math.Float64bits(r.stack[out-1].num))); ok {
-		jitLevelOf(run).SetLocals(r.stack[out-1].ref)
+	if ri, ok := r.jitStackIndex(uintptr(r.stack[out-2])); ok {
+		jitLevelOf(run).SetLocals(jitSlotPtr(&r.stack[out-1]))
 		jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[ri]))
 		r.jitViewOwn(idx, run)
 	}
@@ -442,7 +445,7 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 	}
 	vr := s.jitViewRunOf(idx)
 	s.setViewTop(vr, idx, idx+1, idx+n, jitViewSiteWalk)
-	vr.callee, vr.back = chain[n-1].base, uintptr(math.Float64bits(r.stack[chain[n-1].base-2].num))
+	vr.callee, vr.back = chain[n-1].base, uintptr(r.stack[chain[n-1].base-bytecode.RFrameRecRegs])
 	s.viewTop = max(s.viewTop, idx+1+n)
 	s.viewsMade += uint64(n)
 	return idx + n
@@ -484,7 +487,7 @@ func (r *Runtime) jitLevelViewsWhole(idx int) int {
 			return r.jitViewsFailed(idx, "a caller's operands off the stack")
 		}
 		base := int(jitLevelOf(s.ssaCtxs[j]).Base())
-		l := jitViewLevel{window: r.stack[base-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
+		l := jitViewLevel{window: jitSlotPtr(&r.stack[base-1]), region: unsafe.Pointer(&r.stack[ri]), e: w.e}
 		at, in := r.jitScanRecordAt(jitScanLevel{region: w.stack, window: w.window, e: w.e})
 		if !in {
 			return r.jitViewsFailed(idx, "a level whose frame record is not found")
@@ -562,6 +565,11 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 func jitViewEnded(v *abi.Context) {
 	jitLevelOf(v).SetLive(0)
 	v.ViewOf = 0
+	v.FrameMap, v.GoState, v.CallState = 0, 0, 0
+	v.Ret = 0
+	v.This, v.RetValue, v.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
+	v.GenSent = abi.GoArg{}
+	v.NewTarget, v.Function, v.EnterCallee = 0, 0, 0
 	// Its arguments and its call's operands, copies of the level's words
 	// the collector does not scan (abi.GoArg's Ref): cleared, so that no
 	// word left in a context names what the collector frees later
@@ -791,10 +799,9 @@ func (r *Runtime) jitResumeIn(run, callee *abi.Context) *abi.Context {
 	// which Go makes 1 finishing a generator's level), where the caller's
 	// code reads it on.
 	run.GenObject = callee.GenObject
-	if base >= 2 && base <= len(r.stack) {
-		rec := &r.stack[base-1]
-		jitLevelOf(run).SetLocals(rec.ref)
-		if i, ok := r.jitStackIndex(uintptr(math.Float64bits(rec.num))); ok {
+	if base >= bytecode.RFrameRecRegs && base <= len(r.stack) {
+		jitLevelOf(run).SetLocals(jitSlotPtr(&r.stack[base-1]))
+		if i, ok := r.jitStackIndex(uintptr(r.stack[base-2])); ok {
 			jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[i]))
 		}
 	}

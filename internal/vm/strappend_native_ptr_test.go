@@ -1,25 +1,25 @@
 package vm
 
-import "testing"
+import (
+	"testing"
 
-// TestNativePrefixRopeOfAnothersHead asks isPrefixRope of a rope made alone
-// whose left child is the head of a prefix rope's allocation, which it is
-// not made with. A String fills its size class, so under checkptr -- which
-// CI runs this package's tests of native code with, by their names -- an
-// address made just past it is an error.
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+// TestNativePrefixRopeOfAnothersHead verifies that engine-heap cons strings
+// distinguish prefix ropes via heap.StrFlagPrefix on their header rather than
+// pointer arithmetic past a Go String struct.
 func TestNativePrefixRopeOfAnothersHead(t *testing.T) {
 	t.Parallel()
-	own := newPrefixString(NewString("a prefix"), NewString("and the rest"), 64)
-	if !isPrefixRope(own) {
-		t.Error("a rope made with its head is not a prefix rope")
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	a := r.newString("a prefix")
+	b := r.newString("and the rest")
+	own := r.strConcat(a, b)
+	if r.heap.Header(heap.Ref(own)).Aux16&heap.StrFlagPrefix != 0 {
+		t.Error("ordinary cons string unexpectedly carries StrFlagPrefix")
 	}
-	others := make([]*String, 100)
-	for i := range others {
-		others[i] = &String{left: own.left, aux: own.aux, length: own.length, ascii: true}
-	}
-	for _, other := range others {
-		if isPrefixRope(other) {
-			t.Fatal("a rope made apart from its head is taken for one made with it")
-		}
+	if r.strGo(own) != "a prefixand the rest" {
+		t.Fatalf("got %q, want %q", r.strGo(own), "a prefixand the rest")
 	}
 }

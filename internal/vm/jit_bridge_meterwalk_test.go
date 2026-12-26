@@ -72,7 +72,7 @@ function caller(from, n) {
 		if cfg.JIT {
 			untaken, paced = r.jit.bridgeUntaken-u0, r.jitStress.budget != 0
 		}
-		return v.String().Go(), walks, untaken, took, paced
+		return r.strGo(v.String()), walks, untaken, took, paced
 	}
 	want, _, _, _, _ := run(Config{})
 	got, walks, untaken, took, paced := run(Config{JIT: true}.withNative(true))

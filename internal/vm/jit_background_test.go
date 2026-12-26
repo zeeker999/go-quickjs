@@ -552,7 +552,7 @@ func TestJITBackgroundCompileWaitsForItsCallee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	add := v.Object().fn().closure
+	add := r.objFn(v.Object()).closure
 	inlined := re != nil && re.keep != nil && slices.Contains(re.keep.inlined, add)
 	if re == nil || re.code == nil || !inlined || len(re.unentered) == 0 {
 		t.Fatalf("once does not inline add, whose objects it would leave unmade: %+v", re)

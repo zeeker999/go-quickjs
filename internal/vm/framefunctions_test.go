@@ -206,7 +206,7 @@ func frameFunctionsCheck(t *testing.T, r *Runtime, n int) {
 		v, err := r.Run(compileForTest(t, fmt.Sprintf("run(%q, %d)", c[0], n)))
 		if err != nil {
 			t.Errorf("%s: %v", c[0], err)
-		} else if got := v.String().Go(); got != c[1] {
+		} else if got := r.strGo(v.String()); got != c[1] {
 			t.Errorf("%s:\n\t%s, want\n\t%s", c[0], got, c[1])
 		}
 	}

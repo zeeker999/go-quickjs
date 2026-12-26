@@ -25,38 +25,26 @@ import (
 // protoValue and ctorRoot, which call it, went over -- and were found only
 // by diffing -gcflags=-m's "can inline" lines between builds.
 var intendedInlining = []string{
-	"(*jsMap).fillEntry",
 	// Inlined, it leaves a typed array's first values on its caller's stack.
 	"(*Runtime).newTypedSource",
-	"asciiHead",
 	"literalPrefix",
-	"(*strPrefix).putPrefix",
 	// What the register interpreter's handlers, callObject and runFD call
-	// for every property, element and call.
-	"(*Object).vals",
-	"(*Object).written",
-	"(*Object).valAt",
-	"(*Object).keys",
-	"(*Object).proto",
-	"(*Object).layoutProto",
-	"(*Object).cacheShape",
-	"(*Object).elemsOf",
-	"(*Object).extAt",
-	"(*Object).dataOf",
-	"(*Object).fn",
-	"(*Object).shapeIndex",
-	"(*Object).transition",
-	"(*Object).noteApart",
+	// for every property, element and call under the engine heap.
+	"(*Runtime).objClass",
+	"(*Runtime).objFlags",
+	"(*Runtime).objShape",
+	"(*Runtime).objWritten",
+	"(*Runtime).objValAt",
+	"(*Runtime).objLayoutProto",
+	"(*Runtime).objCacheShape",
+	"(*Runtime).objShapeIndex",
+	"(*Runtime).objNoteApart",
 	"(*shape).growRoom",
-	"(*Object).IsExtensible",
-	"plainOwn",
-	"proxyOf",
+	"(*Runtime).objIsExtensible",
 	"isHole",
 	"remember",
 	"ownOf",
 	"megaSet",
-	"(*propCache).own",
-	"(*propCache).holder",
 	"(*Runtime).tick",
 	"copyJoinPart",
 	"(*Runtime).intString",
@@ -66,42 +54,26 @@ var intendedInlining = []string{
 	"Obj",
 	"Float",
 	// A construction's root (constructWithTarget, pureConstruct).
-	"(*shapeTree).ctorRoot",
 	"(*shapeTree).siteRoot",
-	"(*shape).orRoot",
+	"(*Runtime).orRoot",
 	"(*shape).roomFor",
 	"(*shape).noteBuilt",
 	"(*funcData).ctorShape",
-	// Literal headers and values initialized together, and the gate of
-	// the first literal's lookup of its shared root.
-	"newLiteralPair",
+	// The gate of the first literal's lookup of its shared root.
 	"(*Runtime).regLiteralKeyedRoot",
-	// The array methods' receiver and element reads, Object.getPrototypeOf,
-	// a global's read past a with or a proxy.
-	"(*Runtime).plainArray",
+	// String keeping and prototype lookup.
 	"(*Runtime).kept",
 	"(*Runtime).ownText",
-	"(*arrayLike).dense",
 	// An ASCII subject's piece, cut where a replace writes it.
 	"(*subject).slice",
-	"protoValue",
-	"chainHasProxy",
-	// A property's value appended where a property is added (appendProp,
-	// appendTransition).
-	"(*Object).putVal",
-	// A WeakMap's key's entries, and an iterator's chain (Iterator.from).
-	"(*Object).weakMapRefsOf",
-	"(*Runtime).inheritsFrom",
-	// The register loop's typed array elements, in get_index's and
-	// set_index's cases: past the budget, each is a call with the pc
-	// live across it.
-	"regTypedAt",
+	"(*Runtime).protoValue",
+	// The register loop's typed array element store.
 	"regTypedStore",
 	// The register interpreter's handlers' jump and truthiness, which
 	// keep a compare-and-branch's handler a leaf, and the state a frame
 	// takes, keeps its pc in and gives back.
 	"regJump",
-	"regTruth",
+	"(*Runtime).regTruthy",
 	"(*regState).at",
 	"(*regState).done",
 	"(*Runtime).regEnter",

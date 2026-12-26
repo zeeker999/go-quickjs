@@ -3,8 +3,8 @@ package vm
 import (
 	"strings"
 	"unicode/utf16"
-	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
@@ -24,12 +24,12 @@ import (
 // below, which does the matching directly.
 
 // regExpExec runs a pattern through whatever exec the receiver has.
-func (r *Runtime) regExpExec(rx Value, s *String) (Value, error) {
+func (r *Runtime) regExpExec(rx Value, s String) (Value, error) {
 	exec, err := r.getValueProp(rx, atomExec)
 	if err != nil {
 		return Undefined, err
 	}
-	if isCallable(exec) {
+	if r.isCallable(exec) {
 		var res Value
 		if exec.Object() == r.regexpExecFn {
 			res, err = r.call1(r.regexpExecFn, rx, Str(s))
@@ -62,7 +62,7 @@ func (r *Runtime) regExpFlagsOf(rx Value) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.Go(), nil
+	return r.strGo(s), nil
 }
 
 // subject is a string as a match reads it: an ASCII one by its bytes, which
@@ -72,7 +72,7 @@ func (r *Runtime) regExpFlagsOf(rx Value) (string, error) {
 // as long as it lives, made in a pass over all of it before a match that
 // may read only its start.
 type subject struct {
-	s     *String
+	s     String
 	ascii bool
 	// bytes holds the subject's own WTF-8. For a non-ASCII subject
 	// units holds its code units, and at and atByte are the code unit
@@ -82,14 +82,43 @@ type subject struct {
 	at, atByte int
 }
 
-// subjectOf is s as a match reads it.
-func subjectOf(s *String) subject {
-	if s.ascii {
-		return subject{s: s, ascii: true, bytes: s.Go()}
+// subjectOf is s as a match reads it. In Stage 10B, matchers receive CopyGo /
+// CopyUnits16 copies so they may keep the full interrupt poll safely.
+func (r *Runtime) subjectOf(s String) subject {
+	if r.strASCII(s) {
+		return subject{s: s, ascii: true, bytes: r.strCopyGo(s)}
 	}
-	// Making the code units also flattens the string.
-	units := s.codeUnits()
-	return subject{s: s, units: units, bytes: s.s}
+	units := r.strCopyUnits16(s)
+	return subject{s: s, units: units, bytes: r.strCopyGo(s)}
+}
+
+// borrowSubjectOf returns a zero-copy subject view into r.heap; callers must
+// hold r.EnterNoGC() for the lifetime of the returned subject.
+// enterBorrowSubject enters a NoGC critical section and returns a borrowed
+// subject view of s. For the common KindFlatASCIIString case it avoids
+// flattening, code-unit materialization, and duplicate cage lookups.
+func (r *Runtime) enterBorrowSubject(s String) subject {
+	if s != 0 && r.heap != nil {
+		if view, ok := r.heap.StringFlatASCII(heap.Ref(s)); ok {
+			r.EnterNoGC()
+			return subject{s: s, ascii: true, bytes: view}
+		}
+	}
+	return r.enterBorrowSubjectSlow(s)
+}
+
+//go:noinline
+func (r *Runtime) enterBorrowSubjectSlow(s String) subject {
+	r.prepareBorrowSubject(s)
+	r.EnterNoGC()
+	return r.borrowSubjectOf(s)
+}
+
+func (r *Runtime) borrowSubjectOf(s String) subject {
+	if r.strASCII(s) {
+		return subject{s: s, ascii: true, bytes: r.strBorrowGo(s)}
+	}
+	return subject{s: s, units: r.strBorrowUnits16(s), bytes: r.strBorrowGo(s)}
 }
 
 // len is the subject's length in code units.
@@ -251,14 +280,14 @@ func (r *Runtime) advanceAfterEmptyMatch(rx Value, j *subject, fullUnicode bool)
 
 // resultMatchString reads a result's element 0, which every method needs as a
 // string whatever else it takes from the result.
-func (r *Runtime) resultMatchString(result Value) (*String, error) {
+func (r *Runtime) resultMatchString(result Value) (String, error) {
 	v, err := r.getValueProp(result, r.indexKey(0))
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	s, err := r.toString(v)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	return s, nil
 }
@@ -308,7 +337,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 	// them, without the arrays exec would make of them for this to read
 	// element 0 of.
 	if builtin && r.builtinExecOf(rx) {
-		if s.length > literalSpanLimit/2 && r.meter == nil {
+		if r.strLen(s) > literalSpanLimit/2 && r.meter == nil {
 			if v, ok, err := matchFixed[struct{}](r, rx, s, false); ok {
 				return v, err
 			}
@@ -316,7 +345,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 		// An ASCII subject's matches are collected as replace collects
 		// them, the matcher borrowed once for them all.
 		var spans []int
-		if s.ascii {
+		if r.strASCII(s) {
 			spans, err = execMatchAllASCII[struct{}](r, rx, s, r.takeSpans(), true)
 		} else {
 			spans, err = r.execMatchAll(rx, s, fullUnicode, r.takeSpans(), true, nil)
@@ -332,7 +361,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 		}
 		return globalMatches[struct{}](r, s, spans), nil
 	}
-	j := subjectOf(s)
+	j := r.subjectOf(s)
 	for {
 		if err := r.tick(); err != nil {
 			return Undefined, err
@@ -352,7 +381,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 			return Undefined, err
 		}
 		out = append(out, Str(matched))
-		if matched.Len() == 0 {
+		if r.strLen(matched) == 0 {
 			if err := r.advanceAfterEmptyMatch(rx, &j, fullUnicode); err != nil {
 				return Undefined, err
 			}
@@ -377,7 +406,7 @@ func (r *Runtime) regExpSymbolSearch(rx Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	if !previous.SameValue(Int(0)) {
+	if !r.SameValue(previous, Int(0)) {
 		if err := r.setValueProp(rx, atomLastIndex, Int(0), true); err != nil {
 			return Undefined, err
 		}
@@ -404,7 +433,7 @@ func (r *Runtime) regExpSymbolSearch(rx Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	if !current.SameValue(previous) {
+	if !r.SameValue(current, previous) {
 		if err := r.setValueProp(rx, atomLastIndex, previous, true); err != nil {
 			return Undefined, err
 		}
@@ -432,7 +461,7 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 	// and nothing but the search could see it: see splitDirect. A limit that
 	// is an object could, as it is converted after the copy is made, so it
 	// is left to the long way.
-	if lv := arg(args, 1); (lv.IsUndefined() || lv.IsNumber()) && s.Len() > 0 {
+	if lv := arg(args, 1); (lv.IsUndefined() || lv.IsNumber()) && r.strLen(s) > 0 {
 		if fl, ok := r.splitDirect(rx); ok {
 			limit, _ := r.splitLimit(lv)
 			if limit == 0 {
@@ -440,9 +469,8 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 			}
 			// The copy would have been the realm's RegExp's, whose matches
 			// are the legacy statics' whatever rx's are.
-			d := regexpData{re: rx.Object().dataOf().(*regexpData).re, realm: r.Realm}
-			j := subjectOf(s)
-			return r.splitBuiltin(rx, &d, &j, limit, fl&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0)
+			d := regexpData{re: r.objData(rx.Object()).(*regexpData).re, realm: r.Realm}
+			return r.splitBuiltin(rx, &d, s, limit, fl&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0)
 		}
 	}
 	ctor, err := r.speciesConstructor(rx.Object(), r.proto.regexpCtor)
@@ -458,7 +486,7 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 	if !strings.ContainsRune(flags, 'y') {
 		newFlags += "y"
 	}
-	splitter, err := r.construct(ctor, []Value{rx, Str(NewString(newFlags))})
+	splitter, err := r.construct(ctor, []Value{rx, Str(r.newString(newFlags))})
 	if err != nil {
 		return Undefined, err
 	}
@@ -472,8 +500,7 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 		return Obj(r.newArrayFrom(out)), nil
 	}
 
-	j := subjectOf(s)
-	size := j.len()
+	size := r.strLen(s)
 	if size == 0 {
 		// Splitting an empty string yields one empty piece unless the pattern
 		// matches it, in which case it yields none.
@@ -487,12 +514,13 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 		return Obj(r.newArrayFrom(out)), nil
 	}
 
+	if r.builtinExec(splitter) {
+		return r.splitBuiltin(splitter, r.objData(splitter.Object()).(*regexpData), s, limit, fullUnicode)
+	}
+	j := r.subjectOf(s)
 	// A piece is cut from the subject rather than encoded again from its code
 	// units, which for text that is all ASCII shares the bytes.
-	piece := func(lo, hi int) Value { return Str(r.kept(s, s.Substring(lo, hi))) }
-	if r.builtinExec(splitter) {
-		return r.splitBuiltin(splitter, splitter.Object().dataOf().(*regexpData), &j, limit, fullUnicode)
-	}
+	piece := func(lo, hi int) Value { return Str(r.kept(s, r.strSubstring(s, lo, hi))) }
 	p, q := 0, 0
 	for q < size {
 		if err := r.tick(); err != nil {
@@ -603,16 +631,16 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	if err != nil {
 		return Undefined, err
 	}
-	size := s.Len()
+	size := r.strLen(s)
 
 	replValue := arg(args, 1)
-	functional := isCallable(replValue)
+	functional := r.isCallable(replValue)
 	template, tv := "", emptyString
 	if !functional {
 		if tv, err = r.toString(replValue); err != nil {
 			return Undefined, err
 		}
-		template = tv.Go()
+		template = r.strGo(tv)
 	}
 
 	// A RegExp whose flags would be read through the built-in getters is
@@ -649,7 +677,15 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 		fullUnicode = false
 	}
 
-	j := subjectOf(s)
+	var j subject
+	var jReady bool
+	getJ := func() *subject {
+		if !jReady {
+			j = r.subjectOf(s)
+			jReady = true
+		}
+		return &j
+	}
 	// Every match is collected before any replacement runs, because a
 	// replacement function may itself use the pattern.
 	//
@@ -661,7 +697,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	fast := direct || builtin && r.builtinExecOf(rx)
 	// A miss need not scan a long template. Bound the early check for
 	// compact offsets by the subject and defer the rest until a hit.
-	plain := fast && !functional && tv.length <= size && strings.IndexByte(template, '$') < 0
+	plain := fast && !functional && r.strLen(tv) <= size && strings.IndexByte(template, '$') < 0
 	if fast && global {
 		var err error
 		spans, err = r.execMatchAll(rx, s, fullUnicode, spans, plain, nil)
@@ -687,7 +723,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 			break
 		}
 		if caps[0] == caps[1] {
-			if err := r.advanceAfterEmptyMatch(rx, &j, fullUnicode); err != nil {
+			if err := r.advanceAfterEmptyMatch(rx, getJ(), fullUnicode); err != nil {
 				return Undefined, err
 			}
 		}
@@ -711,8 +747,8 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 		if err != nil {
 			return Undefined, err
 		}
-		if matched.Len() == 0 {
-			if err := r.advanceAfterEmptyMatch(rx, &j, fullUnicode); err != nil {
+		if r.strLen(matched) == 0 {
+			if err := r.advanceAfterEmptyMatch(rx, getJ(), fullUnicode); err != nil {
 				return Undefined, err
 			}
 		}
@@ -734,7 +770,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	// a groups object, made as exec makes it.
 	var gl *groupsLayout
 	if fast {
-		re := rx.Object().dataOf().(*regexpData).re
+		re := r.objData(rx.Object()).(*regexpData).re
 		if plain && global {
 			width = 2
 		} else {
@@ -751,11 +787,14 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	// A template without a $ is the replacement whatever matched, so the
 	// built-in exec's matches are not made into strings at all: only where
 	// they are is read. The result is about as long as the subject.
-	if fast && !functional && tv.length > size {
+	if fast && !functional && r.strLen(tv) > size {
 		plain = strings.IndexByte(template, '$') < 0
 	}
-	if plain && s.ascii && tv.ascii {
-		if out := replacedShort(s, tv, spans, width, count); out != nil {
+	if plain && r.strASCII(s) && r.strASCII(tv) {
+		if r.meter == nil {
+			return replacedFlat[struct{}](r, s, tv, spans, width, count)
+		}
+		if out := r.replacedShort(s, tv, spans, width, count); out != 0 {
 			return Str(out), nil
 		}
 	}
@@ -769,12 +808,21 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 		pieces = r.templatePieces(pieceRoom[:0], template, width/2-1, gl)
 	}
 	if pieces != nil && r.meter == nil {
-		if out := replacedPieces(&j, spans, width, pieces, template, gl); out != nil {
-			return Str(out), nil
+		bj := r.enterBorrowSubject(s)
+		buf, ascii, ok := replacedPiecesBuf(&bj, spans, width, pieces, template, gl)
+		r.LeaveNoGC()
+		if ok {
+			if len(buf) == 0 {
+				return Str(emptyString), nil
+			}
+			if ascii {
+				return Str(r.asciiString(buf)), nil
+			}
+			return Str(r.newString(string(buf))), nil
 		}
 	}
 	if plain || pieces != nil {
-		if err := sb.Grow(len(s.Go())); err != nil {
+		if err := sb.Grow(r.strByteLen(s)); err != nil {
 			return Undefined, err
 		}
 	}
@@ -790,13 +838,14 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 			return Undefined, err
 		}
 		if pieces != nil {
+			jp := getJ()
 			caps := spans[k*width : (k+1)*width]
-			sb.WriteString(j.slice(next, caps[0]))
-			writeTemplate(&sb, &j, caps, pieces, template, gl)
+			sb.WriteString(jp.slice(next, caps[0]))
+			writeTemplate(&sb, jp, caps, pieces, template, gl)
 			next = caps[1]
 			continue
 		}
-		var matched *String
+		var matched String
 		var position, matchLen int
 		named := Undefined
 		captures = captures[:0]
@@ -805,11 +854,11 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 			position, matchLen = caps[0], caps[1]-caps[0]
 		} else if fast {
 			caps := spans[k*width : (k+1)*width]
-			matched, position = r.kept(s, s.Substring(caps[0], caps[1])), caps[0]
+			matched, position = r.kept(s, r.strSubstring(s, caps[0], caps[1])), caps[0]
 			for i := 2; i < width; i += 2 {
 				c := Undefined
 				if caps[i] >= 0 && caps[i+1] >= 0 {
-					c = Str(r.kept(s, s.Substring(caps[i], caps[i+1])))
+					c = Str(r.kept(s, r.strSubstring(s, caps[i], caps[i+1])))
 				}
 				captures = append(captures, c)
 			}
@@ -857,7 +906,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 			}
 		}
 		if !plain {
-			matchLen = matched.Len()
+			matchLen = r.strLen(matched)
 		}
 
 		var replacement string
@@ -884,7 +933,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 			if err != nil {
 				return Undefined, err
 			}
-			replacement = rs.Go()
+			replacement = r.strGo(rs)
 		} else {
 			if !named.IsUndefined() {
 				o, err := r.toObject(named)
@@ -893,7 +942,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 				}
 				named = Obj(o)
 			}
-			replacement, err = r.getSubstitution(matched, &j, position,
+			replacement, err = r.getSubstitution(matched, getJ(), position,
 				captures, named, template)
 			if err != nil {
 				return Undefined, err
@@ -903,15 +952,15 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 		// Results are taken in order, so one claiming an index behind where the
 		// last left off contributes its replacement and nothing else.
 		if position >= next {
-			if plain && s.ascii {
+			if plain && r.strASCII(s) {
 				// An ASCII subject's pieces have no surrogate halves at
 				// their ends, and the template is the String it was.
 				if position > next {
-					sb.write(j.slice(next, position), false, false)
+					sb.write(getJ().slice(next, position), false, false)
 				}
 				sb.WriteStr(tv)
 			} else {
-				sb.WriteString(j.slice(next, position))
+				sb.WriteString(getJ().slice(next, position))
 				sb.WriteString(replacement)
 			}
 			next = position + matchLen
@@ -921,18 +970,18 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 		}
 	}
 	if next < size {
-		sb.WriteString(j.slice(next, size))
+		sb.WriteString(getJ().slice(next, size))
 	}
 	// Made of ASCII alone, a string as long as its bytes -- unless longer
 	// than a string may be, which no check has seen whole, the last
 	// replacement and the tail being written after the last: builtString
 	// throws for it, as for any other.
 	t := sb.String()
-	if (plain || pieces != nil) && s.ascii && tv.ascii {
+	if (plain || pieces != nil) && r.strASCII(s) && r.strASCII(tv) {
 		if len(t) > maxStringLength {
 			return r.builtString(t)
 		}
-		return Str(&String{s: t, length: len(t), ascii: true}), nil
+		return Str(r.asciiString([]byte(t))), nil
 	}
 	return r.builtString(t)
 }
@@ -965,19 +1014,29 @@ func (r *Runtime) giveSpans(spans []int) {
 // it is short enough for a String and its bytes to be one allocation; or nil
 // where it is not. The matches are in order and do not overlap, so its length
 // is known before it is written.
-func replacedShort(s, tv *String, spans []int, width, count int) *String {
-	n := s.length + count*tv.length
+func (r *Runtime) replacedShort(s, tv String, spans []int, width, count int) String {
+	n := r.strLen(s) + count*r.strLen(tv)
 	for k := 0; k < count; k++ {
 		n -= spans[k*width+1] - spans[k*width]
 	}
 	if n > 72 {
-		return nil
+		return 0
 	}
 	if n == 0 {
 		return emptyString
 	}
-	src, t := s.Go(), tv.Go()
-	out, b := newStringBytes(n)
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinValue(Str(s).HeapValue())
+	r.heap.PinValue(Str(tv).HeapValue())
+	r.prepareBorrowSubject(s)
+	r.prepareBorrowSubject(tv)
+	out, b := r.newFlatASCII(n)
+	r.heap.CloseHandleScope(sc)
+	if out == 0 {
+		return 0
+	}
+	r.EnterNoGC()
+	src, t := r.strBorrowGo(s), r.strBorrowGo(tv)
 	w, next := 0, 0
 	for k := 0; k < count; k++ {
 		w += copy(b[w:], src[next:spans[k*width]])
@@ -985,8 +1044,7 @@ func replacedShort(s, tv *String, spans []int, width, count int) *String {
 		next = spans[k*width+1]
 	}
 	copy(b[w:], src[next:])
-	out.s = unsafe.String(unsafe.SliceData(b), n)
-	out.length, out.ascii = n, true
+	r.LeaveNoGC()
 	return out
 }
 
@@ -1134,11 +1192,28 @@ func (p templatePiece) span(caps []int, size int, gl *groupsLayout) (int, int) {
 // stack until their byte count is known. The captures already give the
 // lengths in code units. Leave a cut through a surrogate pair, which
 // needs encoding afresh, and larger lists to the streaming builder.
-func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, template string, gl *groupsLayout) *String {
+func (r *Runtime) replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, template string, gl *groupsLayout) String {
+	buf, ascii, ok := replacedPiecesBuf(j, spans, width, pieces, template, gl)
+	if !ok {
+		return 0
+	}
+	if len(buf) == 0 {
+		return emptyString
+	}
+	if ascii {
+		return r.asciiString(buf)
+	}
+	return r.newString(string(buf))
+}
+
+// replacedPiecesBuf builds the replacement bytes for a small number of
+// template-expanded matches without touching the engine heap, so callers can
+// run it inside EnterNoGC over a borrowed subject.
+func replacedPiecesBuf(j *subject, spans []int, width int, pieces []templatePiece, template string, gl *groupsLayout) ([]byte, bool, bool) {
 	var parts [32]string
 	count := len(spans) / width
 	if count > (len(parts)-1)/(1+len(pieces)) {
-		return nil
+		return nil, false, false
 	}
 	var units, size int64
 	for _, p := range pieces {
@@ -1181,7 +1256,7 @@ func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, 
 				t = j.bytes[lo:hi]
 			} else {
 				if j.inPair(lo) || j.inPair(hi) {
-					return nil
+					return nil, false, false
 				}
 				t = j.sliceWhole(lo, hi)
 			}
@@ -1197,14 +1272,12 @@ func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, 
 		spans = spans[width:]
 	}
 	if size > maxStringLength {
-		return nil
+		return nil, false, false
 	}
 	if size == 0 {
-		return emptyString
+		return nil, true, true
 	}
-	out, buf := newFlatBytes(int(size))
-	// A low surrogate starts with ED in WTF-8. Only such a piece
-	// can join a high surrogate at the end of the preceding text.
+	buf := make([]byte, int(size))
 	w := 0
 	for _, t := range parts[:n] {
 		if len(t) >= 3 && t[0] == 0xED {
@@ -1214,21 +1287,16 @@ func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, 
 		}
 	}
 	buf = buf[:w]
-	out.setBytes(buf)
-	out.length, out.ascii = int(units), units == int64(len(buf))
-	if !out.ascii {
-		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
-	}
-	return out
+	return buf, units == int64(len(buf)), true
 }
 
 // getSubstitution expands the $ forms in a replacement template.
-func (r *Runtime) getSubstitution(matched *String, j *subject, position int,
+func (r *Runtime) getSubstitution(matched String, j *subject, position int,
 	captures []Value, named Value, template string) (string, error) {
 	if !strings.ContainsRune(template, '$') {
 		return template, nil
 	}
-	tail := position + matched.Len()
+	tail := position + r.strLen(matched)
 	if tail > j.len() {
 		tail = j.len()
 	}
@@ -1247,7 +1315,7 @@ func (r *Runtime) getSubstitution(matched *String, j *subject, position int,
 			buf = append(buf, '$')
 			i++
 		case c == '&':
-			buf = wtf8.AppendJoin(buf, matched.Go())
+			buf = wtf8.AppendJoin(buf, r.strGo(matched))
 			i++
 		case c == '`':
 			buf = wtf8.AppendJoin(buf, j.slice(0, position))
@@ -1279,7 +1347,7 @@ func (r *Runtime) getSubstitution(matched *String, j *subject, position int,
 				if err != nil {
 					return "", err
 				}
-				buf = wtf8.AppendJoin(buf, vs.Go())
+				buf = wtf8.AppendJoin(buf, r.strGo(vs))
 			}
 			i += 2 + end
 		case c >= '0' && c <= '9':
@@ -1299,7 +1367,7 @@ func (r *Runtime) getSubstitution(matched *String, j *subject, position int,
 				continue
 			}
 			if v := captures[idx-1]; !v.IsUndefined() {
-				buf = wtf8.AppendJoin(buf, v.String().Go())
+				buf = wtf8.AppendJoin(buf, r.strGo(v.String()))
 			}
 			i += consumed
 		default:
@@ -1329,7 +1397,7 @@ func (r *Runtime) regExpSymbolMatchAll(rx Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	matcher, err := r.construct(ctor, []Value{rx, Str(NewString(flags))})
+	matcher, err := r.construct(ctor, []Value{rx, Str(r.newString(flags))})
 	if err != nil {
 		return Undefined, err
 	}
@@ -1350,19 +1418,19 @@ func (r *Runtime) regExpSymbolMatchAll(rx Value, args []Value) (Value, error) {
 
 // newRegExpStringIterator produces the matches lazily, which is what lets
 // matchAll be used on a long string without materializing every result.
-func (r *Runtime) newRegExpStringIterator(matcher Value, s *String, global, fullUnicode bool) Value {
-	iter := newObject(r.proto.regexpStringIter, ClassIterator)
-	*iter.dataSlot() = &regExpStringIterData{
-		matcher: matcher, s: s, j: subjectOf(s),
+func (r *Runtime) newRegExpStringIterator(matcher Value, s String, global, fullUnicode bool) Value {
+	iter := r.newObj(r.proto.regexpStringIter, ClassIterator)
+	r.objSetData(iter, &regExpStringIterData{
+		matcher: matcher, s: s, j: r.subjectOf(s),
 		global: global, fullUnicode: fullUnicode,
-	}
+	})
 	return Obj(iter)
 }
 
 // regExpStringIterData is where a matchAll iterator is in its subject.
 type regExpStringIterData struct {
 	matcher     Value
-	s           *String
+	s           String
 	j           subject
 	global      bool
 	fullUnicode bool
@@ -1376,7 +1444,7 @@ func (r *Runtime) initRegExpStringIteratorProto() {
 	r.defMethod(p, "next", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		var d *regExpStringIterData
 		if this.IsObject() {
-			d, _ = this.Object().dataOf().(*regExpStringIterData)
+			d, _ = rt.objData(this.Object()).(*regExpStringIterData)
 		}
 		if d == nil {
 			return Undefined, rt.throwTypeError(
@@ -1403,7 +1471,7 @@ func (r *Runtime) initRegExpStringIteratorProto() {
 			d.done = true
 			return Undefined, err
 		}
-		if matched.Len() == 0 {
+		if rt.strLen(matched) == 0 {
 			if err := rt.advanceAfterEmptyMatch(d.matcher, &d.j, d.fullUnicode); err != nil {
 				d.done = true
 				return Undefined, err
@@ -1411,8 +1479,7 @@ func (r *Runtime) initRegExpStringIteratorProto() {
 		}
 		return Obj(rt.iterResult(result, false)), nil
 	})
-	p.setOwnRaw(r.atoms.internSymbol(r.wellKnown.toStringTag),
-		Str(NewString("RegExp String Iterator")), propConfigurable)
+	r.objSetOwnRaw(p, r.atoms.internSymbol(r.wellKnown.toStringTag), Str(r.newString("RegExp String Iterator")), propConfigurable)
 }
 
 func min64(a, b int64) int64 {
@@ -1437,9 +1504,9 @@ func clampFloatIndex(f float64, size int) int {
 // globalMatches cuts the whole hits of a built-in global match into the
 // result array. The offsets are ordered. On a wide string keep the byte
 // position between cuts, instead of walking from the start for each one.
-func globalMatches[_ any](r *Runtime, s *String, spans []int) Value {
-	arr := newArrayObject(r.proto.array, len(spans)/2)
-	elems := arr.elemsOf()
+func globalMatches[_ any](r *Runtime, s String, spans []int) Value {
+	arr := r.newArrObj(r.proto.array, len(spans)/2)
+	elems := r.objElems(arr)
 	// With two or more nonempty hits no hit can be the entire
 	// subject. Allocate all their strings together.
 	count := 0
@@ -1450,57 +1517,17 @@ func globalMatches[_ any](r *Runtime, s *String, spans []int) Value {
 	}
 	if count < 2 {
 		for i := range elems {
-			elems[i] = Str(r.kept(s, s.Substring(spans[2*i], spans[2*i+1])))
+			elems[i] = Str(r.kept(s, r.strSubstring(s, spans[2*i], spans[2*i+1])))
 		}
 		return Obj(arr)
 	}
-	strs := make([]String, count)
-	if s.ascii {
-		// The matcher has already read the flat bytes. Each slot in
-		// strs is new, so only its nonzero fields need to be set.
-		text := s.s
-		for i := range elems {
-			lo, hi := spans[2*i], spans[2*i+1]
-			if lo == hi {
-				elems[i] = Str(emptyString)
-				continue
-			}
-			dst := &strs[0]
-			strs = strs[1:]
-			dst.s, dst.length, dst.ascii = text[lo:hi], hi-lo, true
-			elems[i] = Str(r.kept(s, dst))
-		}
-		return Obj(arr)
-	}
-	text := s.Go()
-	at, unit := 0, 0
 	for i := range elems {
 		lo, hi := spans[2*i], spans[2*i+1]
 		if lo == hi {
 			elems[i] = Str(emptyString)
 			continue
 		}
-		dst := &strs[0]
-		strs = strs[1:]
-		// Share exactly the cuts sharedSubstring would. A distant
-		// short match must not start retaining the entire subject.
-		if shareableStart(lo, hi) {
-			// A match ending eight units or fewer past the last is
-			// stepped to (substringNear), as most are.
-			var from, to int
-			var ascii, ok bool
-			if hi-unit <= 8 {
-				from, to, ascii, ok = substringNear(text, at, unit, lo, hi)
-			} else {
-				from, to, ascii, ok = substringBounds(text, at, unit, lo, hi)
-			}
-			if ok {
-				elems[i] = Str(r.kept(s, s.cut(dst, from, to, hi-lo, ascii)))
-				at, unit = to, hi
-				continue
-			}
-		}
-		elems[i] = Str(fromUnits(s.codeUnits()[lo:hi]))
+		elems[i] = Str(r.kept(s, r.strSubstring(s, lo, hi)))
 	}
 	return Obj(arr)
 }

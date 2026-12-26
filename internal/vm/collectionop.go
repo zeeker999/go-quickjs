@@ -38,17 +38,17 @@ func (r *Runtime) collectionOp(op uint8, this Value, args []Value, mayStore bool
 		return Undefined, false
 	}
 	o := this.Object()
-	m, ok := o.dataOf().(*jsMap)
+	m, ok := r.objData(o).(*jsMap)
 	if !ok {
 		return Undefined, false
 	}
 	switch op {
 	case elemMapGet, elemMapHas, elemMapSet:
-		if o.class != ClassMap {
+		if r.objClass(o) != ClassMap {
 			return Undefined, false
 		}
 	default:
-		if o.class != ClassSet {
+		if r.objClass(o) != ClassSet {
 			return Undefined, false
 		}
 	}

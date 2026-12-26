@@ -452,7 +452,7 @@ func jitRunWithin(t *testing.T, r *Runtime, src string, within time.Duration) (s
 	before := jitRunSample()
 	start := time.Now()
 	v, err := r.Run(compileForTest(t, src))
-	var s *String
+	var s String
 	if err == nil {
 		s, err = r.ToString(v)
 	}
@@ -469,7 +469,7 @@ func jitRunWithin(t *testing.T, r *Runtime, src string, within time.Duration) (s
 	if err != nil {
 		return "uncaught: " + err.Error(), time.Since(start)
 	}
-	return s.Go(), time.Since(start)
+	return r.strGo(s), time.Since(start)
 }
 
 // jitRunStats is what the process did during a run (jitRunSample):

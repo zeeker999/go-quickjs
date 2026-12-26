@@ -44,7 +44,7 @@ func TestJITDigitStringsConvertNatively(t *testing.T) {
 			r := jitAgreesForTest(t, digitsSetup, rounds...)
 			jitNativeForTest(t, r, "toInts")
 			v, calls := jitCountGoCalls(t, r, "''+plain(6000)")
-			if got, want := v.String().Go(), "-715020968:1000012359000"; got != want {
+			if got, want := r.strGo(v.String()), "-715020968:1000012359000"; got != want {
 				t.Fatalf("plain(6000) = %s, want %s", got, want)
 			}
 			if calls > 6000/100 {

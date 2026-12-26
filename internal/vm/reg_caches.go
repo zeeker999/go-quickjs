@@ -3,7 +3,6 @@ package vm
 import (
 	"fmt"
 	"strings"
-	"weak"
 )
 
 // RegCacheDigest describes the inline caches the JIT reads of every
@@ -15,12 +14,12 @@ import (
 // (TestRegNativeCaches). It is a test's, and slow.
 func RegCacheDigest(r *Runtime) string {
 	var b strings.Builder
-	seenObj := map[*Object]bool{}
+	seenObj := map[Object]bool{}
 	seenCode := map[*closureCode]bool{}
-	var stack []*Object
+	var stack []Object
 	push := func(v Value) {
 		if v.IsObject() {
-			if o := v.Object(); o != nil && !seenObj[o] {
+			if o := v.Object(); o != 0 && !seenObj[o] {
 				seenObj[o] = true
 				stack = append(stack, o)
 			}
@@ -30,25 +29,25 @@ func RegCacheDigest(r *Runtime) string {
 	for len(stack) > 0 {
 		o := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if p := o.proto(); p != nil {
+		if p := r.objProto(o); p != 0 {
 			push(Obj(p))
 		}
-		for _, v := range o.vals() {
+		for _, v := range r.objVals(o) {
 			push(v)
 		}
-		if o.flags&objHasExt != 0 {
-			for _, v := range o.extAt().elems {
+		if r.objFlags(o)&objHasExt != 0 {
+			for _, v := range r.objElems(o) {
 				push(v)
 			}
 		}
-		fd := o.fn()
+		fd := r.objFn(o)
 		if fd == nil || fd.closure == nil {
 			continue
 		}
 		cl := fd.closure
 		for _, u := range cl.upvalues {
-			if u != nil && u.slot != nil {
-				push(u.get())
+			if u != 0 {
+				push(r.getUpval(u))
 			}
 		}
 		cc := cl.closureCode
@@ -64,7 +63,7 @@ func RegCacheDigest(r *Runtime) string {
 				n = int(s.poly.n)
 			}
 			fmt.Fprintf(&b, " ic%d own=%v shape=%v next=%v p1=%v p2=%v cell=%v idx=%d get=%v fills=%d poly=%d\n", i,
-				s.ownShape != nil, s.shape != nil, s.next != nil, s.p1 != nil, s.p2 != nil, s.cell != nil, s.idx, s.getter, s.fills, n)
+				s.ownShape != nil, s.shape != nil, s.next != nil, s.p1 != 0, s.p2 != 0, s.cell != nil, s.idx, s.getter, s.fills, n)
 		}
 		for i, ep := range cc.regEpochs {
 			fmt.Fprintf(&b, " g%d %v\n", i, ep == r.shapes.globalEpoch+1)
@@ -72,8 +71,8 @@ func RegCacheDigest(r *Runtime) string {
 		for i := range cc.regCalls {
 			e := &cc.regCalls[i]
 			callee := ""
-			if e.callee != nil {
-				if f := e.callee.fn(); f != nil && f.closure != nil && f.closure.fn != nil {
+			if e.callee != 0 {
+				if f := r.objFn(e.callee); f != nil && f.closure != nil && f.closure.fn != nil {
 					callee = f.closure.fn.Name
 				} else {
 					callee = "?"
@@ -108,7 +107,7 @@ type regCallKeep struct {
 // without regCallMarks), which is all a cache entry is made from again
 // (regCallsRestored).
 type regCallSeen struct {
-	callee weak.Pointer[Object]
+	callee Object
 	kind   uint8
 }
 
@@ -166,7 +165,7 @@ func (r *Runtime) releaseRegCalls() {
 		h := cc.regSeenOf()
 		for i := range cc.regCalls {
 			e := &cc.regCalls[i]
-			if e.callee == nil {
+			if e.callee == 0 {
 				continue
 			}
 			if len(h.regSeen) < len(cc.regCalls) {
@@ -183,15 +182,7 @@ func (r *Runtime) releaseRegCalls() {
 			// an earlier let-go kept of other sites, not restored since,
 			// stays with it.
 			h.regSeen = h.regSeen[:len(cc.regCalls)]
-			// The weak pointer the last let-go made, where the site called
-			// the same function since: a site that runs on calls the same
-			// one, cycle after cycle, and making one again costs Go's
-			// lookup of the object's weak handle under its lock.
-			w := h.regSeen[i].callee
-			if w.Value() != e.callee {
-				w = weak.Make(e.callee)
-			}
-			h.regSeen[i] = regCallSeen{callee: w, kind: e.kind &^ regCallMarks}
+			h.regSeen[i] = regCallSeen{callee: e.callee, kind: e.kind &^ regCallMarks}
 		}
 		clear(cc.regCalls)
 	}
@@ -253,7 +244,7 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 	calls := cl.regCalls
 	h := cl.regSeenOf()
 	seen := h.regSeen
-	if seen == nil || len(seen) > len(calls) || i >= len(calls) || i >= 0 && calls[i].callee != nil {
+	if seen == nil || len(seen) > len(calls) || i >= len(calls) || i >= 0 && calls[i].callee != 0 {
 		return calls
 	}
 	h.regSeen = nil
@@ -282,15 +273,15 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 			continue
 		}
 		seen[j] = regCallSeen{}
-		if j >= len(calls) || calls[j].callee != nil || x.kind == 0 {
+		if j >= len(calls) || calls[j].callee != 0 || x.kind == 0 {
 			continue
 		}
-		o := x.callee.Value()
-		if o == nil {
+		o := x.callee
+		if o == 0 {
 			seen[j].kind, died = regSeenDied, true
 			continue
 		}
-		fd := o.fn()
+		fd := r.objFn(o)
 		switch x.kind {
 		case regCallNative, regCallMarked:
 			calls[j] = regCallCache{callee: o, kind: x.kind}

@@ -114,7 +114,7 @@ func bridgeOpsRun(t *testing.T, cfg Config, src string, n int) (ans string, took
 		atExit, untaken = r.jit.bridgeTakes[1]-x0, r.jit.bridgeUntaken-u0
 		paced = r.jitStress.budget != 0
 	}
-	return v.String().Go(), took, atExit, untaken, paced
+	return r.strGo(v.String()), took, atExit, untaken, paced
 }
 
 // TestBridgeOperationsTakeNothing has a function the handlers' bridge

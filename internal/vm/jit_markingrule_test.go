@@ -276,6 +276,11 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 	}
 	for group := range slices.Chunk(names, jitMarkingGroup) {
 		collected += jitMarkingHeld(func() {
+			// Start each group from a clean, swept engine heap so a Go-GC
+			// timing difference in an earlier group cannot shift a minor-GC
+			// boundary into the middle of a counted run and drain JIT alloc
+			// pools in one run alone.
+			r.heap.CollectMajor()
 			for _, name := range group {
 				for range warms {
 					if _, err := r.Run(compileForTest(t, name+warm)); err != nil {
@@ -333,6 +338,11 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 	work := map[string]jitMarkingWork{}
 	for group := range slices.Chunk(names, jitMarkingGroup) {
 		collected += jitMarkingHeld(func() {
+			// Start each group from a clean, swept engine heap so a Go-GC
+			// timing difference in an earlier group cannot shift a minor-GC
+			// boundary into the middle of a counted run and drain JIT alloc
+			// pools in one run alone.
+			r.heap.CollectMajor()
 			for _, name := range group {
 				fn, err := r.GetProp(Obj(r.Global()), r.Intern(name))
 				if err != nil {

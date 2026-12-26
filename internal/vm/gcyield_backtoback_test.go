@@ -38,7 +38,7 @@ func TestGCYieldEndsUnderBackToBackCollections(t *testing.T) {
 		v, err := r.Run(compileForTest(t, `(function () { let s = 0; for (let i = 0; i < 1e6; i++) { const o = {i, a: [i]}; s = (s + o.a[0]) | 0 } return "" + s })()`))
 		if err != nil {
 			t.Error(err)
-		} else if got := v.String().Go(); got != "1783293664" {
+		} else if got := r.strGo(v.String()); got != "1783293664" {
 			t.Errorf("= %s", got)
 		}
 	})

@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // Promises, and the async functions built on them.
 //
 // A promise is a value plus a state that changes at most once. Reactions are
@@ -22,6 +24,7 @@ const (
 
 // promiseData is a promise's internal state.
 type promiseData struct {
+	owner Object
 	state promiseState
 	value Value
 
@@ -38,7 +41,7 @@ type promiseData struct {
 type reaction struct {
 	onFulfilled Value
 	onRejected  Value
-	result      *Object
+	result      Object
 	// cap, where it is set, is the result capability in place of result:
 	// a subclass's promise, which the job settles through its resolve and
 	// reject, as PerformPromiseThen does with any capability.
@@ -72,14 +75,15 @@ const (
 // await, whose two functions only resume g and whose result capability is
 // none: the job resumes g itself, with no function called and no promise
 // made for nothing to read.
-func (r *Runtime) awaitPromise(p *Object, g *generator, k awaitKind) {
-	pd, ok := p.dataOf().(*promiseData)
+func (r *Runtime) awaitPromise(p Object, g *generator, k awaitKind) {
+	pd, ok := r.objData(p).(*promiseData)
 	if !ok {
 		return
 	}
 	rc := reaction{ctx: r.asyncCtx, gen: g, resume: k}
 	if pd.state == promisePending {
 		pd.reactions = append(pd.reactions, rc)
+		r.heap.ObjectBarrier(heap.Ref(p))
 		return
 	}
 	r.enqueueReaction(pd, rc)
@@ -136,10 +140,10 @@ func (r *Runtime) resumeAwait(g *generator, k awaitKind, v Value, rejected bool)
 }
 
 func (r *Runtime) promiseOf(this Value, name string) (*promiseData, error) {
-	if !this.IsObject() || this.Object().class != ClassPromise {
+	if !this.IsObject() || r.objClass(this.Object()) != ClassPromise {
 		return nil, r.throwTypeError("%s called on an incompatible receiver", name)
 	}
-	p, ok := this.Object().dataOf().(*promiseData)
+	p, ok := r.objData(this.Object()).(*promiseData)
 	if !ok {
 		return nil, r.throwTypeError("%s called on an uninitialized promise", name)
 	}
@@ -147,22 +151,10 @@ func (r *Runtime) promiseOf(this Value, name string) (*promiseData, error) {
 }
 
 // newPromise returns a pending promise.
-func (r *Runtime) newPromise() *Object {
-	// The promise and its state are one allocation: neither outlives the
-	// other, and a program that awaits makes a great many of them.
-	po := &promiseObject{
-		Object: Object{shape: rootFor(ClassPromise, r.proto.promise), class: ClassPromise, flags: objExtensible},
-	}
-	po.embedExt(&po.side)
-	po.side.data = &po.state
-	return &po.Object
-}
-
-// promiseObject is a promise together with the state it settles into.
-type promiseObject struct {
-	Object
-	side  objectExt
-	state promiseData
+func (r *Runtime) newPromise() Object {
+	o := r.newObj(r.proto.promise, ClassPromise)
+	r.objSetData(o, &promiseData{})
+	return o
 }
 
 // resolvingFunctions makes the pair of functions that settle one promise.
@@ -174,34 +166,39 @@ type promiseObject struct {
 //
 // Each pair is its own: the job that adopts a thenable is given a fresh pair,
 // so a throw after it resolves is ignored on its own account.
-func (r *Runtime) resolvingFunctions(o *Object) (*Object, *Object) {
+func (r *Runtime) resolvingFunctions(o Object) (Object, Object) {
 	// The two are made together and live together, so they share one
-	// allocation, as do the flag and the promise they both close over.
-	pair := &resolvingPair{promise: o}
-	resolve, reject := r.newNativeFuncPair(1, 1,
-		func(rt *Runtime, _ Value, args []Value) (Value, error) {
-			if pair.settled {
-				return Undefined, nil
-			}
-			pair.settled = true
-			rt.resolvePromise(pair.promise, arg(args, 0))
-			return Undefined, nil
-		},
-		func(rt *Runtime, _ Value, args []Value) (Value, error) {
-			if pair.settled {
-				return Undefined, nil
-			}
-			pair.settled = true
-			rt.rejectPromise(pair.promise, arg(args, 0))
-			return Undefined, nil
-		})
-	return resolve, reject
+	// allocation, as do the flag and the promise they both capture via an
+	// internal object rather than escaping Go closures.
+	pairObj := r.newObjExt(0, ClassObject, 0)
+	r.objSetData(pairObj, &resolvingPair{promise: o})
+	return r.newNativeFuncPairWith(1, 1, promiseResolvePairFn, promiseRejectPairFn, Obj(pairObj))
+}
+
+func promiseResolvePairFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	pair := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*resolvingPair)
+	if pair.settled {
+		return Undefined, nil
+	}
+	pair.settled = true
+	rt.resolvePromise(pair.promise, arg(args, 0))
+	return Undefined, nil
+}
+
+func promiseRejectPairFn(rt *Runtime, _ Value, args []Value) (Value, error) {
+	pair := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*resolvingPair)
+	if pair.settled {
+		return Undefined, nil
+	}
+	pair.settled = true
+	rt.rejectPromise(pair.promise, arg(args, 0))
+	return Undefined, nil
 }
 
 // resolvingPair is what a pair of resolving functions share: the promise they
 // settle and the flag that says it is spoken for.
 type resolvingPair struct {
-	promise *Object
+	promise Object
 	settled bool
 }
 
@@ -210,8 +207,8 @@ type resolvingPair struct {
 // A thenable value is adopted rather than stored: resolving with a promise
 // makes this promise follow it, which is what lets `return somePromise` inside
 // a then callback flatten.
-func (r *Runtime) resolvePromise(o *Object, v Value) {
-	p, ok := o.dataOf().(*promiseData)
+func (r *Runtime) resolvePromise(o Object, v Value) {
+	p, ok := r.objData(o).(*promiseData)
 	if !ok || p.state != promisePending {
 		return
 	}
@@ -225,22 +222,19 @@ func (r *Runtime) resolvePromise(o *Object, v Value) {
 	if v.IsObject() {
 		then, err := r.getProp(v.Object(), atomThen, v)
 		if err != nil {
-			r.rejectPromise(o, thrownValue(err))
+			r.rejectPromise(o, r.thrownValue(err))
 			return
 		}
-		if isCallable(then) {
+		if r.isCallable(then) {
 			// Adopting a thenable happens in a job, not synchronously, so that
 			// the ordering guarantee holds for it too.
-			r.enqueueJob(func() {
-				resolveFn, rejectFn := r.resolvingFunctions(o)
-				if _, err := r.call(then, v, []Value{Obj(resolveFn), Obj(rejectFn)}); err != nil {
-					// The throw is only heard if the thenable had not already
-					// settled the promise, which is the pair's business.
-					if _, err := r.call(Obj(rejectFn), Undefined,
-						[]Value{thrownValue(err)}); err != nil {
-						return
-					}
-				}
+			r.microtasks = append(r.microtasks, job{
+				kind:  jobThenable,
+				realm: r.Realm,
+				ctx:   r.asyncCtx,
+				obj:   o,
+				value: v,
+				val1:  then,
 			})
 			return
 		}
@@ -248,17 +242,23 @@ func (r *Runtime) resolvePromise(o *Object, v Value) {
 
 	p.state = promiseFulfilled
 	p.value = v
+	if v.IsHeapRef() {
+		r.heap.ObjectBarrier(heap.Ref(o))
+	}
 	r.scheduleReactions(p)
 }
 
 // rejectPromise settles a promise with a reason.
-func (r *Runtime) rejectPromise(o *Object, reason Value) {
-	p, ok := o.dataOf().(*promiseData)
+func (r *Runtime) rejectPromise(o Object, reason Value) {
+	p, ok := r.objData(o).(*promiseData)
 	if !ok || p.state != promisePending {
 		return
 	}
 	p.state = promiseRejected
 	p.value = reason
+	if reason.IsHeapRef() {
+		r.heap.ObjectBarrier(heap.Ref(o))
+	}
 	if len(p.reactions) == 0 {
 		// Nothing is waiting for it yet, which may mean nothing ever will.
 		// Whether that is so is not known until the turn ends: a handler
@@ -300,7 +300,7 @@ func (r *Runtime) reportUnhandledRejections() {
 		if handler == nil {
 			return
 		}
-		p, ok := o.dataOf().(*promiseData)
+		p, ok := r.objData(o).(*promiseData)
 		if !ok || p.state != promiseRejected || p.handled {
 			continue
 		}
@@ -339,36 +339,15 @@ func (r *Runtime) enqueueReaction(p *promiseData, rc reaction) {
 	if rejected {
 		handler = rc.onRejected
 	}
-	r.enqueueJobIn(rc.ctx, func() {
-		if !isCallable(handler) {
-			// Without a handler the outcome passes straight through, which is
-			// what makes a then chain propagate a rejection.
-			switch {
-			case cap != nil:
-				r.settleCapability(cap, value, rejected, false)
-			case rejected:
-				r.rejectPromise(result, value)
-			default:
-				r.resolvePromise(result, value)
-			}
-			return
-		}
-		res, err := r.call(handler, Undefined, []Value{value})
-		if err != nil {
-			// A handler that throws rejects the promise it resolves, rather
-			// than propagating out of the job queue.
-			if cap != nil {
-				r.settleCapability(cap, thrownValue(err), true, false)
-			} else {
-				r.rejectPromise(result, thrownValue(err))
-			}
-			return
-		}
-		if cap != nil {
-			r.settleCapability(cap, res, false, true)
-		} else {
-			r.resolvePromise(result, res)
-		}
+	r.microtasks = append(r.microtasks, job{
+		kind:     jobReaction,
+		realm:    r.Realm,
+		ctx:      rc.ctx,
+		obj:      result,
+		cap:      cap,
+		value:    value,
+		val1:     handler,
+		rejected: rejected,
 	})
 }
 
@@ -386,9 +365,9 @@ func (r *Runtime) settleCapability(cap *promiseCapability, v Value, rejected, ra
 	if rejected {
 		_, err = r.call(cap.reject, Undefined, []Value{v})
 	} else if _, err = r.call(cap.resolve, Undefined, []Value{v}); r.nodeQuirks && isThrown(err) {
-		_, err = r.call(cap.reject, Undefined, []Value{thrownValue(err)})
+		_, err = r.call(cap.reject, Undefined, []Value{r.thrownValue(err)})
 		if ran && isThrown(err) {
-			_, err = r.call(cap.reject, Undefined, []Value{thrownValue(err)})
+			_, err = r.call(cap.reject, Undefined, []Value{r.thrownValue(err)})
 		}
 	}
 	if err != nil {
@@ -405,11 +384,11 @@ func isThrown(err error) bool {
 
 // thrownValue extracts the JavaScript value from an engine error, so that a Go
 // error crossing into promise machinery still carries something catchable.
-func thrownValue(err error) Value {
+func (r *Runtime) thrownValue(err error) Value {
 	if t, ok := err.(*Thrown); ok {
 		return t.Value
 	}
-	return Str(NewString(err.Error()))
+	return Str(r.newString(err.Error()))
 }
 
 // enqueueJob adds a microtask, which runs in the async context it was queued
@@ -423,20 +402,40 @@ func (r *Runtime) enqueueJobIn(ctx Value, fn func()) {
 	r.microtasks = append(r.microtasks, job{run: fn, realm: r.Realm, ctx: ctx})
 }
 
+// jobKind identifies what a queued microtask runs without capturing VM
+// references inside an opaque Go func value (docs/engine-heap-design.md,
+// "Func values"). Only jobHost (public host EnqueueJob) uses run.
+type jobKind uint8
+
+const (
+	jobHost jobKind = iota
+	jobAwait
+	jobThenable
+	jobReaction
+	jobMicrotask
+	jobImportEvaluated
+	jobImportDeferred
+	jobImportSource
+)
+
 // job is a queued microtask, the realm that queued it, which it runs in --
 // what it makes without calling a function, a module it loads, a promise it
 // settles, is that realm's -- and the async context it runs in.
 //
-// An await's reaction, which every await of an async function or an async
-// generator queues, is a job without a function: gen is resumed with
-// value, as await and rejected say (see resumeAwait). A function holding
-// them would be two allocations a resumption.
+// Internal jobs carry all VM values in explicit struct fields rather than in a
+// Go closure so the engine collector traces them directly.
 type job struct {
-	run      func()
+	run      func() // used only for jobHost (host callbacks holding public values)
 	realm    *Realm
 	ctx      Value
 	gen      *generator
+	obj      Object
+	cap      *promiseCapability
 	value    Value
+	val1     Value
+	str0     string
+	str1     string
+	kind     jobKind
 	await    awaitKind
 	rejected bool
 }
@@ -447,12 +446,72 @@ func (j *job) call(r *Runtime) {
 		r.resumeAwait(j.gen, j.await, j.value, j.rejected)
 		return
 	}
-	j.run()
+	switch j.kind {
+	case jobThenable:
+		resolveFn, rejectFn := r.resolvingFunctions(j.obj)
+		if _, err := r.call(j.val1, j.value, []Value{Obj(resolveFn), Obj(rejectFn)}); err != nil {
+			// The throw is only heard if the thenable had not already
+			// settled the promise, which is the pair's business.
+			_, _ = r.call(Obj(rejectFn), Undefined, []Value{r.thrownValue(err)})
+		}
+	case jobReaction:
+		handler, value, result, cap, rejected := j.val1, j.value, j.obj, j.cap, j.rejected
+		if !r.isCallable(handler) {
+			// Without a handler the outcome passes straight through, which is
+			// what makes a then chain propagate a rejection.
+			switch {
+			case cap != nil:
+				r.settleCapability(cap, value, rejected, false)
+			case rejected:
+				r.rejectPromise(result, value)
+			default:
+				r.resolvePromise(result, value)
+			}
+			return
+		}
+		res, err := r.call(handler, Undefined, []Value{value})
+		if err != nil {
+			// A handler that throws rejects the promise it resolves, rather
+			// than propagating out of the job queue.
+			if cap != nil {
+				r.settleCapability(cap, r.thrownValue(err), true, false)
+			} else {
+				r.rejectPromise(result, r.thrownValue(err))
+			}
+			return
+		}
+		if cap != nil {
+			r.settleCapability(cap, res, false, true)
+		} else {
+			r.resolvePromise(result, res)
+		}
+	case jobMicrotask:
+		// What it throws has no caller to reach, so it goes to the host
+		// (OnUncaughtException) rather than into an unrelated turn.
+		if _, err := r.call(j.value, Undefined, nil); err != nil {
+			r.reportUncaught(err)
+		}
+	case jobImportEvaluated:
+		r.runImportEvaluated(j.str0, j.str1, j.obj)
+	case jobImportDeferred:
+		r.runImportDeferred(j.str0, j.str1, j.obj)
+	case jobImportSource:
+		r.runImportSource(j.str0, j.str1, j.obj)
+	default:
+		if j.run != nil {
+			j.run()
+		}
+	}
 }
 
 // runJob runs a job in its realm and its async context, and puts back the
 // context there was before.
 func (r *Runtime) runJob(j job) {
+	r.activeJobs = append(r.activeJobs, &j)
+	defer func() {
+		r.activeJobs[len(r.activeJobs)-1] = nil
+		r.activeJobs = r.activeJobs[:len(r.activeJobs)-1]
+	}()
 	prevCtx := r.asyncCtx
 	r.asyncCtx = j.ctx
 	if j.realm == nil || j.realm == r.Realm {
@@ -460,9 +519,11 @@ func (r *Runtime) runJob(j job) {
 		r.asyncCtx = prevCtx
 		return
 	}
-	prev := r.Realm
-	r.Realm = j.realm
-	defer func() { r.Realm, r.asyncCtx = prev, prevCtx }()
+	prev := r.pushRealm(j.realm)
+	defer func() {
+		r.popRealm(prev)
+		r.asyncCtx = prevCtx
+	}()
 	j.call(r)
 	settleSites[struct{}](r)
 }
@@ -477,6 +538,7 @@ func (r *Runtime) DrainJobs() error {
 	if r.stopped != nil {
 		return r.stopped
 	}
+	r.PollGoGC()
 	if r.frameDepth == 0 && r.HasPendingJobs() {
 		r.turnStarts()
 	}
@@ -545,6 +607,7 @@ func (r *Runtime) runMicrotasks() error {
 		if err := r.checkInterrupt(); err != nil {
 			return err
 		}
+		r.safepointGC()
 	}
 	return nil
 }
@@ -553,7 +616,7 @@ func (r *Runtime) runMicrotasks() error {
 func (r *Runtime) HasPendingJobs() bool { return r.jobHead < len(r.microtasks) }
 
 // promiseThen registers a reaction and returns the promise it resolves.
-func (r *Runtime) promiseThen(o *Object, onFulfilled, onRejected Value) *Object {
+func (r *Runtime) promiseThen(o Object, onFulfilled, onRejected Value) Object {
 	result := r.newPromise()
 	r.promiseThenInto(o, onFulfilled, onRejected, result)
 	return result
@@ -561,8 +624,8 @@ func (r *Runtime) promiseThen(o *Object, onFulfilled, onRejected Value) *Object 
 
 // promiseThenInto registers a reaction that settles a promise the caller
 // already has, which is PerformPromiseThen with a result capability.
-func (r *Runtime) promiseThenInto(o *Object, onFulfilled, onRejected Value, result *Object) {
-	p, ok := o.dataOf().(*promiseData)
+func (r *Runtime) promiseThenInto(o Object, onFulfilled, onRejected Value, result Object) {
+	p, ok := r.objData(o).(*promiseData)
 	if !ok {
 		return
 	}
@@ -574,6 +637,9 @@ func (r *Runtime) promiseThenInto(o *Object, onFulfilled, onRejected Value, resu
 func (r *Runtime) addReaction(p *promiseData, rc reaction) {
 	if p.state == promisePending {
 		p.reactions = append(p.reactions, rc)
+		if p.owner != 0 {
+			r.heap.ObjectBarrier(heap.Ref(p.owner))
+		}
 		return
 	}
 	r.enqueueReaction(p, rc)
@@ -586,7 +652,7 @@ func (r *Runtime) addReaction(p *promiseData, rc reaction) {
 // subclass has to produce an instance of that subclass, which means going
 // through its constructor rather than building an intrinsic promise.
 type promiseCapability struct {
-	promise *Object
+	promise Object
 	resolve Value
 	reject  Value
 }
@@ -611,18 +677,14 @@ func (r *Runtime) newPromiseCapability(ctor Value) (*promiseCapability, error) {
 	// The two slots start as undefined rather than as the zero Value, so that
 	// the guard below can tell "not yet supplied" from "supplied".
 	cap := &promiseCapability{resolve: Undefined, reject: Undefined}
-	executor := r.newNativeFunc("", 2, func(rt *Runtime, _ Value, a []Value) (Value, error) {
-		if !cap.resolve.IsUndefined() || !cap.reject.IsUndefined() {
-			return Undefined, rt.throwTypeError("the promise resolvers were supplied twice")
-		}
-		cap.resolve, cap.reject = arg(a, 0), arg(a, 1)
-		return Undefined, nil
-	})
+	capObj := r.newObjExt(0, ClassObject, 0)
+	r.objSetData(capObj, cap)
+	executor := r.newNativeFuncWith("", 2, promiseCapabilityExecutorFn, Obj(capObj))
 	res, err := r.construct(ctor, []Value{Obj(executor)})
 	if err != nil {
 		return nil, err
 	}
-	if !isCallable(cap.resolve) || !isCallable(cap.reject) {
+	if !r.isCallable(cap.resolve) || !r.isCallable(cap.reject) {
 		return nil, r.throwTypeError("the promise constructor did not supply resolve and reject")
 	}
 	if !res.IsObject() {
@@ -634,7 +696,7 @@ func (r *Runtime) newPromiseCapability(ctor Value) (*promiseCapability, error) {
 
 // speciesConstructor finds the constructor a derived object should be built
 // with, which is what lets a subclass decide what its methods return.
-func (r *Runtime) speciesConstructor(o *Object, fallback *Object) (Value, error) {
+func (r *Runtime) speciesConstructor(o Object, fallback Object) (Value, error) {
 	c, err := r.getProp(o, atomConstructor, Obj(o))
 	if err != nil {
 		return Undefined, err
@@ -652,7 +714,7 @@ func (r *Runtime) speciesConstructor(o *Object, fallback *Object) (Value, error)
 	if sp.IsNullish() {
 		return Obj(fallback), nil
 	}
-	if !sp.IsObject() || sp.Object().fn() == nil || sp.Object().fn().ctorKind == ctorNone {
+	if !sp.IsObject() || r.objFn(sp.Object()) == nil || r.objFn(sp.Object()).ctorKind == ctorNone {
 		return Undefined, r.throwTypeError("the species is not a constructor")
 	}
 	return sp, nil
@@ -661,10 +723,10 @@ func (r *Runtime) speciesConstructor(o *Object, fallback *Object) (Value, error)
 // defSpecies gives a constructor the Symbol.species accessor, which by default
 // simply hands back the constructor a method was reached through, and
 // returns its getter.
-func (r *Runtime) defSpecies(ctor *Object) *Object {
+func (r *Runtime) defSpecies(ctor Object) Object {
 	get := r.newNativeFunc("get [Symbol.species]", 0,
 		func(rt *Runtime, this Value, args []Value) (Value, error) { return this, nil })
-	r.defineAccessor(ctor, r.atoms.internSymbol(r.wellKnown.species), get, nil, propConfigurable)
+	r.defineAccessor(ctor, r.atoms.internSymbol(r.wellKnown.species), get, 0, propConfigurable)
 	return get
 }
 
@@ -672,7 +734,7 @@ func (r *Runtime) defSpecies(ctor *Object) *Object {
 // so that a subclass's then returns an instance of the subclass. That
 // promise is the reaction's capability, which its one job settles, so that
 // it settles in the same turn as an intrinsic promise would.
-func (r *Runtime) promiseThenSpecies(o *Object, onFulfilled, onRejected Value) (Value, error) {
+func (r *Runtime) promiseThenSpecies(o Object, onFulfilled, onRejected Value) (Value, error) {
 	ctor, err := r.speciesConstructor(o, r.promiseCtor)
 	if err != nil {
 		return Undefined, err
@@ -684,7 +746,7 @@ func (r *Runtime) promiseThenSpecies(o *Object, onFulfilled, onRejected Value) (
 	if err != nil {
 		return Undefined, err
 	}
-	p, ok := o.dataOf().(*promiseData)
+	p, ok := r.objData(o).(*promiseData)
 	if !ok {
 		return Undefined, r.throwTypeError("Promise.prototype.then called on an uninitialized promise")
 	}
@@ -693,7 +755,7 @@ func (r *Runtime) promiseThenSpecies(o *Object, onFulfilled, onRejected Value) (
 }
 
 func (r *Runtime) initPromiseBuiltins() {
-	r.proto.promise = newObject(r.proto.object, ClassObject)
+	r.proto.promise = r.newObj(r.proto.object, ClassObject)
 	p := r.proto.promise
 
 	ctor := r.newCtor("Promise", 1, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -701,7 +763,7 @@ func (r *Runtime) initPromiseBuiltins() {
 			return Undefined, err
 		}
 		executor := arg(args, 0)
-		if !isCallable(executor) {
+		if !rt.isCallable(executor) {
 			return Undefined, rt.throwTypeError("the Promise executor must be a function")
 		}
 		// The prototype is read here, before the executor runs: a getter that
@@ -710,8 +772,8 @@ func (r *Runtime) initPromiseBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		o := newObject(proto, ClassPromise)
-		o.setData(&promiseData{})
+		o := rt.newObj(proto, ClassPromise)
+		rt.objSetData(o, &promiseData{})
 		// The pair the executor is handed are anonymous, which a script can
 		// check.
 		resolveFn, rejectFn := rt.resolvingFunctions(o)
@@ -720,7 +782,7 @@ func (r *Runtime) initPromiseBuiltins() {
 			// A throw rejects the promise through the same pair, so an
 			// executor that has already resolved is not overruled by its own
 			// failure afterwards.
-			if _, err := rt.call(Obj(rejectFn), Undefined, []Value{thrownValue(err)}); err != nil {
+			if _, err := rt.call(Obj(rejectFn), Undefined, []Value{rt.thrownValue(err)}); err != nil {
 				return Undefined, err
 			}
 		}
@@ -737,12 +799,12 @@ func (r *Runtime) initPromiseBuiltins() {
 		}
 		// A promise already built by this very constructor is handed back
 		// unchanged rather than wrapped in another.
-		if v.IsObject() && v.Object().class == ClassPromise {
+		if v.IsObject() && rt.objClass(v.Object()) == ClassPromise {
 			c, err := rt.getProp(v.Object(), atomConstructor, v)
 			if err != nil {
 				return Undefined, err
 			}
-			if c.SameValue(this) {
+			if rt.SameValue(c, this) {
 				return v, nil
 			}
 		}
@@ -807,7 +869,7 @@ func (r *Runtime) initPromiseBuiltins() {
 				"Promise.prototype.finally requires an object")
 		}
 		cb := arg(args, 0)
-		if !isCallable(cb) {
+		if !rt.isCallable(cb) {
 			// Not callable: the same value is handed to then for both halves,
 			// which then will ignore.
 			return rt.invokeThen(this, cb, cb)
@@ -819,31 +881,164 @@ func (r *Runtime) initPromiseBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		after := func(carry func(Value) (Value, error)) *Object {
-			return rt.newNativeFunc("", 1, func(rt *Runtime, _ Value, a []Value) (Value, error) {
-				arg0 := arg(a, 0)
-				res, err := rt.call(cb, Undefined, nil)
-				if err != nil {
-					return Undefined, err
-				}
-				p, err := rt.promiseResolveWith(ctor, res)
-				if err != nil {
-					return Undefined, err
-				}
-				thunk := rt.newNativeFunc("", 0,
-					func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-						return carry(arg0)
-					})
-				// One argument, which is what a then that counts them sees.
-				return rt.invokeThen(p, Obj(thunk))
-			})
-		}
-		onFulfilled := after(func(v Value) (Value, error) { return v, nil })
-		onRejected := after(func(v Value) (Value, error) { return Undefined, rt.throw(v) })
+		onFulfilled := rt.newNativeFuncWith("", 1, promiseFinallyFulfilledFn, cb, ctor)
+		onRejected := rt.newNativeFuncWith("", 1, promiseFinallyRejectedFn, cb, ctor)
 		return rt.invokeThen(this, Obj(onFulfilled), Obj(onRejected))
 	})
 
 	r.defToStringTag(p, "Promise")
+}
+
+func promiseCapabilityExecutorFn(rt *Runtime, _ Value, a []Value) (Value, error) {
+	cap := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*promiseCapability)
+	if !cap.resolve.IsUndefined() || !cap.reject.IsUndefined() {
+		return Undefined, rt.throwTypeError("the promise resolvers were supplied twice")
+	}
+	cap.resolve, cap.reject = arg(a, 0), arg(a, 1)
+	return Undefined, nil
+}
+
+func promiseFinallyFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error) {
+	fd := rt.objFn(rt.currentCallee())
+	cb, ctor := fd.capture(0), fd.capture(1)
+	arg0 := arg(a, 0)
+	res, err := rt.call(cb, Undefined, nil)
+	if err != nil {
+		return Undefined, err
+	}
+	p, err := rt.promiseResolveWith(ctor, res)
+	if err != nil {
+		return Undefined, err
+	}
+	thunk := rt.newNativeFuncWith("", 0, promiseFinallyValueThunkFn, arg0)
+	// One argument, which is what a then that counts them sees.
+	return rt.invokeThen(p, Obj(thunk))
+}
+
+func promiseFinallyRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
+	fd := rt.objFn(rt.currentCallee())
+	cb, ctor := fd.capture(0), fd.capture(1)
+	arg0 := arg(a, 0)
+	res, err := rt.call(cb, Undefined, nil)
+	if err != nil {
+		return Undefined, err
+	}
+	p, err := rt.promiseResolveWith(ctor, res)
+	if err != nil {
+		return Undefined, err
+	}
+	thunk := rt.newNativeFuncWith("", 0, promiseFinallyThrowerFn, arg0)
+	// One argument, which is what a then that counts them sees.
+	return rt.invokeThen(p, Obj(thunk))
+}
+
+func promiseFinallyValueThunkFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	return rt.objFn(rt.currentCallee()).capture(0), nil
+}
+
+func promiseFinallyThrowerFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	return Undefined, rt.throw(rt.objFn(rt.currentCallee()).capture(0))
+}
+
+type combinatorState struct {
+	cap       *promiseCapability
+	kind      combinatorKind
+	keyed     bool
+	keys      []Atom
+	values    []Value
+	remaining int
+}
+
+type combinatorElem struct {
+	state  *combinatorState
+	idx    int
+	called bool
+}
+
+func (st *combinatorState) settle(r *Runtime, v Value) error {
+	_, err := r.call(st.cap.resolve, Undefined, []Value{v})
+	return err
+}
+
+func (st *combinatorState) fail(r *Runtime, v Value) {
+	_, _ = r.call(st.cap.reject, Undefined, []Value{v})
+}
+
+func (st *combinatorState) collect(r *Runtime) Value {
+	if !st.keyed {
+		return Obj(r.newArrayFrom(st.values))
+	}
+	r.EnterNoGC()
+	defer r.LeaveNoGC()
+	o := r.newObj(0, ClassObject)
+	for i, key := range st.keys {
+		r.objSetOwnRaw(o, key, st.values[i], propDefault)
+	}
+	return Obj(o)
+}
+
+func (st *combinatorState) finish(r *Runtime) error {
+	st.remaining--
+	if st.remaining != 0 {
+		return nil
+	}
+	if st.kind == combinatorAny {
+		st.fail(r, Obj(r.aggregateRejections(st.values)))
+		return nil
+	}
+	return st.settle(r, st.collect(r))
+}
+
+func promiseCombinatorFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error) {
+	elemObj := rt.objFn(rt.currentCallee()).capture(0).Object()
+	elem := rt.objData(elemObj).(*combinatorElem)
+	if elem.called {
+		return Undefined, nil
+	}
+	elem.called = true
+	st := elem.state
+	v := arg(a, 0)
+	switch st.kind {
+	case combinatorAllSettled:
+		o := rt.newObj(rt.proto.object, ClassObject)
+		rt.objSetOwnRaw(o, rt.atoms.intern("status"), Str(rt.newString("fulfilled")), propDefault)
+		rt.objSetOwnRaw(o, atomValue, v, propDefault)
+		st.values[elem.idx] = Obj(o)
+	default:
+		st.values[elem.idx] = v
+	}
+	if st.values[elem.idx].IsHeapRef() {
+		rt.heap.ObjectBarrier(heap.Ref(elemObj))
+	}
+	// A throw from the settling leaves through this function, as it
+	// would through any other callback: the element's own promise
+	// rejects, and a combinator still running hears it where it
+	// called then.
+	return Undefined, st.finish(rt)
+}
+
+func promiseCombinatorRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
+	elemObj := rt.objFn(rt.currentCallee()).capture(0).Object()
+	elem := rt.objData(elemObj).(*combinatorElem)
+	if elem.called {
+		return Undefined, nil
+	}
+	elem.called = true
+	st := elem.state
+	reason := arg(a, 0)
+	switch st.kind {
+	case combinatorAllSettled:
+		o := rt.newObj(rt.proto.object, ClassObject)
+		rt.objSetOwnRaw(o, rt.atoms.intern("status"), Str(rt.newString("rejected")), propDefault)
+		rt.objSetOwnRaw(o, rt.atoms.intern("reason"), reason, propDefault)
+		st.values[elem.idx] = Obj(o)
+	default: // any
+		st.values[elem.idx] = reason
+	}
+	if st.values[elem.idx].IsHeapRef() {
+		rt.heap.ObjectBarrier(heap.Ref(elemObj))
+	}
+	return Undefined, st.finish(rt)
 }
 
 // combinatorKind selects which of the Promise combinators is being built.
@@ -872,16 +1067,13 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 	if err != nil {
 		return Undefined, err
 	}
-	result := cap.promise
-	// Settling can fail: the capability belongs to whatever constructor the
-	// combinator was called on, and that constructor's resolve is a function
-	// like any other. A throw from it rejects the result instead, which is
-	// what IfAbruptRejectPromise does at every step of the specification.
-	settle := func(v Value) error {
-		_, err := r.call(cap.resolve, Undefined, []Value{v})
-		return err
+	st := &combinatorState{
+		cap:       cap,
+		kind:      kind,
+		keyed:     keyed,
+		remaining: 1,
 	}
-	fail := func(v Value) { r.call(cap.reject, Undefined, []Value{v}) }
+	result := cap.promise
 
 	// The constructor's own resolve is looked up once, before anything is
 	// iterated, and used for every element. That is what lets a subclass see
@@ -889,90 +1081,22 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 	// replaces itself mid-iteration does not take effect.
 	resolveFn, err := r.getProp(ctor.Object(), r.atoms.intern("resolve"), ctor)
 	if err != nil {
-		fail(thrownValue(err))
+		st.fail(r, r.thrownValue(err))
 		return Obj(result), nil
 	}
-	if !isCallable(resolveFn) {
-		fail(thrownValue(r.throwTypeError("the promise constructor has no resolve method")))
+	if !r.isCallable(resolveFn) {
+		st.fail(r, r.thrownValue(r.throwTypeError("the promise constructor has no resolve method")))
 		return Obj(result), nil
 	}
 	if keyed && !iterable.IsObject() {
-		fail(thrownValue(r.throwTypeError("%s is not an object", r.describe(iterable))))
+		st.fail(r, r.thrownValue(r.throwTypeError("%s is not an object", r.describe(iterable))))
 		return Obj(result), nil
 	}
 
-	// walk hands each element to visit: the values an iterable produces, or
-	// the values of an object's own enumerable properties, whose keys are
-	// kept for the result. An undefined value is an element like any other.
-	var keys []Atom
-	walk := func(visit func(Value) error) error { return r.iterate(iterable, visit) }
-	if keyed {
-		walk = func(visit func(Value) error) error {
-			o := iterable.Object()
-			all, err := r.ownKeysOf(o, true)
-			if err != nil {
-				return err
-			}
-			for _, key := range all {
-				enumerable, err := r.isEnumerable(o, key)
-				if err != nil {
-					return err
-				}
-				if !enumerable {
-					continue
-				}
-				v, err := r.getProp(o, key, iterable)
-				if err != nil {
-					return err
-				}
-				keys = append(keys, key)
-				if err := visit(v); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}
-	// collect makes the settled values into what the combinator settles on.
-	collect := func(values []Value) Value {
-		if !keyed {
-			return Obj(r.newArrayFrom(values))
-		}
-		o := newObject(nil, ClassObject)
-		for i, key := range keys {
-			o.setOwnRaw(key, values[i], propDefault)
-		}
-		return Obj(o)
-	}
-
-	// The elements are resolved as they arrive rather than collected first,
-	// because the resolve is allowed to throw and that has to stop the
-	// iteration: an iterator that never finishes on its own would otherwise be
-	// drained forever. The count starts at one for the iteration itself, so
-	// that a run of already-settled promises cannot conclude the whole thing
-	// before the last element has been seen.
-	var values []Value
-	remaining := 1
-	finish := func() error {
-		remaining--
-		if remaining != 0 {
-			return nil
-		}
-		if kind == combinatorAny {
-			fail(Obj(r.aggregateRejections(values)))
-			return nil
-		}
-		return settle(collect(values))
-	}
-
-	iterErr := walk(func(item Value) error {
-		idx := len(values)
-		values = append(values, Undefined)
-		remaining++
-		// Each element's own settle function may be called once. A thenable
-		// that calls it twice -- or calls both halves -- must not make the
-		// combinator count the element twice.
-		called := false
+	visitItem := func(item Value) error {
+		idx := len(st.values)
+		st.values = append(st.values, Undefined)
+		st.remaining++
 
 		// Every element goes through the constructor's resolve, so a plain
 		// value works too and a subclass gets to see it.
@@ -984,49 +1108,17 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 		if err != nil {
 			return err
 		}
-		if !isCallable(thenFn) {
+		if !r.isCallable(thenFn) {
 			return r.throwTypeError("the resolved value is not thenable")
 		}
 
-		onFulfilled := r.newNativeFunc("", 1, func(rt *Runtime, _ Value, a []Value) (Value, error) {
-			if called {
-				return Undefined, nil
-			}
-			called = true
-			v := arg(a, 0)
-			switch kind {
-			case combinatorAllSettled:
-				o := newObject(rt.proto.object, ClassObject)
-				o.setOwnRaw(rt.atoms.intern("status"), Str(NewString("fulfilled")), propDefault)
-				o.setOwnRaw(atomValue, v, propDefault)
-				values[idx] = Obj(o)
-			default:
-				values[idx] = v
-			}
-			// A throw from the settling leaves through this function, as it
-			// would through any other callback: the element's own promise
-			// rejects, and a combinator still running hears it where it
-			// called then.
-			return Undefined, finish()
-		})
-
-		onRejected := r.newNativeFunc("", 1, func(rt *Runtime, _ Value, a []Value) (Value, error) {
-			if called {
-				return Undefined, nil
-			}
-			called = true
-			reason := arg(a, 0)
-			switch kind {
-			case combinatorAllSettled:
-				o := newObject(rt.proto.object, ClassObject)
-				o.setOwnRaw(rt.atoms.intern("status"), Str(NewString("rejected")), propDefault)
-				o.setOwnRaw(rt.atoms.intern("reason"), reason, propDefault)
-				values[idx] = Obj(o)
-			default: // any
-				values[idx] = reason
-			}
-			return Undefined, finish()
-		})
+		// Each element's own settle function may be called once. A thenable
+		// that calls it twice -- or calls both halves -- must not make the
+		// combinator count the element twice.
+		elemObj := r.newObjExt(0, ClassObject, 0)
+		r.objSetData(elemObj, &combinatorElem{state: st, idx: idx})
+		onFulfilled, onRejected := r.newNativeFuncPairWith(1, 1,
+			promiseCombinatorFulfilledFn, promiseCombinatorRejectedFn, Obj(elemObj))
 
 		// Where the whole thing settles on one element, the capability's own
 		// function is what each element is given -- the same object every
@@ -1042,37 +1134,68 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 		}
 		_, err = r.call(thenFn, pv, []Value{fulfil, reject})
 		return err
-	})
+	}
+
+	var iterErr error
+	if !keyed {
+		iterErr = r.iterate(iterable, visitItem)
+	} else {
+		o := iterable.Object()
+		all, err := r.ownKeysOf(o, true)
+		if err != nil {
+			iterErr = err
+		} else {
+			for _, key := range all {
+				enumerable, err := r.isEnumerable(o, key)
+				if err != nil {
+					iterErr = err
+					break
+				}
+				if !enumerable {
+					continue
+				}
+				v, err := r.getProp(o, key, iterable)
+				if err != nil {
+					iterErr = err
+					break
+				}
+				st.keys = append(st.keys, key)
+				if err := visitItem(v); err != nil {
+					iterErr = err
+					break
+				}
+			}
+		}
+	}
 	if iterErr != nil {
-		fail(thrownValue(iterErr))
+		st.fail(r, r.thrownValue(iterErr))
 		return Obj(result), nil
 	}
 
-	if len(values) == 0 && !keyed {
+	if len(st.values) == 0 && !keyed {
 		switch kind {
 		case combinatorAll, combinatorAllSettled:
-			if err := settle(Obj(r.newArrayFrom(nil))); err != nil {
-				fail(thrownValue(err))
+			if err := st.settle(r, Obj(r.newArrayFrom(nil))); err != nil {
+				st.fail(r, r.thrownValue(err))
 			}
 		case combinatorAny:
-			fail(Obj(r.aggregateRejections(nil)))
+			st.fail(r, Obj(r.aggregateRejections(nil)))
 		}
 		// Promise.race over nothing stays pending forever, which is what the
 		// specification says.
 		return Obj(result), nil
 	}
-	if err := finish(); err != nil {
-		fail(thrownValue(err))
+	if err := st.finish(r); err != nil {
+		st.fail(r, r.thrownValue(err))
 	}
 	return Obj(result), nil
 }
 
 // aggregateRejections builds the error Promise.any rejects with, which carries
 // every reason it collected in the order the promises were given.
-func (r *Runtime) aggregateRejections(reasons []Value) *Object {
+func (r *Runtime) aggregateRejections(reasons []Value) Object {
 	e := r.newError(errAggregate, "all promises were rejected")
-	e.setOwnRaw(r.atoms.intern("errors"), Obj(r.newArrayFrom(reasons)),
-		propWritable|propConfigurable)
+	r.objSetOwnRaw(e, r.atoms.intern("errors"), Obj(r.newArrayFrom(reasons)), propWritable|propConfigurable)
 	return e
 }
 
@@ -1083,12 +1206,12 @@ func (r *Runtime) promiseResolveWith(ctor Value, v Value) (Value, error) {
 	if !ctor.IsObject() {
 		return Undefined, r.throwTypeError("a promise constructor is required")
 	}
-	if v.IsObject() && v.Object().class == ClassPromise {
+	if v.IsObject() && r.objClass(v.Object()) == ClassPromise {
 		c, err := r.getProp(v.Object(), atomConstructor, v)
 		if err != nil {
 			return Undefined, err
 		}
-		if c.SameValue(ctor) {
+		if r.SameValue(c, ctor) {
 			return v, nil
 		}
 	}
@@ -1112,7 +1235,7 @@ func (r *Runtime) invokeThen(this Value, args ...Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	if !isCallable(then) {
+	if !r.isCallable(then) {
 		return Undefined, r.throwTypeError("then is not a function")
 	}
 	return r.call(then, this, args)
@@ -1120,14 +1243,14 @@ func (r *Runtime) invokeThen(this Value, args ...Value) (Value, error) {
 
 // toPromise coerces a value to a promise, wrapping a plain value and adopting a
 // thenable.
-func (r *Runtime) toPromise(v Value) *Object {
+func (r *Runtime) toPromise(v Value) Object {
 	p, err := r.toPromiseErr(v)
 	if err != nil {
 		// Reaching here means a promise's own constructor property threw,
 		// which the caller had no way to report. Treating it as a rejection
 		// keeps the value on the promise track rather than losing it.
 		p = r.newPromise()
-		r.rejectPromise(p, thrownValue(err))
+		r.rejectPromise(p, r.thrownValue(err))
 	}
 	return p
 }
@@ -1137,21 +1260,21 @@ func (r *Runtime) toPromise(v Value) *Object {
 // A promise is handed back as itself only when its constructor is the
 // intrinsic, because a subclass's instance has to be adopted rather than
 // reused -- and reading that property runs whatever getter is there.
-func (r *Runtime) toPromiseErr(v Value) (*Object, error) {
-	if v.IsObject() && v.Object().class == ClassPromise {
+func (r *Runtime) toPromiseErr(v Value) (Object, error) {
+	if v.IsObject() && r.objClass(v.Object()) == ClassPromise {
 		// What every await of an async function's promise finds -- a
 		// promise of this realm's with no constructor of its own, whose
 		// prototype's is the intrinsic as a data property -- is read where
 		// it is: nothing could see it read.
-		if o := v.Object(); o.proto() == r.proto.promise && !o.getOwn(atomConstructor).ok() {
-			if p := o.proto().getOwn(atomConstructor); p.ok() && p.flags()&(propAccessor|propPrivate) == 0 &&
+		if o := v.Object(); r.objProto(o) == r.proto.promise && !r.objGetOwn(o, atomConstructor).ok() {
+			if p := r.objGetOwn(r.objProto(o), atomConstructor); p.ok() && p.flags()&(propAccessor|propPrivate) == 0 &&
 				p.value().IsObject() && p.value().Object() == r.promiseCtor {
 				return o, nil
 			}
 		}
 		ctor, err := r.getProp(v.Object(), atomConstructor, v)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		if ctor.IsObject() && ctor.Object() == r.promiseCtor {
 			return v.Object(), nil
@@ -1184,7 +1307,7 @@ func (r *Runtime) stepAsync(g *generator, sent Value, mode resumeMode) {
 	if err != nil {
 		// An exception that escapes the body rejects the function's promise
 		// rather than propagating to the caller, which has long since returned.
-		r.rejectPromise(*g.promiseOf(), thrownValue(err))
+		r.rejectPromise(*g.promiseOf(), r.thrownValue(err))
 		return
 	}
 	if done {

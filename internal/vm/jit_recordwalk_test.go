@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -87,12 +86,12 @@ func TestJITRecordSlotsReadAsValues(t *testing.T) {
 		r.SetJITBackground(false)
 		walks, bad := 0, ""
 		lo := uintptr(unsafe.Pointer(&r.stack[0]))
-		hi := lo + uintptr(len(r.stack))*unsafe.Sizeof(Value{})
+		hi := lo + uintptr(len(r.stack))*unsafe.Sizeof(Value(0))
 		walk := r.NewFunction("walk", 0, func(r *Runtime, this Value, args []Value) (Value, error) {
 			walks++
 			for i, v := range r.stack[:r.stackTop] {
 				if v.IsObject() || v.IsString() || v.IsSymbol() || v.IsBigInt() {
-					if p := uintptr(v.ref); p >= lo && p < hi && bad == "" {
+					if p := uintptr(uint32(v)); p >= lo && p < hi && bad == "" {
 						bad = fmt.Sprintf("slot %d: a reference's tag beside pointer word %#x", i, p)
 					}
 				}
@@ -230,25 +229,24 @@ func TestJITRawWordsReadAsValues(t *testing.T) {
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(false)
-		raw := Obj(r.Global())
-		raw.ref = nil
+		raw := Value(objectBits)
 		stale, err := r.Run(compileForTest(t, "'stale ' + 'string'"))
 		if err != nil || !stale.IsString() {
 			t.Fatalf("a string: %v %v", stale, err)
 		}
 		walks, bad := 0, ""
 		lo := uintptr(unsafe.Pointer(&r.stack[0]))
-		hi := lo + uintptr(len(r.stack))*unsafe.Sizeof(Value{})
+		hi := lo + uintptr(len(r.stack))*unsafe.Sizeof(Value(0))
 		walk := r.NewFunction("walk", 0, func(r *Runtime, this Value, args []Value) (Value, error) {
 			walks++
 			for i, v := range r.stack[:r.stackTop] {
 				if v.IsObject() || v.IsString() || v.IsSymbol() || v.IsBigInt() {
-					if p := uintptr(v.ref); p >= lo && p < hi && bad == "" {
+					if p := uintptr(uint32(v)); p >= lo && p < hi && bad == "" {
 						bad = fmt.Sprintf("slot %d: a reference's tag beside pointer word %#x", i, p)
 					}
 				}
-				if (v.IsObject() || v.IsSymbol() || v.IsBigInt()) && v.ref == stale.ref && bad == "" {
-					bad = fmt.Sprintf("slot %d: word %#x, another reference's tag, beside a string a frame before left", i, math.Float64bits(v.num))
+				if (v.IsObject() || v.IsSymbol() || v.IsBigInt()) && uint32(v) == uint32(stale) && bad == "" {
+					bad = fmt.Sprintf("slot %d: word %#x, another reference's tag, beside a string a frame before left", i, uint64(v))
 				}
 			}
 			if bad != "" {
@@ -284,7 +282,7 @@ func TestJITRawWordsReadAsValues(t *testing.T) {
 		if bad != "" {
 			t.Error(bad)
 		}
-		if got, want := v.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(v.String()), want.strGo(wv.String()); got != want {
 			t.Errorf("run(600) = %s, the interpreter's %s", got, want)
 		}
 		if st := r.RegNativeStats(); st.Entries == before.Entries {

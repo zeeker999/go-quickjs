@@ -36,7 +36,7 @@ func TestJITKeyedStoreSemantics(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", c.name, err)
 				}
-				if got := v.String().Go(); got != c.want {
+				if got := r.strGo(v.String()); got != c.want {
 					t.Errorf("%s: got\n%s\nwant\n%s", c.name, got, c.want)
 				}
 			}

@@ -20,7 +20,7 @@ package vm
 // native, the leaf o's function, where nothing reads the call's result
 // (abi.GoCallState's Unused): native itself but for the realm's exec,
 // whose leaf it tells, of the call's receiver, just before it calls it.
-func jitRegExpDeadNative[_ any](r *Runtime, o *Object, native NativeFunc) NativeFunc {
+func jitRegExpDeadNative[_ any](r *Runtime, o Object, native NativeFunc) NativeFunc {
 	dead := r.regexpExecDead
 	if o != r.regexpExecFn || dead == nil || native == nil {
 		return native

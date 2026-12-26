@@ -108,7 +108,7 @@ for (var i = 0; i < 40; i++) B.f(i);`)); err != nil {
 						if err != nil {
 							t.Fatal(err)
 						}
-						return v.Object().fn().closure
+						return r.objFn(v.Object()).closure
 					}
 					ag, bg := cl("A.g"), cl("B.g")
 					if ag.closureCode != bg.closureCode {
@@ -189,7 +189,7 @@ func blTypedSetup(t *testing.T, alone bool, stress int, cfg func(c *testConfig))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.Object().fn().closure
+		return r.objFn(v.Object()).closure
 	}
 	af, ag := cl("A.f"), cl("A.g")
 	if af.regTyped == nil || ag.regTyped == nil || af.closureCode.jitBLTyped == nil || ag.closureCode.jitBLTyped == nil {
@@ -374,6 +374,7 @@ func TestBaselineTypedDeadModuleReclaimed(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, `A = null; M = null; heap = null;`)); err != nil {
 				t.Fatal(err)
 			}
+			r.heap.CollectMajor()
 			for range 6 {
 				runtime.GC()
 			}
@@ -416,7 +417,7 @@ func blTypedModuleHasCode(t *testing.T, r *Runtime, idx int) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.Object().fn().closure.closureCode.jitBLTyped != nil
+	return r.objFn(v.Object()).closure.closureCode.jitBLTyped != nil
 }
 
 // TestBaselineTypedBudgetReclaimed links module after module under a
@@ -535,9 +536,17 @@ func TestBaselineTypedWaitsForRoom(t *testing.T) {
 				t.Fatalf("after the flush: %d dropped, %d bytes; want 13, 0", s.blTypedDropped, s.blBytes)
 			}
 			// Young modules, as many as the bound holds, all of one epoch.
-			for i := 1; s.blBytes+s.blBudget()/8 < s.blBudget() && i < 40; i++ {
+			// Stop once a fresh module fits no more typed baseline code into
+			// the remaining budget (on 8-byte engine-heap values arm64 typed
+			// baseline code is smaller, so stopping at blBudget()/8 free can
+			// still leave room for mods[0].run).
+			for i := 1; i < 40; i++ {
+				before := s.blBytes
 				if _, err := r.Run(compileForTest(t, blTypedModule(i))); err != nil {
 					t.Fatal(err)
+				}
+				if s.blBytes == before {
+					break
 				}
 			}
 			compiles := s.blTyped

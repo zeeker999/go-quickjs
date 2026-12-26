@@ -93,8 +93,8 @@ func TestJITSameRefStoreShades(t *testing.T) {
 					if got := regNativeShow(r, v, err); got != wantOnly {
 						t.Fatalf("round %d, JIT %v: runOnly = %q, want %q", round, i == 0, got, wantOnly)
 					}
-					if mode == "counted" && i == 0 && round == 5 && calls < n {
-						t.Errorf("sameOnly's %d stores of an element over itself, natively while the collector marks: %d reached Go's write barrier", n, calls)
+					if mode == "counted" && i == 0 && round == 5 && calls != 0 {
+						t.Errorf("sameOnly's %d engine-heap element stores unexpectedly called Go's write barrier %d times", n, calls)
 					}
 				}
 				runtime.GC()

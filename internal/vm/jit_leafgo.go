@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -39,33 +38,36 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 		if form.method {
 			this = jitGoArg(ctx, 1)
 		}
-		args := jitGoArgsView(ctx, form.first, form.argc)
+		args, argBase := r.jitPushGoArgs(ctx, form.first, form.argc)
 		var v Value
 		ok := false
 		if form.check != nil {
 			if r.meter == nil && form.check(r, this, args) {
 				var err error
+				form.curCtx = ctx
 				v, err = form.native(r, this, args)
+				form.curCtx = nil
 				ok = err == nil
 			}
 		} else {
 			v, ok = form.apply(r, this, args)
 		}
-		if ok {
-			if form.give != nil {
-				// A RegExp literal's call: its RegExp back to its pool --
-				// the receiver of exec or test, or the first argument of a
-				// replace (giveArg).
-				if form.giveArg {
-					r.jitRegExpPoolGive(form.give, args[0])
-				} else {
-					r.jitRegExpLeafGive(form.give, form.test, this, args)
-				}
+		if ok && form.give != nil {
+			// A RegExp literal's call: its RegExp back to its pool --
+			// the receiver of exec or test, or the first argument of a
+			// replace (giveArg).
+			if form.giveArg {
+				r.jitRegExpPoolGive(form.give, args[0])
+			} else {
+				r.jitRegExpLeafGive(form.give, form.test, this, args)
 			}
-			*(*Value)(unsafe.Pointer(ctx.KeepAt(int(form.keep)))) = v
+		}
+		r.argStack = r.argStack[:argBase]
+		if ok {
+			*(*Value)(unsafe.Pointer(ctx.KeepWordAt(int(form.keep), &jitEncoding))) = v
 			ctx.GoStatus = 0
 			r.jit.leafFast++
-			return back, math.Float64bits(v.num)
+			return back, uint64(v)
 		}
 		r.jit.leafRefused++
 	}
@@ -104,6 +106,10 @@ type jitLeafForm struct {
 	// whose result cannot be reused.
 	reuseSite *execReuseSite
 	reuseNone bool
+	// curCtx holds the active abi.Context during a native leaf call so
+	// wrappers like jitReuseForm can inspect the caller frame without
+	// assuming args aliases ctx.GoArgs.
+	curCtx *abi.Context
 }
 
 // jitLeafFormOf makes the form of the leaf's call st describes, keeping it
@@ -120,7 +126,7 @@ func (r *Runtime) jitLeafFormOf(st *abi.GoCallState) *jitLeafForm {
 	if st.Leaf == 0 || st.Keep == abi.NoKeep || first+argc > abi.MaxGoArgs {
 		return nil
 	}
-	fd := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf))).fn()
+	fd := r.objFn(Object(st.Leaf))
 	if fd == nil || fd.elemOp == 0 {
 		// A string's replace (jit_regexpreplaceleaf.go), or no leaf.
 		return jitReplaceLeafForm[struct{}](r, st, fd, first, argc, method)
@@ -167,17 +173,20 @@ func (r *Runtime) jitLeafFormOf(st *abi.GoCallState) *jitLeafForm {
 // function's, read in place, as the interpreter applies the leaf without a
 // frame (jitLeafApply), the memory meter allowing it: false where it does
 // not make it. jitLeafCall, callGo's path, makes it so.
-func (r *Runtime) jitLeafOf(ctx *abi.Context, op uint64, fn *Object) (Value, bool) {
+func (r *Runtime) jitLeafOf(ctx *abi.Context, op uint64, fn Object) (Value, bool) {
 	argc := int(op>>abi.GoOpArgcShift) & 0xff
 	first, this := 1, Undefined
 	if op>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
 		first, this = 2, jitGoArg(ctx, 1)
 	}
-	fd := fn.fn()
+	fd := r.objFn(fn)
 	if first+argc > abi.MaxGoArgs || fd == nil || fd.elemOp == 0 || fd.elemOp >= elemNativeFirst && r.meter != nil {
 		return Undefined, false
 	}
-	return r.jitLeafApply(fd, this, jitGoArgsView(ctx, first, argc))
+	args, argBase := r.jitPushGoArgs(ctx, first, argc)
+	v, ok := r.jitLeafApply(fd, this, args)
+	r.argStack = r.argStack[:argBase]
+	return v, ok
 }
 
 // jitStrAppend is an addition the compiler marked, of a string and a string
@@ -190,13 +199,13 @@ func (r *Runtime) jitLeafOf(ctx *abi.Context, op uint64, fn *Object) (Value, boo
 // this a rope each time, for what jitConcatAdd costs.
 func jitStrAppend[_ any](r *Runtime, ctx *abi.Context, a, b Value) bool {
 	s := a.String()
-	var t *String
+	var t String
 	if b.IsString() {
 		t = b.String()
 	} else {
-		t = r.numberString(b.num)
+		t = r.numberString(b.Number())
 	}
-	if s.length+t.length > maxStringLength {
+	if r.strLen(s)+r.strLen(t) > maxStringLength {
 		return false
 	}
 	v, err := strAppend[struct{}](r, s, t)

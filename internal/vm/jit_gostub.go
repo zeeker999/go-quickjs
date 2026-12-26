@@ -122,9 +122,9 @@ func jitCharCodeGo(ctx *abi.Context) {
 		jitStubRare(ctx, nil, r)
 	}
 	r.jit.goStubCharCode++
+	s := Value(ctx.GoArgs[abi.MaxGoArgs-2].Num).String()
 	arg := &ctx.GoArgs[abi.MaxGoArgs-1]
-	s := *(**String)(unsafe.Pointer(&arg.Ref))
-	arg.Num = uint64(s.CharCodeAt(int(arg.Num)))
+	arg.Num = uint64(r.strCharCodeAt(s, int(arg.Num)))
 }
 
 // jitPowGo is Math.pow(x, y) for its routine (abi.GoStubPow, jitPowStub).
@@ -314,10 +314,10 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 		if p.IsBigInt() {
 			// Every part is joined to a string (the lowering's
 			// stringConcats), a BigInt too.
-			if !jitConcatOperand(p) {
+			if !r.jitConcatOperand(p) {
 				return false
 			}
-		} else if !jitPlainOperand(p) {
+		} else if !r.jitPlainOperand(p) {
 			return false
 		}
 		if !p.IsString() && !p.IsNumber() {
@@ -328,7 +328,7 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 			p = Str(s)
 		}
 		if p.IsString() {
-			if total += p.String().length; total > maxStringLength-64 {
+			if total += r.strLen(p.String()); total > maxStringLength-64 {
 				return false
 			}
 		}
@@ -339,13 +339,13 @@ func (r *Runtime) jitGoConcat(ctx *abi.Context) bool {
 		// converts it: a string is itself, which a join had copied.
 		p := parts[0]
 		if p.IsNumber() {
-			p = Str(r.numberString(p.num))
+			p = Str(r.numberString(p.Number()))
 		}
 		*jitGoKept(ctx) = p
 		return true
 	}
 	s, err := r.joinParts(parts[:n])
-	if err != nil || s.length > maxStringLength-64 {
+	if err != nil || r.strLen(s) > maxStringLength-64 {
 		return false
 	}
 	*jitGoKept(ctx) = Str(s)
@@ -535,9 +535,9 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 		return jitCallGo(ctx, st, back)
 	}
 	s := r.jit
-	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Leaf)))
-	fd := o.fn()
-	if s.bridged != 0 || s.viewRunsUp != 0 || r.jitTest.goCallWork != nil || r.jitStubMarking() || fd.realm != nil && fd.realm != r.Realm {
+	o := Object(st.Leaf)
+	fd := r.objFn(o)
+	if s.bridged != 0 || s.viewRunsUp != 0 || r.jitTest.goCallWork != nil || r.jitStubMarking() || fd == nil || fd.realm != nil && fd.realm != r.Realm {
 		return jitCallGo(ctx, st, back)
 	}
 	// The run's own level, or a native callee of it, whose words the
@@ -601,7 +601,7 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 // the code fixed: the description's operands none (jit.ExpandGoCall), the
 // built-in no leaf jitGoCallPlain makes, the level not the run's own. A
 // call jitRegGoCallFromRun leaves goes jitCallGo's way.
-func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o *Object, fd *funcData, root int, rootWin uintptr) uintptr {
+func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o Object, fd *funcData, root int, rootWin uintptr) uintptr {
 	s := r.jit
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
 	ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
@@ -627,7 +627,7 @@ func (r *Runtime) jitCallBuiltinFn(callee Value) bool {
 		return false
 	}
 	o := callee.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	return fd != nil && fd.native != nil && o != r.callFn && !jitLeafOp(fd.elemOp) && fd.elemOp != elemPush
 }
 
@@ -655,15 +655,15 @@ func (r *Runtime) jitCallQuick(st *abi.GoCallState) bool {
 // native body (jitRegBuiltin), by register code's call_w or
 // call_method_w -- or its form in tail position where the stack is
 // shallow -- of no marks, whose learning is done (jitRegCallUnsettled).
-func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int, callee Value) (idx int, o *Object, fd *funcData, w bytecode.RInstr) {
+func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int, callee Value) (idx int, o Object, fd *funcData, w bytecode.RInstr) {
 	idx, run := r.jitCallLevel(ctx)
 	if run == nil {
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	c, f := run.c, run.f
 	rpc := int(st.PC)
 	if rpc >= len(c.rc.Code) || rpc < len(c.rc.Marks) && c.rc.Marks[rpc] != 0 {
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	w = regAt(c.code, rpc)
 	switch op := w.Op(); op {
@@ -672,13 +672,13 @@ func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int, ca
 		// As rhCallWT makes the ordinary call while the stack is shallow
 		// (jitRegGoCallMadeOf).
 		if r.frameDepth >= tailCallDepth {
-			return 0, nil, nil, 0
+			return 0, 0, nil, 0
 		}
 	default:
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	if op := w.Op(); op.MethodCall() != (kind == abi.GoCallMethod) || int(w.X()) != int(st.Op>>abi.GoOpArgcShift&0xff) || jitRegCallUnsettled(run.e, rpc, op) {
-		return 0, nil, nil, 0
+		return 0, 0, nil, 0
 	}
 	o, fd = r.jitRegBuiltin(f.cl, c, w, rpc, callee)
 	return idx, o, fd, w
@@ -709,7 +709,7 @@ func (r *Runtime) jitCallLevel(ctx *abi.Context) (int, *jitRegRun) {
 // began at a loop's header (jitRegRunGoProfit), counted toward its
 // stretches, the frame's pc past the call, and the built-in called
 // directly (jitRegBuiltinMade). w is the call's register instruction.
-func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcData, w bytecode.RInstr) bool {
+func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o Object, fd *funcData, w bytecode.RInstr) bool {
 	s := r.jit
 	run := &s.regRuns[idx]
 	f, c, e := run.f, run.c, run.e
@@ -810,7 +810,7 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
 		if a.IsObject() != b.IsObject() && !a.IsNullish() && !b.IsNullish() || a.IsSymbol() || b.IsSymbol() {
 			return false
 		}
-	} else if !jitPlainOperand(a) || !jitPlainOperand(b) {
+	} else if !r.jitPlainOperand(a) || !r.jitPlainOperand(b) {
 		return false
 	}
 	res, err := r.regCompare(op, a, b)
@@ -883,7 +883,7 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	if stage == 0 {
 		return jitStubDoneViews(ctx, st, back, made, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
 	}
-	v := *(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep))))
+	v := *(*Value)(unsafe.Pointer(ctx.KeepWordAt(int(st.Keep), &jitEncoding)))
 	ok := r.jitCompareResumed(ctx, int(stage-1), v)
 	if ok && left {
 		if cl := r.jitCtxClosure(ctx); cl != nil {
@@ -967,7 +967,7 @@ func (r *Runtime) jitToPrimitiveAfterValueOf(v Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	if isCallable(m) {
+	if r.isCallable(m) {
 		res, err := r.call(m, v, nil)
 		if err != nil {
 			return Undefined, err
@@ -1012,9 +1012,9 @@ func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op byte
 		}
 		r.jitCmpFill(cs, o, sym, true)
 		r.jitCmpFill(cv, o, atomValueOf, false)
-		if h := cv.holder(o); h != nil && cv.shape != nil {
-			if m := h.vals()[cv.idx]; m.IsObject() {
-				if fd := m.Object().fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil {
+		if h := r.cacheHolder(cv, o); h != 0 && cv.shape != nil {
+			if m := r.holderVal(h, cv.idx); m.IsObject() {
+				if fd := r.objFn(m.Object()); fd != nil && fd.closure != nil && fd.closure.reg != nil {
 					// Its typed code linked or tried, as a call handler's
 					// first call of it has it (regCallKind): the native
 					// Call enters a function only once it is.
@@ -1033,14 +1033,15 @@ func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op byte
 // (fillPropCache), into an entry of no site's that is not empty, so that a
 // chain's entry is made too (fillChainCache); what it notes for the JIT's
 // code of a site it notes of none.
-func (r *Runtime) jitCmpFill(c *propCache, o *Object, key Atom, absent bool) {
-	if c.shape != nil && c.shape == o.shape {
+func (r *Runtime) jitCmpFill(c *propCache, o Object, key Atom, absent bool) {
+	sh := r.objShape(o)
+	if c.shape != nil && c.shape == sh {
 		return
 	}
 	n := propCache{shape: noShape}
 	r.fillScratch(&n, o, key, false)
 	n.poly = nil
-	ok := n.shape != nil && n.shape == o.shape && n.shape != noShape && n.shape != dictShape && !n.getter
+	ok := n.shape != nil && n.shape == sh && n.shape != noShape && n.shape != dictShape && !n.getter
 	found := n.cell == nil || n.p2 != absentHolder
 	if !ok || absent == found || absent && n.cell == nil {
 		*c = propCache{}
@@ -1126,7 +1127,7 @@ func (r *Runtime) jitGoDelete(ctx *abi.Context) bool {
 // pc, and the leaf, G.
 type jitViaLeaf struct {
 	pc  int32
-	obj *Object
+	obj Object
 }
 
 // jitViaLeafSeen learns, at a call jitPlainCall made of g, a leaf, through
@@ -1138,7 +1139,7 @@ type jitViaLeaf struct {
 // knows: no call of Go's dispatch, nor the plain call's decode of the call,
 // at each. A site learns its first g only: another meets the call's check
 // and goes the way any call does.
-func (r *Runtime) jitViaLeafSeen(ctx *abi.Context, g *Object) {
+func (r *Runtime) jitViaLeafSeen(ctx *abi.Context, g Object) {
 	s, idx := r.jit, int(jitLevelOf(ctx).Index())
 	if jitLevelOf(ctx).Live() != 0 || !r.jitRegCodeIn(ctx, idx) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || !r.jitRunOwnTop(ctx, idx) {
 		return

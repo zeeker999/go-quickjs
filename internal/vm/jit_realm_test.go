@@ -66,7 +66,7 @@ func jitRealmsForTest(t *testing.T, r *Runtime, n int) []*Realm {
 	for i := range realms {
 		realms[i] = r.NewRealm()
 		r.InRealm(realms[i], func() {
-			r.global.setOwnRaw(r.atoms.intern("__tag"), Float(float64(i)), propDefault)
+			r.objSetOwnRaw(r.global, r.atoms.intern("__tag"), Float(float64(i)), propDefault)
 		})
 	}
 	return realms
@@ -80,7 +80,7 @@ func jitRealmCheck(t *testing.T, r *Runtime, re *Realm, fn *bytecode.Function, n
 	if err != nil {
 		t.Fatalf("%s: %v", say, err)
 	}
-	if s := v.String().Go(); s != "" {
+	if s := r.strGo(v.String()); s != "" {
 		t.Errorf("%s: of another realm: %s", say, s)
 	}
 }
@@ -103,6 +103,10 @@ func TestJITRealmsHaveTheirOwnCode(t *testing.T) {
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.jitStress = c
 		realms := jitRealmsForTest(t, r, 3)
+		for _, re := range realms {
+			root := r.NewRealmRoot(re)
+			defer r.heap.ReleaseHostRoot(root)
+		}
 		for round := range 12 {
 			for i, re := range realms {
 				jitRealmCheck(t, r, re, fn, 4000, jitRealmSay(c, round, i))
@@ -153,6 +157,10 @@ func TestJITCallsAcrossRealms(t *testing.T) {
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	realms := jitRealmsForTest(t, r, 2)
+	for _, re := range realms {
+		root := r.NewRealmRoot(re)
+		defer r.heap.ReleaseHostRoot(root)
+	}
 	fn := compileForTest(t, `
 function make(i) { return {a: i, array: [i]}; }
 function drive(f, n) { var o; for (var i = 0; i < n; i++) o = f(i); return o; }
@@ -164,12 +172,12 @@ globalThis.make = make; globalThis.drive = drive;`)
 	}
 	read := func(re *Realm, name string) Value {
 		var v Value
-		r.InRealm(re, func() { v = r.global.getOwn(r.atoms.intern(name)).value() })
+		r.InRealm(re, func() { v = r.objGetOwn(r.global, r.atoms.intern(name)).value() })
 		return v
 	}
-	var protos [2][2]*Object
+	var protos [2][2]Object
 	for i, re := range realms {
-		r.InRealm(re, func() { protos[i] = [2]*Object{r.proto.object, r.proto.array} })
+		r.InRealm(re, func() { protos[i] = [2]Object{r.proto.object, r.proto.array} })
 	}
 	for round := range 40 {
 		for i, re := range realms {
@@ -180,10 +188,10 @@ globalThis.make = make; globalThis.drive = drive;`)
 					t.Fatal(err)
 				}
 				o := v.Object()
-				if o.proto() != protos[j][0] {
+				if r.objProto(o) != protos[j][0] {
 					t.Fatalf("round %d: realm %d's drive of realm %d's make: an object of the wrong realm", round, i, j)
 				}
-				if a := o.getOwn(r.atoms.intern("array")).value().Object(); a.proto() != protos[j][1] {
+				if a := r.objGetOwn(o, r.atoms.intern("array")).value().Object(); r.objProto(a) != protos[j][1] {
 					t.Fatalf("round %d: realm %d's drive of realm %d's make: an array of the wrong realm", round, i, j)
 				}
 			}
@@ -271,15 +279,20 @@ func TestJITDroppedRealmsLeaveTheCache(t *testing.T) {
 		setEpoch(1000)
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		r.jitStress = c
-		r.global.setOwnRaw(r.atoms.intern("__tag"), Int(-1), propDefault)
+		r.objSetOwnRaw(r.global, r.atoms.intern("__tag"), Int(-1), propDefault)
 		quiet := jitRealmsForTest(t, r, 1)[0]
+		quietRoot := r.NewRealmRoot(quiet)
+		defer r.heap.ReleaseHostRoot(quietRoot)
 		jitRealmCheck(t, r, quiet, fn, 1000, "the quiet realm")
 		var refs []weak.Pointer[Realm]
-		for i, re := range jitRealmsForTest(t, r, 3) {
+		for i := range 3 {
+			re := jitRealmsForTest(t, r, 1)[0]
+			reRoot := r.NewRealmRoot(re)
 			refs = append(refs, weak.Make(re))
 			for round := range 3 {
 				jitRealmCheck(t, r, re, fn, 1000, jitRealmSay(c, round, i))
 			}
+			r.heap.ReleaseHostRoot(reRoot)
 		}
 		s := r.jit
 		native := 0
@@ -306,7 +319,7 @@ func TestJITDroppedRealmsLeaveTheCache(t *testing.T) {
 		for round := range 3 {
 			jitRealmCheck(t, r, quiet, fn, 1000, jitRealmSay(c, round, 9))
 		}
-		if v, err := r.Run(compileForTest(t, jitRealmProgram+"check(1000);")); err != nil || v.String().Go() != "" {
+		if v, err := r.Run(compileForTest(t, jitRealmProgram+"check(1000);")); err != nil || r.strGo(v.String()) != "" {
 			t.Errorf("%+v: in the first realm: %v, %v", c, v, err)
 		}
 		if t.Failed() {
@@ -333,15 +346,19 @@ func TestJITDroppedRealmsAreCollected(t *testing.T) {
 			var refs []weak.Pointer[Realm]
 			for range 4 {
 				re := r.NewRealm()
+				reRoot := r.NewRealmRoot(re)
 				refs = append(refs, weak.Make(re))
 				for range 3 {
 					if _, err := r.RunIn(re, fn); err != nil {
+						r.heap.ReleaseHostRoot(reRoot)
 						t.Fatal(err)
 					}
 					if err := r.DrainJobs(); err != nil {
+						r.heap.ReleaseHostRoot(reRoot)
 						t.Fatal(err)
 					}
 				}
+				r.heap.ReleaseHostRoot(reRoot)
 			}
 			if r.jit == nil {
 				return
@@ -369,6 +386,8 @@ func TestJITFlushKeepsTheRunningRealm(t *testing.T) {
 	r.SetJITWarmUp(1<<15, 1<<15)
 	fn := compileForTest(t, "{"+jitHotProgram(4)+"}")
 	re := r.NewRealm()
+	reRoot := r.NewRealmRoot(re)
+	defer r.heap.ReleaseHostRoot(reRoot)
 	for range 3 {
 		if _, err := r.Run(fn); err != nil {
 			t.Fatal(err)
@@ -563,7 +582,7 @@ func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
 		}
 		for i, re := range realms {
 			r.InRealm(re, func() {
-				r.global.setOwnRaw(r.atoms.intern("Other"), Obj(realms[1-i].global), propDefault)
+				r.objSetOwnRaw(r.global, r.atoms.intern("Other"), Obj(realms[1-i].global), propDefault)
 			})
 		}
 		for round := range 4 {
@@ -572,7 +591,7 @@ func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if s := v.String().Go(); s != "" {
+				if s := r.strGo(v.String()); s != "" {
 					t.Errorf("round %d: realm %d calls realm %d's: of another realm than its maker's: %s", round, i, 1-i, s)
 				}
 			}
@@ -583,7 +602,7 @@ func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
 		// The code a caller of the other realm had compiled is kept as the
 		// maker's realm's, and as no other's.
 		for i, re := range realms {
-			cl := re.global.getOwn(r.atoms.intern(asked)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(re.global, r.atoms.intern(asked)).value().Object()).closure
 			if cl.realm != re {
 				t.Fatalf("realm %d's %s is of another realm", i, asked)
 			}

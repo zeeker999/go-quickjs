@@ -2,14 +2,15 @@ package vm
 
 import (
 	"errors"
-	"math/bits"
 	"reflect"
+	"runtime"
 	"runtime/metrics"
 	"unsafe"
 
 	"github.com/go-quickjs/go-intl/date"
 
 	"github.com/go-quickjs/go-quickjs/internal/allocsize"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -47,21 +48,26 @@ type memoryMeter struct {
 	live int64
 	// allocsAt is the process's allocations at the last measurement.
 	allocsAt uint64
-	sample   []metrics.Sample
+	// fruitless counts consecutive limit collections leaving < 1/32 free
+	// (Rule 4 of "Values a host has dropped"). Reset when >= 1/32 is free.
+	fruitless int
+	sample    []metrics.Sample
 
-	// epoch marks what the walk now running has visited, so that an object
-	// or a string is counted once however many references it has. It is
-	// neither 0, what is made is marked, nor processMark.
-	epoch uint16
-	total int64
-	// The walk's work lists, kept to be reused.
-	objects []*Object
-	strings []*String
+	// seenObj / seenStr / seenBig track visited engine-heap refs during a walk so
+	// each object, string, or BigInt is counted once.
+	rt      *Runtime
+	epoch   uint16
+	total   int64
+	objects []Object
+	strings []String
+	seenObj map[Object]struct{}
+	seenStr map[String]struct{}
+	seenBig map[BigInt]struct{}
 	values  []reflect.Value
 	seen    map[unsafe.Pointer]struct{}
 	// visit is what a walk made for other than the measure asks of each
 	// object, nil for none (ApartHeap).
-	visit func(*Object)
+	visit func(Object)
 }
 
 // setMemoryLimit gives the runtime a limit, measuring what its built-ins take
@@ -77,34 +83,72 @@ func (r *Runtime) setMemoryLimit(limit int64) {
 	}
 	r.meter = m
 	m.baseline = m.walk(r)
-	m.allocsAt = m.allocated()
+	m.allocsAt = m.allocated(r)
 }
 
-// allocated is how much the process has allocated since it began.
-func (m *memoryMeter) allocated() uint64 {
+// allocated is how much the process (Go heap + engine heap) has allocated
+// since it began.
+func (m *memoryMeter) allocated(r *Runtime) uint64 {
+	var goBytes uint64
 	metrics.Read(m.sample)
-	if m.sample[0].Value.Kind() != metrics.KindUint64 {
-		return 0
+	if m.sample[0].Value.Kind() == metrics.KindUint64 {
+		goBytes = m.sample[0].Value.Uint64()
 	}
-	return m.sample[0].Value.Uint64()
+	if r != nil && r.heap != nil && !r.heapClosed {
+		goBytes += r.heap.TotalAllocatedBytes()
+	}
+	return goBytes
 }
 
 // checkMemory measures the heap once enough has been allocated since it was
 // last measured.
 func (r *Runtime) checkMemory() error {
 	m := r.meter
-	if int64(m.allocated()-m.allocsAt) < max(m.limit/4, 1<<20) {
+	if int64(m.allocated(r)-m.allocsAt) < max(m.limit/4, 1<<20) {
 		return nil
 	}
 	return r.measureMemory(0)
 }
 
 // measureMemory measures the heap, reporting ErrMemoryLimit if it and need
-// more bytes would be over the limit.
+// more bytes would be over the limit. When the limit is approached and the host
+// holds public Values (HostRoots), Rule 1 forces a Go GC, sweeps dropped host
+// roots, and runs a major engine-heap collection before failing; Rule 4 stops
+// after four consecutive fruitless collections leaving less than 1/32 free.
 func (r *Runtime) measureMemory(need int64) error {
 	m := r.meter
-	m.allocsAt = m.allocated()
+	m.allocsAt = m.allocated(r)
+	if r.heap != nil && !r.heapClosed {
+		r.heap.SweepDroppedHostRoots()
+	}
 	m.live = max(0, m.walk(r)-m.baseline)
+	headroom := m.limit / 32
+	if m.live+need > m.limit && r.heap != nil && !r.heapClosed {
+		if r.heap.NoGC() == 0 {
+			r.heap.CollectMajor()
+			m.live = max(0, m.walk(r)-m.baseline)
+		}
+		freeBytes := max(int64(0), m.limit-m.live)
+		if (freeBytes < headroom || m.live+need > m.limit) && r.heap.HostRootsLiveCount() > 0 {
+			runtime.GC()
+			r.heap.SweepDroppedHostRoots()
+			if r.heap.NoGC() == 0 {
+				r.heap.CollectMajor()
+			}
+			m.live = max(0, m.walk(r)-m.baseline)
+			freeBytes = max(int64(0), m.limit-m.live)
+		}
+		if freeBytes < headroom {
+			m.fruitless++
+			if m.fruitless >= 4 {
+				return r.stop(ErrMemoryLimit)
+			}
+		} else {
+			m.fruitless = 0
+		}
+	} else if m.limit-m.live >= headroom {
+		m.fruitless = 0
+	}
 	if m.live+need > m.limit {
 		return r.stop(ErrMemoryLimit)
 	}
@@ -194,7 +238,7 @@ type elemsCharged struct {
 // interrupt check, did not reach o either, and let go of what had been
 // charged for it, which is charged again: forgotten so, Array.from of an
 // array's keys had run to 5 million elements under a 16 MB limit.
-func (r *Runtime) chargeElems(o *Object, n int64, c *elemsCharged) error {
+func (r *Runtime) chargeElems(o Object, n int64, c *elemsCharged) error {
 	m := r.meter
 	if m == nil || (n-c.n)*valueSize < builderChunk {
 		return nil
@@ -245,19 +289,17 @@ func (h *heldMeter) charge(n int) error {
 func (r *Runtime) chargeResult(v Value) error {
 	var n int64
 	switch {
-	case v.isTag(KindString):
+	case v.IsString():
 		s := v.String()
-		if s.left != nil {
-			// A rope's nodes are small; what writing it out takes was
-			// reserved when it was joined.
+		if r.heap.StringKind(heap.Ref(s)) == heap.KindConsString {
 			return nil
 		}
-		n = int64(len(s.s))
-		if s.units16() != nil {
-			n += int64(s.length) * 2
+		n = int64(r.strByteLen(s))
+		if r.heap.CachedUnits16View(heap.Ref(s)) != nil {
+			n += int64(r.strLen(s)) * 2
 		}
 	case v.IsObject():
-		n = int64(cap(v.Object().elemsOf())) * valueSize
+		n = int64(cap(r.objElems(v.Object()))) * valueSize
 	default:
 		return nil
 	}
@@ -269,7 +311,7 @@ func (r *Runtime) chargeResult(v Value) error {
 
 // chargeGrowth charges n bytes an array has grown by in one step, as a
 // spread appending another array's elements grows it.
-func (r *Runtime) chargeGrowth(o *Object, n int64) error {
+func (r *Runtime) chargeGrowth(o Object, n int64) error {
 	if n < builderChunk {
 		return nil
 	}
@@ -286,7 +328,7 @@ func (r *Runtime) chargeValue(v Value, n, held int64) error {
 		m.live += n
 		return nil
 	}
-	m.allocsAt = m.allocated()
+	m.allocsAt = m.allocated(r)
 	m.live = max(0, m.walk(r)-m.baseline)
 	if !m.reached(v) {
 		m.live += held
@@ -301,9 +343,11 @@ func (r *Runtime) chargeValue(v Value, n, held int64) error {
 func (m *memoryMeter) reached(v Value) bool {
 	switch {
 	case v.IsObject():
-		return v.Object().mark == m.epoch
-	case v.isTag(KindString):
-		return v.String().mark == m.epoch
+		_, ok := m.seenObj[v.Object()]
+		return ok
+	case v.IsString():
+		_, ok := m.seenStr[v.String()]
+		return ok
 	}
 	return false
 }
@@ -325,73 +369,79 @@ func (r *Runtime) reserveBigInt(bits int64) error {
 // joined to itself, again and again, is a rope far longer than the memory it
 // holds. So the shorter side is reserved: over a string doubled n times,
 // what is reserved adds up to what writing it out will take.
-func (r *Runtime) concat(a, b *String) (*String, error) {
-	if a.length+b.length > maxStringLength {
-		return nil, r.throwStringLength()
+func (r *Runtime) concat(a, b String) (String, error) {
+	al, ab, af := r.heap.StringMeta(heap.Ref(a))
+	bl, bb, bf := r.heap.StringMeta(heap.Ref(b))
+	if int(al)+int(bl) > maxStringLength {
+		return 0, r.throwStringLength()
 	}
 	if r.meter != nil {
 		short := a
-		if b.length < a.length {
+		if bl < al {
 			short = b
 		}
-		if err := r.reserveMemory(stringBytes(short)); err != nil {
-			return nil, err
+		if err := r.reserveMemory(r.stringBytes(short)); err != nil {
+			return 0, err
 		}
 	}
-	if a.byteLenShallow()+b.byteLenShallow() < ropeThreshold {
+	if int(ab)+int(bb) < ropeThreshold && af&heap.StrFlagASCII != 0 && bf&heap.StrFlagASCII != 0 {
 		return r.concatShort(a, b), nil
 	}
-	return a.Concat(b), nil
+	return r.strConcat(a, b), nil
 }
 
 // stringBytes is what a string takes written out: a byte per code unit of
 // ASCII, and up to three of anything else.
-func stringBytes(s *String) int {
-	if s.ascii {
-		return s.length
+func (r *Runtime) stringBytes(s String) int {
+	ul, _, f := r.heap.StringMeta(heap.Ref(s))
+	if f&heap.StrFlagASCII != 0 {
+		return int(ul)
 	}
-	return 3 * s.length
+	return 3 * int(ul)
 }
 
 // Sizes of the engine's own structures, as the walk counts them.
 var (
-	objectSize   = int64(unsafe.Sizeof(Object{}))
-	extSize      = int64(unsafe.Sizeof(objectExt{}))
-	arrayExtSize = int64(unsafe.Sizeof(arrayExt{}))
+	objectSize   = int64(heap.ObjectHdrSize)
+	extSize      = int64(heap.ExoticHdrSize)
+	arrayExtSize = int64(heap.ArrayHdrSize)
 	propKeySize  = int64(unsafe.Sizeof(propKey{}))
 	shapeSize    = int64(unsafe.Sizeof(shape{}))
 	// propIndexSize is an index's own struct; its table's entries are
 	// slotEntrySize each, of as many as the table has room for.
 	propIndexSize = int64(unsafe.Sizeof(propIndex{}))
 	slotEntrySize = int64(unsafe.Sizeof(slotEntry{}))
-	valueSize     = int64(unsafe.Sizeof(Value{}))
-	stringSize    = int64(unsafe.Sizeof(String{}))
+	valueSize     = int64(unsafe.Sizeof(Value(0)))
+	stringSize    = int64(heap.StringHdrSize)
 )
 
 // Types the walk treats specially.
 var (
-	objectPtrType  = reflect.TypeOf((*Object)(nil))
-	stringPtrType  = reflect.TypeOf((*String)(nil))
+	objectType     = reflect.TypeOf(Object(0))
+	stringType     = reflect.TypeOf(String(0))
+	valueType      = reflect.TypeOf(Value(0))
+	atomTableType  = reflect.TypeOf(atomTable{})
 	runtimePtrType = reflect.TypeOf((*Runtime)(nil))
 	meterPtrType   = reflect.TypeOf((*memoryMeter)(nil))
-	// The JIT's state and cache are not the script's memory: see jitBudget.
-	// A function's register code's entry is reached from its closure's
-	// code (closureCode's jitReg), past which the walk had counted the
-	// code's learned state, the script's measured memory then depending
-	// on whether the JIT compiled it.
+	// The JIT's state, baseline code, and cache are not the script's memory:
+	// see jitBudget. A function's register code's entry is reached from its
+	// closure's code (closureCode's jitReg, jitBL), past which the walk had
+	// counted the code's learned state, the script's measured memory then
+	// depending on whether the JIT compiled it.
 	jitStatePtrType     = reflect.TypeOf((*jitState)(nil))
 	jitEntryPtrType     = reflect.TypeOf((*jitEntry)(nil))
 	jitRegEntryPtrType  = reflect.TypeOf((*jitRegEntry)(nil))
-	bigIntPtrType       = reflect.TypeOf((*BigInt)(nil))
+	jitBaselinePtrType  = reflect.TypeOf((*jitBaseline)(nil))
 	sharedMemoryPtrType = reflect.TypeOf((*SharedMemory)(nil))
 	regexpPtrType       = reflect.TypeOf((*regexp.Regexp)(nil))
 	datePtrType         = reflect.TypeOf((*date.Date)(nil))
 	valueSliceType      = reflect.TypeOf([]Value(nil))
-	vmPackage           = reflect.TypeOf(Object{}).PkgPath()
+	vmPackage           = reflect.TypeOf(Runtime{}).PkgPath()
 )
 
 // walk measures the heap reachable from the runtime's roots.
 func (m *memoryMeter) walk(r *Runtime) int64 {
+	m.rt = r
 	m.epoch++
 	if m.epoch == 0 || m.epoch == processMark {
 		m.epoch = 1
@@ -399,8 +449,9 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	m.total = 0
 
 	// The live part of the stack and of the call stack. What lies past them
-	// is stale, and is not the script's.
-	m.valueSlice(r.stack[:r.stackTop], false)
+	// is stale, and is not the script's. Active JIT frames skip dead/raw
+	// frame holes just as traceActiveStack does.
+	r.meterActiveStack(m)
 	for d := 0; d < r.frameDepth; d++ {
 		m.values = append(m.values, reflect.ValueOf(r.frameAt(d)).Elem())
 	}
@@ -408,19 +459,32 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	// the frames' registers it keeps elsewhere (jitMeterValues).
 	r.jitMeterValues(m.value)
 	// Everything else the runtime holds: its realms, jobs, modules, atoms.
-	// The host's job queue and the queue of WeakMaps that have gone are
-	// written by other goroutines; the one holds only Go functions, and what
-	// the other's maps hold is on their keys, which are counted there; the
-	// list beside them of the templates whose call caches the turn filled
-	// (weakMapRegistry's calls) is the engine's bookkeeping, none of it the
-	// script's.
-	rv := reflect.ValueOf(r).Elem()
-	for i := 0; i < rv.NumField(); i++ {
-		switch rv.Type().Field(i).Name {
-		case "stack", "frames", "cur", "meter", "hostJobs", "weakMaps":
-			continue
+	// Engine-heap bookkeeping tables on runtimeTail are excluded so shapes,
+	// templates, and weak caches are not double-counted.
+	walkStruct := func(sv reflect.Value) {
+		st := sv.Type()
+		for i := 0; i < sv.NumField(); i++ {
+			switch st.Field(i).Name {
+			case "stack", "frames", "cur", "meter", "hostJobs", "weakMaps",
+				"regFree", "regFreeTyped", "cbFree", "nativeCtxs",
+				"heap", "heapStack", "shapeTable", "templateTable", "realmTable", "moduleTable", "codeTable",
+				"mainRealm", "realmStack", "strConsts", "weakRefs", "finalizers", "pendingCleanups", "objFinalizers",
+				"runtimeTail":
+				continue
+			}
+			m.values = append(m.values, sv.Field(i))
 		}
-		m.values = append(m.values, rv.Field(i))
+	}
+	walkStruct(reflect.ValueOf(r).Elem())
+	walkStruct(reflect.ValueOf(&r.runtimeTail).Elem())
+	// What the host still holds through public Values (HostRoots) counts
+	// against WithMemoryLimit (TestHeapDroppedHostValues).
+	if r.heap != nil && !r.heapClosed {
+		r.heap.ForEachHostRoot(func(hv heap.Value) {
+			if hv.IsObject() || hv.IsString() || hv.IsHeapBigInt() || hv.IsSymbol() {
+				m.value(Value(hv))
+			}
+		})
 	}
 
 	for len(m.values) > 0 || len(m.objects) > 0 || len(m.strings) > 0 {
@@ -428,11 +492,11 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 		case len(m.objects) > 0:
 			o := m.objects[len(m.objects)-1]
 			m.objects = m.objects[:len(m.objects)-1]
-			m.object(o)
+			m.object(r, o)
 		case len(m.strings) > 0:
 			s := m.strings[len(m.strings)-1]
 			m.strings = m.strings[:len(m.strings)-1]
-			m.string(s)
+			m.string(r, s)
 		default:
 			v := m.values[len(m.values)-1]
 			m.values = m.values[:len(m.values)-1]
@@ -442,6 +506,9 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	// What the walk saw and its lists, empty and kept, last held must not
 	// stay alive by it, uncounted.
 	clear(m.seen)
+	clear(m.seenObj)
+	clear(m.seenStr)
+	clear(m.seenBig)
 	clear(m.objects[:cap(m.objects)])
 	clear(m.strings[:cap(m.strings)])
 	clear(m.values[:cap(m.values)])
@@ -451,17 +518,25 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 // value visits one value.
 func (m *memoryMeter) value(v Value) {
 	switch {
-	case v.ref == nil:
+	case v.IsString():
+		m.addString(v.String())
 	case v.IsObject():
 		m.addObject(v.Object())
-	case v.isTag(KindString):
-		m.addString(v.String())
-	default:
-		if ref := v.refAny(); ref != nil {
-			m.values = append(m.values, reflect.ValueOf(ref))
+	case v.isHeapBig():
+		b := v.heapBigInt()
+		if b != 0 {
+			if m.seenBig == nil {
+				m.seenBig = map[BigInt]struct{}{}
+			}
+			if _, ok := m.seenBig[b]; !ok {
+				m.seenBig[b] = struct{}{}
+				m.total += int64(m.rt.heap.AllocSize(heap.Ref(b)))
+			}
 		}
 	}
 }
+
+func (v Value) meterVisit() bool { return v.IsHeapRef() }
 
 // valueSlice visits values in a slice, counting its capacity when it owns
 // its array: a frame's locals are a window on the stack, whose capacity runs
@@ -473,182 +548,187 @@ func (m *memoryMeter) valueSlice(vs []Value, owned bool) {
 	}
 	m.total += int64(n) * valueSize
 	for _, v := range vs {
-		if v.ref != nil {
+		if v.meterVisit() {
 			m.value(v)
 		}
 	}
 }
 
-// weakMapRefs counts a key's WeakMap values, which the key holds rather than
-// the maps (see weakmap.go). A symbol's are found by reflection.
-func (m *memoryMeter) weakMapRefs(refs *weakMapRefs) {
-	m.total += int64(unsafe.Sizeof(*refs))
-	if refs.first.value.ref != nil {
-		m.value(refs.first.value)
-	}
-	if more := refs.more; more != nil {
-		m.total += int64(unsafe.Sizeof(*more)) + int64(cap(more.entries))*int64(unsafe.Sizeof(weakMapEntry{}))
-		for _, e := range more.entries {
-			if e.value.ref != nil {
-				m.value(e.value)
-			}
-		}
-	}
-}
-
-// processMark is the mark of an object that is the process's, not a
-// runtime's (absentHolder): made with it, as a literal, and never marked
-// otherwise. No walk counts it or goes through it. Two runtimes' walks may
-// meet it at once, each with its own epoch.
 const processMark = ^uint16(0)
 
-func (m *memoryMeter) addObject(o *Object) {
-	if o != nil && o.mark != m.epoch && o.mark != processMark {
-		o.mark = m.epoch
+func (m *memoryMeter) addObject(o Object) {
+	if o == 0 || o == absentHolder {
+		return
+	}
+	if m.seenObj == nil {
+		m.seenObj = map[Object]struct{}{}
+	}
+	if _, ok := m.seenObj[o]; !ok {
+		m.seenObj[o] = struct{}{}
 		m.objects = append(m.objects, o)
 	}
 }
 
-func (m *memoryMeter) addString(s *String) {
-	// The empty string is shared by every runtime, and is nothing.
-	if s != nil && s != emptyString && s.mark != m.epoch {
-		s.mark = m.epoch
-		m.strings = append(m.strings, s)
+func (m *memoryMeter) addString(s String) {
+	if s != 0 && s != emptyString {
+		if m.seenStr == nil {
+			m.seenStr = map[String]struct{}{}
+		}
+		if _, ok := m.seenStr[s]; !ok {
+			m.seenStr[s] = struct{}{}
+			m.strings = append(m.strings, s)
+		}
 	}
 }
 
 // object counts an object and what it refers to.
-func (m *memoryMeter) object(o *Object) {
+func (m *memoryMeter) object(r *Runtime, o Object) {
 	if m.visit != nil {
 		m.visit(o)
 	}
-	// An object made with room for its record (newRecordBlock) has it in
-	// its allocation, used or not.
-	m.total += objectSize + int64(int(o.valc)+int(o.recBlock))*valueSize
-	switch {
-	case o.flags&objHasData != 0:
-		m.total += extSize
-	case o.class == ClassDate && o.flags&objHasExt != 0:
-		m.total += int64(unsafe.Sizeof(dateObject{})) - objectSize
-	case o.flags&objHasExt != 0:
-		m.total += arrayExtSize
+	m.total += int64(r.heap.AllocSize(heap.Ref(o)))
+	if r.heap.Header(heap.Ref(o)).HasExtern() {
+		// Each Extern-bearing object also occupies one slot in Heap.externs
+		// (~48 bytes) plus one 4-byte entry in youngExterns/oldExterns.
+		m.total += 52
 	}
-	// A shared layout's index is the layout's, not the object's, and so is
-	// one an object borrows from it.
-	if s := o.shape; s != nil && s.unique && s.index != nil && !s.borrowed {
-		// The table is a power of two past twice its keys (slotTable),
-		// which counted as sixteen bytes a key had been half of a
-		// dictionary's: 1,203 bytes counted of 1,973 held for one of 17.
+	if ps := r.heap.ObjPropStoreRef(heap.Ref(o)); ps != heap.RefNull {
+		m.total += int64(r.heap.AllocSize(ps))
+	}
+	if s := r.objShape(o); s != nil && s.unique && s.index != nil && !s.borrowed {
 		m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
 	}
-	// So are a shared layout's keys, and the layout; the object's own
-	// layout is its, a dictionary object's (dictShape).
-	if s := o.shape; s != nil && s.unique {
+	if s := r.objShape(o); s != nil && s.unique {
 		m.total += shapeSize + int64(cap(s.keys))*propKeySize
 	}
-	m.addObject(o.proto())
-	for _, v := range o.vals() {
-		if v.ref != nil {
+	m.addObject(r.objProto(o))
+	for _, v := range r.objVals(o) {
+		if v.meterVisit() {
 			m.value(v)
 		}
 	}
-	// An array literal's shared constants (objSharedElems) are counted
-	// once, with the count word before them, however many of its arrays --
-	// and the site's own array of them -- hold them.
-	if e := o.elemsOf(); o.flags&objSharedElems == 0 {
-		m.valueSlice(e, true)
-	} else if !m.has(unsafe.Pointer(unsafe.SliceData(e))) {
-		m.total += valueSize
-		m.valueSlice(e, true)
-	}
-	if refs := o.weakMapRefsOf(); refs != nil {
-		m.weakMapRefs(refs)
-	}
-	if o.hasRecord() {
-		if _, vals, ok := o.recWordOf(); ok {
-			// A record of one word: its values, in their own room, or in
-			// the object's, counted with it. The object's room is asked
-			// for only where it has some: an address past an allocation
-			// is one checkptr refuses.
-			in := false
-			if o.recBlock != 0 {
-				at, p := uintptr(o.recordBlockAt()), uintptr(unsafe.Pointer(unsafe.SliceData(vals)))
-				in = p >= at && p < at+uintptr(o.recBlock)*uintptr(valueSize)
-			}
-			if in {
-				for _, v := range vals {
-					if v.ref != nil {
-						m.value(v)
-					}
-				}
-			} else {
-				m.valueSlice(vals, true)
-			}
-		} else {
-			m.elemRecord((*ordElems)(o.recordSlot().ref))
+	if e := r.objElems(o); len(e) > 0 || cap(e) > 0 {
+		if r.objFlags(o)&objSharedElems == 0 {
+			m.total += int64(heap.ValueArrayHdrSize)
+			m.valueSlice(e, true)
+		} else if !m.has(unsafe.Pointer(unsafe.SliceData(e))) {
+			m.total += int64(heap.ValueArrayHdrSize)
+			m.valueSlice(e, true)
 		}
 	}
-	m.data(o)
+	if r.objHasRecord(o) {
+		if _, vals, ok := r.objRecWord(o); ok {
+			m.valueSlice(vals, true)
+		} else if e := r.objOrdElems(o); e != nil {
+			m.elemRecord(e)
+		}
+	}
+	m.data(r, o)
 }
 
-// elemRecord visits an ordinary object's record of its index keys
-// (ordelems.go): the record, its dense values, or its dictionary's entries,
-// each an index and a value, as the record's value in the object's table
-// says nothing a walk of its values follows.
+// elemRecord visits an ordinary object's record of its index keys.
 //
 //go:noinline
 func (m *memoryMeter) elemRecord(e *ordElems) {
-	// Made with the room of its first dense values (newRecordRoom).
 	m.total += int64(unsafe.Sizeof(ordElems{})) + int64(e.room)*valueSize
 	inline := false
 	if e.room != 0 {
-		// The room follows the record in its allocation.
 		inline = unsafe.Pointer(unsafe.SliceData(e.dense)) == unsafe.Add(unsafe.Pointer(e), unsafe.Sizeof(ordElems{}))
 	}
 	if !inline {
 		m.valueSlice(e.dense, true)
 	} else {
 		for _, v := range e.dense {
-			if v.ref != nil {
+			if v.meterVisit() {
 				m.value(v)
 			}
 		}
 	}
 	m.total += int64(len(e.dict)) * (valueSize + 8)
 	for _, v := range e.dict {
-		if v.ref != nil {
+		if v.meterVisit() {
 			m.value(v)
 		}
 	}
 }
 
-// data visits o's internal slots: its data, or what a cursor or a
-// generator keeps in its allocation instead -- a cursor's state, and a
-// for-in's snapshot after it, or a generator.
+// data visits o's internal slots.
 //
 //go:noinline
-func (m *memoryMeter) data(o *Object) {
-	switch o.class {
+func (m *memoryMeter) data(r *Runtime, o Object) {
+	switch r.objClass(o) {
 	case ClassGenerator:
-		m.values = append(m.values, reflect.ValueOf(genOf(o)))
+		if g := r.genOf(o); g != nil {
+			if g.room {
+				m.total += int64(unsafe.Sizeof(iterObject{}))
+			}
+			// genPlainBlock / genLoopBlock allocate [8]Value inline even when
+			// g.vals is capped to fewer slots.
+			if n := len(g.vals); n < 8 {
+				m.total += int64(8-n) * valueSize
+			}
+			m.values = append(m.values, reflect.ValueOf(g))
+		}
 	case ClassCursor:
-		st := &(*iterObject)(unsafe.Pointer(o)).st
+		st := r.cursorOf(Obj(o))
+		if st == nil {
+			return
+		}
+		m.total += int64(unsafe.Sizeof(iterObject{})) - int64(unsafe.Sizeof(iterState{}))
 		m.values = append(m.values, reflect.ValueOf(st))
 		if st.forIn {
-			// The snapshot, and what it points at: its atoms as the slice
-			// of one a key they are (keyAtoms), none where there are no
-			// keys, whose atoms' address is not the cursor's own.
 			in := st.forInOf()
 			m.total += int64(unsafe.Sizeof(*in))
 			m.values = append(m.values, reflect.ValueOf(&in.keys).Elem(), reflect.ValueOf(in.keyAtoms()),
 				reflect.ValueOf(in.obj), reflect.ValueOf(in.shape), reflect.ValueOf(in.rec))
 		}
 	case ClassArray:
+	case ClassMap, ClassSet:
+		if jm, ok := r.objData(o).(*jsMap); ok && jm != nil {
+			m.total += int64(unsafe.Sizeof(*jm))
+			if cap(jm.index) > 0 {
+				m.total += int64(allocsize.Of(cap(jm.index) * int(unsafe.Sizeof(mapSlot{}))))
+			}
+			if cap(jm.seqs) > 0 {
+				m.total += int64(allocsize.Of(cap(jm.seqs) * 8))
+			}
+			if jm.entriesRef != heap.RefNull {
+				m.total += int64(r.heap.AllocSize(jm.entriesRef))
+				for i := 0; i < jm.entriesLen; i++ {
+					k := jm.entryKey(i)
+					if k.sameBits(deletedKey) {
+						continue
+					}
+					if k.meterVisit() {
+						m.value(k)
+					}
+					if v := jm.entryVal(i); v.meterVisit() {
+						m.value(v)
+					}
+				}
+			}
+		}
+	case ClassWeakMap:
+		if wm, ok := r.objData(o).(*weakMap); ok && wm != nil {
+			m.total += int64(unsafe.Sizeof(*wm))
+			if wm.tbl != heap.RefNull {
+				m.total += int64(r.heap.AllocSize(wm.tbl))
+				va := r.heap.ValueArrayHeader(wm.tbl)
+				pairs := va.InitLen / 2
+				for i := uint32(0); i < pairs; i++ {
+					k := Value(*r.heap.ValueArraySlotPtr(wm.tbl, 2*i))
+					if k.IsHeapRef() {
+						v := Value(*r.heap.ValueArraySlotPtr(wm.tbl, 2*i+1))
+						if v.meterVisit() {
+							m.value(v)
+						}
+					}
+				}
+			}
+		}
 	default:
-		d := o.dataOf()
+		d := r.objData(o)
 		if b, ok := d.(*arrayBufferData); ok && b.block != nil && b.block.host != nil {
-			// The bytes are of memory a host owns, which may reserve far more
-			// than they are: the memory counts what is in use.
 			m.total += int64(unsafe.Sizeof(*b))
 			m.values = append(m.values, reflect.ValueOf(b.block))
 			return
@@ -659,15 +739,18 @@ func (m *memoryMeter) data(o *Object) {
 	}
 }
 
-// string counts a string: a flat one's bytes, or a rope's nodes.
-func (m *memoryMeter) string(s *String) {
-	m.total += stringBlock(s)
-	if s.units16() != nil {
-		m.total += int64(allocsize.Of(s.length * 2))
+// string counts a string in r.heap: a flat one's bytes, a slice's parent, or a rope's nodes.
+func (m *memoryMeter) string(r *Runtime, s String) {
+	m.total += int64(r.heap.AllocSize(heap.Ref(s)))
+	if r.heap.CachedUnits16View(heap.Ref(s)) != nil {
+		m.total += int64(allocsize.Of(r.strLen(s) * 2))
 	}
-	m.addString(s.left)
-	if s.left != nil {
-		m.addString(s.rightSide())
+	if parent, ok := r.heap.StringSliceParent(heap.Ref(s)); ok {
+		m.addString(String(parent))
+	}
+	if left, right := r.heap.StringConsParts(heap.Ref(s)); right != heap.RefNull {
+		m.addString(String(left))
+		m.addString(String(right))
 	}
 }
 
@@ -677,21 +760,25 @@ func (m *memoryMeter) string(s *String) {
 // program's rather than the script's heap, and is not counted.
 func (m *memoryMeter) generic(v reflect.Value) {
 	switch v.Kind() {
+	case reflect.Uint32:
+		switch v.Type() {
+		case objectType:
+			m.addObject(Object(v.Uint()))
+		case stringType:
+			m.addString(String(v.Uint()))
+		}
+		return
+	case reflect.Uint64:
+		if v.Type() == valueType {
+			m.value(Value(v.Uint()))
+		}
+		return
 	case reflect.Pointer:
 		if v.IsNil() {
 			return
 		}
 		switch v.Type() {
-		case objectPtrType:
-			m.addObject((*Object)(v.UnsafePointer()))
-			return
-		case stringPtrType:
-			m.addString((*String)(v.UnsafePointer()))
-			return
-		case runtimePtrType, meterPtrType, jitStatePtrType, jitEntryPtrType, jitRegEntryPtrType:
-			return
-		case bigIntPtrType:
-			m.total += bigBlock((*BigInt)(v.UnsafePointer()))
+		case runtimePtrType, meterPtrType, jitStatePtrType, jitEntryPtrType, jitRegEntryPtrType, jitBaselinePtrType:
 			return
 		case sharedMemoryPtrType:
 			// Other agents change it as it is read, so only its size is
@@ -743,18 +830,19 @@ func (m *memoryMeter) generic(v reflect.Value) {
 			m.generic(v.Elem())
 		}
 	case reflect.Struct:
-		if v.Type() == reflect.TypeOf(Value{}) {
-			if v.CanAddr() {
-				m.value(*(*Value)(unsafe.Pointer(v.UnsafeAddr())))
-			} else {
-				m.value(Value{num: v.Field(0).Float(), ref: v.Field(1).UnsafePointer()})
-			}
-			return
-		}
 		if v.Type().PkgPath() != vmPackage {
 			return
 		}
+		// atomTable.free and atomTable.marks are major-GC bookkeeping slices
+		// grown on collection rather than script data.
+		skipAtomGC := v.Type() == atomTableType
 		for i := 0; i < v.NumField(); i++ {
+			if skipAtomGC {
+				switch v.Type().Field(i).Name {
+				case "free", "marks":
+					continue
+				}
+			}
 			if f := v.Field(i); mayHoldHeap(f.Kind()) {
 				m.values = append(m.values, f)
 			}
@@ -812,36 +900,6 @@ func (m *memoryMeter) generic(v reflect.Value) {
 	}
 }
 
-// stringBlock is what a string takes of its own and its text: the String
-// and the bytes newStringBytes made in the same allocation, which on a
-// 64-bit platform fill one of the allocator's size classes and on a 32-bit
-// one fall short of it by up to 20 bytes; or the String alone, as the
-// allocator rounds it, and bytes that may be another string's too. A short
-// string had been counted at its struct's and its text's sizes, which on a
-// 32-bit platform is seven tenths of what it takes.
-func stringBlock(s *String) int64 {
-	// The text's address is compared as a number: a pointer just past the
-	// String, where the text is not, points past its allocation, which
-	// checkptr refuses.
-	if n := len(s.s); n > 0 && n <= 80 && uintptr(unsafe.Pointer(unsafe.StringData(s.s))) == uintptr(unsafe.Pointer(s))+uintptr(stringSize) {
-		return int64(allocsize.Of(int(stringSize) + (n+15)&^15))
-	}
-	return int64(allocsize.Of(int(stringSize)) + len(s.s))
-}
-
-// bigBlock is what a BigInt on the heap takes: its header and the words of
-// its room, as the allocator rounds them. A 64-bit header holds the room;
-// a 32-bit one has no bits for it, and its room is taken to be a word past
-// its digits, what a result an operation made in place has for its carry
-// (bigInPlace).
-func bigBlock(b *BigInt) int64 {
-	room := b.digits() + 1
-	if bits.UintSize == 64 {
-		room = max(b.digits(), int(uint32(b.hdr>>bigCapShift)&bigLenMask))
-	}
-	return int64(allocsize.Of((1 + room) * int(bigWordSize)))
-}
-
 // has reports whether the walk has visited p, marking it visited.
 func (m *memoryMeter) has(p unsafe.Pointer) bool {
 	if _, ok := m.seen[p]; ok {
@@ -856,7 +914,7 @@ func (m *memoryMeter) has(p unsafe.Pointer) bool {
 func mayHoldHeap(k reflect.Kind) bool {
 	switch k {
 	case reflect.Pointer, reflect.Interface, reflect.Struct, reflect.Slice,
-		reflect.Array, reflect.Map, reflect.String:
+		reflect.Array, reflect.Map, reflect.String, reflect.Uint32, reflect.Uint64:
 		return true
 	}
 	return false

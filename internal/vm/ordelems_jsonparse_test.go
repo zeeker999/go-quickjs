@@ -29,20 +29,20 @@ func TestJSONParseRecordInBlock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want+"\n"+want {
+			if got := r.strGo(v.String()); got != want+"\n"+want {
 				t.Fatalf("got\n%s\nwant\n%s", got, want+"\n"+want)
 			}
-			objs := globalObject(r, "objs").elemsOf()
+			objs := r.objElems(globalObject(r, "objs"))
 			for _, k := range []int{0, 1, 2, 4} {
-				if o := objs[k].Object(); !recordInBlock(o) {
-					t.Errorf("object %d: its record is not in its own allocation", k)
+				if o := objs[k].Object(); !recordInBlock(r, o) {
+					t.Errorf("object %d: its record is not a word record", k)
 				}
 			}
-			inner, _ := objs[2].Object().recordGet(3)
-			if !recordInBlock(inner.Object()) {
-				t.Error("the nested object's record is not in its own allocation")
+			inner, _ := r.recordGet(objs[2].Object(), 3)
+			if !recordInBlock(r, inner.Object()) {
+				t.Error("the nested object's record is not a word record")
 			}
-			if o := objs[3].Object(); !o.hasRecord() || recordWord(o.recordSlot()) {
+			if o := objs[3].Object(); !r.objHasRecord(o) || recordInBlock(r, o) {
 				t.Error("an object with an index past 62 has no record apart")
 			}
 		})

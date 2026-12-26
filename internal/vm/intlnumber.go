@@ -37,7 +37,7 @@ type numberOptions struct {
 
 	// formatFn is the bound function the format getter hands out, kept so that
 	// every ask answers with the same one.
-	formatFn *Object
+	formatFn Object
 
 	nf *intl.NumberFormat
 }

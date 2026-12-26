@@ -164,6 +164,7 @@ func TestJITNewTargetOfLevelFrames(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	var mu sync.Mutex
+	var r *Runtime
 	want, checked, wrong := "", 0, []string{}
 	jitTestSwitch(t, func(jc *jitTestConfig) {
 		jc.levelFrame = func(f *frame, construct bool) {
@@ -177,7 +178,7 @@ func TestJITNewTargetOfLevelFrames(t *testing.T) {
 			}
 			got := "none"
 			if o := f.newTarget; o.IsObject() {
-				got = o.Object().fn().closure.fn.Name
+				got = r.objFn(o.Object()).closure.fn.Name
 			}
 			mu.Lock()
 			checked++
@@ -187,7 +188,7 @@ func TestJITNewTargetOfLevelFrames(t *testing.T) {
 			mu.Unlock()
 		}
 	})
-	r := jitRuntimeForTest(t, Config{JIT: true})
+	r = jitRuntimeForTest(t, Config{JIT: true})
 	r.jitCallThreshold, r.jitICThreshold = 30, 30
 	if _, err := r.Run(compileForTest(t, jitNewTargetBelowTopSrc)); err != nil {
 		t.Fatal(err)

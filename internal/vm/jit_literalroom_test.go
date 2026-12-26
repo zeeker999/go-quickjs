@@ -45,7 +45,7 @@ func TestJITLiteralArrayRoom(t *testing.T) {
 	src := jitLiteralArraySource(r, cl, nil, 7, 0)
 	pool := &abi.ObjectPool{Source: unsafe.Pointer(src)}
 	r.jitFillLiteral(&jitLiteral{array: true, pool: pool})
-	if pool.Count != 1 || cap(src.sample.elemsOf()) != 4096 {
+	if pool.Count != 1 || cap(r.objElems(src.sample)) != 4096 {
 		t.Fatal("native pool did not inherit the interpreter's confirmed capacity")
 	}
 	// Shorter results shrink it; one past the limit, or short, is a small
@@ -56,7 +56,7 @@ func TestJITLiteralArrayRoom(t *testing.T) {
 		{4096, 64}, {4096, 4096}, {arrayRoomLimit + 1, 64},
 	} {
 		previous := src.sample
-		previous.extOf().elems = make([]Value, c.length)
+		r.objSetElems(previous, make([]Value, c.length))
 		pool.Count = 0
 		if !r.jitRefillPool(pool) {
 			t.Fatal("refill left an empty pool")
@@ -68,15 +68,15 @@ func TestJITLiteralArrayRoom(t *testing.T) {
 			t.Fatalf("large hint left a pool of %d buffers", pool.Size)
 		}
 		for i := range int(pool.Count) {
-			a := (*Object)(pool.Objects[i])
-			if a == previous || a == nil || a.class != ClassArray || a.proto() != r.proto.array ||
-				len(a.elemsOf()) != 0 || cap(a.elemsOf()) != max(c.room, len(arrayObject{}.inline)) {
+			a := Object(pool.Refs[i])
+			if a == previous || a == 0 || r.objClass(a) != ClassArray || r.objProto(a) != r.proto.array ||
+				len(r.objElems(a)) != 0 || cap(r.objElems(a)) != c.room {
 				t.Fatalf("after length %d: object %d has wrong fresh-array layout", c.length, i)
 			}
 		}
 	}
-	// The confirmed room takes a word more.
-	if unsafe.Sizeof(arrayRoom{}) != 48 {
+	// The confirmed room takes a word more (40 bytes with 4-byte Object).
+	if unsafe.Sizeof(arrayRoom{}) != 40 {
 		t.Fatalf("arrayRoom is %d bytes", unsafe.Sizeof(arrayRoom{}))
 	}
 }
@@ -142,7 +142,7 @@ func TestJITLiteralArrayRoomNative(t *testing.T) {
 					want = "0:undefined:undefined"
 				}
 				v, err := r.Run(compileForTest(t, fmt.Sprintf("render(%d)", n)))
-				if err != nil || !v.IsString() || v.String().Go() != want {
+				if err != nil || !v.IsString() || r.strGo(v.String()) != want {
 					t.Fatalf("length %d: got %v, %v; want %s", n, v, err, want)
 				}
 			}
@@ -205,8 +205,8 @@ func TestJITLiteralArrayRoomLearnedNatively(t *testing.T) {
 			if !learned {
 				t.Fatal("grow's literal did not learn the room of its arrays")
 			}
-			kept := r.global.getOwn(r.atoms.intern("kept")).value().Object()
-			if c := cap(kept.elemsOf()); c != 3000 {
+			kept := r.objGetOwn(r.global, r.atoms.intern("kept")).value().Object()
+			if c := cap(r.objElems(kept)); c != 3000 {
 				t.Errorf("grow's last array has room for %d elements, want 3000", c)
 			}
 			both.agree(t, `grow(40, 3000)`, `grow(3, 100)`, `grow(40, 3000)`, `grow(2, 70000)`)
@@ -214,8 +214,8 @@ func TestJITLiteralArrayRoomLearnedNatively(t *testing.T) {
 			// it is written, through Go from native code as in the
 			// interpreter, to the same capacity.
 			both.agree(t, `grow(1, 100000)`)
-			got := cap(r.global.getOwn(r.atoms.intern("kept")).value().Object().elemsOf())
-			want := cap(both.want.global.getOwn(both.want.atoms.intern("kept")).value().Object().elemsOf())
+			got := cap(r.objElems(r.objGetOwn(r.global, r.atoms.intern("kept")).value().Object()))
+			want := cap(both.want.objElems(both.want.objGetOwn(both.want.global, both.want.atoms.intern("kept")).value().Object()))
 			if got != want {
 				t.Errorf("an array of 100,000 elements grew to room for %d natively, %d in the interpreter", got, want)
 			}

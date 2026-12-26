@@ -11,7 +11,7 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // regDirect is callDirect's call of a function regPlan has given its
 // register code of the form's own layout: its window is made at the top of
 // the stack and run there. callDirect has counted the call.
-func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, args []Value) (Value, error) {
+func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args []Value) (Value, error) {
 	if regReportOn {
 		regNoteCross(regCrossDirect, c.fn, "")
 	}
@@ -90,21 +90,23 @@ func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, arg
 // callDirect makes one: Math's functions, push and pop and the native
 // leaves answered without a frame where their checks pass, anything else
 // with the built-in's frame. Its value goes to R[B].
-func (r *Runtime) regNative(o *Object, w bytecode.RInstr, wb int) error {
+func (r *Runtime) regNative(o Object, w bytecode.RInstr, wb int) error {
 	base := wb + int(w.A())
 	args := r.stack[base+2 : base+2+int(w.X())]
 	this := Undefined
 	if w.Op().MethodCall() {
 		this = r.stack[base+1]
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	v, ok := Undefined, false
 	if fd.mathOp != 0 {
-		v, ok = mathCall(fd.mathOp, args)
+		v, ok = r.mathCall(fd.mathOp, args)
 	} else if op := fd.elemOp; op >= elemNativeFirst {
 		if r.meter == nil && leafChecks[op](r, this, args) {
+			r.heap.EnterNoGC()
 			var err error
 			v, err = fd.native(r, this, args)
+			r.heap.LeaveNoGC()
 			ok = err == nil
 		}
 	} else if op != 0 {
@@ -117,8 +119,10 @@ func (r *Runtime) regNative(o *Object, w bytecode.RInstr, wb int) error {
 		if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
 			return err
 		}
+		r.heap.EnterNoGC()
 		var err error
 		v, err = fd.native(r, this, args)
+		r.heap.LeaveNoGC()
 		r.frameDepth--
 		if r.meter != nil && err == nil {
 			err = r.chargeResult(v)
@@ -167,9 +171,9 @@ func (r *Runtime) regLeafRun(cl *closure, c *regCode, base, argc int) (Value, bo
 		case rlLoad:
 			regs[o.a] = o.k
 		case rlGetUp:
-			regs[o.a] = cl.upvalues[o.b].get()
+			regs[o.a] = r.getUpval(cl.upvalues[o.b])
 		case rlSetUp:
-			held[n] = regHeld{cl.upvalues[o.b].slot, regs[o.a]}
+			held[n] = regHeld{u: cl.upvalues[o.b], v: regs[o.a]}
 			n++
 		case rlAdd:
 			a, b := regs[o.b], regs[o.c]
@@ -198,19 +202,19 @@ func (r *Runtime) regLeafRun(cl *closure, c *regCode, base, argc int) (Value, bo
 				cl.pureMiss++
 				return Undefined, false
 			}
-			regs[o.a] = regNum(a.Number() + o.k.num)
+			regs[o.a] = regNum(a.Number() + o.k.Number())
 		case rlMulK:
 			a := regs[o.b]
 			if !a.IsNumber() {
 				cl.pureMiss++
 				return Undefined, false
 			}
-			regs[o.a] = regNum(a.Number() * o.k.num)
+			regs[o.a] = regNum(a.Number() * o.k.Number())
 		case rlRet:
-			regLeafStore(held[:n])
+			r.regLeafStore(held[:n])
 			return regs[o.a], true
 		case rlRetUndef:
-			regLeafStore(held[:n])
+			r.regLeafStore(held[:n])
 			return Undefined, true
 		}
 	}
@@ -221,8 +225,8 @@ func (r *Runtime) regLeafRun(cl *closure, c *regCode, base, argc int) (Value, bo
 // registers.
 //
 //go:noinline
-func regCloseUpvalues(f *frame) {
+func (r *Runtime) regCloseUpvalues(f *frame) {
 	for _, u := range f.openUpvalues {
-		u.close()
+		r.closeUpval(u)
 	}
 }

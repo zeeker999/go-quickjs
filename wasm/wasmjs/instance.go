@@ -15,7 +15,7 @@ import (
 // instanceData is what a WebAssembly.Instance carries.
 type instanceData struct {
 	inst    *engine.Instance
-	exports *vm.Object
+	exports vm.Object
 }
 
 // importName names import i as a LinkError does: Import #0 "m" "f".
@@ -34,7 +34,7 @@ func (a *api) newInstance(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Va
 	if err != nil {
 		return vm.Undefined, err
 	}
-	md := moduleOf(arg(args, 0))
+	md := a.moduleOf(arg(args, 0))
 	if md == nil {
 		return vm.Undefined, t.typeError("Argument 0 must be a WebAssembly.Module")
 	}
@@ -51,8 +51,8 @@ func (a *api) newInstance(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Va
 
 // instanceObject makes the WebAssembly.Instance of inst, with its exports
 // object.
-func (a *api) instanceObject(inst *engine.Instance, proto *vm.Object) *vm.Object {
-	exports := vm.HostObject(nil, nil)
+func (a *api) instanceObject(inst *engine.Instance, proto vm.Object) vm.Object {
+	exports := vm.HostObject(a.rt, 0, nil)
 	for _, e := range inst.Module.Exports {
 		var v vm.Value
 		switch e.Kind {
@@ -67,10 +67,10 @@ func (a *api) instanceObject(inst *engine.Instance, proto *vm.Object) *vm.Object
 		case module.ExternTag:
 			v = vm.Obj(a.tagObject(inst.Tags[e.Index], a.tagProto))
 		}
-		vm.HostDefineOwn(exports, a.rt.Intern(e.Name), v, false, true, false)
+		vm.HostDefineOwn(a.rt, exports, a.rt.Intern(e.Name), v, false, true, false)
 	}
-	vm.HostPreventExtensions(exports)
-	o := vm.HostObject(proto, &instanceData{inst: inst, exports: exports})
+	vm.HostPreventExtensions(a.rt, exports)
+	o := vm.HostObject(a.rt, proto, &instanceData{inst: inst, exports: exports})
 	// A stack trace's wasm frames give it as their receiver.
 	a.wrappers.put(unsafe.Pointer(inst), o)
 	return o
@@ -78,7 +78,7 @@ func (a *api) instanceObject(inst *engine.Instance, proto *vm.Object) *vm.Object
 
 // instanceExports is the getter of WebAssembly.Instance.prototype.exports.
 func (a *api) instanceExports(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
-	d, ok := vm.HostData(this).(*instanceData)
+	d, ok := vm.HostData(a.rt, this).(*instanceData)
 	if !ok {
 		return vm.Undefined, a.thrower("WebAssembly.Instance.exports()").typeError("Receiver is not a WebAssembly.Instance")
 	}
@@ -101,7 +101,7 @@ func (a *api) lookupImports(t thrower, md *moduleData, ffi vm.Value) ([]importVa
 	vals := make([]importValue, len(m.Imports))
 	for i, imp := range m.Imports {
 		if imp.Kind == module.ExternGlobal && md.ci.hasConstants && imp.Module == md.ci.constants {
-			vals[i] = importValue{v: vm.Str(vm.NewString(imp.Name)), constant: true}
+			vals[i] = importValue{v: vm.Str(a.rt.NewString(imp.Name)), constant: true}
 			continue
 		}
 		if md.builtins != nil && md.builtins[i] != noBuiltin {
@@ -144,19 +144,19 @@ func (a *api) link(t thrower, md *moduleData, i int, iv importValue) (engine.Ext
 			ext.Func = a.exportedFunction(v)
 		case a.suspendingOf(v) != nil:
 			ext.Func = a.suspendingFunction(a.suspendingOf(v), c, imp.Index)
-		case vm.IsCallable(v):
+		case a.rt.IsCallable(v):
 			ext.Func = a.hostFunction(v, c, imp.Index)
 		default:
 			return ext, t.linkError("%s: function import requires a callable", importName(m, i))
 		}
 	case module.ExternTable:
-		d, ok := vm.HostData(v).(*tableData)
+		d, ok := vm.HostData(a.rt, v).(*tableData)
 		if !ok {
 			return ext, t.linkError("%s: table import requires a WebAssembly.Table", importName(m, i))
 		}
 		ext.Table = d.t
 	case module.ExternMemory:
-		d, ok := vm.HostData(v).(*memoryData)
+		d, ok := vm.HostData(a.rt, v).(*memoryData)
 		if !ok {
 			return ext, t.linkError("%s: memory import must be a WebAssembly.Memory object", importName(m, i))
 		}
@@ -174,7 +174,7 @@ func (a *api) link(t thrower, md *moduleData, i int, iv importValue) (engine.Ext
 		}
 		ext.Global = g
 	case module.ExternTag:
-		d, ok := vm.HostData(v).(*tagData)
+		d, ok := vm.HostData(a.rt, v).(*tagData)
 		if !ok {
 			return ext, t.linkError("%s: tag import requires a WebAssembly.Tag", importName(m, i))
 		}
@@ -191,7 +191,7 @@ func (a *api) link(t thrower, md *moduleData, i int, iv importValue) (engine.Ext
 func (a *api) importGlobal(t thrower, md *moduleData, i int, v vm.Value) (*engine.Global, error) {
 	m := md.m
 	decl := m.Globals[m.Imports[i].Index]
-	if d, ok := vm.HostData(v).(*globalData); ok {
+	if d, ok := vm.HostData(a.rt, v).(*globalData); ok {
 		return d.g, nil
 	}
 	if decl.Type.Kind == module.KindV128 {
@@ -294,7 +294,7 @@ func (a *api) instantiate(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Va
 		a.settle(p, t.typeError("Argument 1 must be an object"), nil)
 		return p.Value(), nil
 	}
-	if md := moduleOf(first); md != nil {
+	if md := a.moduleOf(first); md != nil {
 		inst, err := a.instantiateModule(t, md, ffi)
 		a.settle(p, err, func() vm.Value { return vm.Obj(a.instanceObject(inst, a.instanceProto)) })
 		return p.Value(), nil
@@ -317,8 +317,8 @@ func (a *api) instantiateLater(p *vm.HostPromise, md *moduleData, ffi vm.Value) 
 		inst, err := a.instantiateModule(a.thrower("WebAssembly.instantiate()"), md, ffi)
 		a.settle(p, err, func() vm.Value {
 			o := a.rt.NewPlainObject()
-			vm.HostDefineOwn(o, a.rt.Intern("module"), vm.Obj(mod), true, true, true)
-			vm.HostDefineOwn(o, a.rt.Intern("instance"), vm.Obj(a.instanceObject(inst, a.instanceProto)), true, true, true)
+			vm.HostDefineOwn(a.rt, o, a.rt.Intern("module"), vm.Obj(mod), true, true, true)
+			vm.HostDefineOwn(a.rt, o, a.rt.Intern("instance"), vm.Obj(a.instanceObject(inst, a.instanceProto)), true, true, true)
 			return vm.Obj(o)
 		})
 	})

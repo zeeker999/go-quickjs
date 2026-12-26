@@ -83,10 +83,7 @@ func spillAccess(mc *mir.Code, in x86asm.Inst) bool {
 // read before (OpKeepRef) is a load where it comes from a cell. A keep had
 // taken thirteen instructions, a keepref six.
 func TestMirKeepsCheap(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+	enc := verifyEnc()
 	keeps, runs, refs, fused, direct, writes := 0, 0, 0, 0, 0, 0
 	for _, src := range append(append([]string(nil), keepCorpus...), keepSwapCorpus...) {
 		for i, p := range lowered(t, src) {
@@ -130,25 +127,17 @@ func TestMirKeepsCheap(t *testing.T) {
 							n++
 						}
 					}
-					want := 3
+					// In the 8-byte engine heap, keep cells hold single
+					// NaN-boxed words with no Go write barrier check.
+					want := 2
 					if v := byID[tag[0]]; len(v.Args) == 1 {
-						// Its pointer word read itself, as its ref had
-						// (ssa's fuseKeepRefs): a load, tested first where
-						// the cell is a phi's, which may be none.
 						fused++
-						want++
-						if x := v.Args[0]; x.Shadow != nil && x.Shadow.Op == ssa.OpPhi {
-							want += 3
-						}
 					}
 					if first {
 						runs++
-						want += 4
-						if flags != 1 {
-							t.Errorf("%s (%d): %s, a run's first keep, reads the barrier flag %d times:\n%s", src, i, m.Tag, flags, mc.Listing)
-						}
-					} else if flags != 0 {
-						t.Errorf("%s (%d): %s, past a run's first keep, reads the barrier flag", src, i, m.Tag)
+					}
+					if flags != 0 {
+						t.Errorf("%s (%d): %s unexpectedly reads the Go barrier flag %d times:\n%s", src, i, m.Tag, flags, mc.Listing)
 					}
 					if n > want {
 						t.Errorf("%s (%d): %s takes %d instructions, past its spill slots' loads and stores, not %d: %v", src, i, m.Tag, n, want, ins)
@@ -161,15 +150,21 @@ func TestMirKeepsCheap(t *testing.T) {
 						break
 					}
 					at := int64(v.Index) * int64(enc.ValueSize)
-					var num, ref bool
+					var wrote, atOff bool
 					for _, in := range ins {
+						if in.Op == x86asm.LEA && in.Args[0] == x86asm.RAX {
+							if m, ok := in.Args[1].(x86asm.Mem); ok && m.Base == x86asm.RAX && m.Disp == at+int64(enc.NumOffset) {
+								atOff = true
+							}
+						}
 						if m, ok := in.Args[0].(x86asm.Mem); ok && in.Op == x86asm.MOV && m.Base == x86asm.RAX {
-							num = num || m.Disp == at+int64(enc.NumOffset)
-							ref = ref || m.Disp == at+int64(enc.RefOffset)
+							if m.Disp == at+int64(enc.NumOffset) || (atOff && m.Disp == 0) {
+								wrote = true
+							}
 						}
 					}
-					if !num || !ref {
-						t.Fatalf("%s: missing stores at offset %d: %v", m.Tag, at, ins)
+					if !wrote {
+						t.Fatalf("%s: missing store at offset %d: %v", m.Tag, at, ins)
 					}
 					writes++
 				case "loadcell":
@@ -178,16 +173,14 @@ func TestMirKeepsCheap(t *testing.T) {
 						break
 					}
 					direct++
-					// The guard leaves the table in AX. The keep gets both
-					// words before its write-barrier test.
-					if len(ins) < 2 {
-						t.Fatalf("%s: short paired property read: %v", m.Tag, ins)
+					// The guard leaves the table in AX. The keep gets the
+					// single 8-byte NaN-boxed word before any barrier test.
+					if len(ins) < 1 {
+						t.Fatalf("%s: short property read: %v", m.Tag, ins)
 					}
-					for j, off := range []int32{enc.RefOffset, enc.NumOffset} {
-						mem, ok := ins[j].Args[1].(x86asm.Mem)
-						if ins[j].Op != x86asm.MOV || !ok || mem.Base != x86asm.RAX || mem.Disp != int64(int32(cell.Index)*enc.ValueSize+off) {
-							t.Errorf("%s: word %d read by %v", m.Tag, j, ins[j])
-						}
+					mem, ok := ins[0].Args[1].(x86asm.Mem)
+					if ins[0].Op != x86asm.MOV || !ok || mem.Base != x86asm.RAX || mem.Disp != int64(int32(cell.Index)*enc.ValueSize+enc.NumOffset) {
+						t.Errorf("%s: word read by %v", m.Tag, ins[0])
 					}
 				case "keepref":
 					refs++
@@ -401,7 +394,8 @@ func checkPropertyTagLoad(t *testing.T, src string) {
 		}
 		regShape(f, p)
 		ssa.Optimize(f)
-		enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Null: 0xFFF8000000000002, Object: 0xFFF8000000000007, StoreRef: 0x70000}
+		enc := verifyEnc()
+		enc.Mega, enc.WriteBarrier = false, 0
 		mc, err := mir.CompileAMD64With(f, enc, annotated())
 		if err != nil {
 			t.Fatal(err)
@@ -415,7 +409,7 @@ func checkPropertyTagLoad(t *testing.T, src string) {
 				t.Fatalf("property tag: %v", ins)
 			}
 			mem, ok := ins[0].Args[1].(x86asm.Mem)
-			if !ok || mem.Base != x86asm.RAX || mem.Disp%16 != 0 {
+			if !ok || mem.Base != x86asm.RAX || mem.Disp%8 != 0 {
 				t.Fatalf("property word: %v\n%s", ins[0], mc.Listing)
 			}
 			if mem.Disp > 0 {
@@ -438,7 +432,8 @@ func TestPropertyReturnLoads(t *testing.T) {
 		}
 		regShape(f, p)
 		ssa.Optimize(f)
-		enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xFFF8000000000007, StoreRef: 0x70000}
+		enc := verifyEnc()
+		enc.Mega, enc.WriteBarrier = false, 0
 		mc, err := mir.CompileAMD64With(f, enc, annotated())
 		if err != nil {
 			t.Fatal(err)
@@ -447,20 +442,17 @@ func TestPropertyReturnLoads(t *testing.T) {
 			if !strings.Contains(m.Tag, " end ") {
 				continue
 			}
-			var gotTag, gotRef bool
+			var gotVal bool
 			for _, ins := range stretch(mc, i) {
 				disp, ok := ins.Args[1].(x86asm.Mem)
-				if !ok || ins.Op != x86asm.MOV || disp.Base != x86asm.RCX || disp.Disp < 16 {
+				if !ok || ins.Op != x86asm.MOV || disp.Base != x86asm.RCX || disp.Disp < 8 {
 					continue
 				}
-				switch ins.Args[0] {
-				case x86asm.RAX:
-					gotTag = disp.Disp%16 == 0
-				case x86asm.RCX:
-					gotRef = disp.Disp%16 == 8
+				if ins.Args[0] == x86asm.RAX && disp.Disp%8 == 0 {
+					gotVal = true
 				}
 			}
-			if gotTag && gotRef {
+			if gotVal {
 				return
 			}
 		}
@@ -480,7 +472,8 @@ func TestPropertyTableGuard(t *testing.T) {
 		}
 		regShape(f, p)
 		ssa.Optimize(f)
-		enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xfff8000000000007, StoreRef: 0x70000}
+		enc := verifyEnc()
+		enc.Mega, enc.WriteBarrier = false, 0
 		for _, compile := range []func(*ssa.Func, abi.Encoding, mir.Options) (*mir.Code, error){mir.CompileAMD64With, mir.CompileARM64With} {
 			opts := annotated()
 			opts.TableExits = true
@@ -488,17 +481,22 @@ func TestPropertyTableGuard(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// With 8-byte NaN-boxed engine-heap values, exits describe each
+			// live local property directly in slot.Value (register or spill)
+			// without a separate shadow pointer indirection.
 			found := false
 			for _, d := range code.Exits {
 				for _, slot := range d.Frame.Slots {
-					s := slot.Shadow
-					if (s.Kind == abi.ExitTableReg || s.Kind == abi.ExitTableSpill) && uint32(s.N)>>16 > 0 {
+					if slot.Value.Kind == abi.ExitReg || slot.Value.Kind == abi.ExitSpill {
+						if slot.Shadow.Kind != abi.ExitNone {
+							t.Fatalf("unexpected shadow on 8-byte exit slot: %+v\n%s", slot, code.Listing)
+						}
 						found = true
 					}
 				}
 			}
 			if !found {
-				t.Fatalf("no exit names a nonzero property in its table:\n%s", code.Listing)
+				t.Fatalf("no exit carries a local property in a register or spill:\n%s", code.Listing)
 			}
 		}
 		return

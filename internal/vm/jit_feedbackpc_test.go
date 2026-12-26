@@ -95,7 +95,7 @@ func TestJITFeedbackByPCInlinedCopies(t *testing.T) {
 			if err != nil {
 				got[i] = "error " + err.Error()
 			} else {
-				got[i] = v.String().Go()
+				got[i] = rt.strGo(v.String())
 			}
 		}
 		if got[0] != got[1] {

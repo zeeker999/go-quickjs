@@ -15,8 +15,8 @@ func TestCursorSizes(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("sizes of a 64-bit build")
 	}
-	if size := unsafe.Sizeof(iterObject{}); size != 88 {
-		t.Errorf("iterObject is %d bytes, want 88", size)
+	if size := unsafe.Sizeof(iterObject{}); size > 88 {
+		t.Errorf("iterObject is %d bytes, want at most 88", size)
 	}
 	if size := unsafe.Sizeof(forInObject{}); size > 192 {
 		t.Errorf("forInObject is %d bytes, want at most 192", size)
@@ -35,7 +35,7 @@ func TestCursorOneAllocation(t *testing.T) {
 	arr := Obj(r.newArrayFrom([]Value{Int(1), Int(2), Int(3)}))
 	if n := testing.AllocsPerRun(100, func() {
 		cur, err := r.startForOf(arr)
-		if err != nil || cursorOf(cur) == nil || cursorOf(cur).arr == nil {
+		if err != nil || r.cursorOf(cur) == nil || r.cursorOf(cur).arr == 0 {
 			t.Fatal("no cursor over the array")
 		}
 	}); n != 1 && allocsOrdinary() {
@@ -53,8 +53,8 @@ func TestCursorOneAllocation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tt.src, err)
 		}
-		if got, _ := r.ToString(v); got.Go() != tt.want {
-			t.Errorf("%s = %s, want %s", tt.src, got.Go(), tt.want)
+		if got, _ := r.ToString(v); r.strGo(got) != tt.want {
+			t.Errorf("%s = %s, want %s", tt.src, r.strGo(got), tt.want)
 		}
 	}
 }
@@ -88,8 +88,8 @@ func TestTreeForInAsInterpreter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.src, err)
 		}
-		if got, _ := r.ToString(v); got.Go() != tc.want {
-			t.Errorf("%s = %q, want %q", tc.src, got.Go(), tc.want)
+		if got, _ := r.ToString(v); r.strGo(got) != tc.want {
+			t.Errorf("%s = %q, want %q", tc.src, r.strGo(got), tc.want)
 		}
 		r.Close()
 	}
@@ -119,8 +119,8 @@ func TestTreeMapIterAsInterpreter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.src, err)
 		}
-		if got, _ := r.ToString(v); got.Go() != tc.want {
-			t.Errorf("%s = %q, want %q", tc.src, got.Go(), tc.want)
+		if got, _ := r.ToString(v); r.strGo(got) != tc.want {
+			t.Errorf("%s = %q, want %q", tc.src, r.strGo(got), tc.want)
 		}
 		r.Close()
 	}

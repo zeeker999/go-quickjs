@@ -169,9 +169,9 @@ func TestJITMadeInLeavesRawSlots(t *testing.T) {
 		// Past the stack's top: cleared at the turn's end, as a frame's.
 		r.stackWritten(end)
 		raw := wb + e.p.Regs + e.scratch + e.values
-		r.stack[raw] = templateValue(e.keep.made[0])
+		r.stack[raw] = r.newTemplateValue(e.keep.made[0])
 		r.jitRegMadeIn(&frame{cl: cl}, e, wb, nil)
-		if got := r.stack[raw]; got.template() != e.keep.made[0] {
+		if got := r.stack[raw]; r.templateOf(got) != e.keep.made[0] {
 			t.Errorf("%s: the raw slot past its values, %d past the window, made %v", name, raw-wb, got)
 		}
 		return

@@ -217,7 +217,7 @@ func bridgeGivenRun(t *testing.T, setup, want string, baseline, marking, native,
 		if s.ssaCtxs[b.slot].Given != 0 {
 			marks++
 		}
-		if cl := r.stack[b.base].object().fn().closure; n.cl != uintptr(unsafe.Pointer(cl)) {
+		if cl := r.objFn(r.stack[b.base].Object()).closure; n.cl != uintptr(unsafe.Pointer(cl)) {
 			others++
 			n.cl = uintptr(unsafe.Pointer(cl))
 		}
@@ -228,7 +228,7 @@ func bridgeGivenRun(t *testing.T, setup, want string, baseline, marking, native,
 		t.Fatal(err)
 	}
 	r.jitTest.goCallWork = nil
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %.400s, want %.400s", got, want)
 	}
 	bridgeStackEmptyForTest(t, r, args)

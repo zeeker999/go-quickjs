@@ -5,7 +5,6 @@ import (
 	"runtime"
 	"testing"
 	"time"
-	"weak"
 )
 
 // endedStatesSrc's down recurses n levels, each a call of a closure of its
@@ -41,15 +40,15 @@ func TestSweepLetsEndedStatesGo(t *testing.T) {
 			// Serial: as the test.
 			r := newTestRuntime(t, Config{JIT: native})
 			defer r.Close()
-			var objs []weak.Pointer[Object]
+			var objs []*heapWeakObj
 			set := func(name string, f func(r *Runtime) Value) {
-				r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
+				r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
 					func(r *Runtime, _ Value, _ []Value) (Value, error) { return f(r), nil })), propDefault)
 			}
 			set("kept", func(r *Runtime) Value {
 				o := r.NewObject()
-				o.setOwnRaw(r.atoms.intern("v"), Int32(1), propDefault)
-				objs = append(objs, weak.Make(o))
+				r.objSetOwnRaw(o, r.atoms.intern("v"), Int32(1), propDefault)
+				objs = append(objs, watchObject(r, o))
 				return Obj(o)
 			})
 			set("collect", func(r *Runtime) Value {
@@ -58,12 +57,13 @@ func TestSweepLetsEndedStatesGo(t *testing.T) {
 				for end := time.Now().Add(10 * time.Second); gcEpoch.Load() == e && time.Now().Before(end); {
 					time.Sleep(time.Millisecond)
 				}
+				r.Heap().CollectMajor()
 				return Undefined
 			})
 			set("left", func(r *Runtime) Value {
 				n := 0
 				for _, o := range objs {
-					if o.Value() != nil {
+					if o.alive() {
 						n++
 					}
 				}

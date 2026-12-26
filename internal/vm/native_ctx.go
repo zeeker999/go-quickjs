@@ -328,6 +328,24 @@ type nativeCtx struct {
 	// dispatches its first instruction and clears it; the check clears
 	// it first.
 	inPlace uint64
+	// Engine heap fields (Stage 10B-13):
+	// cageBase is Runtime.heap.Base(): addr = cageBase + (uint64(ref) << 3).
+	// stackComm points to Runtime.heapStack.commSlots (*uint32) so native
+	// call entry exits to Go when a new frame needs more committed pages.
+	// rememberObj and elemBarrier are non-collecting trampolines for
+	// StickyImmix write barriers; emptyStrVal is the full 8-byte Value of "".
+	cageBase    uintptr
+	stackComm   uintptr
+	externSlots uintptr
+	rememberObj uintptr
+	elemBarrier uintptr
+	emptyStrVal uint64
+	symBits     uint64
+	heapBigBits uint64
+	shortBig    uint64
+	heapCursor  uintptr
+	heapLimit   uintptr
+	noFastApply uint8
 }
 
 // blRoutineSlots is the room the context has for the baseline routines'
@@ -354,16 +372,14 @@ type nativeTypedCtx struct {
 // typedCtx is ctx's nativeTypedCtx, ctx a typed entry's.
 func (ctx *nativeCtx) typedCtx() *nativeTypedCtx { return (*nativeTypedCtx)(unsafe.Pointer(ctx)) }
 
-// A native frame's record (nativeRecord) is the two registers below its
-// window, which register code reserves below every call's window
-// (bytecode.RFrameRecRegs): in the first, the continuation its return
-// goes to, a code address, and its caller's closure, whose state the
-// continuation reloads; in the second, the caller's call instruction's
-// address and the caller's window. A frame given to a callee in place
-// keeps its record as it is: its caller is the same. Its words,
-// from the window down, by their offsets from it.
+// A native frame's record (nativeRecord) is the four 8-byte registers
+// below its window, which register code reserves below every call's
+// window (bytecode.RFrameRecRegs = 4): continuation code address, caller
+// closure pointer, caller call instruction address, and caller window
+// address. None of these user-space addresses has the heap-ref prefix
+// (0xFFF9), so ValueStack scanning skips them safely.
 const (
-	recRet  = -16 * bytecode.RFrameRecRegs
+	recRet  = -8 * bytecode.RFrameRecRegs
 	recClos = recRet + 8
 	recPC   = recRet + 16
 	recBase = recRet + 24

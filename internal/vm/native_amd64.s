@@ -1,3 +1,5 @@
+//go:build amd64
+
 #include "go_asm.h"
 #include "funcdata.h"
 #include "textflag.h"
@@ -34,16 +36,27 @@ at:
 	JMP CX
 
 TEXT ·nativeStoreRef(SB), NOSPLIT|NOFRAME, $0-0
-	ADJSP $40
+	ADJSP $72
 	NO_LOCAL_POINTERS
 	MOVQ AX, 0(SP)
 	MOVQ CX, 8(SP)
 	MOVQ DI, 16(SP)
 	MOVQ R11, 24(SP)
+	MOVQ BX, 32(SP)
+	MOVQ R12, 40(SP)
+	MOVQ R13, 48(SP)
+	MOVQ R15, 56(SP)
+	MOVQ TLS, R14
+	MOVQ 0(R14)(TLS*1), R14
+	XORPS X15, X15
 	CALL ·nativeStoreRefGo(SB)
+	MOVQ 56(SP), R15
+	MOVQ 48(SP), R13
+	MOVQ 40(SP), R12
+	MOVQ 32(SP), BX
 	MOVQ 16(SP), DI
 	MOVQ 24(SP), AX
-	ADJSP $-40
+	ADJSP $-72
 	MOVQ nativeCtx_wb(DI), R10
 	MOVBLZX (R10), R10
 	ORQ nativeCtx_tagHi(DI), R10
@@ -114,5 +127,79 @@ TEXT ·nativeBridgeNoCode(SB), NOSPLIT|NOFRAME, $0-0
 
 TEXT ·nativeBridgeNoAddr(SB), NOSPLIT, $0-8
 	LEAQ ·nativeBridgeNoCode(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
+// nativeRememberObj calls nativeRememberObjGo(ctx, owner) for the StickyImmix
+// object barrier when FlagLogged is 0. owner Ref is in CX, return address in
+// R11, context in DI. Preserves BX, DI, R12, R13, R15 and refreshes R10.
+TEXT ·nativeRememberObj(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $72
+	NO_LOCAL_POINTERS
+	MOVQ DI, 0(SP)
+	MOVQ CX, 8(SP)
+	MOVQ DI, 16(SP)
+	MOVQ R11, 24(SP)
+	MOVQ BX, 32(SP)
+	MOVQ R12, 40(SP)
+	MOVQ R13, 48(SP)
+	MOVQ R15, 56(SP)
+	MOVQ TLS, R14
+	MOVQ 0(R14)(TLS*1), R14
+	XORPS X15, X15
+	CALL ·nativeRememberObjGo(SB)
+	MOVQ 56(SP), R15
+	MOVQ 48(SP), R13
+	MOVQ 40(SP), R12
+	MOVQ 32(SP), BX
+	MOVQ 16(SP), DI
+	MOVQ 24(SP), AX
+	ADJSP $-72
+	MOVQ nativeCtx_wb(DI), R10
+	MOVBLZX (R10), R10
+	ORQ nativeCtx_tagHi(DI), R10
+	MOVQ R10, nativeCtx_tagBase(DI)
+	JMP AX
+
+TEXT ·nativeRememberObjAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeRememberObj(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
+// nativeElemBarrier calls nativeElemBarrierGo(ctx, store, idx) for the
+// StickyImmix element barrier on ValueArray / PropStore. store Ref is in AX,
+// idx in CX, return address in R11, context in DI. Preserves BX, DI, R12,
+// R13, R15 and refreshes R10.
+TEXT ·nativeElemBarrier(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $80
+	NO_LOCAL_POINTERS
+	MOVQ DI, 0(SP)
+	MOVQ AX, 8(SP)
+	MOVQ CX, 16(SP)
+	MOVQ DI, 24(SP)
+	MOVQ R11, 32(SP)
+	MOVQ BX, 40(SP)
+	MOVQ R12, 48(SP)
+	MOVQ R13, 56(SP)
+	MOVQ R15, 64(SP)
+	MOVQ TLS, R14
+	MOVQ 0(R14)(TLS*1), R14
+	XORPS X15, X15
+	CALL ·nativeElemBarrierGo(SB)
+	MOVQ 64(SP), R15
+	MOVQ 56(SP), R13
+	MOVQ 48(SP), R12
+	MOVQ 40(SP), BX
+	MOVQ 24(SP), DI
+	MOVQ 32(SP), AX
+	ADJSP $-80
+	MOVQ nativeCtx_wb(DI), R10
+	MOVBLZX (R10), R10
+	ORQ nativeCtx_tagHi(DI), R10
+	MOVQ R10, nativeCtx_tagBase(DI)
+	JMP AX
+
+TEXT ·nativeElemBarrierAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeElemBarrier(SB), AX
 	MOVQ AX, ret+0(FP)
 	RET

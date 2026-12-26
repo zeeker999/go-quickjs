@@ -44,7 +44,7 @@ func TestJITPropertyABI(t *testing.T) {
 	t.Parallel()
 	var p Property
 	var cell ir.PropertyCell
-	if unsafe.Sizeof(p) != unsafe.Sizeof(cell) || unsafe.Offsetof(p.key) != unsafe.Offsetof(cell.Key) || unsafe.Offsetof(p.flags) != unsafe.Offsetof(cell.Flags) || unsafe.Offsetof(p.value) != unsafe.Offsetof(cell.Bits) || unsafe.Offsetof(p.value)+unsafe.Offsetof(p.value.ref) != unsafe.Offsetof(cell.Reference) {
+	if unsafe.Offsetof(p.key) != unsafe.Offsetof(cell.Key) || unsafe.Offsetof(p.flags) != unsafe.Offsetof(cell.Flags) || unsafe.Offsetof(p.value) != unsafe.Offsetof(cell.Bits) || unsafe.Sizeof(p.value) != 8 {
 		t.Fatal("VM property layout differs from borrowed native cells")
 	}
 	if propWritable != 1 || propDefault != 7 || propAccessor|propDeleted|propPrivate|propNamespaceExport|propUninit != 0xf8 {
@@ -138,7 +138,7 @@ func TestJITPropertyViewNotArray(t *testing.T) {
 func TestJITPropertyCallbackRelease(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	calls := 0
-	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 		func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			if calls++; calls <= 3 {
 				return Undefined, nil
@@ -194,7 +194,7 @@ func TestJITRemainderBoundaries(t *testing.T) {
 
 func TestJITRemainderCoercionRelease(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 		func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			if rt.jit == nil {
 				t.Fatal("remainder coercion retained native roots")
@@ -214,7 +214,7 @@ func TestJITGlobalReads(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		r := jitRuntimeForTest(t, Config{JIT: enabled})
 		calls := 0
-		r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+		r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 			func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 				calls++
 				return Undefined, nil
@@ -326,8 +326,8 @@ func TestJITLexicalGlobals(t *testing.T) {
 			}
 			ws, _ := want.ToString(wv)
 			gs, _ := r.ToString(v)
-			if gs.Go() != ws.Go() {
-				t.Fatalf("JIT %s, interpreter %s; %s", gs.Go(), ws.Go(), tc.source)
+			if r.strGo(gs) != want.strGo(ws) {
+				t.Fatalf("JIT %s, interpreter %s; %s", r.strGo(gs), want.strGo(ws), tc.source)
 			}
 			if r.jit == nil || r.jit.ssaEntries == 0 || tc.native && (jitOtherHosts(r) > tc.learning || jitOtherGuards(r) != 0 || r.jit.interpreted > tc.learning+r.jit.shapeDeopts+r.jit.shapeHosts) {
 				t.Fatalf("not native: %+v; %s", r.JITStats(), tc.source)
@@ -391,7 +391,7 @@ func TestJITGlobalCacheOwner(t *testing.T) {
 	if _, err := jitRunFirstSourceForTest(t, r, `globalThis.g=3;function f(a){return g+a[0]}f([1])`); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	// The global reads' sites: the register code's get_global's (its C).
 	var sites []int
 	for _, w := range cl.reg.rc.Code {
@@ -426,7 +426,7 @@ func TestJITCallbackTierSelection(t *testing.T) {
 		}
 	}
 	// Its calls are native code's: Go enters it and it runs to the end.
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	if e := jitClosureCodeForTest(r, cl); e == nil || e.entrySlow || jitClosureRefusedForTest(r, cl) {
 		t.Fatal("callback-heavy entry did not stay native")
 	}
@@ -482,7 +482,7 @@ func TestJITBoundaryDensityBudget(t *testing.T) {
 	t.Parallel()
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	v, err := jitRunFirstSourceForTest(t, r, `function f(a,n){let s=0;for(let i=0;i<n;i++){s+=a[0]%3;a[0]+=3}return s}let a=[2];f(a,20000)===40000&&a[0]===60002`)
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	// The loop's budget runs out, and native code polls and goes on.
 	if e := jitClosureCodeForTest(r, cl); err != nil || !v.IsBool() || !v.Truthy() || e == nil || e.entrySlow ||
 		r.jit.budgets == 0 || r.jit.guards != 0 || r.jit.hosts != 0 || r.jit.interpreted != 0 {
@@ -497,7 +497,7 @@ func TestJITClosureCacheRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := compileForTest(t, `f([2])`)
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	for i := range 3 {
 		// Code let go of warms up again: its budget, one invocation's
 		// (jitRuntimeForTest), begins at the next call, which runs in
@@ -581,7 +581,7 @@ func TestJITArrayHolePermissionCallbacks(t *testing.T) {
 func TestJITArrayWriteCoercionRelease(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	calls := 0
-	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 		func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			calls++
 			if rt.jit == nil {
@@ -624,7 +624,7 @@ func TestJITReleaseInGoDrivenRun(t *testing.T) {
 			} {
 				r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
 				calls := 0
-				r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+				r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 					func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 						calls++
 						rt.releaseJIT()
@@ -692,7 +692,7 @@ func TestJITReferenceReturns(t *testing.T) {
 				t.Fatal(err)
 			}
 			runtime.GC()
-			r.global.setOwnRaw(r.atoms.intern("v"), v, propDefault)
+			r.objSetOwnRaw(r.global, r.atoms.intern("v"), v, propDefault)
 			check, err := r.Run(compileForTest(t, tc.check))
 			if err != nil || !check.IsBool() || !check.Truthy() {
 				t.Fatalf("returned %s did not survive root clearing: %v, %v", tc.expression, check, err)
@@ -745,7 +745,7 @@ func TestJITSSAArrays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("got %s, interpreter %s", got, want)
 			}
 			if st := r.JITStats(); st.SSAEntries == 0 {
@@ -791,7 +791,7 @@ func TestJITSSACaptured(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("got %s, interpreter %s", got, want)
 			}
 			if st := r.JITStats(); st.SSAEntries == 0 {
@@ -859,7 +859,7 @@ func TestJITSSAProperties(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("got %s, interpreter %s", got, want)
 			}
 			st := r.JITStats()
@@ -912,7 +912,7 @@ func TestJITSSAGlobals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -959,7 +959,7 @@ func TestJITSSACallExits(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	r.jitCallThreshold, r.jitICThreshold = 1, 1
 	for _, rt := range []*Runtime{want, r} {
-		rt.global.setOwnRaw(rt.atoms.intern("g"), rt.NewFunction("g", 1,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("g"), rt.NewFunction("g", 1,
 			func(_ *Runtime, _ Value, args []Value) (Value, error) { return args[0], nil }), propDefault)
 		if _, err := jitRunFirstSourceForTest(t, rt, setup); err != nil {
 			t.Fatal(err)
@@ -1078,7 +1078,7 @@ func TestJITSSAStrings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -1151,11 +1151,8 @@ func jitSSACellsUnderGC(t *testing.T, table bool) {
 // TestJITObjectLayout holds Object's fields to the widths native code
 // loads them with (jitEncoding).
 func TestJITObjectLayout(t *testing.T) {
-	var o Object
-	var e arrayExt
-	if unsafe.Sizeof(o.class) != 1 || unsafe.Sizeof(e.arrayLen) != 4 ||
-		unsafe.Sizeof(o.elemsOf()) != 3*unsafe.Sizeof(uintptr(0)) || unsafe.Sizeof(Value{}) != 16 {
-		t.Fatal("an Object field native code reads changed its width; update jitEncoding and mir")
+	if unsafe.Sizeof(Object(0)) != 4 || unsafe.Sizeof(Value(0)) != 8 {
+		t.Fatal("an Object or Value width native code reads changed; update jitEncoding and mir")
 	}
 	// Native code reads the flags' low byte, on a little-endian machine.
 	for _, f := range []objFlags{objHasSparseElements, objHTMLDDA, objExtensible, objArrayLengthWritable, objHasExt, objHasData} {
@@ -1167,39 +1164,31 @@ func TestJITObjectLayout(t *testing.T) {
 		t.Fatal("a class native code tests is out of a byte")
 	}
 	// A loop's cursor, which a step reads in place (mir's iterStep): its
-	// class a byte, its state in its allocation, the state's done a byte,
-	// its array a pointer, its index an int it adds one to.
+	// class a byte, its state's done a byte, its array an Object ref, its
+	// index an int it adds one to.
 	var st iterState
-	if unsafe.Sizeof(o.dataOf()) != 2*unsafe.Sizeof(uintptr(0)) || unsafe.Sizeof(st.done) != 1 ||
-		unsafe.Sizeof(st.arr) != unsafe.Sizeof(uintptr(0)) || unsafe.Sizeof(st.idx) != 8 || int(ClassCursor) > 255 {
+	if unsafe.Sizeof(st.done) != 1 ||
+		unsafe.Sizeof(st.arr) != 4 || unsafe.Sizeof(st.idx) != 8 || int(ClassCursor) > 255 {
 		t.Fatal("an iteration state field native code reads changed its width; update jitEncoding and mir")
-	}
-	if cur := (*Runtime)(nil).newIterObject(iterState{}); uintptr(unsafe.Pointer(cursorOf(cur))) != uintptr(cur.ref)+uintptr(jitEncoding.IterState) {
-		t.Fatal("a cursor's state is not where native code reads it")
 	}
 	var x any = &st
 	if (*[2]unsafe.Pointer)(unsafe.Pointer(&x))[1] != unsafe.Pointer(&st) {
 		t.Fatal("an interface's words are not the type's and the pointer, as native code reads them")
 	}
 	// A generator a loop's step resumes natively (mir's genEntry,
-	// yieldExit): its object's class a byte, the generator in the object's
-	// allocation; its state, begun and delegating bytes, its place a
-	// uint32, its values slice and its saved part a pointer, which native
-	// code reads and writes.
+	// yieldExit): its object's class a byte; its state, begun and delegating
+	// bytes, its place a uint32, its values slice and its saved part a
+	// pointer, which native code reads and writes.
 	var g generator
 	if unsafe.Sizeof(g.state) != 1 || unsafe.Sizeof(g.started) != 1 || unsafe.Sizeof(g.delegating) != 1 ||
 		unsafe.Sizeof(g.pc) != 4 || unsafe.Sizeof(g.vals) != 3*unsafe.Sizeof(uintptr(0)) ||
 		unsafe.Sizeof(g.saved) != unsafe.Sizeof(uintptr(0)) || int(ClassGenerator) > 255 {
 		t.Fatal("a generator field native code reads or writes changed its width; update jitEncoding and mir")
 	}
-	var gobj generatorObject
-	if uintptr(unsafe.Pointer(genOf(&gobj.Object))) != uintptr(unsafe.Pointer(&gobj))+uintptr(jitEncoding.GenObject) {
-		t.Fatal("a generator is not where native code reads it")
-	}
 	// A derived constructor's this binding, which a call of an arrow that
 	// shares it reads (mir's arrowBound): its init a byte.
 	var b thisBinding
-	if unsafe.Sizeof(b.init) != 1 || unsafe.Sizeof(b.value) != 16 {
+	if unsafe.Sizeof(b.init) != 1 || unsafe.Sizeof(b.value) != 8 {
 		t.Fatal("a this binding's field native code reads changed its width; update jitEncoding and mir")
 	}
 }
@@ -1222,8 +1211,8 @@ func TestJITEqualityBoundaries(t *testing.T) {
 		for _, branch := range []bool{false, true} {
 			r := jitRuntimeForTest(t, Config{JIT: true})
 			dda := r.NewObject()
-			dda.MarkHTMLDDA()
-			r.global.setOwnRaw(r.atoms.intern("dda"), Obj(dda), propDefault)
+			r.MarkHTMLDDA(dda)
+			r.objSetOwnRaw(r.global, r.atoms.intern("dda"), Obj(dda), propDefault)
 			body := `return x` + tc.op + `y`
 			if branch {
 				body = `if(x` + tc.op + `y)return true;return false`
@@ -1261,7 +1250,7 @@ func TestJITEqualityCoercionRelease(t *testing.T) {
 	for _, branch := range []bool{false, true} {
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		calls := 0
-		r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+		r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 			func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 				calls++
 				if rt.jit == nil {
@@ -1320,7 +1309,7 @@ func TestJITBitwiseAndReceiver(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, err := r.toString(v)
-		if err != nil || s.Go() != tc.want {
+		if err != nil || r.strGo(s) != tc.want {
 			t.Fatalf("%s %s %s: %v, %v; want %s", tc.left, tc.op, tc.right, v, err, tc.want)
 		}
 		if r.jit == nil || r.jit.entries == 0 || jitOtherGuards(r) != 0 || jitOtherHosts(r) != 0 {
@@ -1346,7 +1335,7 @@ func TestJITReceiverCallbacks(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, err := r.toString(v)
-		if err != nil || s.Go() != tc.want {
+		if err != nil || r.strGo(s) != tc.want {
 			t.Fatalf("result %v error %v, want %s", v, err, tc.want)
 		}
 		if r.jit == nil || r.jit.entries == 0 || (jitOtherGuards(r) > 0) != tc.guard {
@@ -1482,7 +1471,7 @@ func TestJITReferenceCallbackRelease(t *testing.T) {
 	jitOSRAtCompileForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	calls := 0
-	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		calls++
 		rt.releaseJIT()
 		runtime.GC()
@@ -1547,11 +1536,11 @@ func TestJITCryptoCorpus(t *testing.T) {
 	if err != nil || !v.IsBool() || !v.Truthy() {
 		t.Fatalf("Crypto corpus: %v, %v", v, err)
 	}
-	prop := r.global.getOwn(r.atoms.intern("am3"))
-	if !prop.value().IsObject() || prop.value().Object().fn() == nil {
+	prop := r.objGetOwn(r.global, r.atoms.intern("am3"))
+	if !prop.value().IsObject() || r.objFn(prop.value().Object()) == nil {
 		t.Fatal("missing am3 benchmark function")
 	}
-	cl := prop.value().Object().fn().closure
+	cl := r.objFn(prop.value().Object()).closure
 	entry := jitClosureRegForTest(r, cl)
 	if entry == nil || entry.life == nil || entry.life.notNative || r.JITStats().SSAEntries == 0 {
 		t.Fatal("am3 did not run natively")
@@ -1562,7 +1551,7 @@ func TestJITCryptoCorpus(t *testing.T) {
 
 func TestJITDenseArraysAndCallbacks(t *testing.T) {
 	var value Value
-	if unsafe.Sizeof(value) != 16 || unsafe.Offsetof(value.num) != 0 || unsafe.Offsetof(value.ref) != 8 {
+	if unsafe.Sizeof(value) != 8 {
 		t.Fatal("VM dense cell ABI changed")
 	}
 	for _, tc := range []struct {
@@ -1602,8 +1591,8 @@ func TestJITDenseArraysAndCallbacks(t *testing.T) {
 			// check of a site that knew nothing (Math.sqrt's read), as the
 			// stack form's does at its property sites (jitOtherGuards).
 			guards := jitOtherGuards(r)
-			if fv := r.global.getOwn(r.atoms.intern("f")).value(); fv.IsObject() && fv.Object().fn() != nil {
-				if l := r.jit.regLearned[r.jitRegKeyOf(fv.Object().fn().closure)]; l != nil {
+			if fv := r.objGetOwn(r.global, r.atoms.intern("f")).value(); fv.IsObject() && r.objFn(fv.Object()) != nil {
+				if l := r.jit.regLearned[r.jitRegKeyOf(r.objFn(fv.Object()).closure)]; l != nil {
 					guards += uint64(len(l.unfedCalls))
 				}
 			}
@@ -1626,7 +1615,7 @@ func TestJITHostReleaseAndGC(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	calls, armed := 0, false
 	var native []bool
-	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 1,
+	r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 1,
 		func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			if !armed {
 				return args[0], nil
@@ -1670,7 +1659,7 @@ func TestJITPropertyReleaseAndGC(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	calls, armed := 0, false
 	var native []bool
-	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 		func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			if !armed {
 				return Undefined, nil
@@ -1805,8 +1794,8 @@ func TestJITSSANullish(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	for _, rt := range []*Runtime{want, r} {
 		dda := rt.NewObject()
-		dda.MarkHTMLDDA()
-		rt.global.setOwnRaw(rt.atoms.intern("dda"), Obj(dda), propDefault)
+		rt.MarkHTMLDDA(dda)
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
 		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
 			t.Fatal(err)
 		}
@@ -1820,7 +1809,7 @@ func TestJITSSANullish(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -1834,7 +1823,7 @@ func TestJITSSANullish(t *testing.T) {
 		t.Fatalf("native comparisons with null failed guards: %+v %v", st, sites)
 	}
 	// count only compares: it never leaves native code.
-	count := r.global.getOwn(r.atoms.intern("count")).value().Object().fn().closure
+	count := r.objFn(r.objGetOwn(r.global, r.atoms.intern("count")).value().Object()).closure
 	if e := jitClosureCodeForTest(r, count); e == nil || e.ssaStats.entries == 0 || e.ssaStats.hosts != 0 {
 		t.Fatalf("count did not compare natively: %+v", e)
 	}
@@ -1884,11 +1873,11 @@ func TestJITSSAManySpills(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", m, got, want)
 		}
 	}
-	fn := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	if e := jitClosureCodeForTest(r, fn); e == nil || e.ssaStats.entries == 0 {
 		t.Fatalf("f did not run in the new pipeline: %+v", e)
 	}
@@ -1931,12 +1920,12 @@ func TestJITSSAProfitability(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitClosureCodeForTest(r, cl)
 	}
 	if e := entry("calls"); e == nil || !e.entrySlow || e.ssaStats.entries > 2*jitSSAProbe {
@@ -1995,12 +1984,12 @@ func TestJITSSAProfitabilityOfCallsOfGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitFunctionCodeForTest(r, cl)
 	}
 	if e := entry("builtins"); e == nil || !e.entrySlow || e.ssaStats.entries >= jitSSAProbe {
@@ -2055,11 +2044,11 @@ func TestJITSSAEquality(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
-	assq := r.global.getOwn(r.atoms.intern("assq")).value().Object().fn().closure
+	assq := r.objFn(r.objGetOwn(r.global, r.atoms.intern("assq")).value().Object()).closure
 	if e := jitClosureCodeForTest(r, assq); e == nil || e.ssaStats.entries == 0 || e.ssaStats.hosts != 0 || e.ssaStats.guards != 0 {
 		t.Fatalf("assq left native code: %+v", e)
 	}
@@ -2093,11 +2082,11 @@ func TestJITSSACompareReferences(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", src, got, want)
 		}
 		if src == `''+f(o,a,40)` {
-			fn := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+			fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 			if e := jitClosureCodeForTest(r, fn); e == nil || e.ssaStats.hosts != 0 || e.ssaStats.guards != 0 {
 				t.Fatalf("comparisons of references left native code: %+v", e)
 			}
@@ -2135,11 +2124,11 @@ func TestJITSSAElementReferences(t *testing.T) {
 	for i, src := range rounds {
 		wv, werr := want.Run(compileForTest(t, src))
 		gv, gerr := r.Run(compileForTest(t, src))
-		if (werr == nil) != (gerr == nil) || werr == nil && gv.String().Go() != wv.String().Go() {
+		if (werr == nil) != (gerr == nil) || werr == nil && r.strGo(gv.String()) != want.strGo(wv.String()) {
 			t.Fatalf("round %d: got %v, %v; interpreter %v, %v", i, gv, gerr, wv, werr)
 		}
 	}
-	sum := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+	sum := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 	e := jitClosureCodeForTest(r, sum)
 	if e == nil || e.ssaStats.entries == 0 {
 		t.Fatalf("sum: %+v", e)
@@ -2313,7 +2302,7 @@ func TestJITNestedTreeOSRThrow(t *testing.T) {
 		sum(2,0);sum(2,0);
 		function outer(){return sum(10000,{valueOf(){throw new RangeError('nested')}})+7}
 		let result='';try{outer()}catch(e){result=e.name+':'+e.message}result`))
-	if err != nil || !v.IsString() || v.String().Go() != "RangeError:nested" {
+	if err != nil || !v.IsString() || r.strGo(v.String()) != "RangeError:nested" {
 		t.Fatalf("nested exception: %v, %v", v, err)
 	}
 	if r.jit == nil || r.jit.osrs == 0 || r.jit.guards == 0 {
@@ -2399,7 +2388,7 @@ func TestJITRuntimeCloseAfterGuard(t *testing.T) {
 	t.Parallel()
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	called := false
-	r.global.setOwnRaw(r.atoms.intern("closeNow"), r.NewFunction("closeNow", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("closeNow"), r.NewFunction("closeNow", 0,
 		func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			called = true
 			rt.Halt(context.Canceled)
@@ -2444,7 +2433,7 @@ func TestJITHaltAfterHostExit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			run := func(jit bool) (string, *Runtime) {
 				r := jitRuntimeForTest(t, Config{JIT: jit})
-				r.global.setOwnRaw(r.atoms.intern("stop"), r.NewFunction("stop", 1,
+				r.objSetOwnRaw(r.global, r.atoms.intern("stop"), r.NewFunction("stop", 1,
 					func(rt *Runtime, _ Value, args []Value) (Value, error) {
 						if len(args) > 0 && args[0].Number() == 3 {
 							rt.Halt(context.Canceled)
@@ -2459,7 +2448,7 @@ func TestJITHaltAfterHostExit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return v.String().Go(), r
+				return r.strGo(v.String()), r
 			}
 			want, _ := run(false)
 			got, r := run(true)
@@ -2522,7 +2511,7 @@ func TestJITNoHeapWalks(t *testing.T) {
 		}
 		before := r.meter.epoch
 		for i := 0; i < 200; i++ {
-			r.meter.allocsAt = r.meter.allocated()
+			r.meter.allocsAt = r.meter.allocated(r)
 			if got, err := r.Call(v, Undefined, []Value{Int32(10)}); err != nil || got.Number() != 45 {
 				t.Fatalf("sum = %v, %v", got, err)
 			}
@@ -2654,7 +2643,7 @@ func TestJITCacheKeepsHotCode(t *testing.T) {
 	}
 	call := compileForTest(t, fmt.Sprintf(`round(10,%d)`, window))
 	closure := func(name string) *closure {
-		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	}
 	// The calls native callers made of each chain's mid and leaf through
 	// their links: where they run register code, a native call of a
@@ -2846,7 +2835,10 @@ func TestJITNoEntryForTopLevelCode(t *testing.T) {
 		}
 	}
 	// A context native code ran in last holds its closure (abi.Context's
-	// Closure) until the next run there: one level's, here.
+	// Closure) until the next run there: one level's, here. Under the engine
+	// heap, dead top-level closures and their templates are released by a major
+	// engine-heap collection before Go's GC clears their weak cache keys.
+	r.heap.CollectMajor()
 	runtime.GC()
 	r.jit.age(r.jit.agedAt + 1)
 	kept := 0
@@ -2940,7 +2932,7 @@ func TestJITMemoryLimitKeepsEighth(t *testing.T) {
 			t.Fatalf("%+v: the stream never filled the budget", cfg)
 		}
 		for c := 0; c < 30; c++ {
-			cl := r.global.getOwn(r.atoms.intern(fmt.Sprintf("top_%d", c))).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(fmt.Sprintf("top_%d", c))).value().Object()).closure
 			if e := jitFunctionCodeForTest(r, cl); e == nil {
 				t.Fatalf("%+v: hot top_%d was dropped", cfg, c)
 			}
@@ -3071,7 +3063,7 @@ func TestJITClosureRemembersRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl := v.Object().fn().closure
+	cl := r.objFn(v.Object()).closure
 	if !jitClosureRefusedForTest(r, cl) {
 		t.Fatal("unsupported function did not remember its refusal")
 	}
@@ -3170,7 +3162,7 @@ func TestJITPromotionKeepsFramelessCalls(t *testing.T) {
 	if err != nil || v.Number() != 1000 {
 		t.Fatalf("frameless calls = %v, %v", v, err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	// Register code: f's calls, which the interpreter answers without
 	// a frame, give f no budget, nor code. The loop of the script
 	// running them is given its state once its back edges have done
@@ -3519,7 +3511,7 @@ func TestJITStressDifferential(t *testing.T) {
 		if err != nil {
 			return "error: " + err.Error(), r.JITStats()
 		}
-		return str.Go(), r.JITStats()
+		return r.strGo(str), r.JITStats()
 	}
 	var total JITStats
 	for i, src := range jitStressCorpus {
@@ -3586,12 +3578,12 @@ func TestJITSSAReoptimize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitClosureCodeForTest(r, cl)
 	}
 	// cmp's comparisons of objects go to Go at every iteration, which makes
@@ -3684,7 +3676,7 @@ func TestJITSSAPrototypeMethods(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 2 {
@@ -3700,7 +3692,7 @@ func TestJITSSAPrototypeMethods(t *testing.T) {
 	}
 	// Every round ran natively: none was left to the interpreter.
 	for _, name := range []string{"run", "swap"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		if e := jitClosureCodeForTest(r, cl); e == nil || e.entrySlow || e.ssaStats.entries == 0 {
 			t.Fatalf("%s did not stay native: %+v", name, e)
 		}
@@ -3744,14 +3736,14 @@ func TestJITSSAStringEquality(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 1 && r.jit.hosts != hosts {
 			t.Fatalf("count left native code %d times", r.jit.hosts-hosts)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("count")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("count")).value().Object()).closure
 	if e := jitClosureCodeForTest(r, cl); e == nil || e.entrySlow || e.ssaStats.entries == 0 {
 		t.Fatalf("count did not stay native: %+v", e)
 	}
@@ -3799,12 +3791,12 @@ func TestJITSSAReferenceStores(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitClosureCodeForTest(r, cl)
 	}
 	if e := entry("relink"); e == nil || e.entrySlow || e.ssaStats.entries == 0 || e.ssaStats.hosts != 0 || e.ssaStats.guards != 0 {
@@ -3888,15 +3880,15 @@ func TestJITSSAReferenceStoresWhileMarking(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		before = calls
 		v, err := r.Run(compileForTest(t, `relink(arr,40)+''`))
-		if err != nil || v.String().Go() != "20540" {
+		if err != nil || r.strGo(v.String()) != "20540" {
 			t.Fatalf("round %d: relink %v, %v", i, v, err)
 		}
-		if v, err := r.Run(compileForTest(t, `total()+':'+count(arr,40)`)); err != nil || v.String().Go() != "780:78" {
+		if v, err := r.Run(compileForTest(t, `total()+':'+count(arr,40)`)); err != nil || r.strGo(v.String()) != "780:78" {
 			t.Fatalf("round %d: %v, %v", i, v, err)
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitClosureCodeForTest(r, cl)
 	}
 	if e := entry("relink"); e == nil || e.ssaStats.entries == 0 || e.ssaStats.hosts != 0 || calls != before {
@@ -3944,11 +3936,11 @@ func TestJITSSAKeepsWhileMarking(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("rev")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("rev")).value().Object()).closure
 	if e := jitFunctionCodeForTest(r, cl); e == nil || calls == 0 {
 		t.Fatalf("rev did not run natively, calling Go (%d calls): %+v", calls, e)
 	}
@@ -3983,7 +3975,7 @@ func TestJITSSAWideConstructionsWhileMarking(t *testing.T) {
 			t.Fatalf("round %d: %v, %v", i, v, err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("lit")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("lit")).value().Object()).closure
 	if e := jitFunctionCodeForTest(r, cl); e == nil || e.entrySlow || len(e.nativeCalls) == 0 || r.jit.hosts != hosts {
 		t.Fatalf("lit's constructions while the collector marked: %d exits in its last rounds: %+v", r.jit.hosts-hosts, e)
 	}
@@ -4116,7 +4108,7 @@ func TestJITSSAInline(t *testing.T) {
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitClosureCodeForTest(r, cl)
 	}
 	method := func(name string) uintptr {
@@ -4124,7 +4116,7 @@ func TestJITSSAInline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return uintptr(unsafe.Pointer(v.Object().fn().closure))
+		return uintptr(unsafe.Pointer(r.objFn(v.Object()).closure))
 	}
 	oldHeld := method("isHeld")
 	// What count's last compile inlined (ssa.Func's Inlined), which
@@ -4147,7 +4139,7 @@ func TestJITSSAInline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 2 {
@@ -4214,7 +4206,7 @@ func TestJITSSAInlineEffects(t *testing.T) {
 				}
 			}
 			entry := func(name string) *jitEntry {
-				cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 				return jitClosureCodeForTest(r, cl)
 			}
 			if marking == 0 {
@@ -4239,7 +4231,7 @@ func TestJITSSAInlineEffects(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 				}
 				switch i {
@@ -4292,10 +4284,10 @@ func TestJITSSANestedInline(t *testing.T) {
 		}
 	}
 	method := func(name string) *closure {
-		proto := r.global.getOwn(r.atoms.intern("T")).value().Object().getOwn(r.atoms.intern("prototype")).value().Object()
-		return proto.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		proto := r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("T")).value().Object(), r.atoms.intern("prototype")).value().Object()
+		return r.objFn(r.objGetOwn(proto, r.atoms.intern(name)).value().Object()).closure
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
 	defer holdCollectorNow(t)()
 	// What run's last compile inlined (ssa.Func's Inlined), which register
 	// code's entry does not keep.
@@ -4323,7 +4315,7 @@ func TestJITSSANestedInline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		switch i {
@@ -4411,7 +4403,7 @@ func TestJITSSANativeConstruct(t *testing.T) {
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	entry := func(name string) *jitEntry {
-		return jitClosureCodeForTest(r, r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure)
+		return jitClosureCodeForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure)
 	}
 	checked := false
 	for i, src := range rounds {
@@ -4428,7 +4420,7 @@ func TestJITSSANativeConstruct(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if (i == 3 || i == 4) && r.jit.reoptimized == reoptimized {
@@ -4448,9 +4440,9 @@ func TestJITSSANativeConstruct(t *testing.T) {
 			checked = true
 		}
 		if i == len(rounds)-1 {
-			proto := r.global.getOwn(r.atoms.intern("V")).value().Object().getOwnVisible(atomPrototype).value().Object()
+			proto := r.objGetOwnVisible(r.objGetOwn(r.global, r.atoms.intern("V")).value().Object(), atomPrototype).value().Object()
 			for _, x := range slices.Concat(entry("run").nativeCalls, entry("run").inlines) {
-				if x.pool != nil && x.pool.Proto != unsafe.Pointer(proto) {
+				if x.pool != nil && x.pool.ProtoRef != uint32(proto) {
 					t.Fatal("run's pool was not made again for V's new prototype")
 				}
 			}
@@ -4485,7 +4477,7 @@ func TestJITSSANativeArrayConstruct(t *testing.T) {
 	}
 	runtime.GC()
 	defer holdCollectorNow(t)()
-	cl := r.global.getOwn(r.atoms.intern("arrays")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("arrays")).value().Object()).closure
 	checked := false
 	for i := range 6 {
 		wv, err := want.Run(compileForTest(t, src))
@@ -4501,7 +4493,7 @@ func TestJITSSANativeArrayConstruct(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i >= 3 && r.jit.reoptimized == reoptimized {
@@ -4553,7 +4545,7 @@ func TestJITSSANativeCallThroughCall(t *testing.T) {
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	entry := func(name string) *jitEntry {
-		return jitFunctionCodeForTest(r, r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure)
+		return jitFunctionCodeForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure)
 	}
 	checked := false
 	for i, src := range rounds {
@@ -4570,7 +4562,7 @@ func TestJITSSANativeCallThroughCall(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i >= 3 && i <= 4 && r.jit.reoptimized == reoptimized {
@@ -4619,7 +4611,7 @@ func TestJITSSANativePop(t *testing.T) {
 	}
 	runtime.GC()
 	defer holdCollectorNow(t)()
-	cl := r.global.getOwn(r.atoms.intern("drain")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("drain")).value().Object()).closure
 	var builds map[*bytecode.Function]jitBuildForTest
 	builds = jitBuildsForTest(t)
 	checked := false
@@ -4638,7 +4630,7 @@ func TestJITSSANativePop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i >= 3 && i <= 4 && r.jit.reoptimized == reoptimized {
@@ -4664,13 +4656,13 @@ func TestJITSSANativePop(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `var kept=mk(300);drain(kept)`)); err != nil {
 		t.Fatal(err)
 	}
-	a := r.global.getOwn(r.atoms.intern("kept")).value().Object()
-	if len(a.elemsOf()) != 0 || cap(a.elemsOf()) < 300 {
-		t.Fatalf("kept: length %d, capacity %d", len(a.elemsOf()), cap(a.elemsOf()))
+	a := r.objGetOwn(r.global, r.atoms.intern("kept")).value().Object()
+	if len(r.objElems(a)) != 0 || cap(r.objElems(a)) < 300 {
+		t.Fatalf("kept: length %d, capacity %d", len(r.objElems(a)), cap(r.objElems(a)))
 	}
-	for i, v := range a.elemsOf()[:300] {
-		if !v.IsUndefined() || v.ref != nil {
-			t.Fatalf("kept[%d] still holds %#x, %p after its pop", i, math.Float64bits(v.num), v.ref)
+	for i, v := range r.objElems(a)[:300] {
+		if !v.IsUndefined() {
+			t.Fatalf("kept[%d] still holds %#x after its pop", i, uint64(v))
 		}
 	}
 }
@@ -4722,7 +4714,7 @@ func TestJITSSANativePush(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", name, got, want)
 		}
 	}
@@ -4733,7 +4725,7 @@ func TestJITSSANativePush(t *testing.T) {
 		for range 8 {
 			run(c.name, warm)
 		}
-		cl := r.global.getOwn(r.atoms.intern(c.fn)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure
 		e := jitClosureCodeForTest(r, cl)
 		// Its push native: register code's compile makes it from its call's
 		// cache (regBuiltinSite, ssa.CallSite's Push).
@@ -4797,7 +4789,7 @@ func TestJITSSANativePushArgs(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("%s: got %s, interpreter %s", name, got, want)
 				}
 			}
@@ -4806,7 +4798,7 @@ func TestJITSSANativePushArgs(t *testing.T) {
 				for range 8 {
 					run(c.name, warm)
 				}
-				cl := r.global.getOwn(r.atoms.intern(c.fn)).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure
 				e := jitClosureCodeForTest(r, cl)
 				if e == nil || !builds[cl.fn].push {
 					t.Fatalf("%s: %s does not push natively", c.name, c.fn)
@@ -4872,7 +4864,7 @@ func TestJITSSANativeAppend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", name, got, want)
 		}
 	}
@@ -4881,7 +4873,7 @@ func TestJITSSANativeAppend(t *testing.T) {
 		for range 4 {
 			run(c.name, warm)
 		}
-		e := jitClosureCodeForTest(r, r.global.getOwn(r.atoms.intern(c.fn)).value().Object().fn().closure)
+		e := jitClosureCodeForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure)
 		if e == nil {
 			t.Fatalf("%s: %s was not compiled", c.name, c.fn)
 		}
@@ -4937,12 +4929,12 @@ func TestJITSSALengthAfterAppend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("run %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	for _, name := range []string{"num", "ref", "str", "past", "loop", "drive"} {
-		if e := jitClosureCodeForTest(r, r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure); e == nil {
+		if e := jitClosureCodeForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure); e == nil {
 			t.Errorf("%s was not compiled", name)
 		}
 	}
@@ -4980,12 +4972,12 @@ func TestJITSSANativePushPastAPrototypeSetter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("run %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	for _, name := range []string{"fill", "put"} {
-		if e := jitClosureCodeForTest(r, r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure); e == nil {
+		if e := jitClosureCodeForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure); e == nil {
 			t.Fatalf("%s was not compiled", name)
 		}
 	}
@@ -5041,7 +5033,7 @@ func TestJITSSAPropertyAdds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", name, got, want)
 		}
 	}
@@ -5049,7 +5041,7 @@ func TestJITSSAPropertyAdds(t *testing.T) {
 		for range 4 {
 			run(c.name, c.warm)
 		}
-		e := jitClosureCodeForTest(r, r.global.getOwn(r.atoms.intern(c.fn)).value().Object().fn().closure)
+		e := jitClosureCodeForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure)
 		if e == nil {
 			t.Fatalf("%s: %s has no code", c.name, c.fn)
 		}
@@ -5095,14 +5087,14 @@ func TestJITSSASharedContextsFollowDepth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d, %s: got %s, interpreter %s", i, src, got, want)
 		}
 	}
-	if wv, _ := want.Run(compileForTest(t, `tryAt(185,20)`)); wv.String().Go() != "RangeError" {
-		t.Fatalf("the interpreter did not run out of depth: %s", wv.String().Go())
+	if wv, _ := want.Run(compileForTest(t, `tryAt(185,20)`)); want.strGo(wv.String()) != "RangeError" {
+		t.Fatalf("the interpreter did not run out of depth: %s", want.strGo(wv.String()))
 	}
-	cl := r.global.getOwn(r.atoms.intern("rec")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("rec")).value().Object()).closure
 	// The stack form's code marks its call native (callSites);
 	// register code's calls of itself are through its link.
 	if e := jitFunctionCodeForTest(r, cl); e == nil || jitLinkCallsForTest(r, cl) == 0 {
@@ -5140,7 +5132,7 @@ func TestJITSSACallsSettleLate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g := jitFunctionCodeForTest(r, r.global.getOwn(r.atoms.intern("g")).value().Object().fn().closure)
+		g := jitFunctionCodeForTest(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern("g")).value().Object()).closure)
 		if g != nil {
 			hosts = g.ssaStats.hosts
 		}
@@ -5148,7 +5140,7 @@ func TestJITSSACallsSettleLate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", src, got, want)
 		}
 		if m == 8 {
@@ -5199,7 +5191,7 @@ func TestJITSSAPolymorphicReads(t *testing.T) {
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitClosureCodeForTest(r, cl)
 	}
 	for i, src := range rounds {
@@ -5215,7 +5207,7 @@ func TestJITSSAPolymorphicReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -5257,7 +5249,7 @@ func TestJITSSAStoreOverLiveCell(t *testing.T) {
 	}
 	entry := func(name string) *jitEntry {
 		// By its function: a native callee's closure need not know it.
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		return jitFunctionCodeForTest(r, cl)
 	}
 	for i := 0; i < 4; i++ {
@@ -5273,7 +5265,7 @@ func TestJITSSAStoreOverLiveCell(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if e := entry("append"); i == 3 && (e == nil || e.ssaStats.hosts != hosts) {
@@ -5440,11 +5432,11 @@ func TestJITSSANativeCallsGoOn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("zero")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("zero")).value().Object()).closure
 	e := jitFunctionCodeForTest(r, cl)
 	if e == nil || jitLinkCallsForTest(r, cl) == 0 {
 		t.Fatalf("zero was never called natively: %+v", e)
@@ -5503,7 +5495,7 @@ func TestJITSSANativeCallResumes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i >= 3 && i < 8 {
@@ -5545,7 +5537,7 @@ func TestJITSSAElementsKeptAcrossCalls(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cl := r.global.getOwn(r.atoms.intern(c.name)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.name)).value().Object()).closure
 			native := false
 			for i := range 6 {
 				wv, err := want.Run(compileForTest(t, c.src))
@@ -5557,7 +5549,7 @@ func TestJITSSAElementsKeptAcrossCalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 				}
 				if e := jitPortLife(r, cl); e != nil && len(e.nativeCalls) != 0 && (!c.resumes || r.jit.resumed > resumed) {
@@ -5602,7 +5594,7 @@ func TestJITSSACallSeenWhileCalleeLeaves(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outer := r.global.getOwn(r.atoms.intern("outer")).value().Object().fn().closure
+	outer := r.objFn(r.objGetOwn(r.global, r.atoms.intern("outer")).value().Object()).closure
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -5618,7 +5610,7 @@ func TestJITSSACallSeenWhileCalleeLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == len(rounds)-1 {
@@ -5686,7 +5678,7 @@ func TestJITSSAPolymorphicReadsBackOff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("phase %d: got %s, interpreter %s", phase, got, want)
 		}
 	}
@@ -5734,7 +5726,7 @@ func TestJITSSAPolymorphicReadsSettle(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cl := r.global.getOwn(r.atoms.intern(c.fn)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure
 			var compiles uint64
 			for i, src := range rounds {
 				wv, err := want.Run(compileForTest(t, src))
@@ -5746,7 +5738,7 @@ func TestJITSSAPolymorphicReadsSettle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 				}
 				if !jitPortHas(r, cl) {
@@ -6103,7 +6095,7 @@ func TestJITSSASeedsConstructions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	v := r.global.getOwn(r.atoms.intern("V")).value().Object()
+	v := r.objGetOwn(r.global, r.atoms.intern("V")).value().Object()
 	for i, src := range []string{`String(mk1(20000))`, `String(mk1(20000))`, `String(mk2(20000))`, `String(mk2(20000))`} {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -6113,7 +6105,7 @@ func TestJITSSASeedsConstructions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -6168,7 +6160,7 @@ func TestJITLoopPromotedPastCalleesLoops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := gv.String().Go(), wv.String().Go(); got != want {
+	if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 		t.Fatalf("got %s, interpreter %s", got, want)
 	}
 	if jitCodeForTest(r, "run") == nil {
@@ -6220,7 +6212,7 @@ func TestJITSSASeedsMutualRecursion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -6257,13 +6249,13 @@ func TestJITSSALooseNullishOperands(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	for _, rt := range []*Runtime{want, r} {
 		dda := rt.NewObject()
-		dda.MarkHTMLDDA()
-		rt.global.setOwnRaw(rt.atoms.intern("dda"), Obj(dda), propDefault)
+		rt.MarkHTMLDDA(dda)
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
 		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	eq := r.global.getOwn(r.atoms.intern("eq")).value().Object().fn().closure
+	eq := r.objFn(r.objGetOwn(r.global, r.atoms.intern("eq")).value().Object()).closure
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -6279,7 +6271,7 @@ func TestJITSSALooseNullishOperands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 1 || i == 2 {
@@ -6330,12 +6322,12 @@ func TestJITSSAAssignsGlobals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
 	for _, name := range []string{"bump", "sbump", "bad"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		if e := jitPortCode(r, cl); e == nil || e.ssaStats.entries == 0 || name == "bad" && e.entrySlow {
 			t.Fatalf("%s did not run natively", name)
 		}
@@ -6379,7 +6371,7 @@ func TestJITSSAWritesGlobals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("w")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("w")).value().Object()).closure
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -6393,7 +6385,7 @@ func TestJITSSAWritesGlobals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 2 {
@@ -6408,7 +6400,7 @@ func TestJITSSAWritesGlobals(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"sw", "lw", "dw", "rw"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		if e := jitPortCode(r, cl); e == nil || e.ssaStats.entries == 0 {
 			t.Fatalf("%s did not run natively %+v", name, e)
 		}
@@ -6457,7 +6449,7 @@ func TestJITSSAResumesEveryLevel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -6502,7 +6494,7 @@ func TestJITSSANestedExits(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"inner", "outer"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		e := jitPortCode(r, cl)
 		if e == nil || e.ssaStats.entries == 0 && jitPortLinkIn(r, cl) == 0 {
 			t.Fatalf("%s did not run natively: %+v", name, e)
@@ -6564,16 +6556,16 @@ func TestJITSSAProfitReturns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
-	proto := r.global.getOwn(r.atoms.intern("T")).value().Object().getOwn(r.atoms.intern("prototype")).value().Object()
-	step := proto.getOwn(r.atoms.intern("step")).value().Object().fn().closure
+	proto := r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("T")).value().Object(), r.atoms.intern("prototype")).value().Object()
+	step := r.objFn(r.objGetOwn(proto, r.atoms.intern("step")).value().Object()).closure
 	if e := jitPortCode(r, step); e == nil || !e.entrySlow || e.ssaStats.entries > 2*jitSSAProbe {
 		t.Fatalf("step kept running natively: %+v", e)
 	}
-	heavy := r.global.getOwn(r.atoms.intern("heavy")).value().Object().fn().closure
+	heavy := r.objFn(r.objGetOwn(r.global, r.atoms.intern("heavy")).value().Object()).closure
 	if true && slices.Contains(jitInlinedNamesForTest(r, "drive"), "heavy") {
 		// Register code seeds drive's call of heavy from the binding
 		// (regCallTargets) and inlines it, loop and all: heavy runs in
@@ -6631,7 +6623,7 @@ func TestJITSSAContextsGrow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 || i == 9 {
@@ -6713,7 +6705,7 @@ func TestJITSSANativeCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 2 {
@@ -6774,7 +6766,7 @@ func TestJITSSANativeCallsUnderGC(t *testing.T) {
 	if err != nil || !v.IsBool() || !v.Truthy() {
 		t.Fatalf("= %v, %v", v, err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("walk")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("walk")).value().Object()).closure
 	if e := jitPortCode(r, cl); e == nil || len(e.nativeCalls) == 0 {
 		t.Fatalf("walk made no native calls: %+v", e)
 	}
@@ -6817,7 +6809,7 @@ func TestJITSSANativeCallsWhileMarking(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 	e := jitPortCode(r, cl)
 	if e == nil || len(e.nativeCalls) == 0 {
 		t.Fatalf("sum was not compiled to call natively: %+v", e)
@@ -6861,7 +6853,7 @@ func TestJITSSAMarkingCallThrows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	if e := jitPortCode(r, cl); e == nil || len(e.nativeCalls) == 0 {
 		t.Fatalf("f was not compiled to call natively: %+v", e)
 	}
@@ -6871,7 +6863,7 @@ func TestJITSSAMarkingCallThrows(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err := r.Run(compileForTest(t, src))
-		if err != nil || v.String().Go() != wv.String().Go() {
+		if err != nil || r.strGo(v.String()) != want.strGo(wv.String()) {
 			t.Fatalf("%s = %v, %v; interpreter %v", src, v, err, wv)
 		}
 	}
@@ -6914,7 +6906,7 @@ func TestJITSSAMarkingBeginsInNativeCallee(t *testing.T) {
 		}
 	}
 	entry := func(name string) *jitEntry {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		e := jitPortCode(r, cl)
 		if e == nil || len(e.nativeCalls) == 0 {
 			t.Fatalf("%s was not compiled to call natively: %+v", name, e)
@@ -7173,7 +7165,7 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -7207,7 +7199,7 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 	// A callee whose code is gone when its caller is compiled again is not
 	// compiled then, inside the caller's compile, whose workspaces it would
 	// share: the call leaves for Go.
-	leaf := r.global.getOwn(r.atoms.intern("leaf")).value().Object().fn().closure
+	leaf := r.objFn(r.objGetOwn(r.global, r.atoms.intern("leaf")).value().Object()).closure
 	if !jitPortDrop(r, leaf) {
 		t.Fatal("leaf's code was not dropped")
 	}
@@ -7226,7 +7218,7 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := gv.String().Go(), wv.String().Go(); got != want {
+	if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 		t.Fatalf("after leaf's code was dropped: got %s, interpreter %s", got, want)
 	}
 }
@@ -7274,7 +7266,7 @@ func TestJITSSANativeCallsSurviveEviction(t *testing.T) {
 		run("warm-up")
 	}
 	callerCl, leafCl := jitPortNamed(r, "caller"), jitPortNamed(r, "leaf")
-	methodCl := r.global.getOwn(r.atoms.intern("M")).value().Object().getOwn(r.atoms.intern("prototype")).value().Object().getOwn(r.atoms.intern("m")).value().Object().fn().closure
+	methodCl := r.objFn(r.objGetOwn(r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("M")).value().Object(), r.atoms.intern("prototype")).value().Object(), r.atoms.intern("m")).value().Object()).closure
 	// The register form's: the links its code calls through are its
 	// keep's (jitFeedback's links), each function's found by its key
 	// (regLinks); its code dropped as the cache drops it for room
@@ -7436,7 +7428,7 @@ func TestJITSSAEntersCalleesWithoutCode(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The callees the caller calls natively: native callers stop.
-			cl := r.global.getOwn(r.atoms.intern(tc.caller)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(tc.caller)).value().Object()).closure
 			e := jitPortLife(r, cl)
 			if e == nil || len(e.nativeCalls) == 0 {
 				t.Fatalf("%s calls nothing natively: %+v", tc.caller, e)
@@ -7464,7 +7456,7 @@ func TestJITSSAEntersCalleesWithoutCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("got %s, interpreter %s", got, want)
 			}
 			// Register code's call of more operands than a call of Go
@@ -7506,17 +7498,17 @@ func TestJITSSACallerDroppedWhileItsCalleeLeaves(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			want := newTestRuntime(t, Config{})
 			defer func() { want.Close(); want.ReleaseClosed() }()
-			want.global.setOwnRaw(want.atoms.intern("host"), want.NewFunction("host", 0,
+			want.objSetOwnRaw(want.global, want.atoms.intern("host"), want.NewFunction("host", 0,
 				func(*Runtime, Value, []Value) (Value, error) { return Undefined, nil }), propDefault)
 			r := jitRuntimeForTest(t, Config{JIT: true})
 			var drop, dropped, inUse bool
-			r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+			r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 				func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 					if !drop {
 						return Undefined, nil
 					}
 					drop = false
-					cl := rt.global.getOwn(rt.atoms.intern("caller")).value().Object().fn().closure
+					cl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("caller")).value().Object()).closure
 					// The register form's: code in use is what a run is
 					// inside of (regInUse), which the cache does not let go.
 					e := jitPortRegEntry(rt, cl)
@@ -7538,7 +7530,7 @@ func TestJITSSACallerDroppedWhileItsCalleeLeaves(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cl := r.global.getOwn(r.atoms.intern("caller")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("caller")).value().Object()).closure
 			e := jitPortCode(r, cl)
 			if e == nil {
 				t.Fatalf("caller was not compiled: %+v", e)
@@ -7558,7 +7550,7 @@ func TestJITSSACallerDroppedWhileItsCalleeLeaves(t *testing.T) {
 			if !inUse {
 				t.Fatal("the cache would drop the code of a run Go is inside")
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("got %s, interpreter %s", got, want)
 			}
 		})
@@ -7605,11 +7597,11 @@ func jitCalleeContextsKeepNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 	if e := jitPortCode(r, cl); e == nil || len(e.nativeCalls) == 0 || e.ssaStats.entries == 0 {
 		t.Fatalf("sum calls nothing natively: %+v", e)
 	}
-	o := weak.Make(r.global.getOwn(r.atoms.intern("o")).value().Object())
+	o := watchObject(r, r.objGetOwn(r.global, r.atoms.intern("o")).value().Object())
 	if _, err := r.Run(compileForTest(t, `o=undefined`)); err != nil {
 		t.Fatal(err)
 	}
@@ -7618,9 +7610,9 @@ func jitCalleeContextsKeepNothing(t *testing.T) {
 			t.Fatalf("context %d keeps what code ran with: %+v %+v %v", i, c.This, c.RetValue, c.Shade)
 		}
 	}
+	r.heap.CollectMajor()
 	runtime.GC()
-	runtime.GC()
-	if o.Value() != nil {
+	if o.alive() {
 		t.Fatal("the receiver of sum and of its native calls outlived them")
 	}
 }
@@ -7648,7 +7640,7 @@ func TestJITSSAStringConstantsAndThrows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("scale")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("scale")).value().Object()).closure
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -7659,7 +7651,7 @@ func TestJITSSAStringConstantsAndThrows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 5 {
@@ -7702,8 +7694,8 @@ func TestJITSSAInlinedConstructions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("build")).value().Object().fn().closure
-	w := r.global.getOwn(r.atoms.intern("W")).value().Object()
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("build")).value().Object()).closure
+	w := r.objGetOwn(r.global, r.atoms.intern("W")).value().Object()
 	var compiles uint64
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
@@ -7717,7 +7709,7 @@ func TestJITSSAInlinedConstructions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 5 {
@@ -7773,9 +7765,9 @@ func TestJITSSAInlinedForwardingConstructions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("build")).value().Object().fn().closure
-	v := r.global.getOwn(r.atoms.intern("V")).value().Object()
-	c := r.global.getOwn(r.atoms.intern("C")).value().Object()
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("build")).value().Object()).closure
+	v := r.objGetOwn(r.global, r.atoms.intern("V")).value().Object()
+	c := r.objGetOwn(r.global, r.atoms.intern("C")).value().Object()
 	var hosts uint64
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
@@ -7795,12 +7787,12 @@ func TestJITSSAInlinedForwardingConstructions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 5 {
 			e = jitPortCode(r, cl)
-			for _, o := range []*Object{v, c} {
+			for _, o := range []Object{v, c} {
 				if e == nil || !jitPortInlinesNew(r, cl, o) {
 					t.Fatalf("build does not inline its constructions: %+v", e)
 				}
@@ -7837,7 +7829,7 @@ func TestJITSSAMathIntrinsics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -7851,7 +7843,7 @@ func TestJITSSAMathIntrinsics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 {
@@ -7914,10 +7906,10 @@ func TestJITSSAStringAddCallsGo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cat := r.global.getOwn(r.atoms.intern("cat")).value().Object().fn().closure
-	tree := r.global.getOwn(r.atoms.intern("tree")).value().Object().fn().closure
-	odd := r.global.getOwn(r.atoms.intern("odd")).value().Object().fn().closure
-	syms := r.global.getOwn(r.atoms.intern("syms")).value().Object().fn().closure
+	cat := r.objFn(r.objGetOwn(r.global, r.atoms.intern("cat")).value().Object()).closure
+	tree := r.objFn(r.objGetOwn(r.global, r.atoms.intern("tree")).value().Object()).closure
+	odd := r.objFn(r.objGetOwn(r.global, r.atoms.intern("odd")).value().Object()).closure
+	syms := r.objFn(r.objGetOwn(r.global, r.atoms.intern("syms")).value().Object()).closure
 	rounds := []string{`cat(300)`, `cat(300)`, `cat(300)`, `cat(300)`, `String(walk(40))`, `String(walk(40))`, `String(walk(40))`,
 		`String(walk(40))`, `odd(300,obj)`, `odd(300,obj)`, `odd(300,obj)`, `[sym(),sym(),sym()].join()`, `big()`, `big()`, `cat(300)`}
 	releasePace()
@@ -7947,7 +7939,7 @@ func TestJITSSAStringAddCallsGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		switch i {
@@ -8030,7 +8022,7 @@ func TestJITSSAPoolsRefilledByGo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mk := r.global.getOwn(r.atoms.intern("mk")).value().Object().fn().closure
+	mk := r.objFn(r.objGetOwn(r.global, r.atoms.intern("mk")).value().Object()).closure
 	rounds := []string{`String(mk(2000))`, `String(mk(2000))`, `String(mk(2000))`, `String(mk(2000))`, `String(mk(2000))`,
 		`P.prototype={z:5};String(mk(2000))`, `String(mk(2000))`, `String(mk(2000))`}
 	for i, src := range rounds {
@@ -8047,7 +8039,7 @@ func TestJITSSAPoolsRefilledByGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 || i == 7 {
@@ -8108,7 +8100,7 @@ func TestJITSSAPolymorphicStores(t *testing.T) {
 		}
 	}
 	exits := func(name string) uint64 {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		if e := jitPortLife(r, cl); e != nil {
 			return e.ssaStats.hosts + e.ssaStats.guards
 		}
@@ -8125,7 +8117,7 @@ func TestJITSSAPolymorphicStores(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 7 {
@@ -8141,7 +8133,7 @@ func TestJITSSAPolymorphicStores(t *testing.T) {
 				t.Fatalf("deep left native code %d times", n)
 			}
 			for _, name := range []string{"adds", "writes", "deep"} {
-				cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 				if e := jitPortCode(r, cl); e == nil || e.entrySlow {
 					t.Fatalf("%s did not run natively: %+v", name, e)
 				}
@@ -8293,11 +8285,11 @@ func TestJITSSAGoCalls(t *testing.T) {
 	// has it compiled again: while a call of Go is suspended in it.
 	dropped, closed := 0, 0
 	for _, rt := range []*Runtime{want, r} {
-		rt.global.setOwnRaw(rt.atoms.intern("drop"), rt.NewFunction("drop", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("drop"), rt.NewFunction("drop", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			if rt != r {
 				return Undefined, nil
 			}
-			cl := r.global.getOwn(r.atoms.intern("held")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("held")).value().Object()).closure
 			// A call of Go its code makes, held's run is under way: the
 			// register form keeps the code of a run in use (regInUse),
 			// the stack form's pins it (goPinned).
@@ -8335,10 +8327,10 @@ func TestJITSSAGoCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d, %s: got\n%s\ninterpreter\n%s", i, src, got, want)
 		}
-		if strings.Contains(wv.String().Go(), "maximum call stack size exceeded") {
+		if strings.Contains(want.strGo(wv.String()), "maximum call stack size exceeded") {
 			t.Fatalf("round %d, %s: out of a stack of %d values", i, src, collectingStack)
 		}
 		if i == 3 {
@@ -8393,7 +8385,7 @@ func TestJITSSAGoCallsLeaveFrameSlots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := gv.String().Go(), wv.String().Go(); got != want {
+	if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 		t.Fatalf("got %s, interpreter %s", got, want)
 	}
 	if r.jit.goCalls == 0 {
@@ -8475,7 +8467,7 @@ func TestJITSSACallSavesReuseSlots(t *testing.T) {
 			t.Fatalf("round %d: got %v, interpreter %v", i, got, want)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("many")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("many")).value().Object()).closure
 	if e := jitPortCode(r, cl); e == nil {
 		t.Fatalf("many was not compiled by the new pipeline: %+v", e)
 	}
@@ -8511,7 +8503,7 @@ func TestJITSSASeedsGlobalsNativeCodeRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	var compiles, later uint64
 	for i, call := range []string{`f(300,1e9)`, `f(300,1e9)`, `f(300,1e9)`, `f(300,0)`, `f(300,0)`, `f(300,0)`, `f(300,0)`} {
 		wv, err := want.Run(compileForTest(t, call))
@@ -8564,7 +8556,7 @@ func TestJITSSAUnfedSitesCompiledAtNextCall(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	calls := []string{`f(300,false)`, `f(300,false)`, `f(300,false)`, `f(300,true)`, `f(300,true)`, `f(300,true)`, `f(300,true)`}
 	var compiles []uint64
 	for i, call := range calls {
@@ -8624,7 +8616,7 @@ func TestJITSSAReadsDropSupersededShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("g")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("g")).value().Object()).closure
 	var hosts uint64
 	for i := range 6 {
 		wv, err := want.Run(compileForTest(t, `g(3000)`))
@@ -8750,9 +8742,9 @@ func TestJITSSAMathPow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("pw")).value().Object().fn().closure
-	odd := r.global.getOwn(r.atoms.intern("odd")).value().Object().fn().closure
-	one := r.global.getOwn(r.atoms.intern("one")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("pw")).value().Object()).closure
+	odd := r.objFn(r.objGetOwn(r.global, r.atoms.intern("odd")).value().Object()).closure
+	one := r.objFn(r.objGetOwn(r.global, r.atoms.intern("one")).value().Object()).closure
 	rounds := []string{`String(pw(300))`, `String(pw(300))`, `String(pw(300))`, `String(pw(300))`, `String(pw(300))`,
 		`odd(300)`, `odd(300)`, `odd(300)`, `String(one(10,3,300))`, `String(one(10,3,300))`, `String(one(10,3,300))`, `all()`, `all()`,
 		`Math.pow=function(x,y){return x+y};String(pw(300))+all()`}
@@ -8769,7 +8761,7 @@ func TestJITSSAMathPow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 {
@@ -8831,8 +8823,8 @@ func TestJITSSAKnownReceivers(t *testing.T) {
 		}
 	}
 	entry := func() *jitEntry {
-		o := r.global.getOwn(r.atoms.intern("m")).value().Object()
-		cl := o.getOwn(r.atoms.intern("blocks")).value().Object().fn().closure
+		o := r.objGetOwn(r.global, r.atoms.intern("m")).value().Object()
+		cl := r.objFn(r.objGetOwn(o, r.atoms.intern("blocks")).value().Object()).closure
 		return jitPortCode(r, cl)
 	}
 	rounds := []string{`m.blocks(400)`, `m.blocks(400)`, `m.blocks(400)`,
@@ -8847,7 +8839,7 @@ func TestJITSSAKnownReceivers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d, %s: got %s, interpreter %s", i, src, got, want)
 		}
 		if i < 3 {
@@ -8889,7 +8881,7 @@ func TestJITSSACompileLowersOnce(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `blocks(400)`)); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("blocks")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("blocks")).value().Object()).closure
 	e := jitPortCode(r, cl)
 	if e == nil {
 		t.Fatalf("blocks did not compile: %+v", e)
@@ -8935,9 +8927,9 @@ func TestJITSSARemainder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	col := r.global.getOwn(r.atoms.intern("col")).value().Object().fn().closure
-	wrap := r.global.getOwn(r.atoms.intern("wrap")).value().Object().fn().closure
-	md := r.global.getOwn(r.atoms.intern("md")).value().Object().fn().closure
+	col := r.objFn(r.objGetOwn(r.global, r.atoms.intern("col")).value().Object()).closure
+	wrap := r.objFn(r.objGetOwn(r.global, r.atoms.intern("wrap")).value().Object()).closure
+	md := r.objFn(r.objGetOwn(r.global, r.atoms.intern("md")).value().Object()).closure
 	rounds := []string{`sh(col(400))`, `sh(col(400))`, `sh(col(400))`, `sh(col(400))`, `sh(col(400))`, `odd()`, `odd()`, `odd()`}
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
@@ -8952,7 +8944,7 @@ func TestJITSSARemainder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 {
@@ -9003,7 +8995,7 @@ func TestJITSSAReadsWhatIsNotANumber(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sp := r.global.getOwn(r.atoms.intern("eng")).value().Object().proto().getOwn(r.atoms.intern("sp")).value().Object().fn().closure
+	sp := r.objFn(r.objGetOwn(r.objProto(r.objGetOwn(r.global, r.atoms.intern("eng")).value().Object()), r.atoms.intern("sp")).value().Object()).closure
 	rounds := []string{`String(run(500))`, `String(run(500))`, `String(run(500))`, `String(run(500))`, `String(run(500))`,
 		`eng.canvas={};String(run(500))`, `String(run(500))`}
 	for i, src := range rounds {
@@ -9023,7 +9015,7 @@ func TestJITSSAReadsWhatIsNotANumber(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 && !jitPortHas(r, sp) && slices.Contains(jitPortInlined(r, run), sp) {
@@ -9075,19 +9067,19 @@ func TestJITSSAGoCallsFromNativeCallees(t *testing.T) {
 	var stacks [2][]string
 	var dropCaller bool
 	install := func(rt *Runtime, k int) {
-		rt.global.setOwnRaw(rt.atoms.intern("probe"), rt.NewFunction("probe", 1,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("probe"), rt.NewFunction("probe", 1,
 			func(rt *Runtime, _ Value, args []Value) (Value, error) {
 				var names []string
 				for _, e := range rt.captureStack() {
 					names = append(names, fmt.Sprintf("%s:%d:%d", e.Function, e.Line, e.Column))
 				}
 				stacks[k] = names
-				switch rt.global.getOwn(rt.atoms.intern("c")).value().Object().getOwn(rt.atoms.intern("mode")).value().num {
+				switch rt.objGetOwn(rt.objGetOwn(rt.global, rt.atoms.intern("c")).value().Object(), rt.atoms.intern("mode")).value().Number() {
 				case 1:
 					return Undefined, rt.throwTypeError("probe %d", len(names))
 				case 2:
 					if k == 1 && dropCaller && rt.jit != nil {
-						cl := rt.global.getOwn(rt.atoms.intern("outer")).value().Object().fn().closure
+						cl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("outer")).value().Object()).closure
 						jitPortDrop(rt, cl)
 					}
 				}
@@ -9125,7 +9117,7 @@ func TestJITSSAGoCallsFromNativeCallees(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if got, want := strings.Join(stacks[1], " "), strings.Join(stacks[0], " "); got != want {
@@ -9181,12 +9173,12 @@ func TestJITSSAGoCallsFromNativeCalleesCallBack(t *testing.T) {
 		function outer(n){let t=0;for(let i=0;i<n;i++)t=(t*3+box.mid('abc'+(i&3),i))|0;return t+':'+c.last}`
 	recompiled, kept := 0, 0
 	install := func(rt *Runtime) {
-		rt.global.setOwnRaw(rt.atoms.intern("hook"), rt.NewFunction("hook", 1,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("hook"), rt.NewFunction("hook", 1,
 			func(rt *Runtime, _ Value, args []Value) (Value, error) {
 				if rt.jit == nil {
-					return Str(NewString("")), nil
+					return Str(rt.newString("")), nil
 				}
-				cl := rt.global.getOwn(rt.atoms.intern(args[0].String().Go())).value().Object().fn().closure
+				cl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern(rt.strGo(args[0].String()))).value().Object()).closure
 				// The register form's: its level's code, pinned to the
 				// run the call of Go is of (jitRegPinLevel), due to be
 				// compiled again (jitRegReopt), is not while a native
@@ -9194,7 +9186,7 @@ func TestJITSSAGoCallsFromNativeCalleesCallBack(t *testing.T) {
 				// has it.
 				e := jitPortRegEntry(rt, cl)
 				if e == nil || e.code == nil || !slices.Contains(rt.jit.goPinned, e.code) {
-					return Str(NewString("")), nil
+					return Str(rt.newString("")), nil
 				}
 				rt.jitRegReopt(cl, e)
 				if !rt.jit.regCalled(e) {
@@ -9206,7 +9198,7 @@ func TestJITSSAGoCallsFromNativeCalleesCallBack(t *testing.T) {
 				case e.life.reopt:
 					kept++
 				}
-				return Str(NewString("")), nil
+				return Str(rt.newString("")), nil
 			}), propDefault)
 	}
 	want := newTestRuntime(t, Config{})
@@ -9236,7 +9228,7 @@ func TestJITSSAGoCallsFromNativeCalleesCallBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got\n%s\ninterpreter's\n%s", i, got, want)
 		}
 		if i == 5 {
@@ -9288,7 +9280,7 @@ func TestJITSSAGoCallsReuseLevelFrames(t *testing.T) {
 	// them lets them go once it ends.
 	levels := 0
 	install := func(rt *Runtime, k int) {
-		rt.global.setOwnRaw(rt.atoms.intern("probe"), rt.NewFunction("probe", 1,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("probe"), rt.NewFunction("probe", 1,
 			func(rt *Runtime, _ Value, args []Value) (Value, error) {
 				var names []string
 				for _, e := range rt.captureStack() {
@@ -9325,7 +9317,7 @@ func TestJITSSAGoCallsReuseLevelFrames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		for j := range stacks[0] {
@@ -9373,7 +9365,7 @@ func TestJITSSAGoCallsReuseDeepLevelFrames(t *testing.T) {
 	// them lets them go once it ends.
 	deepest := 0
 	install := func(rt *Runtime, k int) {
-		rt.global.setOwnRaw(rt.atoms.intern("probe"), rt.NewFunction("probe", 1,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("probe"), rt.NewFunction("probe", 1,
 			func(rt *Runtime, _ Value, args []Value) (Value, error) {
 				var names []string
 				for _, e := range rt.captureStack() {
@@ -9410,7 +9402,7 @@ func TestJITSSAGoCallsReuseDeepLevelFrames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if len(stacks[1]) != len(stacks[0]) {
@@ -9472,13 +9464,13 @@ func TestJITSSABuiltinCallsAsCallDirect(t *testing.T) {
 			if i == 3 {
 				charged = r.meter.live - live
 				if jit {
-					cl := r.global.getOwn(r.atoms.intern("body")).value().Object().fn().closure
+					cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("body")).value().Object()).closure
 					if e := jitPortCode(r, cl); e == nil || e.ssaStats.goCalls == 0 {
 						t.Fatalf("body did not call Go natively: %+v", e)
 					}
 				}
 			}
-			out = append(out, v.String().Go())
+			out = append(out, r.strGo(v.String()))
 		}
 		return out, charged
 	}
@@ -9548,7 +9540,7 @@ func TestJITSSAKeepCellsReused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i < 2 {
@@ -9585,7 +9577,7 @@ func TestJITSSAGoCallLeavesWithoutEntry(t *testing.T) {
 		function run(n){try{return loop(n)}catch(e){return e.message}}`
 	recompiled := 0
 	install := func(rt *Runtime) {
-		rt.global.setOwnRaw(rt.atoms.intern("again"), rt.NewFunction("again", 2,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("again"), rt.NewFunction("again", 2,
 			func(rt *Runtime, _ Value, args []Value) (Value, error) {
 				i, mode := args[0].Number(), args[1].Number()
 				if mode == 2 && i == 150 {
@@ -9594,7 +9586,7 @@ func TestJITSSAGoCallLeavesWithoutEntry(t *testing.T) {
 				if mode != 1 || i != 100 || rt.jit == nil {
 					return Int(1), nil
 				}
-				cl := rt.global.getOwn(rt.atoms.intern("loop")).value().Object().fn().closure
+				cl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("loop")).value().Object()).closure
 				// Compiled again for what it learned, as under the call
 				// (jitRegReoptimize).
 				if e := jitPortRegEntry(rt, cl); e != nil && e.code != nil {
@@ -9628,7 +9620,7 @@ func TestJITSSAGoCallLeavesWithoutEntry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -9667,19 +9659,19 @@ func TestJITSSAGoCallPinsALevelsNewCode(t *testing.T) {
 		function root(n){let t=0;for(let i=0;i<n;i++){const m=i%10;d.k=m===1?1:m===3?2:0;t=(t*3+leaf('ab'+i))|0;if(m===2)t=(t+again(true).length)|0}return t}`
 	recompiled, open := 0, 0
 	install := func(rt *Runtime) {
-		rt.global.setOwnRaw(rt.atoms.intern("again"), rt.NewFunction("again", 1,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("again"), rt.NewFunction("again", 1,
 			func(rt *Runtime, _ Value, args []Value) (Value, error) {
 				if rt.jit == nil || !args[0].Truthy() {
-					return Str(NewString("")), nil
+					return Str(rt.newString("")), nil
 				}
-				cl := rt.global.getOwn(rt.atoms.intern("leaf")).value().Object().fn().closure
+				cl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("leaf")).value().Object()).closure
 				// The register form's: a level's code pinned to the run
 				// (jitRegPinLevel), compiled again for what it learned
 				// (jitRegReopt) unless a native call of it is under way
 				// (regCalled), as jitRegLearnedDue has it.
 				e := jitPortRegEntry(rt, cl)
 				if e == nil || e.code == nil || len(rt.jit.goPinned) == 0 {
-					return Str(NewString("")), nil
+					return Str(rt.newString("")), nil
 				}
 				code := e.code
 				pinned := slices.Contains(rt.jit.goPinned, code)
@@ -9693,7 +9685,7 @@ func TestJITSSAGoCallPinsALevelsNewCode(t *testing.T) {
 						open++
 					}
 				}
-				return Str(NewString("")), nil
+				return Str(rt.newString("")), nil
 			}), propDefault)
 	}
 	want := newTestRuntime(t, Config{})
@@ -9716,11 +9708,11 @@ func TestJITSSAGoCallPinsALevelsNewCode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter's %s", i, got, want)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("leaf")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("leaf")).value().Object()).closure
 	// A level's pin: leaf called Go as root's native callee -- the stack
 	// form's entry's pin, the register form's calls of Go as a native
 	// callee (jitRegCalleeProfit's calleeGoCalls), each of which pins its
@@ -9762,9 +9754,9 @@ func TestJITSSAPollsAsCallsOfGo(t *testing.T) {
 	defer cancel()
 	var at float64
 	for _, rt := range []*Runtime{want, r} {
-		rt.global.setOwnRaw(rt.atoms.intern("cancel"), rt.NewFunction("cancel", 0,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("cancel"), rt.NewFunction("cancel", 0,
 			func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-				at = rt.global.getOwn(rt.atoms.intern("c")).value().Object().getOwn(rt.atoms.intern("n")).value().num
+				at = rt.objGetOwn(rt.objGetOwn(rt.global, rt.atoms.intern("c")).value().Object(), rt.atoms.intern("n")).value().Number()
 				cancel()
 				return Undefined, nil
 			}), propDefault)
@@ -9788,7 +9780,7 @@ func TestJITSSAPollsAsCallsOfGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -9808,7 +9800,7 @@ func TestJITSSAPollsAsCallsOfGo(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled script ended with %v", err)
 	}
-	n := r.global.getOwn(r.atoms.intern("c")).value().Object().getOwn(r.atoms.intern("n")).value().num
+	n := r.objGetOwn(r.objGetOwn(r.global, r.atoms.intern("c")).value().Object(), r.atoms.intern("n")).value().Number()
 	if n-at > 2*backEdgeCheckInterval {
 		t.Fatalf("leaf ran %v iterations past its interrupt", n-at)
 	}
@@ -9856,11 +9848,11 @@ func TestJITSSAElementStoresGrow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
-			cl := r.global.getOwn(r.atoms.intern("fill")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("fill")).value().Object()).closure
 			if e := jitPortCode(r, cl); e == nil {
 				t.Fatalf("fill has no code: %+v", e)
 			}
@@ -9914,22 +9906,22 @@ func TestJITSSACharCodeAtInNativeCallees(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
 			// Called natively, or inlined, as a helper with no operation
 			// left to Go may be.
-			cl := r.global.getOwn(r.atoms.intern("intAt")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("intAt")).value().Object()).closure
 			if e := jitPortLife(r, cl); e != nil && e.notNative {
 				t.Fatalf("intAt is not called natively: %+v", e)
 			}
-			pl := r.global.getOwn(r.atoms.intern("parse")).value().Object().fn().closure
+			pl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("parse")).value().Object()).closure
 			if e := jitPortCode(r, pl); e == nil {
 				t.Fatalf("parse has no code: %+v", e)
 			}
 			// codes, with a loop, is called natively, in a context of its own.
-			cc := r.global.getOwn(r.atoms.intern("codes")).value().Object().fn().closure
+			cc := r.objFn(r.objGetOwn(r.global, r.atoms.intern("codes")).value().Object()).closure
 			if e := jitPortCode(r, cc); e == nil || e.notNative || jitPortLinkIn(r, cc) == 0 {
 				pairs := jitPortNamed(r, "pairs")
 				pe := jitPortLife(r, pairs)
@@ -9990,12 +9982,12 @@ func TestJITSSAAbsentElementsAreUndefined(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
 			for _, name := range []string{"look", "scan"} {
-				cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+				cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 				if e := jitPortCode(r, cl); e == nil || e.notNative {
 					t.Fatalf("%s does not run natively: %+v", name, e)
 				}
@@ -10050,7 +10042,7 @@ func TestJITSSAReleasedWhileNative(t *testing.T) {
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	released := 0
-	r.global.setOwnRaw(r.atoms.intern("host"), r.NewFunction("host", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 0,
 		func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 			rt.releaseJIT()
 			released++
@@ -10061,15 +10053,15 @@ func TestJITSSAReleasedWhileNative(t *testing.T) {
 		let o={x:3},a=[0];f(o,a,200);f(o,a,200);let t=f(o,a,200);t+':'+a[0]`
 	want := newTestRuntime(t, Config{})
 	defer func() { want.Close(); want.ReleaseClosed() }()
-	want.global.setOwnRaw(want.atoms.intern("host"), want.NewFunction("host", 0,
+	want.objSetOwnRaw(want.global, want.atoms.intern("host"), want.NewFunction("host", 0,
 		func(*Runtime, Value, []Value) (Value, error) { return Undefined, nil }), propDefault)
 	wv, err := want.Run(compileForTest(t, src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	v, err := r.Run(compileForTest(t, src))
-	if err != nil || v.String().Go() != wv.String().Go() || released != 3 {
-		t.Fatalf("released while native: %v, %v, %d releases; interpreter %s", v, err, released, wv.String().Go())
+	if err != nil || r.strGo(v.String()) != want.strGo(wv.String()) || released != 3 {
+		t.Fatalf("released while native: %v, %v, %d releases; interpreter %s", v, err, released, want.strGo(wv.String()))
 	}
 	if r.JITStats().SSAEntries == 0 {
 		t.Fatal("f never ran natively")
@@ -10128,7 +10120,7 @@ func testJITSSAMathFunctions(t *testing.T) {
 		}
 	}
 	exits := func(name string) (uint64, *jitEntry) {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		e := jitPortLife(r, cl)
 		if e == nil {
 			return 0, nil
@@ -10156,7 +10148,7 @@ func testJITSSAMathFunctions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("round %d, %s: got\n%s\ninterpreter\n%s", round, calls[name], got, want)
 			}
 			if round == 5 {
@@ -10198,7 +10190,7 @@ func TestJITSSAInlinedNestedForwardingConstructions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("f")).value().Object()).closure
 	// Rounds enough for f to settle: what its inlined callees' sites met
 	// it is compiled again for once a round has spent its budget
 	// (jitRegLearnedDue).
@@ -10215,7 +10207,7 @@ func TestJITSSAInlinedNestedForwardingConstructions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i >= 6 {
@@ -10265,8 +10257,8 @@ func TestJITSSAObjectLiterals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
-	late := r.global.getOwn(r.atoms.intern("late")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
+	late := r.objFn(r.objGetOwn(r.global, r.atoms.intern("late")).value().Object()).closure
 	rounds := []string{`String(run(300))`, `String(run(300))`, `String(run(300))`, `String(run(300))`, `odd(40)`, `odd(40)`,
 		`shapes(100)`, `shapes(100)`, `look(last(300))`, `look(last(300))`, `look(last(300))`,
 		`String(late(400))`, `String(late(400))`, `String(late(400))`, `String(late(400))`,
@@ -10287,7 +10279,7 @@ func TestJITSSAObjectLiterals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if src == `String(late(400))` && i == 14 {
@@ -10337,7 +10329,7 @@ func TestJITSSAStringConstants(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
 	for i := range 5 {
 		wv, err := want.Run(compileForTest(t, `run(xs,300)`))
 		if err != nil {
@@ -10351,7 +10343,7 @@ func TestJITSSAStringConstants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 {
@@ -10385,7 +10377,7 @@ func TestJITSSAConstantCellsAreTheCodes(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, setup)); err != nil {
 		t.Fatal(err)
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
 	for range 5 {
 		if _, err := r.Run(compileForTest(t, `run(xs,300)`)); err != nil {
 			t.Fatal(err)
@@ -10397,7 +10389,7 @@ func TestJITSSAConstantCellsAreTheCodes(t *testing.T) {
 	}
 	consts := cl.consts
 	lo := uintptr(unsafe.Pointer(unsafe.SliceData(consts)))
-	hi := lo + uintptr(len(consts))*unsafe.Sizeof(Value{})
+	hi := lo + uintptr(len(consts))*unsafe.Sizeof(Value(0))
 	seen := map[*Value]bool{}
 	for _, c := range e.keep.cells {
 		if seen[c] {
@@ -10448,11 +10440,11 @@ func TestJITSSACapturedBindings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
-	rnd := r.global.getOwn(r.atoms.intern("rnd")).value().Object().fn().closure
-	step := r.global.getOwn(r.atoms.intern("step")).value().Object().fn().closure
-	grow := r.global.getOwn(r.atoms.intern("grow")).value().Object().fn().closure
-	keep := r.global.getOwn(r.atoms.intern("keep")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
+	rnd := r.objFn(r.objGetOwn(r.global, r.atoms.intern("rnd")).value().Object()).closure
+	step := r.objFn(r.objGetOwn(r.global, r.atoms.intern("step")).value().Object()).closure
+	grow := r.objFn(r.objGetOwn(r.global, r.atoms.intern("grow")).value().Object()).closure
+	keep := r.objFn(r.objGetOwn(r.global, r.atoms.intern("keep")).value().Object()).closure
 	rounds := []string{`String(run(300))`, `String(run(300))`, `String(run(300))`, `String(run(300))`,
 		`String(both(300))`, `String(both(300))`, `String(both(300))`, `[tdz(),tdz(),cst(),cst()].join()`,
 		`String(step(300))`, `String(step(300))`, `String(step(300))`, `String(step(300))`,
@@ -10471,7 +10463,7 @@ func TestJITSSACapturedBindings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -10530,7 +10522,7 @@ func TestJITSSAStringConcatsAndCalleeDeopts(t *testing.T) {
 		}
 	}
 	clOf := func(name string) *closure {
-		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	}
 	rounds := []string{`String(run(300))`, `String(run(300))`, `String(run(300))`, `String(run(300))`, `bad()`,
 		`String(mix([1,2,3],300))`, `String(mix([1,2,3],300))`, `String(mix([1,'a',3],300))`, `String(mix([1,'a',3],300))`,
@@ -10548,7 +10540,7 @@ func TestJITSSAStringConcatsAndCalleeDeopts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -10615,7 +10607,7 @@ func TestJITSSAArrayLiterals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
 	rounds := []string{`String(run(300))`, `String(run(300))`, `String(run(300))`, `String(run(300))`,
 		`look(last(300))`, `look(last(300))`, `look(last(300))`, `String(big(100))`, `String(big(100))`,
 		`Object.defineProperty(Array.prototype,'1',{set(v){throw new Error('set')},configurable:true});[run(300),look(last(10))].join()`}
@@ -10632,7 +10624,7 @@ func TestJITSSAArrayLiterals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -10675,7 +10667,7 @@ func TestJITSSAMegamorphicOwnReads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("sum")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("sum")).value().Object()).closure
 	rounds := []string{`String(sum(objs,700))`, `String(sum(objs,700))`, `String(sum(objs,700))`, `String(sum(objs,700))`,
 		`String(sum(odd,900))`}
 	for i, src := range rounds {
@@ -10691,7 +10683,7 @@ func TestJITSSAMegamorphicOwnReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -10734,8 +10726,8 @@ func TestJITSSAReadsFunctionProperties(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
-	cl2 := r.global.getOwn(r.atoms.intern("run2")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
+	cl2 := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run2")).value().Object()).closure
 	rounds := []string{`String(run(300))+run2(300)`, `String(run(300))+run2(300)`, `String(run(300))+run2(300)`, `String(run(300))+run2(300)`,
 		`String(odd(300))`, `String(odd(300))`, `V.prototype={add(a,b){return (a-b)|0}};String(run(300))+run2(300)`, `String(run(300))+run2(300)`}
 	for i, src := range rounds {
@@ -10751,7 +10743,7 @@ func TestJITSSAReadsFunctionProperties(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 3 {
@@ -10804,7 +10796,7 @@ func TestJITSSAInlinedCalleeLearns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("run")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("run")).value().Object()).closure
 	// Compiled before its loop has made a construction.
 	for range 8 {
 		if _, err := r.Run(compileForTest(t, `run(0)`)); err != nil {
@@ -10829,7 +10821,7 @@ func TestJITSSAInlinedCalleeLearns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i >= 2 {
@@ -10867,7 +10859,7 @@ func TestJITSSAUnwoundCompilesAgainFirst(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `function g(n){let s=0;for(let i=0;i<n;i++)s=(s+i)|0;return s}g(300);g(300)`)); err != nil {
 		t.Fatal(err)
 	}
-	gcl := r.global.getOwn(r.atoms.intern("g")).value().Object().fn().closure
+	gcl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("g")).value().Object()).closure
 	if !jitPortHas(r, gcl) {
 		t.Fatal("g has no code")
 	}
@@ -10930,7 +10922,7 @@ func TestJITSSAInstanceOf(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("count")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("count")).value().Object()).closure
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -10944,7 +10936,7 @@ func TestJITSSAInstanceOf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 5 {
@@ -10985,14 +10977,14 @@ func TestJITSSATypeOf(t *testing.T) {
 	defer func() { want.Close(); want.ReleaseClosed() }()
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	for _, rt := range []*Runtime{want, r} {
-		dda := newObject(rt.proto.object, ClassObject)
-		dda.flags |= objHTMLDDA
-		rt.global.setOwnRaw(rt.atoms.intern("dda"), Obj(dda), propDefault)
+		dda := rt.newObj(rt.proto.object, ClassObject)
+		rt.MarkHTMLDDA(dda)
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
 		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("kinds")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("kinds")).value().Object()).closure
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -11006,7 +10998,7 @@ func TestJITSSATypeOf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		if i == 4 {
@@ -11056,7 +11048,7 @@ func TestJITSSAGoesOnNatively(t *testing.T) {
 		}
 	}
 	closure := func(name string) *closure {
-		return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	}
 	checked := 0
 	for i := 0; i < 6; i++ {
@@ -11142,7 +11134,7 @@ func TestJITSSAConcatCallsGo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	chain := r.global.getOwn(r.atoms.intern("chain")).value().Object().fn().closure
+	chain := r.objFn(r.objGetOwn(r.global, r.atoms.intern("chain")).value().Object()).closure
 	rounds := []string{`chain(300)`, `chain(300)`, `chain(300)`, `chain(300)`, `objs(300,o)`, `objs(300,o)`, `objs(300,7)`,
 		`tmpl(300,o)`, `tmpl(300,o)`, `tmpl(300,true)`, `chain(300)`}
 	for i, src := range rounds {
@@ -11158,7 +11150,7 @@ func TestJITSSAConcatCallsGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 		}
 		if i == 3 {
@@ -11179,7 +11171,7 @@ func TestJITSSAConcatCallsGo(t *testing.T) {
 // built-in is sure to stay -- a built-in that runs no script is a leaf,
 // called without one (ztree_aleaf.go).
 func jitFramedCallForTest(rt *Runtime) {
-	rt.global.setOwnRaw(rt.atoms.intern("framedRepeat"), rt.NewFunction("framedRepeat", 2,
+	rt.objSetOwnRaw(rt.global, rt.atoms.intern("framedRepeat"), rt.NewFunction("framedRepeat", 2,
 		func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			s, err := rt.toString(arg(args, 0))
 			if err != nil {
@@ -11189,9 +11181,9 @@ func jitFramedCallForTest(rt *Runtime) {
 			if err != nil {
 				return Undefined, err
 			}
-			return Str(NewString(strings.Repeat(s.Go(), int(n)))), nil
+			return Str(rt.newString(strings.Repeat(rt.strGo(s), int(n)))), nil
 		}), propDefault)
-	rt.global.setOwnRaw(rt.atoms.intern("framedCall"), rt.NewFunction("framedCall", 2,
+	rt.objSetOwnRaw(rt.global, rt.atoms.intern("framedCall"), rt.NewFunction("framedCall", 2,
 		func(rt *Runtime, _ Value, args []Value) (Value, error) {
 			s, err := rt.toString(arg(args, 0))
 			if err != nil {
@@ -11201,9 +11193,9 @@ func jitFramedCallForTest(rt *Runtime) {
 			if err != nil {
 				return Undefined, err
 			}
-			if n < 0 || n >= float64(s.Len()) {
+			if n < 0 || n >= float64(rt.strLen(s)) {
 				return Undefined, nil
 			}
-			return Int(s.CharCodeAt(int(n))), nil
+			return Int(rt.strCharCodeAt(s, int(n))), nil
 		}), propDefault)
 }

@@ -52,7 +52,7 @@ func baselineRunSrc(t testing.TB, src string) (string, *Runtime) {
 	if r.frameDepth != 0 {
 		t.Fatalf("baseline: frame depth %d left", r.frameDepth)
 	}
-	return v.String().Go(), r
+	return r.strGo(v.String()), r
 }
 
 // TestBaselineTables checks the baseline table against the feedback
@@ -124,7 +124,7 @@ func TestBaselineTyped(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("stress %d, marking %v: %s, want %s", stress, marking, got, want)
 			}
 			if r.jit.blTyped == 0 {
@@ -325,7 +325,7 @@ func baselineMicroSuiteWith(t *testing.T, setup func(*Runtime)) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got = v.String().Go()
+			got = r.strGo(v.String())
 			if n, _, _, _, _ := r.jitBLStats(); n == 0 {
 				t.Error("no baseline code made")
 			}
@@ -409,7 +409,7 @@ func microSuiteRun(t testing.TB, src string, cfg Config) (string, *Runtime) {
 	if r.frameDepth != 0 {
 		t.Fatalf("micro suite: frame depth %d left", r.frameDepth)
 	}
-	return v.String().Go(), r
+	return r.strGo(v.String()), r
 }
 
 // TestBaselineTransitions runs code that enters and leaves baseline code
@@ -487,7 +487,7 @@ func TestBaselineAsync(t *testing.T) {
 				t.Error("no baseline code made")
 			}
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	want := run(nativeConfig(true))
 	if want == "" {
@@ -1134,7 +1134,7 @@ func TestBaselineBackground(t *testing.T) {
 			if err != nil {
 				t.Fatalf("background (wait %v, marking %v): %v", wait, marking, err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("background (wait %v, marking %v) differs from the interpreter", wait, marking)
 			}
 			if wait {
@@ -1451,7 +1451,7 @@ func baselineBudget(t *testing.T, background bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != want[i] {
+		if got := r.strGo(v.String()); got != want[i] {
 			t.Fatalf("phase %d: answers differ:\n%s\nwant\n%s", i, got, want[i])
 		}
 		if s.blBytes > s.blBudget() {
@@ -1495,8 +1495,8 @@ func TestBaselineDocumentAll(t *testing.T) {
 		r := newTestRuntime(t, cfg)
 		defer r.Close()
 		dda := r.NewObject()
-		dda.MarkHTMLDDA()
-		r.global.setOwnRaw(r.atoms.intern("dda"), Obj(dda), propDefault)
+		r.MarkHTMLDDA(dda)
+		r.objSetOwnRaw(r.global, r.atoms.intern("dda"), Obj(dda), propDefault)
 		v, err := r.Run(compileForTest(t, src))
 		if err != nil {
 			t.Fatal(err)
@@ -1506,7 +1506,7 @@ func TestBaselineDocumentAll(t *testing.T) {
 				t.Error("no baseline code made")
 			}
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	want := run(nativeConfig(true))
 	baselineTierForTest(t)
@@ -1754,7 +1754,7 @@ func TestBaselineDeadTemplatesCollected(t *testing.T) {
 	fn := compileForTest(t, `function f(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s } f(100)`)
 	cc := func() *closureCode {
 		f, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-		return f.Object().fn().closure.closureCode
+		return r.objFn(f.Object()).closure.closureCode
 	}
 	if _, err := r.Run(fn); err != nil {
 		t.Fatal(err)
@@ -1779,6 +1779,7 @@ func TestBaselineDeadTemplatesCollected(t *testing.T) {
 	if n := r.jit.blCompiles - compiles; n != 0 {
 		t.Errorf("the runs after the first compiled %d templates, want none", n)
 	}
+	r.heap.CollectMajor()
 	for range 4 {
 		runtime.GC()
 	}
@@ -1798,6 +1799,7 @@ func TestBaselineDeadTemplatesCollected(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `f = null`)); err != nil {
 		t.Fatal(err)
 	}
+	r.heap.CollectMajor()
 	for range 4 {
 		runtime.GC()
 	}

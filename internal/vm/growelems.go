@@ -37,7 +37,6 @@ func growElems[_ any](els []Value, more int) []Value {
 // appendElem makes out of line, the rest of it a store and a length.
 //
 //go:noinline
-func appendGrown[_ any](o *Object, v Value) {
-	e := o.extOf()
-	e.elems = append(growElems[struct{}](e.elems, 1), v)
+func appendGrown[_ any](r *Runtime, o Object, v Value) {
+	r.objAppendElem(o, v)
 }

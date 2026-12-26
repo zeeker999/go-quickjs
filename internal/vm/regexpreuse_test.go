@@ -166,7 +166,7 @@ func TestRegExpReuse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != regexpReuseTestWant {
+		if got := r.strGo(v.String()); got != regexpReuseTestWant {
 			t.Errorf("collector idle %v:\ngot  %s\nwant %s", idle, got, regexpReuseTestWant)
 		}
 	}
@@ -247,9 +247,9 @@ func TestRegExpReuseSites(t *testing.T) {
 		site *execReuseSite
 		n    int
 	}
-	arrays := map[key]*Object{}
+	arrays := map[key]Object{}
 	for _, e := range tb.e {
-		if e.arr != nil {
+		if e.arr != 0 {
 			arrays[key{e.site, e.n}] = e.arr
 		}
 	}
@@ -265,7 +265,7 @@ func TestRegExpReuseSites(t *testing.T) {
 	}
 	clear(arrays)
 	for _, e := range tb.e {
-		if e.arr != nil {
+		if e.arr != 0 {
 			arrays[key{e.site, e.n}] = e.arr
 		}
 	}
@@ -274,7 +274,7 @@ func TestRegExpReuseSites(t *testing.T) {
 	}
 	same := 0
 	for _, e := range tb.e {
-		if a, ok := arrays[key{e.site, e.n}]; ok && e.arr != nil && (e.n == 12 || e.n == 3 || e.n == 7) {
+		if a, ok := arrays[key{e.site, e.n}]; ok && e.arr != 0 && (e.n == 12 || e.n == 3 || e.n == 7) {
 			if a != e.arr {
 				t.Errorf("an array of %d elements made anew", e.n)
 			}
@@ -343,17 +343,17 @@ func TestRegExpReuseCollide(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, reuseCollideSrc)); err != nil {
 			t.Fatal(err)
 		}
-		arrayOf := func(n int, slot uint8) *Object {
+		arrayOf := func(n int, slot uint8) Object {
 			tb := execReuseLeaf[struct{}](r).reuseTable
 			if tb == nil {
-				return nil
+				return 0
 			}
 			for _, e := range tb.e {
 				if e.site != nil && e.site.slot == slot && e.n == n {
 					return e.arr
 				}
 			}
-			return nil
+			return 0
 		}
 		for _, src := range []string{call("a", na), call("a", na)} {
 			if _, err := r.Run(compileForTest(t, src)); err != nil {
@@ -361,7 +361,7 @@ func TestRegExpReuseCollide(t *testing.T) {
 			}
 		}
 		kept := arrayOf(na, sa)
-		if kept == nil {
+		if kept == 0 {
 			t.Fatalf("run %d: a's array of %d elements not kept to make again", run, na)
 		}
 		if run%2 == 1 {
@@ -375,13 +375,13 @@ func TestRegExpReuseCollide(t *testing.T) {
 		if run%2 == 1 {
 			runtime.GC()
 		}
-		if arrayOf(na, sa) != nil || arrayOf(nb, sb) == nil {
+		if arrayOf(na, sa) != 0 || arrayOf(nb, sb) == 0 {
 			t.Errorf("run %d: b's array of %d elements did not take a's entry (slots %d, %d)", run, nb, sa, sb)
 		}
 		if _, err := r.Run(compileForTest(t, call("a", na))); err != nil {
 			t.Fatal(err)
 		}
-		if a := arrayOf(na, sa); a == nil || a == kept {
+		if a := arrayOf(na, sa); a == 0 || a == kept {
 			t.Errorf("run %d: a's array not made anew after b's took its entry", run)
 		}
 		r.Close()

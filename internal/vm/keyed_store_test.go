@@ -268,7 +268,7 @@ func TestKeyedStoreSemantics(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("got\n%s\nwant\n%s", got, c.want)
 			}
 		})
@@ -297,7 +297,7 @@ func TestKeyedStoreCacheHits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		c := r.regOf(cl)
 		sites := 0
 		for pc, w := range c.rc.Code {

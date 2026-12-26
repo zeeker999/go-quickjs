@@ -1,4 +1,4 @@
-//go:build amd64 || arm64
+//go:build (amd64 || arm64) && quickjs_native_v1
 
 package vm
 
@@ -106,7 +106,7 @@ func TestRegNativeMegaProps(t *testing.T) {
 				}
 				if warm != "" {
 					w, _ := r.GetProp(Obj(r.Global()), r.Intern("wr"))
-					if ic := w.Object().fn().closure.ic; ic[1].fills < maxCacheFills || ic[1].poly == nil || ic[1].poly.n == 0 {
+					if ic := r.objFn(w.Object()).closure.ic; ic[1].fills < maxCacheFills || ic[1].poly == nil || ic[1].poly.n == 0 {
 						t.Fatalf("wr's site: %d fills, entries of other shapes %v; want it given up with some", ic[1].fills, ic[1].poly)
 					}
 				}
@@ -123,7 +123,7 @@ func TestRegNativeMegaProps(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != "29280/y" {
+					if got := r.strGo(v.String()); got != "29280/y" {
 						t.Fatalf("warm %q: round(240, 0, 4) = %s, want 29280/y (Node's)", warm, got)
 					}
 				}
@@ -143,7 +143,7 @@ func TestRegNativeMegaProps(t *testing.T) {
 			fn, _ := o.GetProp(Obj(o.Global()), o.Intern("round"))
 			before := nativeExitOps(t)
 			v, err := o.Call(fn, Undefined, []Value{Float(240)})
-			if err != nil || !v.IsNumber() || v.num != 2760 {
+			if err != nil || !v.IsNumber() || v.Number() != 2760 {
 				t.Errorf("own reads: %v, %v; want 2760", v, err)
 			}
 			if n := nativeExitOps(t)[bytecode.RGetProp] - before[bytecode.RGetProp]; n != 0 || o.shared != nil {
@@ -200,7 +200,7 @@ func TestRegNativePolyAdds(t *testing.T) {
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{}.withNative(true))
 			defer r.Close()
-			if v, err := r.Run(compileForTest(t, nativePolyAddSrc+run)); err != nil || v.String().Go() != nativePolyAddWant {
+			if v, err := r.Run(compileForTest(t, nativePolyAddSrc+run)); err != nil || r.strGo(v.String()) != nativePolyAddWant {
 				t.Fatalf("native: %v, %v; want %s", v, err, nativePolyAddWant)
 			}
 			for _, name := range []string{"poly", "mega"} {

@@ -34,8 +34,8 @@ func TestArraysStayDense(t *testing.T) {
 			t.Fatalf("%s: %v", c.src, err)
 		}
 		o := v.Object()
-		if sparse := o.flags&objHasSparseElements != 0; sparse != c.sparse {
-			t.Errorf("%s: sparse %v, want %v (%d elements, length %d)", c.src, sparse, c.sparse, len(o.elemsOf()), o.arrayLength())
+		if sparse := r.objFlags(o)&objHasSparseElements != 0; sparse != c.sparse {
+			t.Errorf("%s: sparse %v, want %v (%d elements, length %d)", c.src, sparse, c.sparse, len(r.objElems(o)), r.objArrayLength(o))
 		}
 	}
 }
@@ -66,14 +66,14 @@ func TestArrayFillStorage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.src, err)
 		}
-		if sparse := v.Object().flags&objHasSparseElements != 0; sparse != c.sparse {
+		if sparse := r.objFlags(v.Object())&objHasSparseElements != 0; sparse != c.sparse {
 			t.Errorf("%s: sparse %v, want %v", c.src, sparse, c.sparse)
 		}
 		v, err = r.Run(compileForTest(t, `[a.length, Object.keys(a).length, String(a[0]), String(a[a.length - 1])].join(" ")`))
 		if err != nil {
 			t.Fatalf("%s: %v", c.src, err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Errorf("%s: %s, want %s", c.src, got, c.want)
 		}
 	}
@@ -93,8 +93,8 @@ func TestArrayFillPolls(t *testing.T) {
 		}
 		o := v.Object()
 		at := func(i int64) Value {
-			if i < int64(len(o.elemsOf())) {
-				return o.elemsOf()[i]
+			if i < int64(len(r.objElems(o))) {
+				return r.objElems(o)[i]
 			}
 			return elemHole
 		}

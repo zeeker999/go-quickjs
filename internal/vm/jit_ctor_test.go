@@ -131,7 +131,7 @@ func TestJITRegConstructionEmptyPool(t *testing.T) {
 			t.Fatal("run constructs from no pool")
 		}
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("run"))
-		cl := fn.Object().fn().closure
+		cl := r.objFn(fn.Object()).closure
 		if ne := r.jitRegCompileFor(cl, cl.reg, e.key, false); ne == nil || ne.code == nil {
 			t.Fatal("run not compiled again")
 		}
@@ -255,10 +255,10 @@ func TestJITRegDerivedConstructorWarms(t *testing.T) {
 		}
 		for _, name := range []string{"S", "T"} {
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-			if !fn.IsObject() || fn.Object().fn() == nil {
+			if !fn.IsObject() || r.objFn(fn.Object()) == nil {
 				t.Fatalf("%s is no function", name)
 			}
-			if !r.jitRegHas(fn.Object().fn().closure) {
+			if !r.jitRegHas(r.objFn(fn.Object()).closure) {
 				t.Errorf("%s not compiled once its budget was spent", name)
 			}
 		}

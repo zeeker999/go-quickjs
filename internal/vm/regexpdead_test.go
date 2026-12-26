@@ -128,12 +128,12 @@ func TestRegExpDeadExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != regexpDeadTestWant {
+	if got := r.strGo(v.String()); got != regexpDeadTestWant {
 		t.Errorf("\ngot  %s\nwant %s", got, regexpDeadTestWant)
 	}
 	// The calls gave back the dummy.
-	if dummy == nil {
-		t.Errorf("exec's dummy made: %v", dummy != nil)
+	if dummy == 0 {
+		t.Errorf("exec's dummy made: %v", dummy != 0)
 	}
 }
 
@@ -192,7 +192,7 @@ out.join('|')`
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("\ngot  %s\nwant %s", got, want)
 	}
 }
@@ -214,10 +214,10 @@ func TestRegExpDeadExecDeadline(t *testing.T) {
 		t.Fatalf("%v, want the deadline", err)
 	}
 	r.SetContext(context.Background())
-	if v, err := r.Run(compileForTest(t, `f(/(a+)b/, 'xaab'), RegExp.$1 + RegExp.leftContext`)); err != nil || v.String().Go() != "aax" {
+	if v, err := r.Run(compileForTest(t, `f(/(a+)b/, 'xaab'), RegExp.$1 + RegExp.leftContext`)); err != nil || r.strGo(v.String()) != "aax" {
 		t.Fatalf("after: %v, %v", v, err)
 	}
-	if regexpExecLeafForTest(r).dead != nil {
+	if regexpExecLeafForTest(r).dead != 0 {
 		t.Error("exec's leaf still told of a call")
 	}
 }
@@ -342,7 +342,7 @@ func TestRegExpDeadReplace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != regexpDeadReplaceTestWant {
+	if got := r.strGo(v.String()); got != regexpDeadReplaceTestWant {
 		t.Errorf("\ngot  %s\nwant %s", got, regexpDeadReplaceTestWant)
 	}
 }
@@ -373,7 +373,7 @@ func TestRegExpDeadReplaceKinds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != c.want {
+		if got := r.strGo(v.String()); got != c.want {
 			t.Errorf("%s = %s, want Node's %s", c.call, got, c.want)
 		}
 		if allocsOrdinary() {
@@ -438,7 +438,7 @@ out.join('|')`
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("\ngot  %s\nwant %s", got, want)
 	}
 }
@@ -460,10 +460,10 @@ func TestRegExpDeadReplaceDeadline(t *testing.T) {
 		t.Fatalf("%v, want the deadline", err)
 	}
 	r.SetContext(context.Background())
-	if v, err := r.Run(compileForTest(t, `f(/(a+)b/g, 'xaab'), RegExp.$1 + RegExp.leftContext`)); err != nil || v.String().Go() != "aax" {
+	if v, err := r.Run(compileForTest(t, `f(/(a+)b/g, 'xaab'), RegExp.$1 + RegExp.leftContext`)); err != nil || r.strGo(v.String()) != "aax" {
 		t.Fatalf("after: %v, %v", v, err)
 	}
-	if *r.strReplaceDead != nil {
+	if *r.strReplaceDead != 0 {
 		t.Error("replace still told of a call")
 	}
 }
@@ -475,25 +475,29 @@ func TestRegExpDeadReplaceTooLong(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 	rx, err := r.Run(compileForTest(t, `var re = /b/g; re.lastIndex = 7; re`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewString(strings.Repeat("x", 30000) + "b")
+	r.heap.PinValue(rx.HeapValue())
+	s := r.newString(strings.Repeat("x", 30000) + "b")
+	r.heap.PinValue(Str(s).HeapValue())
 	fl, ok := r.replaceDirect(rx)
 	if !ok {
 		t.Fatal("not a direct replace")
 	}
-	if _, ok, _ := regexpReplaceDead[struct{}](r, rx, s, NewString(strings.Repeat("$`", 10)), fl); ok {
+	if _, ok, _ := regexpReplaceDead[struct{}](r, rx, s, r.newString(strings.Repeat("$`", 10)), fl); ok {
 		t.Error("a replace that could be too long was made without its string")
 	}
-	if v, err := r.Run(compileForTest(t, `'' + re.lastIndex`)); err != nil || v.String().Go() != "7" {
+	if v, err := r.Run(compileForTest(t, `'' + re.lastIndex`)); err != nil || r.strGo(v.String()) != "7" {
 		t.Errorf("lastIndex %v, %v after the refusal, want 7", v, err)
 	}
 	if _, ok, err := regexpReplaceDead[struct{}](r, rx, s, emptyString, fl); !ok || err != nil {
 		t.Errorf("the replace by '' refused: %v", err)
 	}
-	if v, err := r.Run(compileForTest(t, `re.lastIndex + ',' + RegExp.leftContext.length`)); err != nil || v.String().Go() != "0,30000" {
+	if v, err := r.Run(compileForTest(t, `re.lastIndex + ',' + RegExp.leftContext.length`)); err != nil || r.strGo(v.String()) != "0,30000" {
 		t.Errorf("after the replace: %v, %v, want 0,30000", v, err)
 	}
 }
@@ -556,7 +560,7 @@ func TestRegExpDeadReplaceTruth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != c.want {
+			if got := r.strGo(v.String()); got != c.want {
 				t.Errorf("%s = %s, want Node's %s", c.call, got, c.want)
 			}
 		}

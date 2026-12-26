@@ -40,7 +40,7 @@ func TestJITStrAppend(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); got != want {
+				if got := r.strGo(v.String()); got != want {
 					t.Errorf("%s", firstDifference(got, want))
 				}
 				if r.JITStats().SSAEntries == 0 {
@@ -66,7 +66,7 @@ func TestJITStrAppendDeclaration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != "abcdY" {
+			if got := r.strGo(v.String()); got != "abcdY" {
 				t.Errorf("got %q, want abcdY", got)
 			}
 			if r.JITStats().SSAEntries == 0 {
@@ -101,7 +101,7 @@ func TestJITStrAppendTailGrowth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !v.IsString() || v.String().Go() != want {
+			if !v.IsString() || r.strGo(v.String()) != want {
 				t.Fatal("growing the tail changed its text")
 			}
 			if r.JITStats().SSAEntries == 0 {

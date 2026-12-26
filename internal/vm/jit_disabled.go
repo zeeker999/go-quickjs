@@ -4,6 +4,7 @@ package vm
 
 import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
@@ -30,6 +31,9 @@ func (*Runtime) jitMegaHold(*megaTables) {}
 func (*Runtime) jitMegaClear()           {}
 
 type jitCodeFields struct{}
+
+func (*closureCode) noteICSwept() {}
+
 type jitRealmFields struct{}
 
 // elemsWatch is the no-elements protector, which only the JIT's code
@@ -47,16 +51,16 @@ type globalCells struct{}
 func (*Runtime) armGlobalCells() {}
 
 // globalWritten and the others are of no cells without the JIT.
-func globalWritten(*Object, int32, Value) {}
-func globalRedefined(*Object, int32)      {}
-func globalDeleted(*Object, int32)        {}
-func globalVaries(*Object, Atom) bool     { return true }
-func globalShadowed(*Object, Atom)        {}
-func globalsShadowed(*Object)             {}
-func checkGlobalCells(*Object)            {}
+func (*Runtime) globalWritten(Object, int32, Value) {}
+func (*Runtime) globalRedefined(Object, int32)      {}
+func (*Runtime) globalDeleted(Object, int32)        {}
+func (*Runtime) globalVaries(Object, Atom) bool     { return true }
+func (*Runtime) globalShadowed(Object, Atom)        {}
+func (*Runtime) globalsShadowed(Object)             {}
+func (*Runtime) checkGlobalCells(Object)            {}
 
 // elemsBroken is never called without the JIT: nothing is watched.
-func elemsBroken[_ any](*Object) {}
+func (r *Runtime) elemsBroken(Object) {}
 
 // jitDeps is the code a dependency has, which only the JIT's code is:
 // none without it (protoCell's deps).
@@ -76,35 +80,42 @@ func (*Runtime) JITInsideCounts() (relied, broken, direct, loaded uint64) { retu
 func cellBroken[_ any](*jitDeps) {}
 
 // jitBreaksCode reports no code broken without the JIT: there is none.
-func jitBreaksCode(*Object) bool { return false }
+func (*Runtime) jitBreaksCode(Object) bool { return false }
 
 // jitApartBreaks and jitAddApart report the same of a layout no code relies
 // on.
-func jitApartBreaks(*shape) bool          { return false }
-func jitAddApart(*Object, shapeEdge) bool { return false }
+func jitApartBreaks(*shape) bool                    { return false }
+func (*Runtime) jitAddApart(Object, shapeEdge) bool { return false }
 
 // The memory meter names these types; builds without the JIT have none.
 type jitState struct{}
 type jitEntry struct{}
 type jitRegEntry struct{}
+type jitBaseline struct{}
 
 // jitCacheSeen is nothing: a cache keeps no shapes for a JIT there is not
 // (propCache.seen).
 type jitCacheSeen struct{}
 
+func (*propPoly) hasSeen() bool { return false }
+
+func (*propPoly) sweepSeenWeak(bool, func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) bool {
+	return false
+}
+
 func jitNoteSeen(p *propPoly, _, _ propCache) *propPoly { return p }
 
 func (*propCache) jitNotePrimWrite() {}
 
-func (*Runtime) jitNoteDeepAdd(*propCache, *shape, *shape, *Object) {}
+func (*Runtime) jitNoteDeepAdd(*propCache, *shape, *shape, Object) {}
 
-func (*Runtime) jitNoteDeepRead(*propCache, *Object, Atom) {}
-func (*Runtime) jitNoteChainRead(*Object, Atom)            {}
+func (*Runtime) jitNoteDeepRead(*propCache, Object, Atom) {}
+func (*Runtime) jitNoteChainRead(Object, Atom)            {}
 
-func jitNoteOwnGetter(*propCache, *Object, int32) {}
+func (*Runtime) jitNoteOwnGetter(*propCache, Object, int32) {}
 
-func (*Runtime) recordJITStringIntrinsic(*Object) {}
-func (*Runtime) recordJITSubstrings()             {}
+func (*Runtime) recordJITStringIntrinsic(Object) {}
+func (*Runtime) recordJITSubstrings()            {}
 
 func (*Runtime) jitOn() bool { return false }
 
@@ -116,7 +127,7 @@ func (*Runtime) jitCounting() bool { return false }
 // JIT's hooks: none is ever called.
 func (*Runtime) regBigOf(*regCode, int, Value, Value, Value) {}
 
-func (*Runtime) regColdWrapJIT(*closure, *regCode, *regKept, bytecode.RInstr, *Object, *funcData, bytecode.Op, Value, Value) {
+func (*Runtime) regColdWrapJIT(*closure, *regCode, *regKept, bytecode.RInstr, Object, *funcData, bytecode.Op, Value, Value) {
 }
 
 func (st *regState) addMark(pc int, a, b Value, big bool) (Value, error) { return st.r.add(a, b) }
@@ -147,6 +158,15 @@ var JITBaselineFirst, JITBaselineOnly bool
 // Typed code has no native code (jit_typed.go).
 func (*Runtime) jitTypedLinked(*closure, *regCode) {}
 
+// Engine-heap GC tracing and weak sweeping hooks are no-ops without the JIT.
+func (*shape) traceJIT(*heap.Visitor)                 {}
+func (*Realm) traceJIT(*Runtime, *heap.Visitor)       {}
+func (*closureCode) traceJIT(*Runtime, *heap.Visitor) {}
+func (*closureCode) sweepJITWeak(bool, func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) {
+}
+func (*Runtime) traceJITRoots(*heap.Visitor)            {}
+func (*Runtime) sweepJITWeak(bool, func(heap.Ref) bool) {}
+
 // The register tier's hooks (jit_tier.go), which jitBuilt's false
 // compiles out.
 func (*Runtime) jitRegResumed(*closure, *regCode) {}
@@ -154,26 +174,26 @@ func (*Runtime) jitRegHas(*closure) bool          { return false }
 func (*Runtime) jitRegEnter(*frame, *closure, *regCode, int, int) (Value, error) {
 	return Undefined, nil
 }
-func (*Runtime) jitRegScopedTier(*closure, *regCode)           {}
-func (*Runtime) jitRegLoop(st *regState, target int) int       { return target }
-func (*Runtime) jitAwaitResume(st *regState) int               { return st.kept.pc }
-func (*Runtime) jitRegCountsMake(*closureCode, int)            {}
-func (*Runtime) jitLatticeMake(*closureCode, *regCode)         {}
-func (*closureCode) jitRegUncount(int)                         {}
-func (*Runtime) jitRegApplyMet(*frame, *regCode, int, *Object) {}
-func (*Runtime) jitNoteCallFeed(*closure, *regCode, int, *regCallCache, *Object, *closure, bool, bool) {
+func (*Runtime) jitRegScopedTier(*closure, *regCode)          {}
+func (*Runtime) jitRegLoop(st *regState, target int) int      { return target }
+func (*Runtime) jitAwaitResume(st *regState) int              { return st.kept.pc }
+func (*Runtime) jitRegCountsMake(*closureCode, int)           {}
+func (*Runtime) jitLatticeMake(*closureCode, *regCode)        {}
+func (*closureCode) jitRegUncount(int)                        {}
+func (*Runtime) jitRegApplyMet(*frame, *regCode, int, Object) {}
+func (*Runtime) jitNoteCallFeed(*closure, *regCode, int, *regCallCache, Object, *closure, bool, bool) {
 }
-func (*Runtime) jitNoteCallMet(*frame, *regCode, bytecode.RInstr, int, *regCallCache, *Object) {}
+func (*Runtime) jitNoteCallMet(*frame, *regCode, bytecode.RInstr, int, *regCallCache, Object) {}
 func (*Runtime) jitNoteCallThrough(*[1 << 16]Value, bytecode.RInstr, int, *regState, *regCallCache) int {
 	return 0
 }
-func (*Runtime) jitNoteCallKind(*closure, *regCode, int, *regCallCache, *Object, *closure, uint8, bool) {
+func (*Runtime) jitNoteCallKind(*closure, *regCode, int, *regCallCache, Object, *closure, uint8, bool) {
 }
 
 func regGenNative(*bytecode.Function, *regCode) bool { return false }
 
 func (*Runtime) jitRegExpNative(*regexp.Regexp) {}
-func (*Runtime) jitRecordStrSearch(*Object)     {}
+func (*Runtime) jitRecordStrSearch(Object)      {}
 
 // JITStats is zero: a build without the JIT runs none of it.
 func (*Runtime) JITStats() JITStats { return JITStats{} }
@@ -202,8 +222,13 @@ func (*Runtime) releaseJIT()               {}
 // jitMeterValues visits nothing: no native code holds values.
 func (*Runtime) jitMeterValues(func(Value)) {}
 
-// jitTopPutOff is nil: no native code puts a built-in's frame off.
-func (*Runtime) jitTopPutOff() *Object { return nil }
+// meterActiveStack walks the active ValueStack for the memory meter.
+func (r *Runtime) meterActiveStack(m *memoryMeter) {
+	m.valueSlice(r.stack[:r.stackTop], false)
+}
+
+// jitTopPutOff is 0: no native code puts a built-in's frame off.
+func (*Runtime) jitTopPutOff() Object { return 0 }
 
 // frameAt is the frame at a depth, counting from the bottom: no native
 // code puts one off (jit_lazyframes.go's has them made first).

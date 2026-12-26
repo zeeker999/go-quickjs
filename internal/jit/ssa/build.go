@@ -3186,6 +3186,10 @@ const (
 	GoCharCode
 	GoTailTo
 	GoAddProp
+	// GoBigBox materializes a 64-bit unboxed BigInt (GoArgs[0].Num, unsigned
+	// when index != 0) as a HeapBigInt in the call's keep cell when it overflows
+	// EngineHeap's 50-bit ShortBigInt and the inline nursery bump path is full.
+	GoBigBox
 )
 
 // TailToOp is GoTailTo's operation for a call at register pc of the code

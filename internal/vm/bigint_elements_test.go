@@ -68,7 +68,7 @@ func TestBigIntElements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got:\n%s\nwant\n%s", got, want)
 	}
 }

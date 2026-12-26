@@ -803,46 +803,44 @@ type jitRealmFields struct {
 	// same names, whose loops native code makes of a typed array's calls
 	// (abi.LoopTyped): map's and filter's results typed arrays Go makes
 	// where the species is the type's own (jitNewTypedResult).
-	jitLoops, jitTypedLoops [abi.LoopKinds]*Object
+	jitLoops, jitTypedLoops [abi.LoopKinds]Object
 	// jitTypedSpecies is %TypedArray%[Symbol.species]'s getter as the
 	// realm made it (jitPlainTypedSpecies).
-	jitTypedSpecies *Object
+	jitTypedSpecies Object
 	// jitParseInt is the global parseInt, Number.parseInt too, whose call
 	// of a number native code makes itself (ssa.ParseIntFeedback).
-	jitParseInt *Object
+	jitParseInt Object
 	// jitBigToString is BigInt.prototype.toString, whose call on a BigInt
 	// native code makes by a call of Go of its own (ssa.GoBigString).
-	jitBigToString *Object
+	jitBigToString Object
 	// jitSearches are String.prototype's and Array.prototype's indexOf,
 	// lastIndexOf and includes, by their kind (jitSearchNames), whose calls
 	// on strings and arrays native code makes by a call of Go of their own
 	// (ssa.GoIndexOf).
-	jitSearches [jitSearchKinds]*Object
-	// jitPlainSet is a filter of the addresses of the leaves whose calls
+	jitSearches [jitSearchKinds]Object
+	// jitPlainSet is a filter of the refs of the leaves whose calls
 	// jitGoCallPlain makes without a frame (jitLeafOp, of the runtime's
 	// leafFns), which a call of Go is asked to be of before anything else
-	// of it is looked at: a bit for each address's hash (jitPlainSlot),
+	// of it is looked at: a bit for each ref's hash (jitPlainSlot),
 	// set for every leaf's -- where Date.now's calls had spent 7% of their
 	// time on a walk of eight -- and of a few others', which jitPlainCall
-	// then refuses. A table of the addresses, of 64, took 32 of them: the
-	// String methods' made 34, and two, by the order a map gave them, were
-	// called with frames.
+	// then refuses.
 	jitPlainSet [4]uint64
 	// jitMapNexts are %MapIteratorPrototype%.next and
 	// %SetIteratorPrototype%.next, whose iterators a for...of's step
 	// native code makes walks itself (ssa.MapStepFeedback).
-	jitMapNexts [2]*Object
+	jitMapNexts [2]Object
 	// rx holds the realm's native RegExp glue state (jit_regexpglue.go),
 	// nil until the first JIT RegExp leaf call in this realm.
 	rx *jitRegExpRealm
 	// strSearchFn is String.prototype.search as the realm made it.
-	strSearchFn *Object
+	strSearchFn Object
 }
 
-func (r *Runtime) jitRecordStrSearch(o *Object) { r.strSearchFn = o }
+func (r *Runtime) jitRecordStrSearch(o Object) { r.strSearchFn = o }
 
-// jitPlainSlot is an address's bit in jitPlainSet.
-func jitPlainSlot(p uintptr) uint64 { return (uint64(p) >> 4) * 0x9e3779b97f4a7c15 >> 56 }
+// jitPlainSlot is an object ref's bit in jitPlainSet.
+func jitPlainSlot(p uintptr) uint64 { return uint64(p) * 0x9e3779b97f4a7c15 >> 56 }
 
 // The kinds of jitSearches: String.prototype's first, then Array's.
 const (
@@ -863,9 +861,9 @@ var jitLoopNames = [abi.LoopKinds]string{
 
 // recordJITStringIntrinsic notes the realm's String.prototype.charCodeAt and
 // String.fromCharCode, of String, ctor, which native code makes itself.
-func (r *Runtime) recordJITStringIntrinsic(ctor *Object) {
-	r.jitCharCodeAt = r.proto.str.getOwn(r.atoms.intern("charCodeAt")).value()
-	r.jitFromCharCode = ctor.getOwn(r.atoms.intern("fromCharCode")).value()
+func (r *Runtime) recordJITStringIntrinsic(ctor Object) {
+	r.jitCharCodeAt = r.objGetOwn(r.proto.str, r.atoms.intern("charCodeAt")).value()
+	r.jitFromCharCode = r.objGetOwn(ctor, r.atoms.intern("fromCharCode")).value()
 }
 
 // recordJITSubstrings notes the realm's String.prototype substring, slice,
@@ -876,55 +874,55 @@ func (r *Runtime) recordJITStringIntrinsic(ctor *Object) {
 // (jitPlainSet): once every built-in is made (initGlobals' last step).
 func (r *Runtime) recordJITSubstrings() {
 	own := func(name string) Value {
-		if m := r.proto.str.getOwn(r.atoms.intern(name)); m.ok() {
+		if m := r.objGetOwn(r.proto.str, r.atoms.intern(name)); m.ok() {
 			return m.value()
 		}
 		return Undefined
 	}
 	r.jitSubstring, r.jitSlice, r.jitSubstr, r.jitCharAt = own("substring"), own("slice"), own("substr"), own("charAt")
 	for k, name := range jitSearchNames {
-		r.jitSearches[jitSearchStrings+k], r.jitSearches[jitSearchArrays+k] = nil, nil
+		r.jitSearches[jitSearchStrings+k], r.jitSearches[jitSearchArrays+k] = 0, 0
 		if m := own(name); m.IsObject() {
 			r.jitSearches[jitSearchStrings+k] = m.Object()
 		}
-		if m := r.proto.array.getOwn(r.atoms.intern(name)); m.ok() && m.value().IsObject() {
+		if m := r.objGetOwn(r.proto.array, r.atoms.intern(name)); m.ok() && m.value().IsObject() {
 			r.jitSearches[jitSearchArrays+k] = m.value().Object()
 		}
 	}
-	r.jitBigToString = nil
-	if m := r.proto.bigint.getOwn(r.atoms.intern("toString")); m.ok() && m.value().IsObject() {
+	r.jitBigToString = 0
+	if m := r.objGetOwn(r.proto.bigint, r.atoms.intern("toString")); m.ok() && m.value().IsObject() {
 		r.jitBigToString = m.value().Object()
 	}
-	r.jitParseInt = nil
-	if m := r.global.getOwn(r.atoms.intern("parseInt")); m.ok() && m.value().IsObject() {
+	r.jitParseInt = 0
+	if m := r.objGetOwn(r.global, r.atoms.intern("parseInt")); m.ok() && m.value().IsObject() {
 		r.jitParseInt = m.value().Object()
 	}
 	r.jitPlainSet = [4]uint64{}
 	for _, o := range r.leafFns {
-		if fd := o.fn(); fd != nil && (jitLeafOp(fd.elemOp) || fd.elemOp == elemPush) {
-			s := jitPlainSlot(uintptr(unsafe.Pointer(o)))
+		if fd := r.objFn(o); fd != nil && (jitLeafOp(fd.elemOp) || fd.elemOp == elemPush) {
+			s := jitPlainSlot(uintptr(o))
 			r.jitPlainSet[s>>6] |= 1 << (s & 63)
 		}
 	}
-	if r.callFn != nil {
+	if r.callFn != 0 {
 		// G.call(recv, ...) of a leaf G (jitPlainCall).
-		s := jitPlainSlot(uintptr(unsafe.Pointer(r.callFn)))
+		s := jitPlainSlot(uintptr(r.callFn))
 		r.jitPlainSet[s>>6] |= 1 << (s & 63)
 	}
 	for _, ctor := range r.typedArrayCtors {
-		if ctor != nil {
+		if ctor != 0 {
 			// new TypedArray(length) (jitNewPlain).
-			s := jitPlainSlot(uintptr(unsafe.Pointer(ctor)))
+			s := jitPlainSlot(uintptr(ctor))
 			r.jitPlainSet[s>>6] |= 1 << (s & 63)
 		}
 	}
-	for k, p := range [2]*Object{r.proto.mapIter, r.proto.setIter} {
-		r.jitMapNexts[k] = nil
-		if p == nil {
+	for k, p := range [2]Object{r.proto.mapIter, r.proto.setIter} {
+		r.jitMapNexts[k] = 0
+		if p == 0 {
 			continue
 		}
-		if m := p.getOwn(atomNext); m.ok() && m.value().IsObject() {
-			if fd := m.value().Object().fn(); fd != nil && fd.iterNext == iterNextMap {
+		if m := r.objGetOwn(p, atomNext); m.ok() && m.value().IsObject() {
+			if fd := r.objFn(m.value().Object()); fd != nil && fd.iterNext == iterNextMap {
 				r.jitMapNexts[k] = m.value().Object()
 			}
 		}
@@ -932,23 +930,23 @@ func (r *Runtime) recordJITSubstrings() {
 	// %TypedArray%[Symbol.species]'s getter, as the realm made it, which a
 	// typed array's map and filter ask their species is
 	// (jitPlainTypedSpecies).
-	r.jitTypedSpecies = nil
-	if r.typedArrayCtor != nil {
-		if sp := r.typedArrayCtor.getOwn(r.atoms.internSymbol(r.wellKnown.species)); sp.ok() && sp.flags()&propAccessor != 0 {
-			if a := sp.value().accessorPair(); a != nil {
-				r.jitTypedSpecies = a.getter
+	r.jitTypedSpecies = 0
+	if r.typedArrayCtor != 0 {
+		if sp := r.objGetOwn(r.typedArrayCtor, r.atoms.internSymbol(r.wellKnown.species)); sp.ok() && sp.flags()&propAccessor != 0 {
+			if g, _, ok := r.accessorOf(sp.value()); ok {
+				r.jitTypedSpecies = g
 			}
 		}
 	}
 	for kind, name := range jitLoopNames {
-		r.jitLoops[kind], r.jitTypedLoops[kind] = nil, nil
-		if m := r.proto.array.getOwn(r.atoms.intern(name)); name != "" && m.ok() && m.value().IsObject() {
+		r.jitLoops[kind], r.jitTypedLoops[kind] = 0, 0
+		if m := r.objGetOwn(r.proto.array, r.atoms.intern(name)); name != "" && m.ok() && m.value().IsObject() {
 			r.jitLoops[kind] = m.value().Object()
 		}
-		if r.typedArrayProto == nil {
+		if r.typedArrayProto == 0 {
 			continue
 		}
-		if m := r.typedArrayProto.getOwn(r.atoms.intern(name)); name != "" && m.ok() && m.value().IsObject() {
+		if m := r.objGetOwn(r.typedArrayProto, r.atoms.intern(name)); name != "" && m.ok() && m.value().IsObject() {
 			r.jitTypedLoops[kind] = m.value().Object()
 		}
 	}
@@ -958,8 +956,8 @@ func (r *Runtime) recordJITSubstrings() {
 // (abi.LoopForEach and those after it): the realm's Array.prototype.forEach,
 // or another of jitLoops; abi.LoopTyped with it for one of jitTypedLoops;
 // or 0.
-func (r *Runtime) jitLoopKind(o *Object) int {
-	if o != nil {
+func (r *Runtime) jitLoopKind(o Object) int {
+	if o != 0 {
 		for kind, fn := range r.jitLoops {
 			if fn == o {
 				return kind
@@ -975,11 +973,11 @@ func (r *Runtime) jitLoopKind(o *Object) int {
 }
 
 // jitLoopFn is the built-in whose call a loop of kind is (jitLoopKind), or
-// nil.
-func (r *Runtime) jitLoopFn(kind int) *Object {
+// 0.
+func (r *Runtime) jitLoopFn(kind int) Object {
 	base := kind & abi.LoopKindMask
 	if base <= 0 || base >= abi.LoopKinds {
-		return nil
+		return 0
 	}
 	if kind&abi.LoopTyped != 0 {
 		return r.jitTypedLoops[base]
@@ -994,11 +992,11 @@ func (r *Runtime) jitLoopFn(kind int) *Object {
 // length, are Go's -- its storage looked at, which native code reads its
 // length and elements by (fixedStorage); or nil.
 func (r *Runtime) jitLoopTyped(v Value) *typedArrayData {
-	if !v.IsObject() || v.Object().class != ClassTypedArray {
+	if !v.IsObject() || r.objClass(v.Object()) != ClassTypedArray {
 		return nil
 	}
-	t, ok := v.Object().dataOf().(*typedArrayData)
-	if !ok || t.tracking || int(t.kind) >= len(r.typedArrayProtos) || v.Object().proto() != r.typedArrayProtos[t.kind] {
+	t, ok := r.objData(v.Object()).(*typedArrayData)
+	if !ok || t.tracking || int(t.kind) >= len(r.typedArrayProtos) || r.objProto(v.Object()) != r.typedArrayProtos[t.kind] {
 		return nil
 	}
 	if t.st == nil && t.fixedStorage() == nil {
@@ -1010,7 +1008,7 @@ func (r *Runtime) jitLoopTyped(v Value) *typedArrayData {
 // jitIsSubstring reports whether o is the realm's String.prototype
 // substring, slice, substr or charAt, called with argc arguments: one,
 // charAt's, one or two, the others'.
-func (r *Runtime) jitIsSubstring(o *Object, argc int) bool {
+func (r *Runtime) jitIsSubstring(o Object, argc int) bool {
 	kind, ok := r.jitSubstringOf(o)
 	return ok && (kind != ssa.SubstrAt || argc == 1) && argc >= 1 && argc <= 2
 }
@@ -1018,7 +1016,7 @@ func (r *Runtime) jitIsSubstring(o *Object, argc int) bool {
 // jitSubstringOf is which of the realm's String.prototype substring,
 // slice, substr and charAt o is (jitRealmFields), as OpSubstringChar's Aux
 // says, if it is one.
-func (r *Runtime) jitSubstringOf(o *Object) (kind int, ok bool) {
+func (r *Runtime) jitSubstringOf(o Object) (kind int, ok bool) {
 	for _, m := range []struct {
 		v    Value
 		kind int
@@ -1496,6 +1494,9 @@ type jitEntry struct {
 	// change since that no fill noted, and the raise is counted from the
 	// check (jitRegWarmUp).
 	tierChangeMark uint64
+	// majorTraceGen records the last major engine-heap GC generation that
+	// traced this learned state from a live template or active frame.
+	majorTraceGen uint64
 }
 
 // judgedWork is the work l's code is judged by (jitRegStretchWork): the
@@ -1764,7 +1765,7 @@ type jitState struct {
 	// builders are the strings loops' appends build (jitAppend), until
 	// native code leaves for Go (jitFreezeBuilders); appended counts the
 	// appends made in place.
-	builders []*String
+	builders []String
 	appended uint64
 	// arena holds the code of every entry, in its code range: address
 	// space reserved for the runtime's budget, committed a chunk at a
@@ -1945,7 +1946,7 @@ type jitState struct {
 	// captured of its locals, not closed yet (abi.Context's Open), and
 	// calleeFrame the frame a callee's context stands for while Go makes
 	// one or closes them (jitCalleeFrame).
-	calleeOpen  [][]*upvalue
+	calleeOpen  [][]upvalue
 	calleeFrame frame
 	goPinned    []*jit.SSACode
 	retired     []jitRetired
@@ -2196,6 +2197,9 @@ type jitState struct {
 	// parkedPools are the object pools of parked code, each with what its
 	// source holds weakly (jitParked's pools).
 	parkedPools map[*abi.ObjectPool]*jitParked
+	// fillingPool pins an ObjectPool currently being filled so incremental
+	// pool.Refs[0..Count) entries remain rooted if allocation triggers GC.
+	fillingPool *abi.ObjectPool
 	// parkings counts the parkings, parkedCount the code parked, and
 	// unparked the code put back in the cache as it was (jitRegUnpark),
 	// for tests and the report (JITStats).
@@ -2397,6 +2401,12 @@ type jitState struct {
 	// (jitRegMaterialize), which empties them. Past the fields the
 	// handlers read, so that no offset moves.
 	exitNotes jit.ExitNotes
+	// cellsSlabs keeps Go-heap []upvalue backing arrays (allocated by
+	// jitFillCells and jitMakeCells) reachable to Go's GC while active native
+	// frames hold raw pointers to them in LevelCells on the off-heap mmap
+	// ValueStack. Cleared at turn end (jitReturned) and compacted when large.
+	// Past the fields the handlers read, so that no offset moves.
+	cellsSlabs [][]upvalue
 	// crashes counts the compiles that crashed (jitNoteCrash), and
 	// crashList describes the first jitCrashKept of them (JITCrashes).
 	// Past the fields the handlers read.
@@ -2547,10 +2557,12 @@ type jitState struct {
 	// pending from its lazy exit (jitLazyLeft): a construction's answer in
 	// its place (jitPendingAnswer).
 	lazyRecv Value
-	// pollEpoch is the collector's cycle (gcEpoch) a native poll last swept
-	// the stale slots for, and pollSweeps how many did (jitPollSweep).
-	pollEpoch  uint32
-	pollSweeps uint64
+	// pollEpoch and pollHeapEpoch are the Go and engine-heap collector cycles
+	// a native poll last swept the stale slots for, and pollSweeps how many
+	// did (jitPollSweep).
+	pollEpoch     uint32
+	pollHeapEpoch uint64
+	pollSweeps    uint64
 	// bridgeGivenArgs counts the levels among bridgeTakes whose frame a
 	// call in tail position had given to code that keeps its arguments
 	// (jitBridgeGivenArgs).
@@ -2559,6 +2571,10 @@ type jitState struct {
 	// the handlers' bridge entered, of operations that read their
 	// operands alone, which take none (jitGoTakes). Last, as tailGiven.
 	bridgeUntaken uint64
+	// majorTraceGen increments on each major engine-heap collection so
+	// sweepJITWeak can evict regCache/regParked/regLearned entries whose
+	// owning templates and active frames are no longer reachable.
+	majorTraceGen uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2574,6 +2590,9 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
 	r.jitBaseline = r.jitEnabled && !noBaseline && !r.jitTest.noBaseline
 	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !r.jitTest.baselineOnly
 	if r.jitEnabled {
+		if r.heapStack != nil {
+			r.heapStack.TraceActive = r.traceActiveStack
+		}
 		// The process's spare memory for compiles made in the background,
 		// ahead of the first compile (zone.Prefill): a compile writes no
 		// page the first time. The code's spare chunks are the JIT
@@ -2609,7 +2628,7 @@ var (
 	jitContextBytes  = int(unsafe.Sizeof(abi.Context{})) + int(unsafe.Sizeof(abi.InWords{}))
 	// jitContextShare is what a context holds, with its places in what is
 	// kept by context (sharedBytes).
-	jitContextShare = jitContextBytes + int(unsafe.Sizeof((*abi.Context)(nil))) + int(unsafe.Sizeof(jitGoRun{})) + int(unsafe.Sizeof([]*upvalue(nil)))
+	jitContextShare = jitContextBytes + int(unsafe.Sizeof((*abi.Context)(nil))) + int(unsafe.Sizeof(jitGoRun{})) + int(unsafe.Sizeof([]upvalue(nil)))
 )
 
 // jitCapBytes is the memory s's backing array holds.
@@ -2656,17 +2675,15 @@ func jitPoolBytes(pool *abi.ObjectPool) int {
 	}
 	n := jitPoolFixed
 	if pool.Cells != 0 {
-		// A function's cells (jitFillCells): the pointers, then the cells.
-		return n + int(pool.Size)*int(pool.Cells)*(8+int(unsafe.Sizeof(upvalue{})))
+		// A function's cells (jitFillCells): the 4-byte refs, then the 16-byte cells.
+		return n + int(pool.Size)*int(pool.Cells)*(4+16)
 	}
-	if src := (*jitPoolSource)(pool.Source); src != nil && src.tmpl.template() != nil {
-		// A closure's functions (jitFillClosures): an arrow's object, its
-		// extra beside it, the most a function's is, and its cells.
-		return n + int(pool.Size)*(int(unsafe.Sizeof(arrowFuncObject{}))+8*len(src.tmpl.template().fn.Upvalues))
+	if src := (*jitPoolSource)(pool.Source); src != nil && src.tmpl != 0 && src.tmpl.templateID() != 0 {
+		// A closure's functions (jitFillClosures): function object + upvalue refs.
+		return n + int(pool.Size)*(int(objectSize)+32)
 	}
 	if c := pool.Count; c > 0 && c <= abi.PoolCapacity {
-		o := (*Object)(pool.Objects[c-1])
-		n += int(pool.Size) * (int(objectSize) + jitCapBytes(o.vals()) + jitCapBytes(o.elemsOf()))
+		n += int(pool.Size) * int(objectSize)
 	}
 	return n
 }

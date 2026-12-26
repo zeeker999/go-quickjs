@@ -81,7 +81,7 @@ func TestJITCalleeCompiledWhateverTheLevel(t *testing.T) {
 			if err != nil || !fv.IsObject() {
 				t.Fatalf("T's run: %v, %v", fv, err)
 			}
-			cl := fv.Object().fn().closure
+			cl := r.objFn(fv.Object()).closure
 			fed := (int64(jitBudgetForFeedback) + regWork(cl.reg) - 1) / regWork(cl.reg) // runs that return at their end
 			if at == 0 {
 				t.Fatalf("%s: T's run never compiled for its native callers:\n%s", drive, jitTierLines(*events))
@@ -156,7 +156,7 @@ func TestJITUnfedCalleeRunsByJitIn(t *testing.T) {
 		if err != nil || !fv.IsObject() {
 			t.Fatalf("T's run: %v, %v", fv, err)
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		fed := (int64(jitBudgetForFeedback) + regWork(cl.reg) - 1) / regWork(cl.reg) // runs that return at their end
 		if at == 0 {
 			t.Fatalf("T's run never compiled for its native callers:\n%s", jitTierLines(*events))
@@ -198,7 +198,7 @@ function grid(n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < 
 				t.Fatalf("grid(3) = %q", regNativeShow(r, v, err))
 			}
 		}
-		cl := fv.Object().fn().closure
+		cl := r.objFn(fv.Object()).closure
 		c := cl.reg
 		bl := c.rc.BackLive
 		var outer int

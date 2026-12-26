@@ -377,7 +377,7 @@ func strFuzzRun(t *testing.T, r *Runtime, src string, debug bool) string {
 		if err != nil {
 			return "uncaught: " + err.Error(), 0
 		}
-		return s.Go(), 0
+		return r.strGo(s), 0
 	}()
 	return got
 }

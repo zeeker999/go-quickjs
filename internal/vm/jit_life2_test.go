@@ -138,7 +138,7 @@ function g() { return f(o) }
 		r.SetJITWarmUp(calls, calls)
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 		ov, _ := r.GetProp(Obj(r.Global()), r.Intern("o"))
-		cc := fv.Object().fn().closure.closureCode
+		cc := r.objFn(fv.Object()).closure.closureCode
 		at := 0
 		for k := 1; k <= calls+4; k++ {
 			v, err := r.Call(fv, Undefined, []Value{ov})
@@ -180,7 +180,7 @@ function g(n) { var o = [1], s = 0; for (var i = 0; i < n; i++) s += f(o, i); re
 		r.jitStress = jitStressConfig{}
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 		gv, _ := r.GetProp(Obj(r.Global()), r.Intern("g"))
-		fcl, gcl := fv.Object().fn().closure, gv.Object().fn().closure
+		fcl, gcl := r.objFn(fv.Object()).closure, r.objFn(gv.Object()).closure
 		if fcl.reg == nil {
 			r.regOf(fcl)
 		}
@@ -237,7 +237,7 @@ function f(n) { var s = 0; for (var i = 0; i < n; i++) s += JSON.stringify(i & 7
 			t.Fatalf("with the JIT %q, without %q, want 200000", got[0], got[1])
 		}
 		fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-		e := fv.Object().fn().closure.closureCode.jitReg
+		e := r.objFn(fv.Object()).closure.closureCode.jitReg
 		if e == nil {
 			t.Fatalf("f not compiled")
 		}
@@ -263,7 +263,7 @@ function f(a) { var s = 0; for (var i = 0; i < a.length; i++) s += a[i] * 2 + 1;
 	rts := regNativeRuntimes(t, src)
 	r := rts[0]
 	fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-	cl := fv.Object().fn().closure
+	cl := r.objFn(fv.Object()).closure
 	if cl.reg == nil {
 		r.regOf(cl)
 	}

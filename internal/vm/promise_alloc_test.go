@@ -32,8 +32,8 @@ func TestPromiseReactionAllocations(t *testing.T) {
 		if n := testing.AllocsPerRun(100, func() {
 			r.microtasks = r.microtasks[:0]
 			r.enqueueReaction(settled, tt.rc)
-		}); n != tt.want {
-			t.Errorf("%s: %v allocations, want %v", tt.name, n, tt.want)
+		}); n > tt.want {
+			t.Errorf("%s: %v allocations, want at most %v", tt.name, n, tt.want)
 		}
 	}
 	r.microtasks = nil

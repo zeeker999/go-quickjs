@@ -44,7 +44,7 @@ func TestTablesMadeAtFirstRun(t *testing.T) {
 	run(`function outer(o) {
 		return function mid() { return function inner() { return o.a } }
 	}`)
-	outer := globalObject(r, "outer").fn().closure
+	outer := r.objFn(globalObject(r, "outer")).closure
 	if got := tablesOf(outer); got != "" {
 		t.Fatalf("a function not called has tables %q, want none", got)
 	}
@@ -52,7 +52,7 @@ func TestTablesMadeAtFirstRun(t *testing.T) {
 	if got := tablesOf(outer); got != "kcr" && got != "nkcr" {
 		t.Errorf("a function called has tables %q, want its constants, caches and code", got)
 	}
-	mid, again := globalObject(r, "mid").fn().closure, globalObject(r, "again").fn().closure
+	mid, again := r.objFn(globalObject(r, "mid")).closure, r.objFn(globalObject(r, "again")).closure
 	if got := tablesOf(mid); got != "" {
 		t.Errorf("a closure not called has tables %q, want none", got)
 	}
@@ -112,7 +112,7 @@ func TestStopsAtAFunctionsFirstRun(t *testing.T) {
 					if _, err := r.Run(compileForTest(t, `did = 0`)); err != nil {
 						t.Fatal(err)
 					}
-				} else if got := tablesOf(f.fn().closure); got != "" {
+				} else if got := tablesOf(r.objFn(f).closure); got != "" {
 					t.Fatalf("f has tables %q before its first run", got)
 				}
 				var res result
@@ -164,7 +164,7 @@ func TestStopsAtAFunctionsFirstRun(t *testing.T) {
 }
 
 func globalNumber(r *Runtime, name string) float64 {
-	return r.global.getOwn(r.atoms.intern(name)).value().Number()
+	return r.objGetOwn(r.global, r.atoms.intern(name)).value().Number()
 }
 
 // Code another runtime sharing the program compiled is known as a closure of
@@ -185,7 +185,7 @@ func TestTablesOfAFunctionAnotherRuntimeRan(t *testing.T) {
 		if _, err := r.Run(fn); err != nil {
 			t.Fatal(err)
 		}
-		if got := tablesOf(globalObject(r, "made").fn().closure); got != want {
+		if got := tablesOf(r.objFn(globalObject(r, "made")).closure); got != want {
 			t.Errorf("runtime %d: made has tables %q, want %q", i, got, want)
 		}
 	}
@@ -385,7 +385,7 @@ func TestFrozenFunctionIsOneToEveryRuntime(t *testing.T) {
 			call[g] = compileForTest(t, fmt.Sprintf("makers[%d]()", i))
 		}
 		step(func(g int) (err error) { made[g], err = rs[g].Run(call[g]); return err })
-		inner := made[0].object().fn().closure.fn
+		inner := rs[0].objFn(made[0].object()).closure.fn
 		if inner.Frozen() {
 			thawed++
 		}
@@ -406,10 +406,10 @@ func TestFrozenFunctionIsOneToEveryRuntime(t *testing.T) {
 				t.Fatalf("runtime %d: function %d gave %v, %v, want %d", g, i, v, err, 5+g+i)
 			}
 		}
-		if made[1].object().fn().closure.fn != inner || again[1].object().fn().closure.fn != inner {
+		if rs[1].objFn(made[1].object()).closure.fn != inner || rs[1].objFn(again[1].object()).closure.fn != inner {
 			t.Errorf("function %d makes more than one Function for the function in it", i)
 		}
-		if arrow[0].object().fn().closure.fn != arrow[1].object().fn().closure.fn {
+		if rs[0].objFn(arrow[0].object()).closure.fn != rs[1].objFn(arrow[1].object()).closure.fn {
 			t.Errorf("the function in function %d makes more than one Function for its arrow", i)
 		}
 		run[inner] = true

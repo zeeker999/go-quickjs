@@ -233,12 +233,12 @@ function f(n, x) {
 			// The levels running natively: none's operands, from its
 			// context's Stack on, among the slots the sweep clears.
 			lo := uintptr(unsafe.Pointer(&r.stack[sp]))
-			hi := uintptr(unsafe.Pointer(&r.stack[0])) + uintptr(r.stackTop)*unsafe.Sizeof(Value{})
+			hi := uintptr(unsafe.Pointer(&r.stack[0])) + uintptr(r.stackTop)*unsafe.Sizeof(Value(0))
 			for i := range s.ctxTop {
 				if c := s.ssaCtxs[i]; c.Live != 0 && c.Stack != nil && uintptr(c.Stack) >= lo && uintptr(c.Stack) < hi {
 					below++
 					if bad == "" {
-						bad = fmt.Sprintf("a sweep from slot %d to %d, over level %d's operands at slot %d", sp, r.stackTop, i, (uintptr(c.Stack)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{}))
+						bad = fmt.Sprintf("a sweep from slot %d to %d, over level %d's operands at slot %d", sp, r.stackTop, i, (uintptr(c.Stack)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value(0)))
 					}
 				}
 			}
@@ -291,7 +291,7 @@ function f(n, x) {
 // the whole process's heap, which beside the package's parallel tests had
 // held them all up for each of hundreds.
 func sweepCue(r *Runtime) {
-	r.global.setOwnRaw(r.atoms.intern("cue"), Obj(r.newNativeFunc("cue", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("cue"), Obj(r.newNativeFunc("cue", 0,
 		func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			r.sweptEpoch = gcEpoch.Load() - 1
 			return Undefined, nil

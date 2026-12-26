@@ -107,7 +107,7 @@ func TestJITElementStoresNative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1275" {
+	if got := r.strGo(v.String()); got != "1275" {
 		t.Errorf("the disks' sizes sum to %s, want 1275", got)
 	}
 }
@@ -130,7 +130,7 @@ func TestJITElementStoresTypedFromAnyValue(t *testing.T) {
 		var put = (() => { let stores = 0; return function put(a, i, x) { stores++; a[i] = x } })()
 		function fill(n) { for (let i = 0; i < n; i++) { put(h, i & 63, i * 3); put(u, i & 63, i); put(d, i & 63, i / 4) } return h[5] + u[7] + d[9] }`,
 		`fill(1000)`, `fill(1000)`, `fill(1000)`, `[h[1], u[2], d[3], h.length].join()`)
-	cl := r.global.getOwn(r.atoms.intern("put")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("put")).value().Object()).closure
 
 	_, link, _ := jitLinkedOfForTest(t, r, cl, "put")
 	in, calls := link.in, 0
@@ -492,13 +492,14 @@ func TestJITMegamorphicCacheFills(t *testing.T) {
 	}
 	r.jitState()
 	r.jit.megaBack()
-	pair := v.Object().elemsOf()
+	pair := r.objElems(v.Object())
 	big, small := pair[0].Object(), pair[1].Object()
-	find := func(o *Object, name string) (abi.MegaEntry, bool) {
+	find := func(o Object, name string) (abi.MegaEntry, bool) {
 		key := r.atoms.intern(name)
-		set := r.jit.mega[abi.MegaSet(o.shape.number(), uint32(key)):][:abi.MegaWays]
+		s := r.objShape(o)
+		set := r.jit.mega[abi.MegaSet(s.number(), uint32(key)):][:abi.MegaWays]
 		for _, m := range set {
-			if m.Shape == unsafe.Pointer(o.shape) && m.Key == uint32(key) {
+			if m.Shape == unsafe.Pointer(s) && m.Key == uint32(key) {
 				return m, true
 			}
 		}
@@ -508,10 +509,10 @@ func TestJITMegamorphicCacheFills(t *testing.T) {
 		r.jit.megaFill(big, r.atoms.intern(name))
 	}
 	r.jit.megaFill(small, r.atoms.intern("a"))
-	if m, ok := find(big, "p5"); !ok || m.Index != uint32(big.findOwn(r.atoms.intern("p5")))|abi.MegaWritable {
+	if m, ok := find(big, "p5"); !ok || m.Index != uint32(r.objFindOwn(big, r.atoms.intern("p5")))|abi.MegaWritable {
 		t.Errorf("p5: %+v, %v", m, ok)
 	}
-	if m, ok := find(big, "ro"); !ok || m.Index&abi.MegaWritable != 0 || m.Index != uint32(big.findOwn(r.atoms.intern("ro"))) {
+	if m, ok := find(big, "ro"); !ok || m.Index&abi.MegaWritable != 0 || m.Index != uint32(r.objFindOwn(big, r.atoms.intern("ro"))) {
 		t.Errorf("ro: %+v, %v", m, ok)
 	}
 	if _, ok := find(big, "acc"); ok {
@@ -520,7 +521,7 @@ func TestJITMegamorphicCacheFills(t *testing.T) {
 	if _, ok := find(small, "a"); ok {
 		t.Error("a small object's property in the cache")
 	}
-	if !big.shape.seen() {
+	if !r.objShape(big).seen() {
 		t.Error("a shape the cache names not remembered")
 	}
 }

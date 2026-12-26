@@ -54,10 +54,10 @@ func jitNoLoopInlineForTest(t *testing.T) {
 func jitClosureForTest(t *testing.T, r *Runtime, src string) uintptr {
 	t.Helper()
 	v, err := r.Run(compileForTest(t, src))
-	if err != nil || !v.IsObject() || v.Object().fn() == nil {
+	if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil {
 		t.Fatalf("%s: %v %v", src, v, err)
 	}
-	return uintptr(unsafe.Pointer(v.Object().fn().closure))
+	return uintptr(unsafe.Pointer(r.objFn(v.Object()).closure))
 }
 
 const inlineThrowSetup = `
@@ -191,7 +191,7 @@ func (b jitBoth) agree(t *testing.T, rounds ...string) {
 			}
 			continue
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := b.jit.strGo(gv.String()), b.want.strGo(wv.String()); got != want {
 			t.Fatalf("%s: got %s, interpreter %s", src, got, want)
 		}
 	}
@@ -229,7 +229,7 @@ func TestJITInlinedCalleeKeepsItsFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := jitHintForTest(r, takeV.Object().fn().closure); e == nil || len(e.failed) == 0 {
+	if e := jitHintForTest(r, r.objFn(takeV.Object()).closure); e == nil || len(e.failed) == 0 {
 		t.Fatalf("take's own code learned no failure: %+v", e)
 	}
 	both.agree(t, `cycle(q, 100)`, `cycle(q, 100)`)
@@ -406,10 +406,10 @@ func TestJITClosuresWithKeepsLimited(t *testing.T) {
 		}
 		jitTestSwitch(t, func(jc *jitTestConfig) { jc.keepLimit = 0 })
 		v, err := r.Run(compileForTest(t, `P.prototype.parse`))
-		if err != nil || !v.IsObject() || v.Object().fn() == nil {
+		if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil {
 			t.Fatalf("P.prototype.parse: %v %v", v, err)
 		}
-		if e := jitHintForTest(r, v.Object().fn().closure); !jitEntryCodeForTest(r, e) || e.ssaStats.entries == 0 {
+		if e := jitHintForTest(r, r.objFn(v.Object()).closure); !jitEntryCodeForTest(r, e) || e.ssaStats.entries == 0 {
 			t.Fatalf("keep cells %d: parse never ran natively: %+v", limit, e)
 		}
 	}
@@ -810,8 +810,9 @@ func TestJITInlinedMegamorphicWrites(t *testing.T) {
 // TestJITInlinesSmallRecursionDeep has two small mutually recursive
 // functions called from a loop: their code inlines their chain as deep as
 // the slots its exits may name allow (abi.MaxRecords), however many
-// registers their call windows take -- each has its frame record's two
-// below it, which at 256 slots had cut the chain to 27 calls.
+// registers their call windows take -- each has its frame record's four
+// 8-byte slots below it, fitting 28 inlined calls in 320 slots (29 frames
+// of 11 slots = 319 <= 320).
 func TestJITInlinesSmallRecursionDeep(t *testing.T) {
 	t.Parallel()
 	inlined := jitInlinedForTest(t)
@@ -825,8 +826,8 @@ func TestJITInlinesSmallRecursionDeep(t *testing.T) {
 	if err != nil || v.Number() != 20000*65%(1<<32) {
 		t.Fatalf("loop(20000) = %v, %v", v, err)
 	}
-	if n := len(inlined["even"]); n < 32 {
-		t.Errorf("even's code inlined %d calls of the chain, want 32 or more", n)
+	if n := len(inlined["even"]); n < 28 {
+		t.Errorf("even's code inlined %d calls of the chain, want 28 or more", n)
 	}
 }
 

@@ -136,7 +136,7 @@ func TestRunsCountedAcrossARelease(t *testing.T) {
 		// spent.
 		r.jitCallThreshold, r.jitICThreshold = 60000, 60000
 		cycles := 0
-		r.global.setOwnRaw(r.atoms.intern("cycle"), Obj(r.newNativeFunc("cycle", 0, func(*Runtime, Value, []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("cycle"), Obj(r.newNativeFunc("cycle", 0, func(*Runtime, Value, []Value) (Value, error) {
 			if cycles > 0 {
 				nativeSettled()
 			}

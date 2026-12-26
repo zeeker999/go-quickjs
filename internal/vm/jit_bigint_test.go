@@ -95,7 +95,7 @@ func TestJITRegBigIntGivenBack(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if g := got.String().Go(); g != p.want {
+						if g := r.strGo(got.String()); g != p.want {
 							t.Fatalf("program %d, round %d: %s, Node's %s", i, round, g, p.want)
 						}
 					}
@@ -132,7 +132,7 @@ func TestJITRegBigIntGivenBackAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cl := r.global.getOwn(r.atoms.intern("arith")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("arith")).value().Object()).closure
 	if e := r.jit.regCache[r.jitKeyOf(cl.fn)]; e == nil || e.code == nil || e.invalid {
 		t.Fatal("arith has no register code")
 	} else if f := r.jitRegFeedbackFor(cl, e.p); f != nil {
@@ -203,7 +203,7 @@ func TestJITRegBigIntTemporariesGivenBack(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cl := r.global.getOwn(r.atoms.intern("pidigits")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("pidigits")).value().Object()).closure
 			if e := r.jit.regCache[r.jitKeyOf(cl.fn)]; e == nil || e.code == nil || e.invalid {
 				t.Fatal("pidigits has no register code")
 			}
@@ -213,7 +213,7 @@ func TestJITRegBigIntTemporariesGivenBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			const pi = "3141592653589793238462643383279502884197169399375105820974944592307816406286208998628034825342117067"
-			if g := got.String().Go(); g != pi {
+			if g := r.strGo(got.String()); g != pi {
 				t.Fatalf("pidigits(10) = %s, want %s", g, pi)
 			}
 			if n, m := r.jit.bigLeafs-made, r.jit.bigLeafNew-fresh; n < 10000 || m > n/20 {

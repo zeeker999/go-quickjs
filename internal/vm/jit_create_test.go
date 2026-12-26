@@ -100,7 +100,7 @@ func TestJITObjectCreatePool(t *testing.T) {
 				t.Errorf("Object.create's leaf called %d times in %d turns, want %d", got, n, leaves)
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("rotate"))
-			e := jitEntryOfForTest(r, fn.Object().fn().closure)
+			e := jitEntryOfForTest(r, r.objFn(fn.Object()).closure)
 			if e == nil || len(e.creates) != 1 {
 				t.Fatalf("rotate: no pool of its Object.create's (%v)", e != nil)
 			}

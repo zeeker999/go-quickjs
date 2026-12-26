@@ -78,7 +78,7 @@ func (r *Runtime) jitMakeNativeFrame(ln *jitLazyNative) {
 	f := &r.frames[u/frameBlockSize][u%frameBlockSize]
 	o := r.stack[ln.top].Object()
 	f.cl = nil
-	f.native = o.fn().name
+	f.native = r.objFn(o).name
 	f.this = r.stack[ln.top+1]
 	f.newTarget = Undefined
 	f.callee = o
@@ -121,10 +121,10 @@ func (r *Runtime) jitLevelsLazyTop() int {
 // what a built-in asks of its own frame -- whether it was called with
 // new, which such a call never is, or which built-in it is -- answered
 // without making it, as the call had made none.
-func (r *Runtime) jitTopPutOff() *Object {
+func (r *Runtime) jitTopPutOff() Object {
 	d := r.frameDepth - 1
 	if d < 0 || d >= r.jitLazyTop {
-		return nil
+		return 0
 	}
 	s := r.jit
 	if n := len(s.lazyNative); n != 0 {
@@ -132,7 +132,7 @@ func (r *Runtime) jitTopPutOff() *Object {
 			return r.stack[ln.top].Object()
 		}
 	}
-	return nil
+	return 0
 }
 
 // frameAt is the frame at a depth, counting from the bottom, made first

@@ -38,6 +38,18 @@ func jitReturned(r *Runtime) {
 	}
 	s.jitBridgeClean()
 	r.jitEntriesClean()
+	if r.frameDepth == 0 {
+		if len(s.cellsSlabs) != 0 {
+			clear(s.cellsSlabs)
+			s.cellsSlabs = s.cellsSlabs[:0]
+		}
+		for _, c := range s.ssaCtxs {
+			c.FrameMap = 0
+		}
+		if s.rtCtx != nil {
+			s.rtCtx.FrameMap = 0
+		}
+	}
 	if jitBridgeWordsCheck != nil {
 		jitBridgeWordsCheck(s, false)
 	}
@@ -206,9 +218,10 @@ func (s *jitState) parkSpan() time.Duration {
 // holds a copy that holds no object (regForgotten).
 type jitParked struct {
 	// at is the flush's tick the entry was parked at (regAgeParked).
-	at      uint64
-	slots   []jitParkSlot
-	learned *jitLearned
+	at       uint64
+	slots    []jitParkSlot
+	learned  *jitLearned
+	heapDead bool
 	// pools are the object pools the entry's code and state take from,
 	// its function's and its inlined callees' (an inlined callee's literal
 	// is made from the callee's pool), each parked once, if at all, for all
@@ -231,17 +244,26 @@ type jitParked struct {
 }
 
 // jitParkSlot is a pointer slot a parked entry cleared, and a weak pointer
-// to what it held.
+// to what it held. kind distinguishes engine-heap-tracked Go records
+// (*shape, *closure) whose engine-heap death must invalidate the parked entry
+// even before Go's GC collects the Go struct.
 type jitParkSlot struct {
-	at *unsafe.Pointer
-	w  weak.Pointer[byte]
+	at   *unsafe.Pointer
+	w    weak.Pointer[byte]
+	kind uint8
 }
+
+const (
+	jitParkSlotOther uint8 = iota
+	jitParkSlotShape
+	jitParkSlotClosure
+)
 
 // hold clears the pointer slot at, keeping a weak pointer to what it held
 // -- one of the package's static objects too, the caches' sentinels and
 // the holder of what is found nowhere, in the binary's data, whose weak
 // pointer never goes nil.
-func (p *jitParked) hold(at *unsafe.Pointer) {
+func (p *jitParked) hold(at *unsafe.Pointer, kind uint8) {
 	x := *at
 	if x == nil {
 		return
@@ -253,7 +275,7 @@ func (p *jitParked) hold(at *unsafe.Pointer) {
 			p.weaks[x] = w
 		}
 	}
-	p.slots = append(p.slots, jitParkSlot{at: at, w: w})
+	p.slots = append(p.slots, jitParkSlot{at: at, w: w, kind: kind})
 	*at = nil
 }
 
@@ -277,9 +299,11 @@ var (
 		reflect.TypeFor[*jitRegFeedback]():  true,
 		reflect.TypeFor[*jitForwardFrame](): true,
 	}
-	jitParkValue = reflect.TypeFor[Value]()
-	jitParkPool  = reflect.TypeFor[*abi.ObjectPool]()
-	jitParkCells = reflect.TypeFor[[]*Value]()
+	jitParkValue   = reflect.TypeFor[Value]()
+	jitParkPool    = reflect.TypeFor[*abi.ObjectPool]()
+	jitParkCells   = reflect.TypeFor[[]*Value]()
+	jitParkShape   = reflect.TypeFor[*shape]()
+	jitParkClosure = reflect.TypeFor[*closure]()
 )
 
 // jitParkPlan is how a parking walks a value of one type: what of the
@@ -304,11 +328,12 @@ type jitParkPlan struct {
 // pool, a Value, the cells, or a structure walked into, a slice or an
 // array of elem's values of size bytes, n of the array's.
 type jitParkOp struct {
-	kind uint8
-	off  uintptr
-	elem *jitParkPlan
-	size uintptr
-	n    int
+	kind     uint8
+	slotKind uint8
+	off      uintptr
+	elem     *jitParkPlan
+	size     uintptr
+	n        int
 }
 
 // The kinds of a plan's steps, those with an elem's plan from
@@ -369,6 +394,12 @@ func (b jitParkBuild) ops(pl *jitParkPlan, t reflect.Type, off uintptr) {
 		switch {
 		case jitParkWeak[t]:
 			op.kind = jitParkHold
+			switch t {
+			case jitParkShape:
+				op.slotKind = jitParkSlotShape
+			case jitParkClosure:
+				op.slotKind = jitParkSlotClosure
+			}
 		case t == jitParkPool:
 			op.kind = jitParkPoolOp
 		case jitParkInto[t]:
@@ -410,7 +441,7 @@ func (p *jitParked) walk(pl *jitParkPlan, x unsafe.Pointer) {
 		at := unsafe.Add(x, op.off)
 		switch op.kind {
 		case jitParkHold:
-			p.hold((*unsafe.Pointer)(at))
+			p.hold((*unsafe.Pointer)(at), op.slotKind)
 		case jitParkPoolOp:
 			p.pool(*(**abi.ObjectPool)(at))
 		case jitParkIntoOp:
@@ -448,11 +479,11 @@ type jitParkSliceHeader struct {
 
 // value holds weakly what x holds: a value of an object's tag holds the
 // object, an accessor pair or a template, each the heap's but for the
-// statics hold leaves as they are.
+// statics hold leaves as they are. Under the 8-byte engine-heap model,
+// Values carry no Go pointers (engine-heap objects are uint32 Refs), so
+// there is no Go pointer slot to weaken here.
 func (p *jitParked) value(x *Value) {
-	if b := math.Float64bits(x.num); b == objectBits || b == accessorBits || b == templateBits {
-		p.hold(&x.ref)
-	}
+	_ = x
 }
 
 // once reports whether x is walked for the first time.
@@ -495,10 +526,11 @@ func (p *jitParked) pool(pool *abi.ObjectPool) {
 		return
 	}
 	clear(pool.Objects[:min(pool.Count, uint64(len(pool.Objects)))])
-	pool.Count, pool.Proto = 0, nil
+	clear(pool.Refs[:min(pool.Count, uint64(len(pool.Refs)))])
+	pool.Count, pool.Proto, pool.ProtoRef = 0, nil, 0
 	rp := &jitParked{weaks: p.weaks}
 	if src := (*jitPoolSource)(pool.Source); src != nil {
-		src.sample, src.samples = nil, [jitArraySamples]*Object{}
+		src.sample, src.samples = 0, [jitArraySamples]Object{}
 		rp.walk(jitParkPlans.source, unsafe.Pointer(src))
 	}
 	rp.weaks = nil
@@ -531,9 +563,24 @@ func (p *jitParked) restorePools() {
 
 // alive reports whether everything p holds weakly is alive still.
 func (p *jitParked) alive() bool {
+	if p.heapDead {
+		return false
+	}
 	for _, s := range p.slots {
-		if s.w.Value() == nil {
+		ptr := s.w.Value()
+		if ptr == nil {
 			return false
+		}
+		switch s.kind {
+		case jitParkSlotShape:
+			if (*shape)(unsafe.Pointer(ptr)).recordDead {
+				return false
+			}
+		case jitParkSlotClosure:
+			cl := (*closure)(unsafe.Pointer(ptr))
+			if (cl.realm != nil && cl.realm.recordDead) || (cl.closureCode != nil && cl.closureCode.recordDead) {
+				return false
+			}
 		}
 	}
 	return true
@@ -565,7 +612,8 @@ func (s *jitState) poolPutBack(pool *abi.ObjectPool, rp *jitParked) {
 // made wrong.
 func jitPoolCutLoose(pool *abi.ObjectPool) {
 	clear(pool.Objects[:min(pool.Count, uint64(len(pool.Objects)))])
-	pool.Count, pool.Proto, pool.Source = 0, nil, nil
+	clear(pool.Refs[:min(pool.Count, uint64(len(pool.Refs)))])
+	pool.Count, pool.Proto, pool.ProtoRef, pool.Source = 0, nil, 0, nil
 }
 
 // regPoolsTaken has the pools e's code takes be in use as it is put in

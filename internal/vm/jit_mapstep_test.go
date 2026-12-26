@@ -88,7 +88,7 @@ func TestJITMapStep(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}
@@ -132,7 +132,7 @@ func TestJITMapStepNextReplaced(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", round[0], err)
 		}
-		if got := v.String().Go(); got != round[1] {
+		if got := r.strGo(v.String()); got != round[1] {
 			t.Errorf("%s = %s, want %s", round[0], got, round[1])
 		}
 	}

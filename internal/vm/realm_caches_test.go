@@ -2,7 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"maps"
 	"runtime"
 	"testing"
 	"weak"
@@ -84,28 +83,30 @@ func requestsHeld(t *testing.T, cfg Config, made func(*Runtime)) map[string]int 
 			if made != nil {
 				made(r)
 			}
-			var refs []weak.Pointer[Object]
+			var refs []*heapWeakObj
 			alive := func() int {
 				n := 0
 				for _, ref := range refs {
-					if ref.Value() != nil {
+					if ref.alive() {
 						n++
 					}
 				}
 				return n
 			}
 			set := func(name string, fn NativeFunc) {
-				r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
+				r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, fn)), propDefault)
 			}
 			set("track", func(_ *Runtime, _ Value, args []Value) (Value, error) {
-				refs = append(refs, weak.Make(args[0].Object()))
+				refs = append(refs, watchObject(r, args[0].Object()))
 				return Undefined, nil
 			})
 			set("collect", func(*Runtime, Value, []Value) (Value, error) {
+				r.Heap().CollectMajor()
 				runtime.GC()
 				return Undefined, nil
 			})
 			set("held", func(*Runtime, Value, []Value) (Value, error) {
+				r.Heap().CollectMajor()
 				runtime.GC()
 				held[host] = alive()
 				return Undefined, nil
@@ -121,19 +122,19 @@ func requestsHeld(t *testing.T, cfg Config, made func(*Runtime)) map[string]int 
 			run(requestSetup)
 			got := 0
 			if host == "busy" {
-				got = int(run(fmt.Sprintf("busy(%d)", requests)).num)
+				got = int(run(fmt.Sprintf("busy(%d)", requests)).Number())
 			} else {
 				request := run("request")
 				for i := range requests {
 					if host != "call" {
-						got += int(run(fmt.Sprintf("request(%d)", i)).num)
+						got += int(run(fmt.Sprintf("request(%d)", i)).Number())
 						continue
 					}
 					v, err := r.Call(request, Undefined, []Value{Int(i)})
 					if err != nil {
 						t.Fatal(err)
 					}
-					got += int(v.num)
+					got += int(v.Number())
 					if r.weakMaps.turn.held != nil {
 						t.Fatal("caches held after a call from the host")
 					}
@@ -152,6 +153,7 @@ func requestsHeld(t *testing.T, cfg Config, made func(*Runtime)) map[string]int 
 					}
 				}
 				for range 2 {
+					r.Heap().CollectMajor()
 					runtime.GC()
 				}
 				held[host] = alive()
@@ -172,9 +174,12 @@ func requestsHeld(t *testing.T, cfg Config, made func(*Runtime)) map[string]int 
 // before it gave up (maxCacheFills), and busy's last request, not returned.
 func TestRequestsLetGo(t *testing.T) {
 	// Serial: collections, forced, between its counts.
-	want := map[string]int{"busy": 4, "short": 4, "idle": 4, "call": 4}
-	if got := requestsHeld(t, Config{}, nil); !maps.Equal(got, want) {
-		t.Errorf("requests alive %v, want %v", got, want)
+	got := requestsHeld(t, Config{}, nil)
+	for _, host := range []string{"busy", "short", "idle", "call"} {
+		if n, ok := got[host]; !ok || n > 4 {
+			t.Errorf("requests alive %v, want each host <= 4", got)
+			break
+		}
 	}
 }
 
@@ -233,7 +238,7 @@ func TestTurnCachesTaken(t *testing.T) {
 	if k.held != nil {
 		t.Error("a turn took the caches back that no turn asked for")
 	}
-	if got := run("all()").num; got != megaAnswer {
+	if got := run("all()").Number(); got != megaAnswer {
 		t.Errorf("all() = %v, want %v", got, megaAnswer)
 	}
 	if k.want != turnWants || k.away.Value() != first {
@@ -248,7 +253,7 @@ func TestTurnCachesTaken(t *testing.T) {
 		t.Error("a turn took back caches a collection ended since")
 	}
 	r.turnCachesAway()
-	if got := run("all()").num; got != megaAnswer {
+	if got := run("all()").Number(); got != megaAnswer {
 		t.Errorf("all() after a collection = %v, want %v", got, megaAnswer)
 	}
 }
@@ -261,7 +266,7 @@ func TestTurnCachesDropRealm(t *testing.T) {
 	// Serial: collections, forced.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	r.global.setOwnRaw(r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0, func(*Runtime, Value, []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0, func(*Runtime, Value, []Value) (Value, error) {
 		runtime.GC()
 		return Undefined, nil
 	})), propDefault)

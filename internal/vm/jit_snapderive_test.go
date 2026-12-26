@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"os"
 	"reflect"
 	"slices"
@@ -49,7 +48,7 @@ func jitSnapLiveAsk(fb *jitFeedback, call func()) (own, kept jitSnapLists) {
 // back to them.
 func jitSnapCut(f *jitFeedback, n jitSnapLens) (l jitSnapLists) {
 	l.shapes, f.shapes = append([]*shape(nil), f.shapes[n[0]:]...), f.shapes[:n[0]]
-	l.holders, f.holders = append([]*Object(nil), f.holders[n[1]:]...), f.holders[:n[1]]
+	l.holders, f.holders = append([]Object(nil), f.holders[n[1]:]...), f.holders[:n[1]]
 	l.cells, f.cells = append([]*Value(nil), f.cells[n[2]:]...), f.cells[:n[2]]
 	l.links, f.links = append([]*jitLink(nil), f.links[n[3]:]...), f.links[:n[3]]
 	l.inlined, f.inlined = append([]*closure(nil), f.inlined[n[4]:]...), f.inlined[:n[4]]
@@ -498,7 +497,7 @@ func jitSnapCellOf(c *Value) [2]uintptr {
 	if c == nil {
 		return [2]uintptr{}
 	}
-	return [2]uintptr{uintptr(math.Float64bits(c.num)), uintptr(c.ref)}
+	return [2]uintptr{uintptr(*c), 0}
 }
 
 // jitSnapCellAt is what the cell at address p, one of the effects' own and

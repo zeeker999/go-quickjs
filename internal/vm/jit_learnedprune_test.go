@@ -59,7 +59,7 @@ type learnedPruneState struct {
 // name's lists.
 func learnedPruneStateOf(r *Runtime, name string) learnedPruneState {
 	var st learnedPruneState
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	if l := r.jit.regLearned[r.jitRegKeyOf(cl)]; l != nil && l.jitLearned != nil {
 		st.lists = [3]int{len(l.nativeCalls), len(l.inlines), len(l.settling)}
 	}

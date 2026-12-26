@@ -45,7 +45,7 @@ func TestJITOrdinaryIndexKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 	}
@@ -68,7 +68,7 @@ func TestJITOrdinaryIndexKeys(t *testing.T) {
 		t.Errorf("walkKept's steps called Go %d times: want every step native", n)
 	}
 	for _, name := range []string{"digits", "fill", "inherited", "attrs", "walk", "walkKept"} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		if jitPortLife(r, cl) == nil {
 			t.Errorf("%s never compiled", name)
 		}
@@ -111,11 +111,11 @@ func TestJITRecordOfOneWord(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 				t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 			}
 		}
-		if b, _, ok := globalObject(r, "kept").recWordOf(); !ok || b == 0 {
+		if b, _, ok := r.objRecWord(globalObject(r, "kept")); !ok || b == 0 {
 			t.Fatalf("kept's record is not one word")
 		}
 		steps := func() uint64 { return r.RegNativeStats().GoCallOps["whole iter_next"] }
@@ -137,7 +137,7 @@ func TestJITRecordOfOneWord(t *testing.T) {
 			t.Errorf("no spread of a record was learned for native code")
 		}
 		for _, name := range []string{"walkKept", "walkGrow", "spread"} {
-			cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 			if jitPortLife(r, cl) == nil {
 				t.Errorf("%s never compiled", name)
 			}

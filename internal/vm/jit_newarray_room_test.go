@@ -65,7 +65,7 @@ func TestJITNewArrayRoomLearned(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marking %v, %s: %v", marking, c, err)
 			}
-			if got, w := gv.String().Go(), wv.String().Go(); got != w {
+			if got, w := r.strGo(gv.String()), want.strGo(wv.String()); got != w {
 				t.Fatalf("marking %v, %s: got %s, interpreter %s", marking, c, got, w)
 			}
 		}
@@ -105,7 +105,7 @@ func TestJITNewArrayRoomLearned(t *testing.T) {
 		if err != nil || !v.IsObject() {
 			t.Fatal(v, err)
 		}
-		if e := v.Object().elemsOf(); len(e) != 2 || cap(e) != 2 || e[0].Number() != 99 || e[1].Number() != 100 {
+		if e := r.objElems(v.Object()); len(e) != 2 || cap(e) != 2 || e[0].Number() != 99 || e[1].Number() != 100 {
 			t.Errorf("marking %v: keeps(100) = %v, cap %d; want [99, 100] of room 2", marking, e, cap(e))
 		}
 	}

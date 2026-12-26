@@ -1,6 +1,7 @@
 package nativegen
 
 import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
@@ -22,23 +23,11 @@ import (
 // callee's frame it goes on with the builtin's work from where it stood
 // (vm's jitInEnd, the builtin's stage).
 
-// jitCallSpec is what a builtin's native Call (jitCall) is given: the
-// level's In word holding the builtin's call's description (an
-// abi.GoCallState, which jitBack takes as a call of Go's: its keep cell,
-// where the answer goes), the level's context's offset of the receiver's
-// Value, the level's In word that says, while the callee's frames run,
-// what the builtin was doing (stageAs, 0 where the call is refused or
-// done), and the jitState's count of the calls it made.
-type jitCallSpec struct {
-	desc, recv, stage, stageAs, count int32
-	// check says the level's native context was only taken (jitTake):
-	// once the callee is found to need a frame (no leaf), the level is
-	// checked as jitIn checks one (jitLevel), taken again with its depth,
-	// failing where it may not call by the handlers.
-	check bool
-}
+// jitCallSpec (defined in offsets.go) is what a builtin's native Call
+// (jitCall) is given: the level's In word holding the builtin's call's
+// description, receiver offset, stage word, stage value, and call count.
 
-// jitCall is the native Call of the function whose Value RCX addresses,
+// jitCall is the native Call of the function whose 8-byte Value RCX addresses,
 // RDI the level's context and R10 its native context: its this the
 // level's Value at s.recv, no arguments, its answer in the description's
 // keep cell and on at cont, RDI the level's context, as from jitBack. Its
@@ -55,22 +44,13 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.StoreImm(R10, scr(sSaved), 0)
 	a.Store(R10, scr(sV1), RCX)
 	a.Load(R9, RCX, 0)
-	a.CmpMem(R9, R10, ncObjBits, true)
-	a.Jcc(CondNE, fail)
-	a.Load(RSI, RCX, 8)
-	a.LoadU16(RDX, RSI, offObjFlags)
-	a.OpImm(And, RDX, int32(objHasData), false)
-	a.Jcc(CondE, fail)
-	a.Load(RDX, RSI, sizeObj+offExtData)
-	a.CmpMem(RDX, R10, ncFuncT, true)
-	a.Jcc(CondNE, fail)
-	a.Load(RDX, RSI, sizeObj+offExtData+8)
+	g.valToFuncDataCtx(R10, RDX, R9, R8, fail)
 	a.LoadU8(R8, RDX, offFDBound)
 	a.Op(Test, R8, R8, false)
 	a.Jcc(CondNE, fail)
-	a.CmpMemImm8(RDX, off("funcData.extra"), 0)
+	a.CmpMemImm8(RDX, offFDExtra, 0)
 	a.Jcc(CondNE, fail)
-	a.Load(RCX, RDX, offFdClosure)
+	a.Load(RCX, RDX, offFDClosure)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, fail)
 	a.Store(R10, scr(sV0), RCX)
@@ -105,7 +85,7 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	}
 	// Room, a frame, no interrupt due, as jitIn's.
 	a.Load(RDX, RSI, offRtStackTop)
-	a.Lea(RDX, RDX, 2)
+	a.Lea(RDX, RDX, bytecode.RFrameRecRegs)
 	a.Store(R10, scr(sBase), RDX)
 	a.LoadS32(R8, R9, offRCNumRegs)
 	a.Op(Add, R8, RDX, true)
@@ -128,11 +108,17 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.LeaLabel(RAX, cont)
 	a.Store(RDI, abi.OffGoResume, RAX)
 	g.jitSetUp()
-	// The callee's window at the base: its function, its this, each
-	// pointer word through the barrier while the collector marks; enter
-	// makes its bindings undefined.
+	// The callee's window at the base: its function, its this; enter
+	// makes its bindings undefined. Raise stackHigh past the window slots
+	// written before bridgeCheck/enter can bail to failN.
 	a.Load(RDX, RDI, scr(sBase))
-	a.ShiftImm(Shl, RDX, 4, true)
+	a.Lea(RAX, RDX, 2)
+	hiOK := a.NewLabel()
+	a.CmpMem(RAX, R9, offRtStackHigh, true)
+	a.Jcc(CondLE, hiOK)
+	a.Store(R9, offRtStackHigh, RAX)
+	a.Bind(hiOK)
+	a.ShiftImm(Shl, RDX, 3, true)
 	a.AddMem(RDX, R9, offRtStack)
 	a.Store(RDI, scr(sWin), RDX)
 	g.jitCopy(0, func() { a.Load(RCX, RDI, scr(sV1)) })
@@ -148,6 +134,10 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Lea(RAX, RDI, off("nativeCtx.jitE")+offERC)
 	a.Load(RCX, RDI, scr(sRC))
 	g.ptrTo()
+	// Store callee Object Ref into jitE.callee for regFrameEnter.
+	a.Load(RCX, RDI, scr(sV1))
+	a.LoadU32(RCX, RCX, 0)
+	a.Store32(RDI, off("nativeCtx.jitE")+offECallee, RCX)
 	a.Load(RAX, RDI, off("nativeCtx.jitL"))
 	a.Load(RAX, RAX, abi.OffIn)
 	a.StoreImm(RAX, s.stage, s.stageAs)
@@ -189,13 +179,13 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.IncMem(R8, 0)
 	a.Bind(plain)
 	inputs()
-	g.jitting, g.entFast, g.callCount = true, true, s.count
+	g.jitting, g.callCount = true, s.count
 	g.enter(enterCall, failN)
 	a.Bind(bridged)
 	a.Op(Xor, RAX, RAX, false)
 	g.bridging = true
 	g.enter(enterCall, failN)
-	g.jitting, g.entFast, g.bridging, g.callCount = false, false, false, 0
+	g.jitting, g.bridging, g.callCount = false, false, 0
 	for len(g.late) != 0 || len(g.calls) != 0 || len(g.near) != 0 {
 		fs := append(append(g.late, g.near...), g.calls...)
 		g.late, g.near, g.calls = nil, nil, nil

@@ -38,13 +38,13 @@ func jitRunFirstForTest(r *Runtime, fn *bytecode.Function) (Value, error) {
 func jitRunScriptForTest(r *Runtime, fn *bytecode.Function, first bool) (*closure, Value, error) {
 	cl := prepareRun[struct{}](r, fn)
 	if first {
-		jitEnterFirstForTest(cl)
+		jitEnterFirstForTest(r, cl)
 	}
 	this := r.globalThis
 	if fn.IsModule {
 		this = Undefined
 	}
-	v, err := r.run(cl, this, nil, Undefined, nil)
+	v, err := r.run(cl, this, nil, Undefined, 0)
 	r.endTurn()
 	return cl, v, err
 }
@@ -52,11 +52,11 @@ func jitRunScriptForTest(r *Runtime, fn *bytecode.Function, first bool) (*closur
 // jitEnterFirstForTest has the next call of each template within cl's
 // constants, and within theirs, go to Go's tier-up (jitRunFirstForTest),
 // where r runs register code.
-func jitEnterFirstForTest(cl *closure) {
+func jitEnterFirstForTest(r *Runtime, cl *closure) {
 	for _, c := range cl.consts {
-		if tmpl := c.template(); tmpl != nil && tmpl.closureCode != nil {
+		if tmpl := r.templateOf(c); tmpl != nil && tmpl.closureCode != nil {
 			tmpl.closureCode.jitEnters = true
-			jitEnterFirstForTest(tmpl)
+			jitEnterFirstForTest(r, tmpl)
 		}
 	}
 }
@@ -91,7 +91,7 @@ func jitWarmForTest(t *testing.T, r *Runtime, source string) func() {
 	}
 	return func() {
 		r.jitEnabled = true
-		jitEnterFirstForTest(cl)
+		jitEnterFirstForTest(r, cl)
 	}
 }
 

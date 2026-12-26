@@ -92,7 +92,7 @@ func TestJITIn(t *testing.T) {
 			t.Errorf("viaCallee does not inline hasKey: %v", v.inlined())
 		}
 	}
-	p := r.global.getOwn(r.atoms.intern("P")).value().Object().getOwnVisible(r.atoms.intern("has")).value().Object().fn().closure
+	p := r.objFn(r.objGetOwnVisible(r.objGetOwn(r.global, r.atoms.intern("P")).value().Object(), r.atoms.intern("has")).value().Object()).closure
 	if v, ok := jitViewForTest(r, p); !ok || v.e.ssaStats.entries == 0 {
 		t.Fatalf("P.has never ran natively: %+v", v.e)
 	}
@@ -155,7 +155,7 @@ func TestJITInGoCalls(t *testing.T) {
 	} {
 		before = e.ssaStats
 		v, err = r.Run(compileForTest(t, c.src))
-		if err != nil || v.String().Go() != c.want {
+		if err != nil || r.strGo(v.String()) != c.want {
 			t.Fatalf("%s: %v, %v, want %s", c.src, v, err, c.want)
 		}
 		if left := e.ssaStats.hosts - before.hosts; left != c.exits {
@@ -166,5 +166,5 @@ func TestJITInGoCalls(t *testing.T) {
 
 // jitGlobalClosureForTest is the closure the global name holds.
 func jitGlobalClosureForTest(r *Runtime, name string) *closure {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 }

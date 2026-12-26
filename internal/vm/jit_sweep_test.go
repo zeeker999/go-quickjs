@@ -7,26 +7,22 @@ import (
 	"runtime"
 	"testing"
 	"time"
-	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
-// jitSweptObject is what the package's tests leave in each slot and context
+// jitSweptValue is what the package's tests leave in each slot and context
 // a poll's sweep cleared (jitTestConfig's pollSwept): an object by its tag,
-// whose class is none and which has no layout, so that Go that reads it as a
-// value faults and native code that does is sent to Go with it. Written over
-// it is no more than any stale value is. It is every runtime's, which a walk
-// of their heaps may meet (processMark).
-var jitSweptObject = Object{class: ^Class(0), mark: processMark}
-
-// jitSweptValue is the value of it, and jitSweptSlot that as native code
-// has it: made once, since a value whose address is taken at each sweep is
-// an allocation under checkptr, which the tests that count them found.
+// whose ref is null (0), so that Go that reads it as a value faults and
+// native code that does is sent to Go with it. Written over it is no more
+// than any stale value is.
+//
+// jitSweptSlot is that as native code has it: made once, since a value whose
+// address is taken at each sweep is an allocation under checkptr, which the
+// tests that count them found.
 var (
-	jitSweptValue = Value{num: mkTag(KindObject, objPlain), ref: unsafe.Pointer(&jitSweptObject)}
-	jitSweptSlot  = *(*abi.Slot)(unsafe.Pointer(&jitSweptValue))
+	jitSweptValue = Value(objectBits)
+	jitSweptSlot  = abi.Slot{Num: uint64(jitSweptValue)}
 )
 
 // jitPollSwept is the package's tests' runtimes' check of each sweep at a
@@ -146,26 +142,27 @@ func TestJITPollSweepLetsGo(t *testing.T) {
 				// As production sweeps: once the collector has run, with
 				// nothing written where it did.
 				r.jitTest.pollSwept = nil
-				var w weak.Pointer[Object]
+				var w *heapWeakObj
 				set := func(name string, f func(r *Runtime) Value) {
-					r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
+					r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0,
 						func(r *Runtime, _ Value, _ []Value) (Value, error) { return f(r), nil })), propDefault)
 				}
 				set("kept", func(r *Runtime) Value {
 					o := r.NewObject()
-					o.setOwnRaw(r.atoms.intern("v"), Int32(1), propDefault)
-					w = weak.Make(o)
+					r.objSetOwnRaw(o, r.atoms.intern("v"), Int32(1), propDefault)
+					w = watchObject(r, o)
 					return Obj(o)
 				})
 				set("collect", func(r *Runtime) Value {
 					e := gcEpoch.Load()
+					r.heap.CollectMajor()
 					runtime.GC()
 					for end := time.Now().Add(10 * time.Second); gcEpoch.Load() == e && time.Now().Before(end); {
 						time.Sleep(time.Millisecond)
 					}
 					return Undefined
 				})
-				set("done", func(r *Runtime) Value { return Bool(w.Value() == nil) })
+				set("done", func(r *Runtime) Value { return Bool(!w.alive()) })
 				if _, err := r.Run(compileForTest(t, pollSweepSrc)); err != nil {
 					t.Fatal(err)
 				}

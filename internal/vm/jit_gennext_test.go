@@ -29,13 +29,13 @@ func TestJITGenNextCallsNoGo(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 8 {
-				if v, err := r.Run(compileForTest(t, "''+sum(100)")); err != nil || v.String().Go() != "4950" {
+				if v, err := r.Run(compileForTest(t, "''+sum(100)")); err != nil || r.strGo(v.String()) != "4950" {
 					t.Fatalf("sum(100) = %v, %v", v, err)
 				}
 			}
 			in := jitGenInForTest(r, "count")
 			v, calls := jitCountGoCalls(t, r, "''+sum(10000)")
-			if v.String().Go() != "49995000" {
+			if r.strGo(v.String()) != "49995000" {
 				t.Fatalf("sum(10000) = %v", v)
 			}
 			if calls > 10000/50 {
@@ -58,7 +58,7 @@ func TestJITGenNextCollects(t *testing.T) {
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.global.setOwnRaw(r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
 		func(rt *Runtime, this Value, args []Value) (Value, error) {
 			runtime.GC()
 			return Undefined, nil
@@ -77,7 +77,7 @@ func TestJITGenNextCollects(t *testing.T) {
 	want := "1225:k0k7k14k21k28k35k42k49:end"
 	for range 6 {
 		v, err := r.Run(compileForTest(t, "''+f(50)"))
-		if err != nil || v.String().Go() != want {
+		if err != nil || r.strGo(v.String()) != want {
 			t.Fatalf("f(50) = %v, %v; want %s", v, err, want)
 		}
 	}

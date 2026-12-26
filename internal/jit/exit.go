@@ -45,7 +45,7 @@ func KeepHeader(ctx *abi.Context, stack unsafe.Pointer, f *abi.ExitFrame) {
 		p := abi.HeaderWord(stack, f, w)
 		switch {
 		case p == nil:
-		case w.Ref():
+		case w.GoRef():
 			k.Refs[w] = *(*unsafe.Pointer)(unsafe.Pointer(p))
 		default:
 			k.Nums[w] = *p
@@ -90,26 +90,40 @@ type ExitScratch struct {
 	keys    []uint64
 }
 
-// exitWrite is a slot an exit writes, and the words it writes; virtual
+// exitWrite is a slot an exit writes, and the word it writes; virtual
 // says num is an unmade object's word its description gives
 // (describedVirtual), value that the slot is one of values, not a typed
-// slot's raw word.
+// slot's raw word. heapBig marks an unboxed 64-bit BigInt that exceeds the
+// 50-bit ShortBigInt range and must be materialized on the engine heap by
+// the VM after Apply returns.
 type exitWrite struct {
 	at             unsafe.Pointer
 	num            uint64
-	ref            unsafe.Pointer
 	virtual, value bool
+	heapBig        bool
+	bigUnsigned    bool
+}
+
+// ExitBigInt describes a slot holding an unboxed 64-bit BigInt that exceeded
+// the 50-bit ShortBigInt range during an EngineHeap exit and needs heap
+// allocation by the VM's exit materializer.
+type ExitBigInt struct {
+	At       unsafe.Pointer
+	Bits     uint64
+	Unsigned bool
 }
 
 // ExitNotes is what applying exits and call states tells Go of the
 // slots it wrote: Virtual, those written with an object escape analysis
 // left unmade, as their descriptions name one (describedVirtual), the
-// slots Go makes those objects of (the VM's jitRegMaterialize); and
-// Unnamed, how many slots of values were written with a word that looks
+// slots Go makes those objects of (the VM's jitRegMaterialize); BigInts,
+// those whose unboxed 64-bit BigInt overflows ShortBigInt under EngineHeap;
+// and Unnamed, how many slots of values were written with a word that looks
 // like such an object's but that no description named so -- a way of
 // writing one Go is not told of, which the VM's tests hold to none.
 type ExitNotes struct {
 	Virtual []unsafe.Pointer
+	BigInts []ExitBigInt
 	Unnamed int
 }
 
@@ -135,12 +149,19 @@ func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	}
 	clearCompact(ctx, d.Frame, f.locals, f.stack, f.dst)
 	for _, x := range writes {
-		refs += f.write(x.at, x.num, x.ref)
+		if x.heapBig {
+			refs += f.write(x.at, f.enc.Undefined)
+			if notes != nil {
+				notes.BigInts = append(notes.BigInts, ExitBigInt{At: x.at, Bits: x.num, Unsigned: x.bigUnsigned})
+			}
+			continue
+		}
+		refs += f.write(x.at, x.num)
 		switch {
 		case notes == nil:
 		case x.virtual:
 			notes.Virtual = append(notes.Virtual, x.at)
-		case x.ref == nil && x.value && isVirtualBits(x.num):
+		case x.value && isVirtualBits(x.num):
 			notes.Unnamed++
 		}
 	}
@@ -161,9 +182,9 @@ func (f *exitFrame) readNode(off uint32, writes []exitWrite) []exitWrite {
 	for _, k := range t[off+1 : off+1+h>>1] {
 		if h&1 == 0 {
 			writes = f.readNode(k, writes)
-		} else if at, n, r, ok := f.value(&f.d.Slots[k]); ok {
+		} else if at, n, heapBig, bigUnsigned, ok := f.value(&f.d.Slots[k]); ok {
 			sl := &f.d.Slots[k]
-			writes = append(writes, exitWrite{at, n, r, describedVirtual(f.d, sl, n), valueSlot(f.d, sl.Slot)})
+			writes = append(writes, exitWrite{at, n, !heapBig && describedVirtual(f.d, sl, n), valueSlot(f.d, sl.Slot), heapBig, bigUnsigned})
 		}
 	}
 	return writes
@@ -212,6 +233,9 @@ type exitFrame struct {
 	// registers' words are there (abi.SnapshotWord), not in the context's
 	// exit record.
 	snap bool
+	// snapWord holds a reconstructed 64-bit register value from EngineHeap's
+	// split 32-bit half snapshot slots so reg/xreg can return a *uint64.
+	snapWord uint64
 }
 
 // reg is the word of general register n as the frame's code left it: in the
@@ -219,7 +243,9 @@ type exitFrame struct {
 // the context's exit record.
 func (f *exitFrame) reg(n int32) *uint64 {
 	if f.snap {
-		return abi.SnapshotWord(f.stack, f.d, int(n), false)
+		v, _ := abi.SnapshotRead(f.stack, f.d, int(n), false)
+		f.snapWord = v
+		return &f.snapWord
 	}
 	return &f.ctx.Regs[n]
 }
@@ -227,7 +253,9 @@ func (f *exitFrame) reg(n int32) *uint64 {
 // xreg is reg's for float register n.
 func (f *exitFrame) xreg(n int32) *uint64 {
 	if f.snap {
-		return abi.SnapshotWord(f.stack, f.d, int(n), true)
+		v, _ := abi.SnapshotRead(f.stack, f.d, int(n), true)
+		f.snapWord = v
+		return &f.snapWord
 	}
 	return &f.ctx.XRegs[n]
 }
@@ -284,18 +312,21 @@ func (f *exitFrame) addr(a abi.ExitAddr) unsafe.Pointer {
 		}
 		return unsafe.Add(unsafe.Pointer(&f.ctx.This), -int(f.enc.NumOffset))
 	}
-	cell := *(*unsafe.Pointer)(unsafe.Add(upvalues(f.stack, f.d), int(a.Off)*8))
-	return *(*unsafe.Pointer)(unsafe.Add(cell, int(f.enc.UpvalueSlot)))
+	cellRef := *(*uint32)(unsafe.Add(upvalues(f.stack, f.d), int(a.Off)*4))
+	cellPtr := cagePtr(&f.ctx.CageBase, cellRef)
+	slotRef := *(*uint32)(unsafe.Add(cellPtr, int(f.enc.HeaderAux32)))
+	return cagePtr(&f.ctx.CageBase, slotRef)
 }
 
 // unrecorded is p, a slot of the frame a native call's state reads,
-// checked not to be one of the two its frame record lies in: the slots a
-// call writes its record over are dead across it (mir's recordRoomOf), a
-// rule this check holds to what the states read.
+// checked not to be one of the four (32 bytes) its frame record lies in:
+// the slots a call writes its record over are dead across it (mir's
+// recordRoomOf), a rule this check holds to what the states read.
 func (f *exitFrame) unrecorded(p unsafe.Pointer) unsafe.Pointer {
 	if f.recorded {
 		at := int64(uintptr(p)) - int64(uintptr(f.stack))
-		if at >= int64(f.record) && at < int64(f.record)+2*int64(f.enc.ValueSize) {
+		const recBytes = 32
+		if at >= int64(f.record) && at < int64(f.record)+recBytes {
 			panic(fmt.Sprintf("jit: a native call's state reads the slot %d bytes past its frame's operands' first, where its frame record lies", at))
 		}
 	}
@@ -343,22 +374,29 @@ func (f *exitFrame) num(p unsafe.Pointer) uint64 {
 	return *(*uint64)(unsafe.Add(p, int(f.enc.NumOffset)))
 }
 
-func (f *exitFrame) ref(p unsafe.Pointer) unsafe.Pointer {
-	return *(*unsafe.Pointer)(unsafe.Add(p, int(f.enc.RefOffset)))
-}
-
 // spill is the address of spill slot n's word: in the frame, past its
 // values (ExitFrame's SpillBase), from its operands' first.
 func (f *exitFrame) spill(n int32) *uint64 {
 	return (*uint64)(unsafe.Add(f.stack, int((f.d.SpillBase+n)*f.enc.ValueSize+f.enc.NumOffset)))
 }
 
+// spill64 reads a raw 64-bit integer split across two zero-extended 32-bit
+// half spill slots n (low) and n+1 (high) so raw 64-bit integers never decode
+// as heap references on the ValueStack.
+func (f *exitFrame) spill64(n int32) uint64 {
+	lo := uint64(uint32(*f.spill(n)))
+	hi := uint64(uint32(*f.spill(n + 1)))
+	return lo | hi<<32
+}
+
 // word is the word l says where to find.
 func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	enc := f.enc
 	switch l.Kind {
-	case abi.ExitObjectReg, abi.ExitObjectSpill:
-		return enc.Object
+	case abi.ExitObjectReg:
+		return enc.TagObject | uint64(uint32(*f.reg(l.N)))
+	case abi.ExitObjectSpill:
+		return enc.TagObject | uint64(uint32(*f.spill(l.N)))
 	case abi.ExitTableReg, abi.ExitTableSpill:
 		var at *uint64
 		if l.Kind == abi.ExitTableReg {
@@ -423,83 +461,59 @@ func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	return 0
 }
 
-// big is the words of the unboxed BigInt l says where to find (ExitLoc's
-// IsBig).
-func (f *exitFrame) big(l abi.ExitLoc) (uint64, uint64) {
-	bits := uint64(0)
-	if l.Kind != abi.ExitI64Spill && l.Kind != abi.ExitU64Spill {
-		bits = *f.reg(l.N & 31)
-	}
-	if l.Kind == abi.ExitI64Spill || l.Kind == abi.ExitU64Spill {
-		bits = *f.spill(l.N)
-	}
-	_, unsigned := l.IsBig()
-	return f.enc.BigWords(bits, unsigned)
-}
-
-// value is where slot s is and what is written there -- its number and
-// pointer words -- or false where nothing is: it holds its value already.
-func (f *exitFrame) value(s *abi.ExitSlot) (at unsafe.Pointer, n uint64, r unsafe.Pointer, ok bool) {
+// value is where slot s is and what is written there (its 8-byte NaN-boxed
+// word), or false where nothing is: it holds its value already. heapBig is
+// true when an unboxed 64-bit BigInt exceeds the 50-bit ShortBigInt range
+// (n then holds the raw 64-bit bits and bigUnsigned says whether it is uint64).
+func (f *exitFrame) value(s *abi.ExitSlot) (at unsafe.Pointer, n uint64, heapBig, bigUnsigned, ok bool) {
 	at = f.dstSlot(s.Slot)
 	switch s.Value.Kind {
 	case abi.ExitObjectReg:
-		return at, f.enc.Object, asPointer(f.reg(s.Value.N)), true
+		return at, f.enc.TagObject | uint64(uint32(*f.reg(s.Value.N))), false, false, true
 	case abi.ExitObjectSpill:
-		return at, f.enc.Object, asPointer(f.spill(s.Value.N)), true
+		return at, f.enc.TagObject | uint64(uint32(*f.spill(s.Value.N))), false, false, true
 	}
-	if big, _ := s.Value.IsBig(); big {
-		// Both its words, made of the unboxed BigInt: its pointer word an
-		// address outside Go's heap (abi.Encoding's ShortBigHigh).
-		num, ref := f.big(s.Value)
-		return at, num, *(*unsafe.Pointer)(unsafe.Pointer(&ref)), true
+	if big, unsigned := s.Value.IsBig(); big {
+		var bits uint64
+		if s.Value.Kind != abi.ExitI64Spill && s.Value.Kind != abi.ExitU64Spill {
+			bits = *f.reg(s.Value.N & 31)
+		} else {
+			bits = f.spill64(s.Value.N)
+		}
+		if v, fits := f.enc.ShortBigIntValue(bits, unsigned); fits {
+			return at, v, false, false, true
+		}
+		return at, bits, true, unsigned, true
 	}
 	w := f.word(s.Value)
-	n = w
 	if k := f.d.Kinds; int(s.Slot) < len(k) && s.Slot >= 0 && k[s.Slot] != abi.SlotValue {
 		// Typed code's raw slot: its word raw, no reference.
-		return at, abi.RawWord(k[s.Slot], w), nil, true
+		return at, abi.RawWord(k[s.Slot], w), false, false, true
 	}
-	switch {
-	case s.Shadow.Kind != abi.ExitNone:
-		// Where the reference came from is known only now: the slot's
-		// own value is unchanged; a source's reference is copied.
-		fw := f.word(s.Shadow)
-		from := asPointer(&fw)
-		if from == at && f.dst == f.stack {
-			return nil, 0, nil, false
-		}
-		if from != nil {
-			if p := f.ref(from); p != nil {
-				n, r = f.num(from), p
-			}
-		}
-	case s.Origin >= 0:
-		// The reference a slot held on entry, if it holds it still.
-		o := f.slot(s.Origin)
-		if p := f.ref(o); p != nil && (s.Load || w == f.num(o)) {
-			if o == at && f.dst == f.stack {
-				return nil, 0, nil, false
-			}
-			n, r = f.num(o), p
-		}
-	}
-	return at, n, r, true
+	return at, w, false, false, true
 }
 
-// write writes a slot's words, and reports 1 if it held a reference or
-// holds one now.
-func (f *exitFrame) write(at unsafe.Pointer, n uint64, r unsafe.Pointer) (refs int) {
-	if r != nil || f.ref(at) != nil {
+// write writes a slot's 8-byte NaN-boxed value, and reports 1 if it held a
+// heap reference or holds one now.
+func (f *exitFrame) write(at unsafe.Pointer, n uint64) (refs int) {
+	prev := *(*uint64)(at)
+	if (n>>48) == f.enc.HeapRefPrefix || (prev>>48) == f.enc.HeapRefPrefix {
 		refs = 1
 	}
-	*(*uint64)(unsafe.Add(at, int(f.enc.NumOffset))) = n
-	*(*unsafe.Pointer)(unsafe.Add(at, int(f.enc.RefOffset))) = r
+	*(*uint64)(at) = n
 	return refs
 }
 
 // asPointer is the address a word holds, as a pointer: native code's words
 // are addresses Go's memory holds still (ssa's origin.go).
 func asPointer(w *uint64) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(w)) }
+
+// cagePtr resolves compressed engine-heap reference ref against *cageBase
+// using unsafe.Add so checkptr=2 sees pointer provenance from the cage base.
+func cagePtr(cageBase *uintptr, ref uint32) unsafe.Pointer {
+	base := *(*unsafe.Pointer)(unsafe.Pointer(cageBase))
+	return unsafe.Add(base, uintptr(ref)<<3)
+}
 
 // ExpandCall writes the state of the native call ctx's code is making, if
 // it described it (abi.Context's CallState), into ctx as the call's code had
@@ -574,7 +588,6 @@ func clearCompact(ctx *abi.Context, d *abi.ExitFrame, locals, stack, dst unsafe.
 	for i := range n {
 		p := unsafe.Add(from, i*int(size))
 		*(*uint64)(unsafe.Add(p, int(d.Enc.NumOffset))) = d.Enc.Undefined
-		*(*unsafe.Pointer)(unsafe.Add(p, int(d.Enc.RefOffset))) = nil
 	}
 }
 
@@ -680,31 +693,16 @@ func CallSlotsOf(run *abi.Context, st *abi.CallState, locals, stack unsafe.Point
 	}
 }
 
-// callRecord is the words of native call record rec (abi.CallRecord):
-// its number word where Num says, or of the frame's slot the call wrote
-// it to (At); its pointer word of that slot if Ref, else from its
-// shadow's source, else its origin's.
+// callRecord is the 8-byte NaN-boxed word of native call record rec
+// (abi.CallRecord): where Num says, or of the frame's slot the call wrote it
+// to (At).
 func (f *exitFrame) callRecord(rec *abi.CallRecord) (n uint64, r unsafe.Pointer) {
 	if rec.Num.Kind != abi.ExitNone {
 		n = f.word(rec.Num)
 	} else {
-		n = f.num(unsafe.Pointer(abi.CallRecordAt(f.stack, rec)))
+		n = *abi.CallRecordWordAt(f.stack, rec, f.enc)
 	}
-	switch {
-	case rec.Ref:
-		r = f.ref(unsafe.Pointer(abi.CallRecordAt(f.stack, rec)))
-	case rec.Shadow.Kind != abi.ExitNone:
-		fw := f.word(rec.Shadow)
-		if from := asPointer(&fw); from != nil {
-			r = f.ref(from)
-		}
-	case rec.Origin >= 0:
-		o := f.slot(rec.Origin)
-		if p := f.ref(o); p != nil && (rec.Load || n == f.num(o)) {
-			r = p
-		}
-	}
-	return n, r
+	return n, nil
 }
 
 // rehomeEntry is a slot of a poll's state (Rehome): where it is (at),
@@ -752,11 +750,14 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 	})
 	s.keepSources = srcs
 	for _, k := range h.DeadKeeps {
-		cell := ctx.KeepAt(int(d.Frame.KeepBase) + int(k))
-		if int(k) >= abi.MaxKeeps || cell.Ref == nil || slices.Contains(srcs, uintptr(unsafe.Pointer(cell))) {
+		if int(k) >= abi.MaxKeeps {
 			continue
 		}
-		*cell = abi.Slot{}
+		cell := ctx.KeepWordAt(int(d.Frame.KeepBase)+int(k), d.Frame.Enc)
+		if (*cell>>48) != d.Frame.Enc.HeapRefPrefix || slices.Contains(srcs, uintptr(unsafe.Pointer(cell))) {
+			continue
+		}
+		*cell = d.Frame.Enc.Undefined
 		emptied++
 	}
 	return emptied
@@ -799,10 +800,9 @@ func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
 	some := false
 	for i := range h.Slots {
 		x := f.rehomeOf(&h.Slots[i], h.Marks[i])
-		if x.src == nil && x.ref == nil && f.num(x.at) == x.num && f.ref(x.at) == nil {
-			// A primitive the slot holds already, as after the poll
-			// before: nothing to write, every poll of a loop whose
-			// registers hold numbers.
+		if x.src == nil && f.num(x.at) == x.num {
+			// A value the slot holds already, as after the poll before:
+			// nothing to write.
 			x.same = true
 		}
 		es = append(es, x)
@@ -820,21 +820,12 @@ func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
 				if !s.rehomeWritable(&f, x) {
 					continue
 				}
-				f.rehomeLoad(x)
-				if f.num(x.at) != x.num || f.ref(x.at) != x.ref {
-					f.write(x.at, x.num, x.ref)
+				if f.num(x.at) != x.num {
+					f.write(x.at, x.num)
 					written++
 				}
-				if x.win != nil && (f.num(x.win) != x.num || f.ref(x.win) != x.ref) {
-					f.write(x.win, x.num, x.ref)
-				}
-				if x.shadow.Kind != abi.ExitNone {
-					w := uint64(uintptr(x.at))
-					if x.shadow.Kind == abi.ExitReg {
-						*f.reg(x.shadow.N) = w
-					} else {
-						*f.spill(x.shadow.N) = w
-					}
+				if x.win != nil && f.num(x.win) != x.num {
+					f.write(x.win, x.num)
 				}
 			}
 		}
@@ -922,40 +913,28 @@ func (f *exitFrame) rehomeOf(e *abi.ExitSlot, mark uint8) rehomeEntry {
 	if i := e.Slot; i >= 0 && i < f.d.FrameLocals && int(i) < len(f.d.RegHomes) && f.d.RegHomes[i] >= 0 {
 		x.win = f.dstSlot(i)
 	}
-	if big, _ := e.Value.IsBig(); big {
-		num, ref := f.big(e.Value)
-		x.num, x.ref = num, *(*unsafe.Pointer)(unsafe.Pointer(&ref))
+	if big, unsigned := e.Value.IsBig(); big {
+		var bits uint64
+		if e.Value.Kind != abi.ExitI64Spill && e.Value.Kind != abi.ExitU64Spill {
+			bits = *f.reg(e.Value.N & 31)
+		} else {
+			bits = f.spill64(e.Value.N)
+		}
+		if v, fits := f.enc.ShortBigIntValue(bits, unsigned); fits {
+			x.num = v
+		} else {
+			x.mark |= abi.RehomePinned
+		}
 		return x
 	}
-	w := f.word(e.Value)
-	x.num = w
-	switch {
-	case e.Shadow.Kind != abi.ExitNone:
-		fw := f.word(e.Shadow)
-		from := asPointer(&fw)
-		x.src, x.shadow = from, e.Shadow
-		x.same = from == x.at
-		x.loaded = from == nil
-	case e.Origin >= 0:
-		o := f.slot(e.Origin)
-		if p := f.ref(o); p != nil && (e.Load || w == f.num(o)) {
-			x.src, x.num, x.ref = o, f.num(o), p
-			x.same = o == x.at
-		}
-	}
+	x.num = f.word(e.Value)
 	return x
 }
 
-// rehomeLoad reads the words x's value is where its source is, if it has
-// not: the reference there, if any, with its number word.
+// rehomeLoad is a no-op under the single-word engine-heap representation:
+// rehomeOf already holds the full 8-byte NaN-boxed word in x.num.
 func (f *exitFrame) rehomeLoad(x *rehomeEntry) {
-	if x.loaded {
-		return
-	}
 	x.loaded = true
-	if p := f.ref(x.src); p != nil {
-		x.num, x.ref = f.num(x.src), p
-	}
 }
 
 // kept reports whether p, a value's source, is where the collector keeps
@@ -1021,34 +1000,34 @@ func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) (held unsafe.Poin
 		return nil, 0
 	}
 	if w := st.Callees[k]; w&abi.CalleePair != 0 {
-		k = uint64(w>>1) + 1
+		k = uint64(w&^abi.CalleePair) + 1
 	} else if w == 0 {
 		return nil, uintptr(*abi.HeaderWord(stack, st.Frame, abi.LevelCallCallee))
 	}
-	return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[k])), 0
+	return nil, st.Callees[k]
 }
 
 // ConstructedOf is the class that the construction whose state is st, made
 // by a level whose operands' first is stack, constructs with, where its
 // callee runs another's code -- the class it extends, it having no
-// constructor of its own (CalledFunctionOf) -- and nil for any other call.
-func ConstructedOf(st *abi.CallState, stack unsafe.Pointer) unsafe.Pointer {
+// constructor of its own (CalledFunctionOf) -- and 0 for any other call.
+func ConstructedOf(st *abi.CallState, stack unsafe.Pointer) uintptr {
 	k, ok := calleeOf(st, stack)
 	if !ok || st.Callees[k]&abi.CalleePair == 0 {
-		return nil
+		return 0
 	}
-	return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[st.Callees[k]>>1]))
+	return st.Callees[st.Callees[k]&^abi.CalleePair]
 }
 
 // Constructed is ConstructedOf of the native call ctx's code is making, as
 // CalledFunction is CalledFunctionOf.
-func Constructed(ctx *abi.Context) unsafe.Pointer {
+func Constructed(ctx *abi.Context) uintptr {
 	at := &ctx.CallState
 	if *at == 0 {
 		at = &ctx.CallLast
 	}
 	if *at == 0 {
-		return nil
+		return 0
 	}
 	return ConstructedOf((*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at)))), ctx.Stack)
 }
@@ -1119,29 +1098,11 @@ func ExpandGoCall(ctx *abi.Context) int32 {
 			}
 		case abi.GoArgBool:
 			n = enc.False
-			if *(*uint32)(ctx.Word(a.At)) != 0 {
+			if uint32(*(*uint64)(ctx.Word(a.At))) != 0 {
 				n = enc.True
 			}
 		}
-		var r unsafe.Pointer
-		if a.Ref != abi.GoRefNone && !(a.Number && n < abi.NumberLimit) {
-			switch a.Ref {
-			case abi.GoRefSource:
-				if from := *(*unsafe.Pointer)(ctx.Word(a.From)); from != nil {
-					r = *(*unsafe.Pointer)(unsafe.Add(from, enc.RefOffset))
-				}
-			case abi.GoRefSlotSource:
-				r = *(*unsafe.Pointer)(unsafe.Add(goSlot(ctx, enc, st.Frame, a), enc.RefOffset))
-			case abi.GoRefKeep:
-				r = ctx.KeepAt(int(a.From)).Ref
-			case abi.GoRefOrigin:
-				o := goSlot(ctx, enc, st.Frame, a)
-				if p := *(*unsafe.Pointer)(unsafe.Add(o, enc.RefOffset)); p != nil && (a.Load || n == *(*uint64)(unsafe.Add(o, enc.NumOffset))) {
-					r = p
-				}
-			}
-		}
-		ctx.GoArgs[i] = abi.GoArg{Num: n, Ref: uintptr(r)}
+		ctx.GoArgs[i] = abi.GoArg{Num: n}
 	}
 	return st.Fail
 }
@@ -1161,8 +1122,10 @@ func goSlot(ctx *abi.Context, enc *abi.Encoding, frame *abi.ExitFrame, a *abi.Go
 		}
 		return unsafe.Add(unsafe.Pointer(&ctx.This), -int(enc.NumOffset))
 	}
-	cell := *(*unsafe.Pointer)(unsafe.Add(upvalues(ctx.Stack, frame), int(a.From)*8))
-	return *(*unsafe.Pointer)(unsafe.Add(cell, int(enc.UpvalueSlot)))
+	cellRef := *(*uint32)(unsafe.Add(upvalues(ctx.Stack, frame), int(a.From)*4))
+	cellPtr := cagePtr(&ctx.CageBase, cellRef)
+	slotRef := *(*uint32)(unsafe.Add(cellPtr, int(enc.HeaderAux32)))
+	return cagePtr(&ctx.CageBase, slotRef)
 }
 
 // upvalues is the captured bindings' cells of the level whose operands'

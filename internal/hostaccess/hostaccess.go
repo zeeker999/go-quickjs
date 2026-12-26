@@ -17,9 +17,11 @@ var (
 	// VM is the VM runtime of a *quickjs.Runtime.
 	VM func(rt any) *vm.Runtime
 	// Wrap is a VM value as the quickjs.Value of a *quickjs.Runtime, and
-	// Unwrap the VM value of a quickjs.Value.
-	Wrap   func(rt any, v vm.Value) any
-	Unwrap func(v any) vm.Value
+	// Unwrap the VM value of a quickjs.Value. ValueVM is the VM runtime
+	// owning a quickjs.Value, or nil for a primitive made without one.
+	Wrap    func(rt any, v vm.Value) any
+	Unwrap  func(v any) vm.Value
+	ValueVM func(v any) *vm.Runtime
 	// EvalInternal evaluates a script of the module's own in a
 	// *quickjs.Runtime, as EvalFile does but compiled as though the runtime
 	// had no debugger: one made WithDebugger neither lists it nor stops in

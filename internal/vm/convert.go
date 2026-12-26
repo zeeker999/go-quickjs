@@ -4,8 +4,8 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 )
 
@@ -44,7 +44,7 @@ func (r *Runtime) toPrimitive(v Value, h hint) (Value, error) {
 
 	// A Symbol.toPrimitive method overrides the whole algorithm.
 	symKey := r.atoms.internSymbol(r.wellKnown.toPrimitive)
-	if method, ok := plainConversion[struct{}](o, symKey, h); ok {
+	if method, ok := plainConversion[struct{}](r, o, symKey, h); ok {
 		return r.convertMethods(v, h, method, true)
 	}
 	exotic, err := r.getProp(o, symKey, v)
@@ -52,10 +52,10 @@ func (r *Runtime) toPrimitive(v Value, h hint) (Value, error) {
 		return Undefined, err
 	}
 	if !exotic.IsNullish() {
-		if !isCallable(exotic) {
+		if !r.isCallable(exotic) {
 			return Undefined, r.throwTypeError("Symbol.toPrimitive is not a function")
 		}
-		res, err := r.call(exotic, v, []Value{Str(NewString(h.String()))})
+		res, err := r.call(exotic, v, []Value{Str(r.newString(h.String()))})
 		if err != nil {
 			return Undefined, err
 		}
@@ -72,18 +72,18 @@ func (r *Runtime) toPrimitive(v Value, h hint) (Value, error) {
 // while checking that no Symbol.toPrimitive overrides it. Even after
 // finding the method the symbol must be absent up to the end of the
 // chain. An accessor or an exotic object leaves both reads to getProp.
-func plainConversion[_ any](o *Object, sym Atom, h hint) (Value, bool) {
+func plainConversion[_ any](r *Runtime, o Object, sym Atom, h hint) (Value, bool) {
 	name := atomValueOf
 	if h == hintString {
 		name = atomToString
 	}
-	for ; o != nil; o = o.proto() {
-		if o.class != ClassObject {
+	for ; o != 0; o = r.objProto(o) {
+		if r.objClass(o) != ClassObject {
 			return Undefined, false
 		}
 		i := int32(-1)
-		if o.shapeIndex() == nil {
-			for j, p := range o.keys() {
+		if r.objShapeIndex(o) == nil {
+			for j, p := range r.objKeys(o) {
 				if p.key == sym {
 					return Undefined, false
 				}
@@ -92,23 +92,23 @@ func plainConversion[_ any](o *Object, sym Atom, h hint) (Value, bool) {
 				}
 			}
 		} else {
-			if o.findOwn(sym) >= 0 {
+			if r.objFindOwn(o, sym) >= 0 {
 				return Undefined, false
 			}
-			i = o.findOwn(name)
+			i = r.objFindOwn(o, name)
 		}
 		if i < 0 {
 			continue
 		}
-		if o.shape.keys[i].flags&(propAccessor|propPrivate|propUninit) != 0 {
+		if r.objShape(o).keys[i].flags&(propAccessor|propPrivate|propUninit) != 0 {
 			return Undefined, false
 		}
-		for p := o.proto(); p != nil; p = p.proto() {
-			if p.class != ClassObject || p.findOwn(sym) >= 0 {
+		for p := r.objProto(o); p != 0; p = r.objProto(p) {
+			if r.objClass(p) != ClassObject || r.objFindOwn(p, sym) >= 0 {
 				return Undefined, false
 			}
 		}
-		return o.vals()[i], true
+		return r.objVals(o)[i], true
 	}
 	return Undefined, false
 }
@@ -138,7 +138,7 @@ func (r *Runtime) convertMethods(v Value, h hint, method Value, known bool) (Val
 				return Undefined, err
 			}
 		}
-		if !isCallable(method) {
+		if !r.isCallable(method) {
 			continue
 		}
 		res, err := callConversion[struct{}](r, method, v)
@@ -167,7 +167,7 @@ func (r *Runtime) toNumber(v Value) (float64, error) {
 		}
 		return 0, nil
 	case KindString:
-		return jsnum.ToNumber(v.String().Go()), nil
+		return jsnum.ToNumber(r.strGo(v.String())), nil
 	case KindSymbol:
 		return 0, r.throwTypeError("cannot convert a symbol to a number")
 	case KindBigInt:
@@ -208,13 +208,13 @@ func (r *Runtime) toNumeric(v Value) (Value, error) {
 
 // toString implements the ToString abstract operation.
 // numberString is ToString of a number.
-func (r *Runtime) numberString(f float64) *String {
+func (r *Runtime) numberString(f float64) String {
 	// -0 is "0" as much as 0 is, so it may take 0's string.
 	if i := uint32(f); float64(i) == f && i < 1024 {
 		return r.intString(i)
 	}
 	if r.meter != nil {
-		return formatNumber(f)
+		return r.formatNumber(f)
 	}
 	// Any other number a program formats again comes from the number
 	// string cache, V8-like (src/objects/number-string-cache-inl.h): a
@@ -237,10 +237,10 @@ func (r *Runtime) numberString(f float64) *String {
 		at = (uint32(bits) ^ uint32(bits>>32)) * 0x9E3779B9 >> (32 - numberStringsBits)
 	}
 	e := &r.numberStrings[at]
-	if e.text != nil && e.key == bits {
+	if e.text != 0 && e.key == bits {
 		return e.text
 	}
-	s := formatNumber(f)
+	s := r.formatNumber(f)
 	if e.candidate == bits {
 		e.key, e.text = bits, s
 	} else {
@@ -260,47 +260,31 @@ const (
 // second miss admits.
 type numberStringEntry struct {
 	candidate, key uint64
-	text           *String
+	text           String
 }
 
-// formatNumber is ToString of a number, written into a String of its own.
-func formatNumber(f float64) *String {
-	// A safe integer is written into the String's own allocation. Anything
-	// else is formatted as a Go string, which the String keeps; either is
-	// ASCII, with nothing to scan for.
+// formatNumber is ToString of a number, written into a FlatASCIIString in r.heap.
+func (r *Runtime) formatNumber(f float64) String {
 	if i := int64(f); float64(i) == f && f > -1<<53 && f < 1<<53 {
-		// A safe integer has at most sixteen digits and a sign.
-		// Format it directly into the bytes beside its string header.
-		roomSize := 16
-		if i <= -1_000_000_000_000_000 {
-			roomSize++
-		}
-		s, room := newStringBytes(roomSize)
-		b := jsnum.IntDigits(room, i)
-		s.setBytes(b)
-		s.length, s.ascii = len(b), true
-		return s
+		var buf [24]byte
+		return r.asciiString(jsnum.IntDigits(buf[:], i))
 	}
-	// Anything else is written the same way, into the String's own room.
 	var buf [32]byte
-	return asciiString(jsnum.AppendFloat(buf[:0], f))
+	return r.asciiString(jsnum.AppendFloat(buf[:0], f))
 }
 
-// asciiString is a String of ASCII bytes, which are copied: into the String's
-// own allocation when they are few enough, as a number's always are. Nothing
-// about them has to be found out by a scan.
-func asciiString(b []byte) *String {
+// asciiString returns a String in r.heap for ASCII bytes b (using immortal
+// refs for len <= 1, otherwise allocating a FlatASCIIString).
+func (r *Runtime) asciiString(b []byte) String {
 	n := len(b)
 	if n == 0 {
-		return emptyString
+		return r.emptyStr()
 	}
-	if n > 72 {
-		return &String{s: string(b), length: n, ascii: true}
+	if n == 1 {
+		return String(r.heap.ImmortalRefs().Chars[b[0]])
 	}
-	out, room := newStringBytes(n)
+	out, room := r.newFlatASCII(n)
 	copy(room, b)
-	out.s = unsafe.String(unsafe.SliceData(room), n)
-	out.length, out.ascii = n, true
 	return out
 }
 
@@ -308,7 +292,7 @@ func asciiString(b []byte) *String {
 // by -- what for-in and Object.keys give it -- remembered with its atom, so
 // that reading the property by it, o[k], finds the atom without looking
 // the name up.
-func (r *Runtime) keyString(k Atom) *String {
+func (r *Runtime) keyString(k Atom) String {
 	s := r.keyText(k)
 	r.keyPut(keyAtom{s: s, atom: k})
 	return s
@@ -320,19 +304,19 @@ func (r *Runtime) keyString(k Atom) *String {
 // of a line of the table for every key of the document, where a direct
 // mapped table's write had cost nothing; a key such a function does read
 // a property by is remembered at that read, as any string is.
-func (r *Runtime) keyText(k Atom) *String {
-	var s *String
+func (r *Runtime) keyText(k Atom) String {
+	var s String
 	switch {
 	case k.IsIndex() && k.Index() < 1024:
 		s = r.intString(k.Index())
 	case k.IsIndex():
-		s = NewString(r.atoms.name(k))
+		s = r.newString(r.atoms.name(k))
 	default:
 		if i := int(k); i < len(r.keyStrings) {
 			s = r.keyStrings[i]
 		}
-		if s == nil {
-			s = NewString(r.atoms.name(k))
+		if s == 0 {
+			s = r.newString(r.atoms.name(k))
 			if int(k) >= len(r.keyStrings) {
 				r.keyStrings = slices.Grow(r.keyStrings, int(k)+1-len(r.keyStrings))[:int(k)+1]
 			}
@@ -353,7 +337,8 @@ func (r *Runtime) keyText(k Atom) *String {
 // next is, in the first entry of a set, the way the set's next new entry
 // takes (keyPut); in the others, nothing. It is in the padding after none.
 type keyAtom struct {
-	s    *String
+	s    String
+	_pad uint32
 	atom Atom
 	none bool
 	next uint8
@@ -387,8 +372,8 @@ const (
 
 // keySet is the index in keyAtoms of the first entry of key string s's set,
 // by its address (keySetOf).
-func keySet(s *String) uint64 {
-	return keySetOf(uint64(uintptr(unsafe.Pointer(s))))
+func keySet(s String) uint64 {
+	return keySetOf(uint64(s) << 3)
 }
 
 // keySetOf is keySet of a string at address p: its 16-byte granule
@@ -408,7 +393,7 @@ func keySetOf(p uint64) uint64 {
 }
 
 // keyFind is s's entry in keyAtoms, or nil where it has none.
-func (r *Runtime) keyFind(s *String) *keyAtom {
+func (r *Runtime) keyFind(s String) *keyAtom {
 	w := (*[keyWays]keyAtom)(r.keyAtoms[keySet(s):])
 	for i := range w {
 		if w[i].s == s {
@@ -446,18 +431,18 @@ const keySlotMul = 0x9E3779B97F4A7C15
 // string over and over -- an index for-in hands out, a counter joined to a
 // name -- so each is made once per runtime; a string is never changed, so it
 // can be shared.
-func (r *Runtime) intString(i uint32) *String {
-	if r.intStrings != nil && r.intStrings[i] != nil {
+func (r *Runtime) intString(i uint32) String {
+	if r.intStrings != nil && r.intStrings[i] != 0 {
 		return r.intStrings[i]
 	}
 	return r.makeIntString(i)
 }
 
-func (r *Runtime) makeIntString(i uint32) *String {
+func (r *Runtime) makeIntString(i uint32) String {
 	if r.intStrings == nil {
-		r.intStrings = new([1024]*String)
+		r.intStrings = new([1024]String)
 	}
-	s := NewString(strconv.FormatUint(uint64(i), 10))
+	s := r.newString(strconv.FormatUint(uint64(i), 10))
 	r.intStrings[i] = s
 	return s
 }
@@ -468,10 +453,10 @@ var words = [4]string{"undefined", "null", "false", "true"}
 // wordString is the string of undefined, null, false or true, by its index
 // in words, made once per runtime: `"" + flag` and String(x) of these are
 // common enough that a string each time showed.
-func (r *Runtime) wordString(i int) *String {
+func (r *Runtime) wordString(i int) String {
 	s := r.wordStrings[i]
-	if s == nil {
-		s = NewString(words[i])
+	if s == 0 {
+		s = r.newString(words[i])
 		r.wordStrings[i] = s
 	}
 	return s
@@ -481,62 +466,42 @@ func (r *Runtime) wordString(i int) *String {
 // of the runtime's own for an ASCII character, made the first time each is
 // asked for -- s[i], charAt and split("") make them over and over -- and a
 // substring otherwise.
-func (r *Runtime) unitString(s *String, i int) *String {
-	if !s.ascii && s.length > 1 && (i == 0 || i == s.length-1) && s.units16() == nil {
-		u := s.edgeUnit(i == 0)
+func (r *Runtime) unitString(s String, i int) String {
+	if !r.strASCII(s) && r.strLen(s) > 1 && (i == 0 || i == r.strLen(s)-1) && r.heap.CachedUnits16View(heap.Ref(s)) == nil {
+		u := r.strEdgeUnit(s, i == 0)
 		if u < 128 {
 			return r.asciiCharString(byte(u))
 		}
 		if u < 256 {
 			return r.latin1CharString(byte(u))
 		}
-		return fromUnits([]uint16{u})
+		return r.fromUnits([]uint16{u})
 	}
-	switch u := s.CharCodeAt(i); {
+	switch u := r.strCharCodeAt(s, i); {
 	case u < 128:
 		return r.asciiCharString(byte(u))
 	case u < 256:
 		return r.latin1CharString(byte(u))
 	}
-	return r.kept(s, s.Substring(i, i+1))
+	return r.kept(s, r.strSubstring(s, i, i+1))
 }
 
-// asciiCharString is the runtime's string of one ASCII character.
-func (r *Runtime) asciiCharString(b byte) *String {
-	if r.charStrings == nil {
-		r.charStrings = new([128]*String)
-	}
-	s := r.charStrings[b]
-	if s == nil {
-		s = asciiString([]byte{b})
-		r.charStrings[b] = s
-	}
-	return s
+// asciiCharString returns the process-wide immortal String of one ASCII byte.
+func (r *Runtime) asciiCharString(b byte) String {
+	return String(r.heap.ImmortalRefs().Chars[b])
 }
 
-// latin1CharString is the runtime's string of one Latin-1 character past
-// ASCII, code unit u from 128 to 255, as V8 keeps its single-character
-// strings: a script that makes strings of bytes, a character at a time --
-// PDF.js's decrypted fonts, String.fromCharCode(eexec[i]) -- had a string
-// made for each.
-func (r *Runtime) latin1CharString(u byte) *String {
-	if r.latin1Strings == nil {
-		r.latin1Strings = new([128]*String)
-	}
-	s := r.latin1Strings[u-128]
-	if s == nil {
-		s = fromUnits([]uint16{uint16(u)})
-		r.latin1Strings[u-128] = s
-	}
-	return s
+// latin1CharString returns the process-wide immortal String of one Latin-1 byte (128..255).
+func (r *Runtime) latin1CharString(u byte) String {
+	return String(r.heap.ImmortalRefs().Chars[u])
 }
 
-func (r *Runtime) toString(v Value) (*String, error) {
+func (r *Runtime) toString(v Value) (String, error) {
 	switch v.Kind() {
 	case KindString:
 		return v.String(), nil
 	case KindNumber:
-		return r.numberString(v.num), nil
+		return r.numberString(v.Number()), nil
 	case KindUndefined:
 		return r.wordString(0), nil
 	case KindNull:
@@ -549,19 +514,19 @@ func (r *Runtime) toString(v Value) (*String, error) {
 	case KindSymbol:
 		// A symbol must be converted explicitly with String(), never
 		// implicitly, so that a typo in a template literal is caught.
-		return nil, r.throwTypeError("cannot convert a symbol to a string")
+		return 0, r.throwTypeError("cannot convert a symbol to a string")
 	case KindBigInt:
 		return r.bigStringOf(v, 10)
 	}
 	p, err := r.toPrimitive(v, hintString)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if p.Kind() == v.Kind() {
 		// toPrimitive returns anything that is not an object unchanged, so a
 		// kind the switch above does not handle would recur forever. Nothing a
 		// script can name reaches here; an engine bug might.
-		return nil, r.throwTypeError("cannot convert %s to a string", r.describe(v))
+		return 0, r.throwTypeError("cannot convert %s to a string", r.describe(v))
 	}
 	return r.toString(p)
 }
@@ -588,7 +553,7 @@ func (r *Runtime) toPropertyKey(v Value) (Atom, error) {
 	if err != nil {
 		return 0, err
 	}
-	return r.atoms.intern(s.Go()), nil
+	return r.atoms.intern(r.strGo(s)), nil
 }
 
 // stringKey is the atom of key string s, made where it has none: the one
@@ -597,11 +562,11 @@ func (r *Runtime) toPropertyKey(v Value) (Atom, error) {
 // every evaluation -- { [k]: v }, o[k] = v -- is not looked up in the atom
 // table's maps each time. An entry that says s names no atom is written
 // over by keyPut, which finds it: interning has made one.
-func (r *Runtime) stringKey(s *String) Atom {
+func (r *Runtime) stringKey(s String) Atom {
 	if e := r.keyFind(s); e != nil && !e.none {
 		return e.atom
 	}
-	a := r.atoms.intern(s.Go())
+	a := r.atoms.intern(r.strGo(s))
 	r.keyPut(keyAtom{s: s, atom: a})
 	return a
 }
@@ -617,7 +582,7 @@ type propertyName struct {
 	// that keyFor does not look again.
 	noAtom bool
 	name   string
-	sym    *Symbol
+	sym    Symbol
 }
 
 // toPropertyName converts a key as toPropertyKey does, with the same calls
@@ -637,7 +602,7 @@ func (r *Runtime) toPropertyName(v Value) (propertyName, error) {
 				return propertyName{atom: e.atom, hasAtom: true}, nil
 			}
 			if e.atom == r.atoms.next() {
-				return propertyName{name: s.Go(), noAtom: true}, nil
+				return propertyName{name: r.strGo(s), noAtom: true}, nil
 			}
 		}
 		// Its atom remembered with the string, for its next conversion: a
@@ -645,7 +610,7 @@ func (r *Runtime) toPropertyName(v Value) (propertyName, error) {
 		// a lookup of the atom table's map each time, a third of the in
 		// operator's time. So is a key that has none, while the table gains
 		// no atom: k in o, o[k], of keys no object has.
-		name := s.Go()
+		name := r.strGo(s)
 		if a, ok := r.atoms.lookup(name); ok {
 			r.keyPut(keyAtom{s: s, atom: a})
 			return propertyName{atom: a, hasAtom: true}, nil
@@ -666,21 +631,21 @@ func (r *Runtime) toPropertyName(v Value) (propertyName, error) {
 	if err != nil {
 		return propertyName{}, err
 	}
-	return propertyName{name: s.Go()}, nil
+	return propertyName{name: r.strGo(s)}, nil
 }
 
 // keyFor is the atom a name has, for reading, testing or deleting a property
 // of o; false means it has none, and so o has no such property. A proxy on
 // o's chain is asked about any key at all, and a deferred module namespace
 // is evaluated by any string key, so there one is made.
-func (r *Runtime) keyFor(o *Object, n propertyName) (Atom, bool) {
+func (r *Runtime) keyFor(o Object, n propertyName) (Atom, bool) {
 	if n.hasAtom {
 		return n.atom, true
 	}
 	var a Atom
 	var ok bool
 	switch {
-	case n.sym != nil:
+	case n.sym != 0:
 		a, ok = r.atoms.bySymbol[n.sym]
 	case !n.noAtom:
 		a, ok = r.atoms.lookup(n.name)
@@ -688,9 +653,9 @@ func (r *Runtime) keyFor(o *Object, n propertyName) (Atom, bool) {
 	if ok {
 		return a, true
 	}
-	for p := o; p != nil; p = p.proto() {
-		if proxyOf(p) != nil || p.class == ClassModuleNamespace {
-			if n.sym != nil {
+	for p := o; p != 0; p = r.objProto(p) {
+		if r.proxyOf(p) != nil || r.objClass(p) == ClassModuleNamespace {
+			if n.sym != 0 {
 				return r.atoms.internSymbol(n.sym), true
 			}
 			return r.atoms.intern(n.name), true
@@ -700,7 +665,7 @@ func (r *Runtime) keyFor(o *Object, n propertyName) (Atom, bool) {
 }
 
 // protoOfPrimitive is where a property of a primitive is looked for.
-func (r *Runtime) protoOfPrimitive(v Value) *Object {
+func (r *Runtime) protoOfPrimitive(v Value) Object {
 	switch v.Kind() {
 	case KindString:
 		return r.proto.str
@@ -713,36 +678,36 @@ func (r *Runtime) protoOfPrimitive(v Value) *Object {
 	case KindBigInt:
 		return r.proto.bigint
 	}
-	return nil
+	return 0
 }
 
 // toObject implements ToObject, wrapping a primitive in its object form.
-func (r *Runtime) toObject(v Value) (*Object, error) {
+func (r *Runtime) toObject(v Value) (Object, error) {
 	switch v.Kind() {
 	case KindObject:
 		return v.Object(), nil
 	case KindString:
-		o := newObject(r.proto.str, ClassStringWrapper)
-		o.setData(v.String())
+		o := r.newObj(r.proto.str, ClassStringWrapper)
+		r.setStringWrapper(o, v.String())
 		return o, nil
 	case KindNumber:
-		o := newObject(r.proto.number, ClassNumberWrapper)
-		o.setData(v.Number())
+		o := r.newObj(r.proto.number, ClassNumberWrapper)
+		r.objSetData(o, v.Number())
 		return o, nil
 	case KindBool:
-		o := newObject(r.proto.boolean, ClassBooleanWrapper)
-		o.setData(v.BoolValue())
+		o := r.newObj(r.proto.boolean, ClassBooleanWrapper)
+		r.objSetData(o, v.BoolValue())
 		return o, nil
 	case KindSymbol:
-		o := newObject(r.proto.symbol, ClassSymbolWrapper)
-		o.setData(v.Symbol())
+		o := r.newObj(r.proto.symbol, ClassSymbolWrapper)
+		r.objSetData(o, &symbolBox{sym: v.Symbol()})
 		return o, nil
 	case KindBigInt:
-		o := newObject(r.proto.bigint, ClassBigIntWrapper)
-		o.setData(v.BigInt())
+		o := r.newObj(r.proto.bigint, ClassBigIntWrapper)
+		r.objSetData(o, &bigIntBox{v: v})
 		return o, nil
 	}
-	return nil, r.throwTypeError("cannot convert %s to an object", v.Kind())
+	return 0, r.throwTypeError("cannot convert %s to an object", v.Kind())
 }
 
 // toInt32, toUint32 and toInteger are the numeric conversions the operators
@@ -781,7 +746,7 @@ func (r *Runtime) toUint32(v Value) (uint32, error) {
 // It is written to be inlined: with two returns it costs more than the
 // compiler inlines.
 func (r *Runtime) toInteger(v Value) (f float64, err error) {
-	if f = v.num; float64(int64(f)) != f {
+	if f = v.Number(); float64(int64(f)) != f {
 		f, err = r.toIntegerOf(v)
 	}
 	return
@@ -831,11 +796,6 @@ func (r *Runtime) toIndex(v Value) (int64, error) {
 	return int64(n), nil
 }
 
-// isCallable reports whether a value can be called.
-func isCallable(v Value) bool {
-	return v.IsObject() && v.Object().IsCallable()
-}
-
 // ---------------------------------------------------------------------------
 // Comparison
 // ---------------------------------------------------------------------------
@@ -849,7 +809,7 @@ func isCallable(v Value) bool {
 func (r *Runtime) looseEquals(a, b Value) (bool, error) {
 	ak, bk := a.Kind(), b.Kind()
 	if ak == bk {
-		return a.StrictEquals(b), nil
+		return r.StrictEquals(a, b), nil
 	}
 
 	switch {
@@ -859,21 +819,21 @@ func (r *Runtime) looseEquals(a, b Value) (bool, error) {
 	// Annex B: document.all is == to null and undefined, and to nothing
 	// else it would not otherwise be.
 	case ak == KindObject && (bk == KindNull || bk == KindUndefined):
-		return a.Object().flags&objHTMLDDA != 0, nil
+		return r.objFlags(a.Object())&objHTMLDDA != 0, nil
 	case bk == KindObject && (ak == KindNull || ak == KindUndefined):
-		return b.Object().flags&objHTMLDDA != 0, nil
+		return r.objFlags(b.Object())&objHTMLDDA != 0, nil
 
 	case ak == KindNumber && bk == KindString:
-		return a.Number() == jsnum.ToNumber(b.String().Go()), nil
+		return a.Number() == jsnum.ToNumber(r.strGo(b.String())), nil
 	case ak == KindString && bk == KindNumber:
-		return jsnum.ToNumber(a.String().Go()) == b.Number(), nil
+		return jsnum.ToNumber(r.strGo(a.String())) == b.Number(), nil
 
 	case ak == KindBigInt && bk == KindString:
-		o, ok, err := r.stringToBigInt(b.String().Go())
-		return ok && a.BigInt().Cmp(o) == 0, err
+		o, ok, err := r.stringToBigInt(r.strGo(b.String()))
+		return ok && r.bigValCmp(a, o) == 0, err
 	case ak == KindString && bk == KindBigInt:
-		o, ok, err := r.stringToBigInt(a.String().Go())
-		return ok && o.Cmp(b.BigInt()) == 0, err
+		o, ok, err := r.stringToBigInt(r.strGo(a.String()))
+		return ok && r.bigValCmp(o, b) == 0, err
 
 	case ak == KindBool:
 		n, err := r.toNumber(a)
@@ -907,21 +867,21 @@ func (r *Runtime) looseEquals(a, b Value) (bool, error) {
 		return r.looseEquals(p, b)
 
 	case ak == KindBigInt && bk == KindNumber:
-		return bigIntEqualsFloat(a.BigInt(), b.Number()), nil
+		return r.bigIntEqualsFloat(a, b.Number()), nil
 	case ak == KindNumber && bk == KindBigInt:
-		return bigIntEqualsFloat(b.BigInt(), a.Number()), nil
+		return r.bigIntEqualsFloat(b, a.Number()), nil
 	}
 	return false, nil
 }
 
 // bigIntEqualsFloat compares a BigInt with a number without losing precision,
 // which matters because a BigInt can exceed the exactly representable range.
-func bigIntEqualsFloat(b *BigInt, f float64) bool {
+func (r *Runtime) bigIntEqualsFloat(b Value, f float64) bool {
 	if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
 		return false
 	}
-	other, ok := bigIntFromFloat(f)
-	return ok && b.Cmp(other) == 0
+	other, ok := r.bigIntValFromFloat(f)
+	return ok && r.bigValCmp(b, other) == 0
 }
 
 // compare implements the relational operators.
@@ -951,7 +911,7 @@ func (r *Runtime) compare(a, b Value) (cmpResult, error) {
 	// Two strings compare by code unit, not numerically, which is why
 	// "10" < "9" is true.
 	if pa.IsString() && pb.IsString() {
-		switch c := pa.String().Compare(pb.String()); {
+		switch c := r.strCompare(pa.String(), pb.String()); {
 		case c < 0:
 			return cmpLess, nil
 		case c > 0:
@@ -996,14 +956,14 @@ func (r *Runtime) compareBigInt(a, b Value) (cmpResult, error) {
 		}
 		// Nothing but whitespace is an empty integer literal, which is zero;
 		// anything that is not an integer literal at all compares with nothing.
-		n, ok, err := r.stringToBigInt(s.String().Go())
+		n, ok, err := r.stringToBigInt(r.strGo(s.String()))
 		if err != nil {
 			return cmpUndefined, err
 		}
 		if !ok {
 			return cmpUndefined, nil
 		}
-		c := cmpFromInt(n.Cmp(other.BigInt()))
+		c := cmpFromInt(r.bigValCmp(n, other))
 		if !reverse {
 			return c, nil
 		}
@@ -1025,7 +985,7 @@ func (r *Runtime) compareBigInt(a, b Value) (cmpResult, error) {
 		}
 		return cmpEqual, nil
 	case a.IsBigInt() && b.IsBigInt():
-		return cmpFromInt(a.BigInt().Cmp(b.BigInt())), nil
+		return cmpFromInt(r.bigValCmp(a, b)), nil
 	case a.IsBigInt():
 		n, err := r.toNumber(b)
 		if err != nil {
@@ -1034,7 +994,7 @@ func (r *Runtime) compareBigInt(a, b Value) (cmpResult, error) {
 		if math.IsNaN(n) {
 			return cmpUndefined, nil
 		}
-		return cmpBigIntFloat(a.BigInt(), n), nil
+		return r.cmpBigIntFloat(a, n), nil
 	default:
 		n, err := r.toNumber(a)
 		if err != nil {
@@ -1044,7 +1004,7 @@ func (r *Runtime) compareBigInt(a, b Value) (cmpResult, error) {
 			return cmpUndefined, nil
 		}
 		// Reverse the comparison, since the BigInt is on the right.
-		switch cmpBigIntFloat(b.BigInt(), n) {
+		switch r.cmpBigIntFloat(b, n) {
 		case cmpLess:
 			return cmpGreater, nil
 		case cmpGreater:
@@ -1065,7 +1025,7 @@ func cmpFromInt(c int) cmpResult {
 }
 
 // cmpBigIntFloat compares a BigInt with a finite or infinite number.
-func cmpBigIntFloat(b *BigInt, f float64) cmpResult {
+func (r *Runtime) cmpBigIntFloat(b Value, f float64) cmpResult {
 	switch {
 	case math.IsInf(f, 1):
 		return cmpLess
@@ -1075,11 +1035,11 @@ func cmpBigIntFloat(b *BigInt, f float64) cmpResult {
 	// Compare against the truncated value, then break a tie using the
 	// fractional part, so that 1n < 1.5 is correct.
 	trunc := math.Trunc(f)
-	other, ok := bigIntFromFloat(trunc)
+	other, ok := r.bigIntValFromFloat(trunc)
 	if !ok {
 		return cmpUndefined
 	}
-	if c := b.Cmp(other); c != 0 {
+	if c := r.bigValCmp(b, other); c != 0 {
 		return cmpFromInt(c)
 	}
 	switch {
@@ -1096,7 +1056,7 @@ func cmpBigIntFloat(b *BigInt, f float64) cmpResult {
 // The instantiation keeps the helper outside the hot VM code.
 func callConversion[_ any](r *Runtime, method, receiver Value) (Value, error) {
 	if r.frameDepth < r.maxFrames && r.meter == nil {
-		if fd := method.Object().fn(); fd != nil && fd.closure != nil {
+		if fd := r.objFn(method.Object()); fd != nil && fd.closure != nil {
 			return r.callDirect(method, receiver, nil)
 		}
 	}

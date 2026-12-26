@@ -29,7 +29,9 @@ func (s *sorter) run(vals []Value) error {
 type sorter struct {
 	vals []Value
 	buf  []Value
-	cb   *regCallback // The kept comparator, or nil when less does the comparison.
+	cb   *regCallback // The kept comparator, or nil when less or cmp does the comparison.
+	r    *Runtime     // When non-nil, compares using r.compareForSort(..., cmp, &argv).
+	cmp  Value
 	less func(a, b Value) (bool, error)
 	err  error
 }
@@ -45,7 +47,8 @@ func (s *sorter) lessThan(a, b Value) bool {
 		if a.IsUndefined() || b.IsUndefined() {
 			return !a.IsUndefined()
 		}
-		v, err := cb.call([]Value{a, b})
+		argv := [2]Value{a, b}
+		v, err := cb.call(argv[:])
 		if err != nil {
 			s.err = err
 			return false
@@ -59,6 +62,15 @@ func (s *sorter) lessThan(a, b Value) bool {
 			return false
 		}
 		return n < 0
+	}
+	if s.r != nil {
+		var argv [2]Value
+		lt, err := s.r.compareForSort(a, b, s.cmp, &argv)
+		if err != nil {
+			s.err = err
+			return false
+		}
+		return lt
 	}
 	lt, err := s.less(a, b)
 	if err != nil {

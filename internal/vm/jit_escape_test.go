@@ -201,7 +201,7 @@ func jitAgreesForTestIn(t *testing.T, cfg Config, c jitStressConfig, setup strin
 			}
 			continue
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("%+v round %d (%s): got %s, interpreter %s", c, i, src, got, want)
 		}
 	}

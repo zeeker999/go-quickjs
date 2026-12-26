@@ -53,7 +53,7 @@ func entryWordCall(t *testing.T, r *Runtime, n int) uint64 {
 	t.Helper()
 	ins, _, _ := r.JITBridgeCounts()
 	v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n)))
-	if err != nil || v.String().Go() != entryWordWant(n) {
+	if err != nil || r.strGo(v.String()) != entryWordWant(n) {
 		t.Fatalf("caller(%d) = %v, %v; want %s", n, v, err, entryWordWant(n))
 	}
 	after, _, _ := r.JITBridgeCounts()
@@ -153,7 +153,7 @@ func TestJITEntryWordEvents(t *testing.T) {
 					for _, c := range []struct{ name, src, want string }{
 						{"f", "f(7)", "28"}, {"K", "new K(7).v", "28"}, {"kept", "kept(7, 1, 2)", "10"},
 					} {
-						if v, err := r.Run(compileForTest(t, "String("+c.src+")")); err != nil || v.String().Go() != c.want {
+						if v, err := r.Run(compileForTest(t, "String("+c.src+")")); err != nil || r.strGo(v.String()) != c.want {
 							t.Fatalf("%s = %v, %v; want %s", c.src, v, err, c.want)
 						}
 					}
@@ -205,7 +205,7 @@ func TestJITEntryWordInFlight(t *testing.T) {
 				r.jitStress = jitStressConfig{}
 				var gcl *closure
 				var old *jitRegEntry
-				r.global.setOwnRaw(r.atoms.intern("ev"), r.NewFunction("ev", 0, func(_ *Runtime, _ Value, _ []Value) (Value, error) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("ev"), r.NewFunction("ev", 0, func(_ *Runtime, _ Value, _ []Value) (Value, error) {
 					if gcl == nil {
 						// The warm-up's call, which feeds g's call of it.
 						return Undefined, nil
@@ -237,7 +237,7 @@ func TestJITEntryWordInFlight(t *testing.T) {
 					t.Helper()
 					ins, _, _ := r.JITBridgeCounts()
 					v, err := r.Run(compileForTest(t, fmt.Sprintf("String(gcaller(%d))", n)))
-					if err != nil || v.String().Go() != want(n) {
+					if err != nil || r.strGo(v.String()) != want(n) {
 						t.Fatalf("gcaller(%d) = %v, %v; want %s", n, v, err, want(n))
 					}
 					after, _, _ := r.JITBridgeCounts()
@@ -347,7 +347,7 @@ func TestJITBridgeBoundsKept(t *testing.T) {
 			r.SetJITBackground(false)
 			r.jitStress = jitStressConfig{}
 			keys := map[[2]int64]bool{}
-			r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 0, func(_ *Runtime, _ Value, _ []Value) (Value, error) {
+			r.objSetOwnRaw(r.global, r.atoms.intern("probe"), r.NewFunction("probe", 0, func(_ *Runtime, _ Value, _ []Value) (Value, error) {
 				if s := r.jit; s != nil && s.boundsKey[0] >= 0 {
 					keys[s.boundsKey] = true
 				}
@@ -367,7 +367,7 @@ func TestJITBridgeBoundsKept(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", src.call, err)
 				}
-				if v.String().Go() != src.want {
+				if r.strGo(v.String()) != src.want {
 					t.Fatalf("%s = %v, want %s", src.call, v, src.want)
 				}
 			}
@@ -468,13 +468,13 @@ func TestJITBridgeSharedRealm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.global.setOwnRaw(r.atoms.intern("fb"), fb, propDefault)
+		r.objSetOwnRaw(r.global, r.atoms.intern("fb"), fb, propDefault)
 		if _, err := r.Run(compileForTest(t, caller)); err != nil {
 			t.Fatal(err)
 		}
 		return func() {
 			sandbox := r.NewObject()
-			sandbox.setOwnRaw(r.atoms.intern("H"), Int(1000), propDefault)
+			r.objSetOwnRaw(sandbox, r.atoms.intern("H"), Int(1000), propDefault)
 			// Between two bridged calls of the realm's callee, on
 			// purpose: the shared scope let go of as the context is made.
 			r.contextifyAfterRunning(r.Realm, sandbox)

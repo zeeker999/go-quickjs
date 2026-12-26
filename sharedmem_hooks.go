@@ -29,6 +29,6 @@ func init() {
 		if !ok {
 			return Value{}, errors.New("quickjs: not shared memory")
 		}
-		return Value{v: r.rt.NewSharedArrayBuffer(m), rt: r.rt}, nil
+		return wrapValue(r.rt, r.rt.NewSharedArrayBuffer(m)), nil
 	}
 }

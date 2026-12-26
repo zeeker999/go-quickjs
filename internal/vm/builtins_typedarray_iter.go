@@ -46,7 +46,7 @@ const typedSourceChunk = 1 << 16
 // on a 32-bit one, whose address space, 2 to 4 GB for all the process
 // holds, could not hold 2 GiB of values, and the process would end there
 // instead.
-const maxTypedSourceLength = maxBufferLength >> ((8 - unsafe.Sizeof(uintptr(0))) * 3 / 4) / int64(unsafe.Sizeof(Value{}))
+const maxTypedSourceLength = maxBufferLength >> ((8 - unsafe.Sizeof(uintptr(0))) * 3 / 4) / int64(unsafe.Sizeof(Value(0)))
 
 // newTypedSource is an empty source for r, small enough to inline so that
 // a caller that lets it go no further keeps it, first and all, on its stack.

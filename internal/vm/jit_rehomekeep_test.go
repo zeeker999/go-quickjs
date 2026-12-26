@@ -4,9 +4,7 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
-	"weak"
 )
 
 // rehomeKeepSetup's dropped makes an array by a call before its loop,
@@ -53,7 +51,7 @@ const rehomeKeepSetup = `
 // after the loop.
 func rehomeKeepRuntime(t *testing.T, jit, noRehome bool) *Runtime {
 	t.Helper()
-	var made []weak.Pointer[Object]
+	var made []*heapWeakObj
 	noted := "none"
 	r := newTestRuntime(t, Config{JIT: jit})
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
@@ -63,33 +61,33 @@ func rehomeKeepRuntime(t *testing.T, jit, noRehome bool) *Runtime {
 		r.jitTest.noRehome = noRehome
 		r.jitTest.rehomeEvery = 1
 	}
-	r.global.setOwnRaw(r.atoms.intern("big"), Obj(r.newNativeFunc("big", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("big"), Obj(r.newNativeFunc("big", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		a := rt.newArrayFrom(make([]Value, 1<<16))
-		made = append(made, weak.Make(a))
+		made = append(made, watchObject(rt, a))
 		return Obj(a), nil
 	})), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("tag"), Obj(r.newNativeFunc("tag", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return Str(NewString(fmt.Sprintf("tag%v", args[0].Number()))), nil
+	r.objSetOwnRaw(r.global, r.atoms.intern("tag"), Obj(r.newNativeFunc("tag", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		return Str(rt.newString(fmt.Sprintf("tag%v", args[0].Number()))), nil
 	})), propDefault)
 	verdict := func() string {
-		runtime.GC()
-		runtime.GC()
-		if made[len(made)-1].Value() != nil {
+		r.heap.CollectMajor()
+		r.heap.CollectMajor()
+		if made[len(made)-1].alive() {
 			return "kept"
 		}
 		return "collected"
 	}
-	r.global.setOwnRaw(r.atoms.intern("check"), Obj(r.newNativeFunc("check", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return Str(NewString(verdict())), nil
+	r.objSetOwnRaw(r.global, r.atoms.intern("check"), Obj(r.newNativeFunc("check", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		return Str(rt.newString(verdict())), nil
 	})), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("note"), Obj(r.newNativeFunc("note", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("note"), Obj(r.newNativeFunc("note", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		noted = verdict()
 		return Undefined, nil
 	})), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("noted"), Obj(r.newNativeFunc("noted", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return Str(NewString(noted)), nil
+	r.objSetOwnRaw(r.global, r.atoms.intern("noted"), Obj(r.newNativeFunc("noted", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		return Str(rt.newString(noted)), nil
 	})), propDefault)
-	r.global.setOwnRaw(r.atoms.intern("consume"), Obj(r.newNativeFunc("consume", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("consume"), Obj(r.newNativeFunc("consume", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		return Undefined, nil
 	})), propDefault)
 	if _, err := r.Run(compileForTest(t, rehomeKeepSetup)); err != nil {
@@ -137,7 +135,7 @@ func testRehomeEmptiesDeadKeepCells(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := wv.String().Go(); got[:9] != "collected" {
+		if got := want.strGo(wv.String()); got[:9] != "collected" {
 			t.Fatalf("%s, interpreter: %s", fn, got)
 		}
 		keptOff := false
@@ -146,14 +144,14 @@ func testRehomeEmptiesDeadKeepCells(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := gv.String().Go(), wv.String().Go(); i > 0 && got != want {
+			if got, want := r.strGo(gv.String()), want.strGo(wv.String()); i > 0 && got != want {
 				t.Errorf("%s, call %d: got %s, interpreter %s", fn, i, got, want)
 			}
 			ov, err := off.Run(compileForTest(t, src))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := ov.String().Go(); i > 0 && got[:4] == "kept" {
+			if got := off.strGo(ov.String()); i > 0 && got[:4] == "kept" {
 				keptOff = true
 			}
 		}
@@ -177,7 +175,7 @@ func testRehomeEmptiesDeadKeepCells(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := cv.String().Go(), cw.String().Go(); got != want {
+		if got, want := r.strGo(cv.String()), want.strGo(cw.String()); got != want {
 			t.Errorf("carried, call %d: got %s, interpreter %s", i, got, want)
 		}
 	}

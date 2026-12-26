@@ -30,9 +30,9 @@ func (r *Runtime) regIterStep(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 // in place, as iterRestDense makes it for native code: a call more had
 // iter_rest 3% slower.
 func (r *Runtime) regIterRest(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	if st := cursorOf(regs[w.B()]); st != nil && !st.done && st.arr != nil && st.arr.flags&objHasSparseElements == 0 {
-		el := st.arr.elemsOf()
-		if n := len(el); int64(n) == int64(st.arr.arrayLength()) && st.idx <= n && !slices.ContainsFunc(el[st.idx:], isHole) {
+	if st := r.cursorOf(regs[w.B()]); st != nil && !st.done && st.arr != 0 && r.objFlags(st.arr)&objHasSparseElements == 0 {
+		el := r.objElems(st.arr)
+		if n := len(el); int64(n) == int64(r.objArrayLen(st.arr)) && st.idx <= n && !slices.ContainsFunc(el[st.idx:], isHole) {
 			regs[w.A()] = Obj(r.newArrayFrom(el[st.idx:]))
 			st.idx, st.done = n, true
 			return nil
@@ -94,7 +94,7 @@ func (r *Runtime) regObjectRest(f *frame, c *regCode, pc int, w bytecode.RInstr,
 func (r *Runtime) regToString(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	var v Value
 	var err error
-	var s *String
+	var s String
 	if s, err = r.toString(regs[w.A()]); err == nil {
 		v = Str(s)
 	}
@@ -201,8 +201,8 @@ func (r *Runtime) regSetFuncName(f *frame, rc *regCode, pc int, w bytecode.RInst
 	a := regs[w.A()]
 	b := regs[w.B()]
 	if a.IsObject() {
-		if fd := a.Object().fn(); fd != nil {
-			fd.name = functionNameFromKey(b, uint32(w.C()))
+		if fd := r.objFn(a.Object()); fd != nil {
+			fd.name = r.functionNameFromKey(b, uint32(w.C()))
 		}
 	}
 	return nil
@@ -213,7 +213,7 @@ func (r *Runtime) regSetHomeObject(f *frame, rc *regCode, pc int, w bytecode.RIn
 	a := regs[w.A()]
 	b := regs[w.B()]
 	if a.IsObject() && b.IsObject() {
-		if fd := a.Object().fn(); fd != nil {
+		if fd := r.objFn(a.Object()); fd != nil {
 			fd.setHomeObject(b.Object())
 		}
 	}
@@ -224,9 +224,11 @@ func (r *Runtime) regSetHomeObject(f *frame, rc *regCode, pc int, w bytecode.RIn
 func (r *Runtime) regArrayPush(f *frame, rc *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	a := regs[w.A()]
 	b := regs[w.B()]
+	if b.IsUninitialized() {
+		b = elemHole
+	}
 	if a.IsObject() {
-		o := a.Object()
-		o.extOf().elems = append(o.elemsOf(), b)
+		r.objAppendElem(a.Object(), b)
 	}
 	return nil
 }
@@ -258,19 +260,27 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 			v, err = r.construct(callee, slices.Clone(elems))
 		default:
 			list := r.newArrayFrom(nil)
-			if err := r.spreadInto(list, args); err != nil {
-				return err
+			sc := r.heap.OpenHandleScope()
+			r.heap.PinValue(Obj(list).HeapValue())
+			r.heap.PinValue(callee.HeapValue())
+			r.heap.PinValue(this.HeapValue())
+			err = r.spreadInto(list, args)
+			if err == nil {
+				if w.C() == 1 {
+					v, err = r.construct(callee, r.objElems(list))
+				} else {
+					v, err = r.call(callee, this, r.objElems(list))
+				}
 			}
-			if w.C() == 1 {
-				v, err = r.construct(callee, list.elemsOf())
-			} else {
-				v, err = r.call(callee, this, list.elemsOf())
+			r.heap.CloseHandleScope(sc)
+			if err != nil {
+				return err
 			}
 		}
 	} else {
 		var callArgs []Value
 		if args.IsObject() {
-			callArgs = args.Object().elemsOf()
+			callArgs = r.objElems(args.Object())
 		}
 		if w.C() == 1 {
 			v, err = r.construct(callee, callArgs)
@@ -292,9 +302,9 @@ func (r *Runtime) regSetProtoOf(f *frame, rc *regCode, pc int, w bytecode.RInstr
 	if a.IsObject() {
 		switch {
 		case b.IsObject():
-			a.Object().setProto(b.Object())
+			r.objSetProto(a.Object(), b.Object())
 		case b.IsNull():
-			a.Object().setProto(nil)
+			r.objSetProto(a.Object(), 0)
 		}
 	}
 	return nil

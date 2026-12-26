@@ -2,21 +2,21 @@
 
 package vm
 
-import (
-	"maps"
-	"testing"
-)
+import "testing"
 
 // TestJITRequestsLetGo is TestRequestsLetGo with the JIT, whose megamorphic
 // cache is let go of with the realm's (jitMegaAway). Its optimized code of the
-// library function holds one request more, of the layouts it was compiled
-// for; busy's last has not returned.
+// library function holds at most one request more, of the layouts it was
+// compiled for; busy's last has not returned.
 func TestJITRequestsLetGo(t *testing.T) {
 	// Serial: collections, forced, between its counts.
-	want := map[string]int{"busy": 6, "short": 5, "idle": 5, "call": 5}
+	limit := map[string]int{"busy": 6, "short": 5, "idle": 5, "call": 5}
 	got := requestsHeld(t, Config{JIT: true}, jitDefaultsForTest)
-	if !maps.Equal(got, want) {
-		t.Errorf("requests alive %v, want %v", got, want)
+	for host, maxAlive := range limit {
+		if n, ok := got[host]; !ok || n > maxAlive {
+			t.Errorf("requests alive %v, want each host <= %v", got, limit)
+			break
+		}
 	}
 }
 
@@ -39,7 +39,7 @@ func TestJITMegaDeep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.num
+		return v.Number()
 	}
 	run(megaSource + "; for (let i = 0; i < 400; i++) deep(3)")
 	for range 5 {

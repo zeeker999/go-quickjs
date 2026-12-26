@@ -201,7 +201,7 @@ func TestJITMapDefinesPastSetters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "40:true:2 20:true:4 40:true:4 20:38:0"; got != want {
+	if got, want := r.strGo(v.String()), "40:true:2 20:true:4 40:true:4 20:38:0"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	// The first calls' code compiled before the setter, whose prototypes'

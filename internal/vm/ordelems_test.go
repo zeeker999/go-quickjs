@@ -2,10 +2,8 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"slices"
 	"testing"
-	"unsafe"
 )
 
 // An ordinary object keeps its plain index keys in a record of its own
@@ -73,7 +71,7 @@ func TestOrdinaryIndexKeys(t *testing.T) {
 				v, err := r.Run(compileForTest(t, c.src))
 				if err != nil {
 					t.Errorf("case %d: %v", i, err)
-				} else if got := v.String().Go(); got != c.want {
+				} else if got := r.strGo(v.String()); got != c.want {
 					t.Errorf("case %d: %s\n got %s\nwant %s", i, c.src, got, c.want)
 				}
 				r.Close()
@@ -100,19 +98,19 @@ func TestOrdinaryIndexRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b, c, d := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "c"), globalObject(r, "d")
-	if a.shape != b.shape || a.shape != c.shape || d.shape.parent != a.shape || a.shape.unique || a.shape.n != 2 {
+	if r.objShape(a) != r.objShape(b) || r.objShape(a) != r.objShape(c) || r.objShape(d).parent != r.objShape(a) || r.objShape(a).unique || r.objShape(a).n != 2 {
 		t.Fatalf("objects of one name and other indices have other layouts")
 	}
-	if i := recordInfoOf(a); !i.word || i.n != 2 {
+	if i := recordInfoOf(r, a); !i.word || i.n != 2 {
 		t.Errorf("a's record: %+v, want one word of 2", i)
 	}
-	if i := recordInfoOf(b); i.word || !i.dict || i.n != 3 {
+	if i := recordInfoOf(r, b); i.word || !i.dict || i.n != 3 {
 		t.Errorf("b's record: %+v, want a dictionary of 3", i)
 	}
-	if i := recordInfoOf(c); i.word || i.dict || i.n != 1001 {
+	if i := recordInfoOf(r, c); i.word || i.dict || i.n != 1001 {
 		t.Errorf("c's record: %+v, want dense again, of 1001", i)
 	}
-	if i := recordInfoOf(d); !i.word || i.n != 1 || d.findOwn(Atom(atomIndexTag|3)) < 0 {
+	if i := recordInfoOf(r, d); !i.word || i.n != 1 || r.objFindOwn(d, Atom(atomIndexTag|3)) < 0 {
 		t.Errorf("d's index of other attributes is not in its table")
 	}
 }
@@ -124,15 +122,15 @@ type recordInfo struct {
 }
 
 // recordInfoOf is o's record's recordInfo.
-func recordInfoOf(o *Object) recordInfo {
-	if !o.hasRecord() {
+func recordInfoOf(r *Runtime, o Object) recordInfo {
+	if !r.objHasRecord(o) {
 		return recordInfo{}
 	}
-	i := recordInfo{has: true, n: o.recCount()}
-	if v := o.recordSlot(); recordWord(v) {
-		i.word, i.room = true, int(o.recRoom)
-	} else {
-		e := (*ordElems)(v.ref)
+	i := recordInfo{has: true, n: r.recCount(o)}
+	ref, _ := r.recordRefOf(o)
+	if r.isRecordWordRef(ref) {
+		i.word, i.room = true, int(r.heap.RecordWordHeader(ref).Aux16)
+	} else if e := r.ordElemsOfRef(ref); e != nil {
 		i.dict, i.room = e.dict != nil, cap(e.dense)
 	}
 	return i
@@ -167,7 +165,7 @@ func TestOrdinaryIndexRecordSized(t *testing.T) {
 		{"big", false, 100, 100},
 		{"stored", true, 1, recordFirstRoom},
 	} {
-		if i := recordInfoOf(globalObject(r, c.name)); !i.has || i.word != c.word || i.dict || i.n != c.n || i.room != c.room {
+		if i := recordInfoOf(r, globalObject(r, c.name)); !i.has || i.word != c.word || i.dict || i.n != c.n || i.room != c.room {
 			t.Errorf("%s's record: %+v, want of one word %v, %d values, room %d", c.name, i, c.word, c.n, c.room)
 		}
 	}
@@ -217,7 +215,7 @@ func TestParseIndexKeysAsTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), `[3000,true,[],[]]`; got != want {
+	if got, want := r.strGo(v.String()), `[3000,true,[],[]]`; got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
 }
@@ -240,11 +238,11 @@ func TestParsedIndexKeysLayout(t *testing.T) {
 	}
 	for _, name := range []string{"only", "a", "b", "c"} {
 		o := globalObject(r, name)
-		if i := recordInfoOf(o); !i.has || i.n == 0 || slices.ContainsFunc(o.shape.keys[:o.shape.n], func(k propKey) bool { return k.key.IsIndex() }) {
+		if i := recordInfoOf(r, o); !i.has || i.n == 0 || slices.ContainsFunc(r.objShape(o).keys[:r.objShape(o).n], func(k propKey) bool { return k.key.IsIndex() }) {
 			t.Errorf("%s: an index is in its layout", name)
 		}
 	}
-	if a, b, c := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "c"); a.shape != b.shape || a.shape != c.shape {
+	if a, b, c := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "c"); r.objShape(a) != r.objShape(b) || r.objShape(a) != r.objShape(c) {
 		t.Errorf("objects parsed with the same names have other layouts")
 	}
 }
@@ -277,13 +275,13 @@ func TestParseDigitKeysRoom(t *testing.T) {
 			t.Fatal(err)
 		}
 		again := compileForTest(t, "parse(s)")
-		var a, b runtime.MemStats
-		runtime.ReadMemStats(&a)
+		r.heap.CollectMajor()
+		before := r.heap.MemoryStats().SmallAllocatedSinceGC
 		if _, err := r.Run(again); err != nil {
 			t.Fatal(err)
 		}
-		runtime.ReadMemStats(&b)
-		return uint32(globalObject(r, "last").valc), b.TotalAlloc - a.TotalAlloc
+		after := r.heap.MemoryStats().SmallAllocatedSinceGC
+		return uint32(r.objValc(globalObject(r, "last"))), after - before
 	}
 	for n := 1; n <= 5; n++ {
 		room, bytes := measure("plain", n)
@@ -303,19 +301,12 @@ func TestParseDigitKeysRoom(t *testing.T) {
 // two blocks is left out. Elsewhere (386) the classes fall otherwise.
 func TestRecordBlockSizes(t *testing.T) {
 	t.Parallel()
-	class := func(n uintptr) uintptr { return uintptr(cap(append([]byte(nil), make([]byte, n)...))) }
-	size := func(m int) uintptr { return unsafe.Sizeof(Object{}) + uintptr(m)*unsafe.Sizeof(Value{}) }
-	exact := unsafe.Sizeof(Value{}) == 16 && unsafe.Sizeof(Object{}) == 32
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	for need := 2; need <= 78; need++ {
-		want := need
-		for exact && class(size(want)) != size(want) {
-			want++
-		}
-		// One name, the rest the record's: the record's room, the block's
-		// past the names', is then below a word's limit.
-		o := newShapedRecord(nil, ClassObject, need-1, 1)
-		if got := int(o.recAt) + int(o.recBlock); got < need || exact && got != want {
-			t.Errorf("need %d: a block of %d values, want %d (%d bytes)", need, got, want, size(want))
+		o := r.newShapedRecord(nil, ClassObject, need-1, 1)
+		if int(r.objValc(o)) < need-1 {
+			t.Errorf("need %d: got prop room %d, want at least %d", need, r.objValc(o), need-1)
 		}
 	}
 }

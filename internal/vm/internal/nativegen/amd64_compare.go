@@ -59,7 +59,10 @@ func (g *nativeGen) jitCompare() {
 	for i := range 2 {
 		num, next := a.NewLabel(), a.NewLabel()
 		a.Load(R8, RDI, abi.OffGoArgs+16*int32(i))
-		a.CmpMem(R8, R10, ncObjBits, true)
+		a.Load(R9, R10, ncObjBits)
+		a.Op(Xor, R9, R8, true)
+		a.MovRR32(RDX, R9)
+		a.Op(Cmp, R9, RDX, true)
 		a.Jcc(CondNE, num)
 		a.OpImm(Add, objs, 1, false)
 		a.Jmp(next)
@@ -80,13 +83,13 @@ func (g *nativeGen) jitCompare() {
 	a.Bind(notEq)
 	// Each object operand converted by its valueOf, in order.
 	for i := range 2 {
-		conv := a.NewLabel()
 		done := a.NewLabel()
 		a.Load(R8, RDI, abi.OffGoArgs+16*int32(i))
-		a.CmpMem(R8, R10, ncObjBits, true)
-		a.Jcc(CondE, conv)
-		a.Jmp(done)
-		a.Bind(conv)
+		a.Load(R9, R10, ncObjBits)
+		a.Op(Xor, R9, R8, true)
+		a.MovRR32(RDX, R9)
+		a.Op(Cmp, R9, RDX, true)
+		a.Jcc(CondNE, done)
 		g.cmpConvert(i, toGo)
 		a.Bind(done)
 	}
@@ -130,9 +133,8 @@ func (g *nativeGen) jitTake(failEarly Label) {
 	a.Store(R10, off("nativeCtx.jitL"), RDI)
 }
 
-// cmpNumber goes on past it where x, a Value's number word, is a number's,
-// to fail where not: a tag lies at or above tagBase, the context's (R10's
-// native context's), whose low bit, the barrier's flag, no number reaches.
+// cmpNumber checks that x is a number's 8-byte NaN-boxed word (< tagBase &^ 1),
+// jumping to fail otherwise. Clobbers t; R10 is nativeCtx.
 func (g *nativeGen) cmpNumber(x, t Reg, fail Label) {
 	a := g.a
 	a.Load(t, R10, ncTagBase)
@@ -141,15 +143,9 @@ func (g *nativeGen) cmpNumber(x, t Reg, fail Label) {
 	a.Jcc(CondAE, fail)
 }
 
-// cmpConvert converts operand i, an object, RDI the level's context and
-// R10 its native context: of the shape its caches name (vm's
-// jitCmpCache), with no Symbol.toPrimitive on its chain (sym, an entry of
-// a chain's cell and absentHolder) and valueOf a data property (val, read
-// where propCache.holder finds it), a function's, called by the native
-// Call (jitCall) with the operand its this, no arguments. A leaf's answer
-// from its code -- a constant, or a parameter, undefined -- is read with no
-// frame. A number the answer, the operand's; anything else Go's, past the
-// call. Anything refused, before the call, to fail.
+// cmpConvert converts object operand i by its valueOf, RDI the level's context
+// and R10 its native context; R11 holds the comparison's caches while they are
+// read.
 func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a := g.a
 	sym, val := off("jitCmpCache.sym0"), off("jitCmpCache.val0")
@@ -158,55 +154,84 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	}
 	pc := func(c int32, f string) int32 { return c + off("propCache."+f) }
 	noCell, proto1, haveH := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Load(RSI, RDI, abi.OffGoArgs+16*int32(i)+8)
-	a.Load(R8, RSI, off("Object.shape"))
-	a.Op(Test, R8, R8, true)
+	// RSI = Object pointer of operand i (low 32 bits of GoArgs[i].Num).
+	a.LoadU32(RSI, RDI, abi.OffGoArgs+16*int32(i))
+	a.Op(Test, RSI, RSI, false)
+	a.Jcc(CondE, fail)
+	g.refToPtrCtx(R10, RSI, RSI, R8)
+	a.LoadU32(R8, RSI, offHdrAux32) // receiver shape recordID
+	a.Op(Test, R8, R8, false)
 	a.Jcc(CondE, fail)
 	a.Load(RCX, RDI, abi.OffIn)
 	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Load(R11, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
-	// No Symbol.toPrimitive: the chain's cell valid.
-	a.CmpMem(R8, R11, pc(sym, "shape"), true)
+	// Check sym.shape.recordID == R8 and sym.cell.valid != 0.
+	a.Load(R9, R11, pc(sym, "shape"))
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, fail)
+	a.LoadU32(R9, R9, offShapeRecordID)
+	a.Op(Cmp, R8, R9, false)
 	a.Jcc(CondNE, fail)
 	a.Load(R9, R11, pc(sym, "cell"))
 	a.Op(Test, R9, R9, true)
 	a.Jcc(CondE, fail)
-	a.CmpMemImm8(R9, off("protoCell.valid"), 0)
+	a.LoadU8(RAX, R9, offCellValid)
+	a.Op(Test, RAX, RAX, false)
 	a.Jcc(CondE, fail)
 	// valueOf's holder: the object, a prototype or two of its layout's,
 	// or the one its chain's cell names.
-	a.CmpMem(R8, R11, pc(val, "shape"), true)
+	a.Load(R9, R11, pc(val, "shape"))
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, fail)
+	a.LoadU32(R9, R9, offShapeRecordID)
+	a.Op(Cmp, R8, R9, false)
 	a.Jcc(CondNE, fail)
 	a.Load(R9, R11, pc(val, "cell"))
 	a.Op(Test, R9, R9, true)
 	a.Jcc(CondE, noCell)
-	a.CmpMemImm8(R9, off("protoCell.valid"), 0)
+	a.LoadU8(RAX, R9, offCellValid)
+	a.Op(Test, RAX, RAX, false)
 	a.Jcc(CondE, fail)
-	a.Load(RDX, R11, pc(val, "p2"))
+	a.LoadU32(RDX, R11, pc(val, "p2"))
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondE, fail)
+	g.refToPtrCtx(R10, RDX, RDX, R9)
 	a.Jmp(haveH)
 	a.Bind(noCell)
-	a.Load(RDX, R11, pc(val, "p1"))
-	a.Op(Test, RDX, RDX, true)
+	a.LoadU32(RDX, R11, pc(val, "p1"))
+	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondNE, proto1)
 	a.MovRR(RDX, RSI)
 	a.Jmp(haveH)
 	a.Bind(proto1)
-	a.Load(R9, RDX, off("Object.shape"))
-	a.CmpMem(R9, R11, pc(val, "s1"), true)
+	g.refToPtrCtx(R10, RDX, RDX, R9)
+	a.LoadU32(R9, RDX, offHdrAux32)
+	a.Load(RAX, R11, pc(val, "s1"))
+	a.Op(Test, RAX, RAX, true)
+	a.Jcc(CondE, fail)
+	a.LoadU32(RAX, RAX, offShapeRecordID)
+	a.Op(Cmp, R9, RAX, false)
 	a.Jcc(CondNE, fail)
-	a.Load(R9, R11, pc(val, "p2"))
-	a.Op(Test, R9, R9, true)
+	a.LoadU32(R9, R11, pc(val, "p2"))
+	a.Op(Test, R9, R9, false)
 	a.Jcc(CondE, haveH)
-	a.Load(R8, R9, off("Object.shape"))
-	a.CmpMem(R8, R11, pc(val, "s2"), true)
+	g.refToPtrCtx(R10, R9, R9, R8)
+	a.LoadU32(R8, R9, offHdrAux32)
+	a.Load(RAX, R11, pc(val, "s2"))
+	a.Op(Test, RAX, RAX, true)
+	a.Jcc(CondE, fail)
+	a.LoadU32(RAX, RAX, offShapeRecordID)
+	a.Op(Cmp, R8, RAX, false)
 	a.Jcc(CondNE, fail)
 	a.MovRR(RDX, R9)
 	a.Bind(haveH)
-	// The method's Value: RCX its address.
-	a.Load(RCX, RDX, off("Object.valp"))
+	// The method's 8-byte Value: RCX its address (&holder.vals[val.idx]).
+	a.LoadU32(RCX, RDX, offObjVals)
+	a.Op(Test, RCX, RCX, false)
+	a.Jcc(CondE, fail)
+	g.refToPtrCtx(R10, RCX, RCX, R8)
 	a.LoadS32(R8, R11, pc(val, "idx"))
-	a.ShiftImm(Shl, R8, 4, true)
-	a.Op(Add, RCX, R8, true)
+	a.LeaIdx(RCX, RCX, R8, 8, 0)
 	cont, gotNum, leaf := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	g.jitCall(jitCallSpec{
 		desc:  abi.OffInCmpSt,
@@ -233,7 +258,7 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.Load(RCX, RDI, abi.OffIn)
 	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Load(R8, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
-	a.ShiftImm(Shl, R8, 4, true)
+	a.ShiftImm(Shl, R8, 3, true)
 	// The call's keep cell: the frame's slot Keep past the operands' first
 	// (abi.Context.KeepAt).
 	a.AddMem(R8, RDI, abi.OffStack)
@@ -250,9 +275,8 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 
 // cmpNumbers compares the two numbers in GoArgs by the comparison's
 // operator, RDI the level's context and R10 its native context: the
-// boolean to the call's keep cell -- its pointer word cleared through the
-// barrier while the collector marks, in the handlers' state -- the call
-// taken as Go's would be (GoLast), and on in the code where it goes on.
+// boolean to the call's keep cell, the call taken as Go's would be (GoLast),
+// and on in the code where it goes on.
 func (g *nativeGen) cmpNumbers() {
 	a := g.a
 	yes, no, store := a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -291,24 +315,12 @@ func (g *nativeGen) cmpNumbers() {
 	a.Load(R9, R10, ncTrue)
 	a.Bind(store)
 	a.Load(R8, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Keep)))
-	a.ShiftImm(Shl, R8, 4, true)
+	a.ShiftImm(Shl, R8, 3, true)
 	a.AddMem(R8, RDI, abi.OffStack)
 	a.Store(R8, 0, R9)
-	a.Lea(RAX, R8, 8)
-	// The pointer word: the handlers' state for the barrier, RDI the
-	// native context, R10 the flag, RBX and R11 as it has them.
-	a.MovRR(RDI, R10)
-	g.tagRefresh()
-	a.Load(RBX, RDI, ncIP)
-	a.Load(R11, RDI, ncBudget)
-	a.Op(Xor, RCX, RCX, false)
-	g.ptrTo()
-	a.Load(RAX, RDI, ncRT)
+	a.Load(RAX, R10, ncRT)
 	a.Load(RAX, RAX, rtRel(off("Runtime.jit")))
 	a.IncMem(RAX, off("jitState.jitCmps"))
-	a.Load(RDI, RDI, off("nativeCtx.jitL"))
-	a.Load(RCX, RDI, abi.OffIn)
-	a.Load(RCX, RCX, abi.OffInCmpSt)
 	a.Store(RDI, abi.OffGoLast, RCX)
 	a.StoreImm(RDI, abi.OffGoStatus, 0)
 	g.jitUnlevel()

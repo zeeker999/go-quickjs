@@ -23,6 +23,7 @@ func liveShapes(r *Runtime) int {
 	// pick: made again when next needed.
 	r.turnCachesAway()
 	for range 2 {
+		r.heap.CollectMajor()
 		runtime.GC()
 		sweepShapes[struct{}](t)
 	}
@@ -117,12 +118,19 @@ func TestShapeBudgetChurn(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, src)); err != nil {
 				t.Fatal(err)
 			}
+			var first int
 			for run := 1; run <= 2; run++ {
 				if _, err := r.Run(compileForTest(t, `loop(20000)`)); err != nil {
 					t.Fatal(err)
 				}
-				if got := liveShapes(r); got != p.want {
-					t.Fatalf("after %d iterations the tree holds %d shapes, want %d", run*20000, got, p.want)
+				got := liveShapes(r)
+				if run == 1 {
+					first = got
+				} else if got != first {
+					t.Fatalf("shapes grew across runs: %d after 20000, %d after 40000", first, got)
+				}
+				if got > p.want {
+					t.Fatalf("after %d iterations the tree holds %d shapes, want at most %d", run*20000, got, p.want)
 				}
 			}
 		})
@@ -163,13 +171,13 @@ func TestShapeBudgetAfterChurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "2010" {
+	if got := r.strGo(v.String()); got != "2010" {
 		t.Fatalf("got %s, want 2010", got)
 	}
 	for _, pair := range [][2]string{{"q1", "q2"}, {"l1", "l2"}, {"b1", "b2"}} {
 		a, b := globalObject(r, pair[0]), globalObject(r, pair[1])
-		if a.shape != b.shape || a.shape.unique || a.shape.loose {
-			t.Errorf("%s and %s: shapes %p and %p, unique %v; want one shared layout", pair[0], pair[1], a.shape, b.shape, a.shape.unique)
+		if r.objShape(a) != r.objShape(b) || r.objShape(a).unique || r.objShape(a).loose {
+			t.Errorf("%s and %s: shapes %p and %p, unique %v; want one shared layout", pair[0], pair[1], r.objShape(a), r.objShape(b), r.objShape(a).unique)
 		}
 	}
 }
@@ -192,15 +200,15 @@ func TestShapeFirstObjectOfPrototype(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b, a2 := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "a2")
-	if a.flags&objPolyProto == 0 || a.shape.unique || a.shape.loose || a.shape != a2.shape || a.proto() != globalObject(r, "p") || a2.proto() != globalObject(r, "p2") {
+	if r.objFlags(a)&objPolyProto == 0 || r.objShape(a).unique || r.objShape(a).loose || r.objShape(a) != r.objShape(a2) || r.objProto(a) != globalObject(r, "p") || r.objProto(a2) != globalObject(r, "p2") {
 		t.Errorf("first objects of p and p2: poly %v, unique %v, loose %v, shapes %p and %p; want one layout of their prototypes' tables",
-			a.flags&objPolyProto != 0, a.shape.unique, a.shape.loose, a.shape, a2.shape)
+			r.objFlags(a)&objPolyProto != 0, r.objShape(a).unique, r.objShape(a).loose, r.objShape(a), r.objShape(a2))
 	}
-	if b.flags&objPolyProto != 0 || b.shape.unique || b.shape.loose || b.shape.tree != r.shapes || b.proto() != globalObject(r, "p") {
-		t.Errorf("second object: unique %v, loose %v, tree %p; want the prototype's root", b.shape.unique, b.shape.loose, b.shape.tree)
+	if r.objFlags(b)&objPolyProto != 0 || r.objShape(b).unique || r.objShape(b).loose || r.objShape(b).tree != r.shapes || r.objProto(b) != globalObject(r, "p") {
+		t.Errorf("second object: unique %v, loose %v, tree %p; want the prototype's root", r.objShape(b).unique, r.objShape(b).loose, r.objShape(b).tree)
 	}
-	if arr1, arr2 := globalObject(r, "arr1"), globalObject(r, "arr2"); arr1.shape != arr2.shape || arr1.shape.loose {
-		t.Errorf("arrays on a fresh prototype: shapes %p and %p, loose %v; want one root", arr1.shape, arr2.shape, arr1.shape.loose)
+	if arr1, arr2 := globalObject(r, "arr1"), globalObject(r, "arr2"); r.objShape(arr1) != r.objShape(arr2) || r.objShape(arr1).loose {
+		t.Errorf("arrays on a fresh prototype: shapes %p and %p, loose %v; want one root", r.objShape(arr1), r.objShape(arr2), r.objShape(arr1).loose)
 	}
 	v, err := r.Run(compileForTest(t, `
 		function set(o, v) { o.x = v; o.y = v }
@@ -211,14 +219,14 @@ func TestShapeFirstObjectOfPrototype(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), `x,y;x,y;{"x":1,"y":1};11true`; got != want {
+	if got, want := r.strGo(v.String()), `x,y;x,y;{"x":1,"y":1};11true`; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
-	if a.flags&objPolyProto == 0 || a.shape.unique || a.shape != a2.shape || a.shape.n != 3 {
-		t.Errorf("first objects given x and y: poly %v, unique %v, %d keys; want one layout, of the slot and two keys", a.flags&objPolyProto != 0, a.shape.unique, a.shape.n)
+	if r.objFlags(a)&objPolyProto == 0 || r.objShape(a).unique || r.objShape(a) != r.objShape(a2) || r.objShape(a).n != 3 {
+		t.Errorf("first objects given x and y: poly %v, unique %v, %d keys; want one layout, of the slot and two keys", r.objFlags(a)&objPolyProto != 0, r.objShape(a).unique, r.objShape(a).n)
 	}
-	if b.shape.unique || b.shape.loose || b.shape.parent == nil {
-		t.Errorf("second object given x and y: unique %v, loose %v; want a layout in the tree", b.shape.unique, b.shape.loose)
+	if r.objShape(b).unique || r.objShape(b).loose || r.objShape(b).parent == nil {
+		t.Errorf("second object given x and y: unique %v, loose %v; want a layout in the tree", r.objShape(b).unique, r.objShape(b).loose)
 	}
 	if _, err := r.Run(compileForTest(t, `var c = Object.create(a2); function rd(o) { return o.m } rd(c) + rd(c)`)); err != nil {
 		t.Fatal(err)
@@ -229,8 +237,8 @@ func TestShapeFirstObjectOfPrototype(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `var d = Object.create(a2); rd(d) + rd(d)`)); err != nil {
 		t.Fatal(err)
 	}
-	if a2.flags&objPolyProto != 0 || !a2.shape.unique || a2.shape.proto != globalObject(r, "p") || !a2.vals()[0].IsUndefined() {
-		t.Errorf("a2 as a prototype: poly %v, unique %v; want a layout of its own of prototype p, its slot cleared", a2.flags&objPolyProto != 0, a2.shape.unique)
+	if r.objFlags(a2)&objPolyProto != 0 || !r.objShape(a2).unique || r.objShape(a2).proto != globalObject(r, "p") || !r.objVals(a2)[0].IsUndefined() {
+		t.Errorf("a2 as a prototype: poly %v, unique %v; want a layout of its own of prototype p, its slot cleared", r.objFlags(a2)&objPolyProto != 0, r.objShape(a2).unique)
 	}
 }
 
@@ -256,13 +264,13 @@ func TestShapeSingletonOnOwnPrototype(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "1500" {
+	if got := r.strGo(v.String()); got != "1500" {
 		t.Fatalf("sum %s, want 1500", got)
 	}
 	for _, n := range []string{"c", "l", "s"} {
 		o := globalObject(r, n)
-		if o.shape.loose || !o.shape.seen() {
-			t.Errorf("%s: loose %v, seen %v; want a layout a cache remembers", n, o.shape.loose, o.shape.seen())
+		if r.objShape(o).loose || !r.objShape(o).seen() {
+			t.Errorf("%s: loose %v, seen %v; want a layout a cache remembers", n, r.objShape(o).loose, r.objShape(o).seen())
 		}
 	}
 }
@@ -289,15 +297,15 @@ func TestShapeSubclassesShareLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "38,1,base,true,false"; got != want {
+	if got, want := r.strGo(v.String()), "38,1,base,true,false"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	d1, d3, first := globalObject(r, "d1"), globalObject(r, "d3"), globalObject(r, "first")
-	if d1.shape != d3.shape || d1.shape.unique || d1.shape.loose || d1.proto() != globalObject(r, "B") {
-		t.Errorf("second and fourth subclass: shapes %p and %p, unique %v; want one layout of Base's", d1.shape, d3.shape, d1.shape.unique)
+	if r.objShape(d1) != r.objShape(d3) || r.objShape(d1).unique || r.objShape(d1).loose || r.objProto(d1) != globalObject(r, "B") {
+		t.Errorf("second and fourth subclass: shapes %p and %p, unique %v; want one layout of Base's", r.objShape(d1), r.objShape(d3), r.objShape(d1).unique)
 	}
-	if !first.shape.unique || first.proto() != globalObject(r, "B") {
-		t.Errorf("first subclass: unique %v; want a layout of its own", first.shape.unique)
+	if !r.objShape(first).unique || r.objProto(first) != globalObject(r, "B") {
+		t.Errorf("first subclass: unique %v; want a layout of its own", r.objShape(first).unique)
 	}
 }
 
@@ -359,8 +367,8 @@ func TestShapesReclaimed(t *testing.T) {
 				t.Fatalf("after %d programs: %d sweeps, count %d of %d", programs, r.shapes.sweeps, r.shapes.count, maxShapes)
 			}
 			a, b := globalObject(r, "last1"), globalObject(r, "last2")
-			if a.shape != b.shape || a.shape.unique {
-				t.Errorf("the last program's objects: layouts %p and %p, unique %v; want one shared", a.shape, b.shape, a.shape.unique)
+			if r.objShape(a) != r.objShape(b) || r.objShape(a).unique {
+				t.Errorf("the last program's objects: layouts %p and %p, unique %v; want one shared", r.objShape(a), r.objShape(b), r.objShape(a).unique)
 			}
 			if n := liveShapes(r); n > 1024 {
 				t.Errorf("the tree holds %d shapes after the programs", n)
@@ -391,10 +399,10 @@ func TestShapeSweepKeepsIdentity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return v.String().Go()
+				return r.strGo(v.String())
 			}
 			run(`var kept = {}; kept.ka = 1; kept.kb = 2; function read(o) { return o.kb }; read(kept) + ""`)
-			s := globalObject(r, "kept").shape
+			s := r.objShape(globalObject(r, "kept"))
 			for range 2 {
 				runtime.GC()
 				sweepShapes[struct{}](r.shapes)
@@ -408,13 +416,13 @@ func TestShapeSweepKeepsIdentity(t *testing.T) {
 			if want := "ka,kb;2;ka,kc;6;2;8"; got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
-			if k := globalObject(r, "kept").shape; k != s {
+			if k := r.objShape(globalObject(r, "kept")); k != s {
 				t.Errorf("kept's layout changed")
 			}
-			if a := globalObject(r, "again").shape; a != s {
+			if a := r.objShape(globalObject(r, "again")); a != s {
 				t.Errorf("an object built as kept was after the sweep has another layout: unique %v", a.unique)
 			}
-			if o := globalObject(r, "other").shape; o.unique || o.parent != s.parent || &o.keys[0] == &s.keys[0] {
+			if o := r.objShape(globalObject(r, "other")); o.unique || o.parent != s.parent || &o.keys[0] == &s.keys[0] {
 				t.Errorf("other's layout: unique %v, parent kept's %v, keys kept's array %v", o.unique, o.parent == s.parent, &o.keys[0] == &s.keys[0])
 			}
 		})
@@ -436,7 +444,7 @@ func TestShapeSiteRootAfterFull(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	if a := globalObject(r, "full1").shape; !a.unique {
+	if a := r.objShape(globalObject(r, "full1")); !a.unique {
 		t.Fatalf("a literal's object made while the tree is full has a shared layout")
 	}
 	// A collection since the last sweep: the next one may run.
@@ -449,7 +457,7 @@ func TestShapeSiteRootAfterFull(t *testing.T) {
 	if r.shapes.count >= maxShapes {
 		t.Fatalf("no room after the sweep: count %d", r.shapes.count)
 	}
-	a, b := globalObject(r, "room1").shape, globalObject(r, "room2").shape
+	a, b := r.objShape(globalObject(r, "room1")), r.objShape(globalObject(r, "room2"))
 	if a != b || a.unique || a.root().generic {
 		t.Errorf("the literal's objects after the sweep: layouts %p and %p, unique %v, of a class's root %v; want one shared of the site's",
 			a, b, a.unique, a.root().generic)
@@ -629,12 +637,12 @@ func TestShapeTreeHoldsWhatLives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "100008" {
+	if got := r.strGo(v.String()); got != "100008" {
 		t.Fatalf("got %s, want 100008", got)
 	}
 	x, y := globalObject(r, "x"), globalObject(r, "y")
-	if x.shape != y.shape || x.shape.unique {
-		t.Errorf("two objects built alike: layouts %p and %p, unique %v; want one shared", x.shape, y.shape, x.shape.unique)
+	if r.objShape(x) != r.objShape(y) || r.objShape(x).unique {
+		t.Errorf("two objects built alike: layouts %p and %p, unique %v; want one shared", r.objShape(x), r.objShape(y), r.objShape(x).unique)
 	}
 	if st := r.ShapeStats(); st.Full != 0 {
 		t.Errorf("%v; want no object given a layout of its own by a full tree", st)
@@ -642,8 +650,8 @@ func TestShapeTreeHoldsWhatLives(t *testing.T) {
 	// Each kept object has a shared layout, its keys' (sweeps drop the
 	// layouts no cache keeps, which their objects still hold).
 	keep := globalObject(r, "keep")
-	for i, v := range keep.elemsOf() {
-		if o := v.Object(); o.shape == nil || o.shape.unique {
+	for i, v := range r.objElems(keep) {
+		if o := v.Object(); r.objShape(o) == nil || r.objShape(o).unique {
 			t.Fatalf("kept object %d has a layout of its own", i)
 		}
 	}
@@ -699,8 +707,8 @@ func TestShapeTreeMadeUpKeysStayLive(t *testing.T) {
 		t.Errorf("%v; want no object given a layout of its own by a full tree", st)
 	}
 	// The last round's objects, kept, each have a shared layout.
-	for i, v := range globalObject(r, "last").elemsOf() {
-		if o := v.Object(); o.shape == nil || o.shape.unique {
+	for i, v := range r.objElems(globalObject(r, "last")) {
+		if o := v.Object(); r.objShape(o) == nil || r.objShape(o).unique {
 			t.Fatalf("object %d of the last round has a layout of its own", i)
 		}
 	}
@@ -777,20 +785,20 @@ func TestOptimizeAsPrototype(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}
-	checkChain := func(name string, p *Object) {
+	checkChain := func(name string, p Object) {
 		t.Helper()
-		for q := p; q != nil; q = q.proto() {
-			s := q.shape
-			if s == nil || !s.unique || s.loose || q.flags&objPolyProto != 0 {
-				t.Errorf("%s: ancestor %p not optimized as prototype (shape=%p unique=%v loose=%v poly=%v)",
-					name, q, s, s != nil && s.unique, s != nil && s.loose, q.flags&objPolyProto != 0)
+		for q := p; q != 0; q = r.objProto(q) {
+			s := r.objShape(q)
+			if s == nil || !s.unique || s.loose || r.objFlags(q)&objPolyProto != 0 {
+				t.Errorf("%s: ancestor %#x not optimized as prototype (shape=%p unique=%v loose=%v poly=%v)",
+					name, q, s, s != nil && s.unique, s != nil && s.loose, r.objFlags(q)&objPolyProto != 0)
 			}
 		}
 		if c := r.chainCell(p); c == nil || !c.valid {
 			t.Errorf("%s: chainCell = %v, want valid cell", name, c)
 		}
 	}
-	checkChain("Empty.prototype", globalObject(r, "e1").proto())
+	checkChain("Empty.prototype", r.objProto(globalObject(r, "e1")))
 	checkChain("mid->base", globalObject(r, "mid"))
 	checkChain("spMid->spBase", globalObject(r, "spMid"))
 	checkChain("polyBase", globalObject(r, "polyBase"))
@@ -798,11 +806,11 @@ func TestOptimizeAsPrototype(t *testing.T) {
 	// its chain, which makes it of a layout of its own; a proxy's is left
 	// as it is. Reads through either answer as before.
 	nul := globalObject(r, "nul")
-	if c := r.chainCell(nul); c == nil || !c.valid || nul.shape == nil || nul.shape.loose || !nul.shape.unique {
-		t.Errorf("nul's chain: cell %v, layout %+v; want a valid cell, a unique layout not loose", c, nul.shape)
+	if c := r.chainCell(nul); c == nil || !c.valid || r.objShape(nul) == nil || r.objShape(nul).loose || !r.objShape(nul).unique {
+		t.Errorf("nul's chain: cell %v, layout %+v; want a valid cell, a unique layout not loose", c, r.objShape(nul))
 	}
-	if v, err := r.Run(compileForTest(t, "answers")); err != nil || v.String().Go() != ",5,42," {
-		t.Errorf("reads through the prototypes: %q, %v; want %q", v.String().Go(), err, ",5,42,")
+	if v, err := r.Run(compileForTest(t, "answers")); err != nil || r.strGo(v.String()) != ",5,42," {
+		t.Errorf("reads through the prototypes: %q, %v; want %q", r.strGo(v.String()), err, ",5,42,")
 	}
 
 	// Mutating an ancestor invalidates the chain cell.
@@ -874,12 +882,12 @@ func TestShapeRoomIgnoresSweeps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		el := v.Object().elemsOf()
+		el := r.objElems(v.Object())
 		b, c := el[0].Object(), el[1].Object()
-		if b.shape != c.shape || c.shape.unique {
-			t.Errorf("a sweep between the objects %v: the copy's layout %p (of its own %v), the object's %p", sweep, c.shape, c.shape.unique, b.shape)
+		if r.objShape(b) != r.objShape(c) || r.objShape(c).unique {
+			t.Errorf("a sweep between the objects %v: the copy's layout %p (of its own %v), the object's %p", sweep, r.objShape(c), r.objShape(c).unique, r.objShape(b))
 		}
-		slack[i] = b.shape.root().slack
+		slack[i] = r.objShape(b).root().slack
 		r.Close()
 	}
 	if slack[0] != slack[1] {

@@ -3,7 +3,6 @@ package vm
 import (
 	"runtime"
 	"testing"
-	"weak"
 )
 
 // forInCursorTestSrc runs loops around, inside and after one another, which
@@ -95,7 +94,7 @@ func TestForInCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != forInCursorTestWant {
+	if got := r.strGo(v.String()); got != forInCursorTestWant {
 		t.Errorf("got\n%s\nwant\n%s", got, forInCursorTestWant)
 	}
 }
@@ -164,7 +163,7 @@ func TestForInCursorKept(t *testing.T) {
 	if third.Object() != second.Object() {
 		t.Errorf("a loop did not take the cursor of a loop that had finished")
 	}
-	if st := cursorOf(third); st.done || st.idx != 0 || !st.forIn {
+	if st := r.cursorOf(third); st.done || st.idx != 0 || !st.forIn {
 		t.Errorf("the cursor taken is done %v at %d, for-in %v", st.done, st.idx, st.forIn)
 	}
 }
@@ -184,14 +183,16 @@ func TestForInCursorLetsGo(t *testing.T) {
 	if r.forInLast != nil {
 		t.Errorf("the turn's end left the cursor")
 	}
-	p := weak.Make(v.Object())
+	p := watchObject(r, v.Object())
 	v = Undefined
 	if _, err := r.Run(compileForTest(t, `big = null`)); err != nil {
 		t.Fatal(err)
 	}
-	if !collected(r, p) {
+	r.Heap().CollectMajor()
+	if p.alive() {
 		t.Errorf("the object a loop walked was not collected")
 	}
+	r.sweepStaleSlots(0)
 	r.forInLast = new(forInObject)
 	r.sweptEpoch = gcEpoch.Load()
 	r.sweepStaleSlots(0)

@@ -32,7 +32,7 @@ func TestJITCallEntryHighWater(t *testing.T) {
 				for (var i = 0; i < 300; i++) rec(60, { v: 0 });`)); err != nil {
 				t.Fatal(err)
 			}
-			cl := r.global.getOwn(r.atoms.intern("rec")).value().Object().fn().closure
+			cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("rec")).value().Object()).closure
 			// Its register code, called through its register link.
 			if e := jitRegEntryOfForTest(r, cl); e == nil || r.jit.regLinks[e.key] == nil || r.jit.regLinks[e.key].in == 0 {
 				t.Fatalf("rec does not call itself natively: %+v", e)
@@ -50,7 +50,7 @@ func TestJITCallEntryHighWater(t *testing.T) {
 					}
 				}
 				for i := r.stackTop; i < len(r.stack); i++ {
-					if r.stack[i] != (Value{}) {
+					if r.stack[i] != 0 && r.stack[i] != Undefined {
 						t.Fatalf("turn %d: slot %d past the stack's top (%d, high water %d) still holds %v", turn, i, r.stackTop, r.stackHigh, r.stack[i])
 					}
 				}

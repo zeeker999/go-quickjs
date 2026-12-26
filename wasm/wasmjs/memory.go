@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/engine"
 )
@@ -14,7 +15,8 @@ import (
 // memoryData is what a WebAssembly.Memory carries: the memory and its
 // current buffer.
 type memoryData struct {
-	mem *engine.Memory
+	owner vm.Object
+	mem   *engine.Memory
 	// buf is the buffer the buffer attribute returns, made when first asked
 	// for: a fixed-length ArrayBuffer, detached and made anew when the memory
 	// grows, or a resizable one that follows the memory as it grows. A
@@ -28,9 +30,9 @@ type memoryData struct {
 
 // addressValue is a size or an index of a memory or a table as script sees
 // it: a Number for an i32 address type, a BigInt for i64.
-func addressValue(v uint64, is64 bool) vm.Value {
+func addressValue(r *vm.Runtime, v uint64, is64 bool) vm.Value {
 	if is64 {
-		return vm.HostBigInt64(int64(v))
+		return vm.HostBigInt64(r, int64(v))
 	}
 	return vm.Float(float64(v))
 }
@@ -78,13 +80,14 @@ func (a *api) descriptorAddress(t thrower, desc vm.Value) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	switch s.Go() {
+	txt := a.rt.StrCopyGo(s)
+	switch txt {
 	case "i64":
 		return true, nil
 	case "i32":
 		return false, nil
 	}
-	return false, t.typeError("Unknown address type '%s'; pass 'i32' or 'i64'", s.Go())
+	return false, t.typeError("Unknown address type '%s'; pass 'i32' or 'i64'", txt)
 }
 
 // descriptorBound reads the optional address value prop of a descriptor,
@@ -144,7 +147,7 @@ func (a *api) newMemory(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Valu
 	if err != nil {
 		return vm.Undefined, err
 	}
-	shared := sv.Truthy()
+	shared := rt.Truthy(sv)
 	if shared && !hasMax {
 		return vm.Undefined, t.typeError("If shared is true, maximum property should be defined.")
 	}
@@ -157,12 +160,13 @@ func (a *api) newMemory(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Valu
 
 // memoryObject returns the WebAssembly.Memory of mem, made the first time
 // it is asked for.
-func (a *api) memoryObject(mem *engine.Memory, proto *vm.Object) *vm.Object {
-	if o := a.wrappers.get(unsafe.Pointer(mem)); o != nil {
+func (a *api) memoryObject(mem *engine.Memory, proto vm.Object) vm.Object {
+	if o := a.wrappers.get(unsafe.Pointer(mem)); o != 0 {
 		return o
 	}
 	d := &memoryData{mem: mem, buf: vm.Undefined}
-	o := vm.HostObject(proto, d)
+	o := vm.HostObject(a.rt, proto, d)
+	d.owner = o
 	if !mem.Shared {
 		// Growing the memory, from script or from wasm, refreshes its
 		// buffer. The memory keeps its WebAssembly.Memory, so that the buffer
@@ -179,7 +183,7 @@ func (a *api) memoryObject(mem *engine.Memory, proto *vm.Object) *vm.Object {
 // memoryOf returns what this is the WebAssembly.Memory of, or the error of
 // a receiver that is not one.
 func (a *api) memoryOf(t thrower, this vm.Value) (*memoryData, error) {
-	d, ok := vm.HostData(this).(*memoryData)
+	d, ok := vm.HostData(a.rt, this).(*memoryData)
 	if !ok {
 		return nil, t.typeError("Receiver is not a WebAssembly.Memory")
 	}
@@ -215,14 +219,20 @@ func (a *api) buffer(d *memoryData) vm.Value {
 			// memory limit counts, not the reservation.
 			b := mem.Bytes()
 			d.buf = a.rt.NewSharedArrayBuffer(vm.HostSharedMemory(b, len(b), mem, -1, nil))
+			if d.owner != 0 {
+				a.rt.Heap().ObjectBarrier(heap.Ref(d.owner))
+			}
 			// A shared memory's buffer is frozen.
-			vm.HostPreventExtensions(d.buf.Object())
+			vm.HostPreventExtensions(a.rt, d.buf.Object())
 			d.bufLen = uint64(len(b))
 		}
 		return d.buf
 	}
 	if d.buf.IsUndefined() {
 		d.buf = vm.HostArrayBuffer(a.rt, mem.Bytes(), mem, false, 0, nil)
+		if d.owner != 0 {
+			a.rt.Heap().ObjectBarrier(heap.Ref(d.owner))
+		}
 		d.resizable = false
 	}
 	return d.buf
@@ -260,7 +270,7 @@ func (a *api) memoryGrow(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Val
 	if !mem.Shared {
 		a.refreshBuffer(d)
 	}
-	return addressValue(uint64(ret), mem.Is64), nil
+	return addressValue(rt, uint64(ret), mem.Is64), nil
 }
 
 // memoryToFixedLengthBuffer is
@@ -303,7 +313,7 @@ func (a *api) memoryToResizableBuffer(rt *vm.Runtime, this vm.Value, args []vm.V
 		// A growable SharedArrayBuffer of the memory's process-wide view,
 		// which every runtime's growable buffers of it share.
 		d.buf = a.rt.NewSharedArrayBuffer(sharedView(mem))
-		vm.HostPreventExtensions(d.buf.Object())
+		vm.HostPreventExtensions(a.rt, d.buf.Object())
 		d.resizable = true
 		return d.buf, nil
 	}

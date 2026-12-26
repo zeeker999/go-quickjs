@@ -1689,6 +1689,10 @@ type Func struct {
 	// shape a table of its own, which breaks the code that relied on it
 	// (mir's Code.Inside).
 	Inside map[uintptr]struct{}
+	// ShapeIDs maps *shape pointers pinned by the compiled code's keep set to
+	// their live RecordShape IDs, allowing MIR shape guards to compare against
+	// an immediate uint32 instead of loading shape.recordID through the pointer.
+	ShapeIDs map[uintptr]uint32
 	// Bindings are the cells of the constant global bindings the sites
 	// named (GlobalSite's Valid), which the code keeps and depends on
 	// (mir's Code.Bindings).

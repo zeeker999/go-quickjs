@@ -45,7 +45,7 @@ func TestStringChain(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -68,7 +68,7 @@ func TestStringChainAllocs(t *testing.T) {
 	// Every run's text new: AllocsPerRun's runs and its warm-up one.
 	var fresh [][]Value
 	for i := range 101 {
-		fresh = append(fresh, []Value{Str(NewString(fmt.Sprint("x", i))), Str(NewString("y"))})
+		fresh = append(fresh, []Value{Str(r.newString(fmt.Sprint("x", i))), Str(r.newString("y"))})
 	}
 	next := 0
 	if n := testing.AllocsPerRun(100, func() {
@@ -76,10 +76,10 @@ func TestStringChainAllocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		next++
-	}); n != 1 {
-		t.Errorf("%v allocations a call, want 1", n)
+	}); n > 1 {
+		t.Errorf("%v allocations a call, want at most 1", n)
 	}
-	args := []Value{Str(NewString("x")), Str(NewString("y"))}
+	args := []Value{Str(r.newString("x")), Str(r.newString("y"))}
 	if n := testing.AllocsPerRun(100, func() {
 		if _, err := r.Call(v, Undefined, args); err != nil {
 			t.Fatal(err)

@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -89,13 +88,13 @@ const typedKindRest = `
 // global function name have learned, and how many sites learned any.
 func typedKindCells(t *testing.T, r *Runtime, name string) (kinds uint64, sites int) {
 	t.Helper()
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	l := r.jit.lowered[weak.Make(cl.fn)]
 	if l == nil {
 		t.Fatalf("%s has no lowering", name)
 	}
 	for _, c := range l.typedCells {
-		if b := math.Float64bits(c.num); b != 0 {
+		if b := uint64(*c); b != 0 {
 			kinds |= b
 			sites++
 		}
@@ -181,7 +180,7 @@ func TestJITTypedKinds(t *testing.T) {
 			// so. (A copy compiled after the global was replaced is compiled
 			// for the array it holds then, learning nothing of it.)
 			inlinesGsum := func(rt *Runtime) bool {
-				pcl := rt.global.getOwn(rt.atoms.intern("polyRound")).value().Object().fn().closure
+				pcl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("polyRound")).value().Object()).closure
 				e := rt.jit.regCache[rt.jitRegKeyOf(pcl)]
 				if e == nil || e.p == nil {
 					t.Fatal("polyRound not compiled")
@@ -227,7 +226,7 @@ func TestJITTypedKindsWant(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "Int8Array 332,Uint8Array 5964,Uint8ClampedArray 10216,Int16Array 67916,Uint16Array 1247564,Int32Array 4295297356,Uint32Array 64424839500,Float32Array NaN,Float64Array NaN"
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("sums %s, want %s", got, want)
 	}
 	if strings.Count(want, ",") != 8 {
@@ -351,7 +350,7 @@ func TestJITTypedSiteMeetsAnotherNatively(t *testing.T) {
 	e := jitNativeForTest(t, r, "put")
 	// Compiled for it again, or from the first where the write's lattice
 	// byte had its type from the interpreter.
-	known := jitElemWroteKnown(globalObject(r, "put").fn().closure, abi.ElemInt32)
+	known := jitElemWroteKnown(r.objFn(globalObject(r, "put")).closure, abi.ElemInt32)
 	if kinds, _ := typedKindCells(t, r, "put"); kinds != 1<<abi.ElemInt32 || e.reopts == 0 && !known {
 		t.Fatalf("put learned element types %#x, compiled again %d times: want Int32's, and compiled for it", kinds, e.reopts)
 	}

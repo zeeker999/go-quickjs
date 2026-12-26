@@ -128,14 +128,10 @@ func element(view ir.ArrayView, key float64) (*uint64, bool) {
 
 // eqTagged is OpEqTagged's comparison, by the words native code sees: two
 // numbers compare as numbers; equal words (objects' are one word, strings'
-// another) are equal values but for objects, the same only if they are one,
-// and strings, the same if one, unequal if of different lengths (a string
-// the heap does not describe is empty), and otherwise compared by their
-// code units if neither is a rope nor longer than maxEqualUnits, else left
-// to Go; other words differ, strictly unequal. Loosely, null and undefined
-// equal each other and an object with [[IsHTMLDDA]] alone, with nothing
-// converted; any other two are left to Go. It reports false where Go
-// decides.
+// another) are equal values, and distinct strings are left to Go (GoEqual);
+// other words differ, strictly unequal. Loosely, null and undefined equal
+// each other and an object with [[IsHTMLDDA]] alone, with nothing converted;
+// any other two are left to Go. It reports false where Go decides.
 func eqTagged(x, y ir.Value, strict bool, strings map[uint64]String, objects []Object) (bool, bool) {
 	if x.Kind == ir.Number && y.Kind == ir.Number {
 		return math.Float64frombits(x.Bits) == math.Float64frombits(y.Bits), true

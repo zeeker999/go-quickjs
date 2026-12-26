@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -79,7 +78,7 @@ func TestJITCallFeedbackFromHandlers(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want {
+					if got := r.strGo(v.String()); got != want {
 						t.Fatalf("got %s, want %s", got, want)
 					}
 					jitWaitDrainForTest(r)
@@ -106,7 +105,7 @@ func TestJITCallFeedbackFromHandlers(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if got := v.String().Go(); got != want {
+						if got := r.strGo(v.String()); got != want {
 							t.Fatalf("steady %s: got %s, want %s", name, got, want)
 						}
 						if e.ssaStats.hosts != beforeHosts || e.deopts != beforeDeopts {
@@ -139,7 +138,7 @@ func TestJITCallFeedbackWeakRetention(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, setup)); err != nil {
 		t.Fatal(err)
 	}
-	var wp weak.Pointer[Object]
+	var wp *heapWeakObj
 	func() {
 		v, err := r.Run(compileForTest(t, `
 			(function() {
@@ -154,15 +153,15 @@ func TestJITCallFeedbackWeakRetention(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wp = weak.Make(v.Object())
+		wp = watchObject(r, v.Object())
 	}()
 	cl := jitGlobalClosureForTest(r, "invoke")
 	if len(cl.jitCallFB) == 0 {
 		t.Fatalf("invoke did not populate jitCallFB for polymorphic call")
 	}
 	for range 5 {
-		runtime.GC()
-		if wp.Value() == nil {
+		r.heap.CollectMajor()
+		if !wp.alive() {
 			return
 		}
 	}
@@ -310,7 +309,7 @@ func TestJITPolyInlineMissGeneric(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}
-					if got := v.String().Go(); got != wants[i] {
+					if got := r.strGo(v.String()); got != wants[i] {
 						t.Errorf("%s: got %q, want %q", q, got, wants[i])
 					}
 				}
@@ -391,7 +390,7 @@ func TestJITInSharedAcrossInlinedCopies(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want1 {
+					if got := r.strGo(v.String()); got != want1 {
 						t.Fatalf("caller1: got %s, want %s", got, want1)
 					}
 					jitWaitDrainForTest(r)
@@ -402,7 +401,7 @@ func TestJITInSharedAcrossInlinedCopies(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := v.String().Go(); got != want2 {
+					if got := r.strGo(v.String()); got != want2 {
 						t.Fatalf("caller2: got %s, want %s", got, want2)
 					}
 					jitWaitDrainForTest(r)
@@ -513,7 +512,7 @@ func TestJITCallFeedbackGenericMet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "13074" {
+	if got := r.strGo(v.String()); got != "13074" {
 		t.Fatalf("run(200) = %s, want 13074", got)
 	}
 	cl := jitGlobalClosureForTest(r, "run")
@@ -556,7 +555,7 @@ func TestJITCallFeedbackThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "30100" {
+	if got := r.strGo(v.String()); got != "30100" {
 		t.Fatalf("run(200) = %s, want 30100", got)
 	}
 	cl := jitGlobalClosureForTest(r, "run")

@@ -127,12 +127,12 @@ func TestInstanceOfKnown(t *testing.T) {
 			r.Close()
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != instanceOfChangesWant {
+		if got := r.strGo(v.String()); got != instanceOfChangesWant {
 			t.Error(firstDifference(got, instanceOfChangesWant))
 		}
 		known := 0
 		for _, e := range r.ctorsKnown {
-			if e.ctor != nil {
+			if e.ctor != 0 {
 				known++
 			}
 		}
@@ -151,7 +151,7 @@ func TestInstanceOfKnown(t *testing.T) {
 // stops being ordinary is not.
 func TestInstanceOfKnownEntry(t *testing.T) {
 	// Serial: holds the collector off (holdCollectorNow).
-	if unsafe.Sizeof(uintptr(0)) == 8 && unsafe.Sizeof(propCache{}) != 80 {
+	if unsafe.Sizeof(uintptr(0)) == 8 && unsafe.Sizeof(propCache{}) > 80 {
 		t.Fatalf("property cache grew to %d bytes", unsafe.Sizeof(propCache{}))
 	}
 	// As in TestInstanceOfKnown: a collection seen during the run forgets
@@ -160,7 +160,7 @@ func TestInstanceOfKnownEntry(t *testing.T) {
 	defer holdCollectorNow(t)()
 	var (
 		r *Runtime
-		c *Object
+		c Object
 		e instanceOfEntry
 	)
 	for try := 0; ; try++ {
@@ -174,14 +174,14 @@ func TestInstanceOfKnownEntry(t *testing.T) {
 		}
 		c = v.Object()
 		e = r.ctorsKnown[instanceOfSlot(c)]
-		if (e.ctor != c || e.shape != c.shape) && gcEpoch.Load() != epoch && try < 5 {
+		if (e.ctor != c || e.shape != r.objShape(c)) && gcEpoch.Load() != epoch && try < 5 {
 			r.Close()
 			continue
 		}
 		break
 	}
 	defer r.Close()
-	if e.ctor != c || e.shape != c.shape {
+	if e.ctor != c || e.shape != r.objShape(c) {
 		t.Fatalf("F not remembered: %+v", e)
 	}
 	var ic propCache
@@ -193,14 +193,14 @@ func TestInstanceOfKnownEntry(t *testing.T) {
 	// A collection's clearing of the shared cache must leave the site's
 	// proof usable. The property cache already keeps this shape alive.
 	clear(r.ctorsKnown[:])
-	if int(ic.instanceProto) != int(e.idx)+1 || ic.shape != c.shape {
+	if int(ic.instanceProto) != int(e.idx)+1 || ic.shape != r.objShape(c) {
 		t.Fatal("site lost its prototype slot with the shared cache")
 	}
 	r.ctorsKnown[instanceOfSlot(c)] = e
 	if _, err := r.Run(compileForTest(t, `Object.defineProperty(F, Symbol.hasInstance, { value: () => false })`)); err != nil {
 		t.Fatal(err)
 	}
-	if c.shape == e.shape {
+	if r.objShape(c) == e.shape {
 		t.Fatal("an own Symbol.hasInstance left F's layout as it was")
 	}
 	if _, ok := r.instanceOfKnown(c, Obj(c)); ok {

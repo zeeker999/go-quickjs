@@ -46,7 +46,7 @@ func gcYieldRun(t *testing.T, r *Runtime, procs int) (string, int, int) {
 		t.Fatal(err)
 	}
 	p1, _, _ := r.GCYieldStats()
-	return s.Go(), p1 - p0, int(m1.NumGC - m0.NumGC)
+	return r.strGo(s), p1 - p0, int(m1.NumGC - m0.NumGC)
 }
 
 func gcYieldRuntime(t *testing.T, cfg Config) *Runtime {

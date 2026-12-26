@@ -20,7 +20,7 @@ import "math"
 // frame of it.
 type regCallback struct {
 	r    *Runtime
-	o    *Object
+	o    Object
 	cl   *closure
 	c    *regCode
 	this Value
@@ -63,7 +63,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 		return nil
 	}
 	o := fn.Object()
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd != nil && !fd.planned && fd.closure != nil {
 		// A closure made unplanned -- native code's, taken from its pool
 		// (jitFillClosures), or one made before its function's code was
@@ -215,9 +215,10 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || f.native != "" || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != 0 || f.native != "" || f.args != nil {
 		regClearFrame(f)
 	}
+	f.this = Undefined
 	f.newTarget = Undefined
 	f.regKind = regFrameEnter
 	if c.args {
@@ -303,7 +304,7 @@ func (cb *regCallback) keepArgs(f *frame, args []Value) {
 // the window, then gives back the arguments the frame kept.
 func (r *Runtime) closeCallback(f *frame) {
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	if a := f.args; a != nil {
 		at := len(r.argStack) - len(a)

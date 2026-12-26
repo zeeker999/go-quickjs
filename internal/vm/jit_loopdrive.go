@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -279,7 +278,7 @@ func (r *Runtime) JITLoopUnneeded() uint64 {
 // given to closed, and Go's return to the frames below it (jitRegDueBack).
 func (r *Runtime) jitRegRunEnd(f *frame, cl *closure, v Value, err error) (Value, error) {
 	if f.cl != cl && len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.jitRegDueBack(f)
 	if err != nil {
@@ -416,8 +415,10 @@ func (r *Runtime) jitUnwindLevels(n *nativeCtx, st *jitStretch, idx, cj int, bac
 		// dead across the call, or two its code keeps apart (mir's
 		// recordRoomOf) -- which this record, its continuation levelBack,
 		// writes over.
-		r.stack[l.wb-bytecode.RFrameRecRegs] = Value{num: math.Float64frombits(uint64(nativeJITLevelBack)), ref: unsafe.Pointer(ccl)}
-		r.stack[l.wb-1] = Value{num: math.Float64frombits(uint64(uintptr(cc.code) + uintptr(cpc)*8)), ref: unsafe.Pointer(&r.stack[cwb])}
+		r.stack[l.wb-bytecode.RFrameRecRegs] = Value(nativeJITLevelBack)
+		r.stack[l.wb-3] = Value(uintptr(unsafe.Pointer(ccl)))
+		r.stack[l.wb-2] = Value(uintptr(cc.code) + uintptr(cpc)*8)
+		r.stack[l.wb-1] = Value(uintptr(unsafe.Pointer(&r.stack[cwb])))
 		if a := f.args; a != nil {
 			// Its arguments on the argument stack, the last there, as
 			// regEnterW keeps a call's, which its frame's end gives back.
@@ -475,10 +476,17 @@ func (r *Runtime) jitUnwindTopBegin(n *nativeCtx, st *jitStretch, idx, k, cj int
 	}
 	// Its frame record, which its caller's native call wrote, kept for
 	// the caller to go on from, and the loop's over it.
-	u.rec = [2]Value{r.stack[l.wb-bytecode.RFrameRecRegs], r.stack[l.wb-1]}
+	u.rec = [bytecode.RFrameRecRegs]Value{
+		r.stack[l.wb-bytecode.RFrameRecRegs],
+		r.stack[l.wb-3],
+		r.stack[l.wb-2],
+		r.stack[l.wb-1],
+	}
 	ccl := r.jitCtxClosure(cc)
-	r.stack[l.wb-bytecode.RFrameRecRegs] = Value{num: math.Float64frombits(uint64(nativeJITLevelBack)), ref: unsafe.Pointer(ccl)}
-	r.stack[l.wb-1] = Value{num: math.Float64frombits(uint64(uintptr(ccl.reg.code) + uintptr(cpc)*8)), ref: unsafe.Pointer(&r.stack[cwb])}
+	r.stack[l.wb-bytecode.RFrameRecRegs] = Value(nativeJITLevelBack)
+	r.stack[l.wb-3] = Value(uintptr(unsafe.Pointer(ccl)))
+	r.stack[l.wb-2] = Value(uintptr(ccl.reg.code) + uintptr(cpc)*8)
+	r.stack[l.wb-1] = Value(uintptr(unsafe.Pointer(&r.stack[cwb])))
 	if a := f.args; a != nil {
 		ka := len(r.argStack)
 		r.argStack = append(r.argStack, a...)
@@ -516,7 +524,10 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 	s.unwinds = s.unwinds[:len(s.unwinds)-1]
 	lVal := u.levels[0]
 	ce, cj, uback, ubase, urpc, ue := u.ce, u.cj, u.back, u.base, u.rpc, u.e
-	r.stack[lVal.wb-bytecode.RFrameRecRegs], r.stack[lVal.wb-1] = u.rec[0], u.rec[1]
+	r.stack[lVal.wb-bytecode.RFrameRecRegs] = u.rec[0]
+	r.stack[lVal.wb-3] = u.rec[1]
+	r.stack[lVal.wb-2] = u.rec[2]
+	r.stack[lVal.wb-1] = u.rec[3]
 	r.jitRegTopEnd(&u.nested, &lVal, u.genObject)
 	s.jitUnwindPut(u)
 	run := &s.regRuns[idx]
@@ -595,6 +606,7 @@ func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value,
 		if !l.c.typed {
 			return r.jitUnwindInPlace(u.n, f, l.c, pc)
 		}
+		r.stackTop = l.wb + int(l.c.numRegs)
 		v, err = r.runRegFor(f, l.c, pc)
 	}
 	return r.jitUnwindEnd(u.n, v, err)
@@ -699,7 +711,7 @@ func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) 
 	}
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+		r.regCloseUpvalues(f)
 	}
 	r.frameDepth--
 	if a := f.args; a != nil {
@@ -725,8 +737,8 @@ func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) 
 // continuation (levelBack), the frame popped by its return (retPop): its
 // value in the context's scratch, the budget the code counted.
 func (r *Runtime) jitLevelReturned(n *nativeCtx) (Value, bool) {
-	v := Value{num: math.Float64frombits(n.scratch[sV0]), ref: *(*unsafe.Pointer)(unsafe.Pointer(&n.scratch[sV1]))}
-	n.scratch[sV1] = 0
+	v := Value(n.scratch[sV0])
+	n.scratch[sV0], n.scratch[sV1] = 0, 0
 	r.backEdges = int(n.budget)
 	n.topOK = 0
 	return r.jitLevelEnded(n, v, nil)
@@ -822,6 +834,7 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 		}
 		pc, v, done, err := r.jitRegGoOnAt(f, l.c, l.e, l.wb, 0, l.ctx, callee.back)
 		if err == nil && !done {
+			r.stackTop = l.wb + int(l.c.numRegs)
 			v, err = r.runRegFor(f, l.c, pc)
 		}
 		return r.jitUnwindEnd(n, v, err)

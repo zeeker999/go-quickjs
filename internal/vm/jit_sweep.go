@@ -36,14 +36,19 @@ import (
 // its budget of calls is spent; interpreted, to none (sweepStaleSlots).
 func (r *Runtime) jitPollSweep(v *abi.Context) {
 	s, e := r.jit, gcEpoch.Load()
+	he := uint64(0)
+	if r.heap != nil {
+		he = r.heap.GCCycles()
+	}
 	hook := r.jitTest.pollSwept
-	if e == s.pollEpoch && hook == nil {
+	if e == s.pollEpoch && he == s.pollHeapEpoch && hook == nil {
 		return
 	}
 	// The sweep for this cycle is native code's own: one an interpreted
 	// callee's loop made for it began at that loop's depth, and let go of
 	// no context.
 	s.pollEpoch, r.sweptEpoch = e, e-1
+	s.pollHeapEpoch, r.sweptHeapEpoch = he, he-1
 	high := r.stackHigh
 	r.sweepStaleSlots(r.stackTop)
 	s.pollSweeps++
@@ -72,9 +77,11 @@ func (r *Runtime) jitContextsEnded(from int) {
 			// A header an expansion kept, read no more (jitHeaderGone).
 			jitHeaderGone(c)
 		}
-		if c.This.Ref != nil || c.RetValue.Ref != nil || c.Instance.Ref != nil || c.FrameThis != nil {
-			c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
-			c.FrameThis = nil
-		}
+		c.FrameMap, c.GoState, c.CallState = 0, 0, 0
+		c.Ret = 0
+		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
+		c.GenSent = abi.GoArg{}
+		c.NewTarget, c.Function, c.EnterCallee = 0, 0, 0
+		c.FrameThis = nil
 	}
 }

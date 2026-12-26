@@ -103,7 +103,7 @@ func TestJITRehomeKeepsEntryCopies(t *testing.T) {
 					if err != nil {
 						t.Fatalf("round %d: %v", i, err)
 					}
-					if got := v.String().Go(); got != w {
+					if got := rt.strGo(v.String()); got != w {
 						t.Fatalf("round %d, JIT %v: %q, want %q", i, rt == r, got, w)
 					}
 				}

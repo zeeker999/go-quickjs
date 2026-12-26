@@ -39,7 +39,7 @@ type zipState struct {
 	keyed bool
 }
 
-func (r *Runtime) initIteratorZip(ctor *Object) {
+func (r *Runtime) initIteratorZip(ctor Object) {
 	r.defMethod(ctor, "zip", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		iterables := arg(args, 0)
 		if !iterables.IsObject() {
@@ -108,10 +108,10 @@ func (r *Runtime) zipOptions(options Value, name string) (zipMode, Value, error)
 	mode := zipShortest
 	switch {
 	case m.IsUndefined():
-	case m.IsString() && m.String().Go() == "shortest":
-	case m.IsString() && m.String().Go() == "longest":
+	case m.IsString() && r.strGo(m.String()) == "shortest":
+	case m.IsString() && r.strGo(m.String()) == "longest":
 		mode = zipLongest
-	case m.IsString() && m.String().Go() == "strict":
+	case m.IsString() && r.strGo(m.String()) == "strict":
 		mode = zipStrict
 	default:
 		return 0, Undefined, r.throwTypeError(`%s requires mode to be "shortest", "longest" or "strict"`, name)
@@ -153,7 +153,7 @@ func (r *Runtime) zipGather(z *zipState, iterables Value) error {
 	if err != nil {
 		return err
 	}
-	if !isCallable(method) {
+	if !r.isCallable(method) {
 		return r.throwTypeError("%s is not iterable", r.describe(iterables))
 	}
 	it, err := r.call(method, iterables, nil)
@@ -187,7 +187,7 @@ func (r *Runtime) zipGather(z *zipState, iterables Value) error {
 
 // zipGatherKeyed opens the value of each own enumerable property of zipKeyed's
 // argument, skipping those that are undefined.
-func (r *Runtime) zipGatherKeyed(z *zipState, o *Object) error {
+func (r *Runtime) zipGatherKeyed(z *zipState, o Object) error {
 	keys, err := r.ownKeysOf(o, true)
 	if err != nil {
 		return err
@@ -229,7 +229,7 @@ func (r *Runtime) zipPadding(z *zipState, padding Value) error {
 		return nil
 	}
 	method, err := r.getValueProp(padding, r.atoms.internSymbol(r.wellKnown.iterator))
-	if err == nil && !isCallable(method) {
+	if err == nil && !r.isCallable(method) {
 		err = r.throwTypeError("%s is not iterable", r.describe(padding))
 	}
 	var it Value
@@ -372,7 +372,7 @@ func (r *Runtime) zipResults(z *zipState, results []Value) (Value, bool, error) 
 	if !z.keyed {
 		return Obj(r.newArrayFrom(results)), true, nil
 	}
-	o := newObject(nil, ClassObject)
+	o := r.newObj(0, ClassObject)
 	for i, key := range z.keys {
 		if err := r.createDataProperty(o, key, results[i], propDefault); err != nil {
 			return Undefined, false, err
@@ -395,5 +395,5 @@ func (r *Runtime) stepDone(iter, next Value) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return done.Truthy(), nil
+	return r.Truthy(done), nil
 }

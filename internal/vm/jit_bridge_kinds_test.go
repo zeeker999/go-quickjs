@@ -59,7 +59,7 @@ func bridgeKindsRun(t *testing.T, cfg Config, src string) (string, uint64) {
 	if err != nil {
 		return "throws " + err.Error(), ins
 	}
-	return v.String().Go(), ins
+	return r.strGo(v.String()), ins
 }
 
 // TestBridgeThroughCall has baseline code call compiled functions through
@@ -149,7 +149,7 @@ func TestBridgeConstruct(t *testing.T) {
 		if err != nil {
 			return "throws " + err.Error(), ins
 		}
-		return v.String().Go(), ins
+		return r.strGo(v.String()), ins
 	}
 	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
@@ -269,7 +269,7 @@ func TestBridgeConstructQueuedMakesOneObject(t *testing.T) {
 		if err != nil {
 			return "throws " + err.Error(), r
 		}
-		return v.String().Go(), r
+		return r.strGo(v.String()), r
 	}
 	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
@@ -367,7 +367,7 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 			r.jitState().stressBudget = 1 << 30
 			r.backEdges = 1 << 30
 		}
-		r.global.setOwnRaw(r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1,
+		r.objSetOwnRaw(r.global, r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1,
 			func(r *Runtime, this Value, args []Value) (Value, error) {
 				if r.jit == nil {
 					return Undefined, nil
@@ -403,7 +403,7 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", s, err)
 			}
-			out = append(out, v.String().Go())
+			out = append(out, r.strGo(v.String()))
 			if cfg.JIT && i == counted && r.jitInOn() {
 				n.atCall, _ = r.JITBridgeTakes()
 				n.ins, _, _, _ = r.JITInCounts()
@@ -538,7 +538,7 @@ func TestBridgeConstructPlainHandlers(t *testing.T) {
 		if err != nil {
 			return "throws " + err.Error(), ins
 		}
-		return v.String().Go(), ins
+		return r.strGo(v.String()), ins
 	}
 	want, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {
@@ -646,7 +646,7 @@ function drive(n) {
 			ins = r.jit.jitIns - in0
 			takes = (r.jit.bridgeTakes[0] + r.jit.bridgeTakes[1]) - takes0
 		}
-		return v.String().Go(), ins, takes, len(r.argStack)
+		return r.strGo(v.String()), ins, takes, len(r.argStack)
 	}
 	want, _, _, _ := run(t, Config{}.withNative(false))
 	for _, marking := range []bool{false, true} {

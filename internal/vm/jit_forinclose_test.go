@@ -52,20 +52,24 @@ func TestJITForInClose(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != forInCloseWant {
+		if got := r.strGo(v.String()); got != forInCloseWant {
 			t.Errorf("marking %v: rounds() = %s, want Node's %s", marking, got, forInCloseWant)
 		}
 		e := jitNativeForTest(t, r, "brk")
+		r.jitDrain()
 		st := e.ssaStats
 		prog := compileForTest(t, "''+brk(1000)")
 		runtime.GC()
+		// Drain the PollGoGC major collection triggered by runtime.GC() above
+		// before measuring brk(1000)'s own allocations.
+		r.PollGoGC()
 		release := holdCollectorNow(t)
 		var m0, m1 runtime.MemStats
 		runtime.ReadMemStats(&m0)
 		v, err = r.Run(prog)
 		runtime.ReadMemStats(&m1)
 		release()
-		if err != nil || v.String().Go() != "1000" {
+		if err != nil || r.strGo(v.String()) != "1000" {
 			t.Fatalf("marking %v: brk(1000) = %v, %v", marking, v, err)
 		}
 		if e.ssaStats.entries == st.entries || e.ssaStats.hosts != st.hosts || e.ssaStats.guards != st.guards || e.ssaStats.ended != st.ended {

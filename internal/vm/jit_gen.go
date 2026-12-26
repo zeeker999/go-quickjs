@@ -130,7 +130,7 @@ func (f *jitRegFeedback) regGenSteps(rpc int) []ssa.GenStep {
 			k := fb.keep()
 			k.links = append(k.links, link)
 			out = append(out, ssa.GenStep{
-				Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(unsafe.Pointer(cl.env)), Realm: uintptr(unsafe.Pointer(cl.realm)),
+				Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(cl.env), Realm: uintptr(unsafe.Pointer(cl.realm)),
 				Entry: uintptr(unsafe.Pointer(&link.gen)), Count: uintptr(unsafe.Pointer(&link.in)),
 			})
 		}
@@ -164,12 +164,12 @@ func (q *jitCallCtx) genNextSite(rpc int, site *ssa.CallSite) {
 		link := src.link(cl, src.reg(cl))
 		k.links = append(k.links, link)
 		gens = append(gens, ssa.GenStep{
-			Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(unsafe.Pointer(cl.env)), Realm: uintptr(unsafe.Pointer(cl.realm)),
+			Fn: uintptr(unsafe.Pointer(cl.fn)), Env: uintptr(cl.env), Realm: uintptr(unsafe.Pointer(cl.realm)),
 			Entry: uintptr(unsafe.Pointer(&link.gen)), Count: uintptr(unsafe.Pointer(&link.in)),
 		})
 	}
 	k.pools = append(k.pools, pool)
-	site.Gens, site.GenNext, site.Pool = gens, uintptr(unsafe.Pointer(src.realm().genNextFn)), uintptr(unsafe.Pointer(pool))
+	site.Gens, site.GenNext, site.Pool = gens, uintptr(src.realm().genNextFn), uintptr(unsafe.Pointer(pool))
 }
 
 // regGenNextOf is what the method call at register pc rpc resumes natively
@@ -204,9 +204,9 @@ func (f *jitRegFeedback) regGenNextOf(rpc int) ([]*closure, *abi.ObjectPool) {
 // which Go made from native code, of cursor: one over a generator a step
 // may resume natively.
 func (r *Runtime) jitRegGenStepSeen(f *frame, e *jitRegEntry, rpc int, cursor Value) {
-	st := cursorOf(cursor)
-	if st == nil || st.done || st.arr != nil || st.forIn || !st.iter.IsObject() || r.genNextFn == nil ||
-		st.next.ref != unsafe.Pointer(r.genNextFn) {
+	st := r.cursorOf(cursor)
+	if st == nil || st.done || st.arr != 0 || st.forIn || !st.iter.IsObject() || r.genNextFn == 0 ||
+		st.next != Obj(r.genNextFn) {
 		return
 	}
 	r.jitRegGenSeen(f, e, rpc, st.iter.Object())
@@ -217,7 +217,7 @@ func (r *Runtime) jitRegGenStepSeen(f *frame, e *jitRegEntry, rpc int, cursor Va
 // the realm's generators' next, of no argument or one, on a generator a
 // call may resume natively.
 func (r *Runtime) jitRegGenCallSeen(f *frame, e *jitRegEntry, rpc int, this, callee Value, argc int) {
-	if argc > 1 || r.genNextFn == nil || callee.ref != unsafe.Pointer(r.genNextFn) || !this.IsObject() {
+	if argc > 1 || r.genNextFn == 0 || callee != Obj(r.genNextFn) || !this.IsObject() {
 		return
 	}
 	r.jitRegGenSeen(f, e, rpc, this.Object())
@@ -227,12 +227,12 @@ func (r *Runtime) jitRegGenCallSeen(f *frame, e *jitRegEntry, rpc int, this, cal
 // generator of register code a native step may resume, of f's environment
 // and realm, learned at rpc, which the code resumes natively once compiled
 // again (jitRegReopt).
-func (r *Runtime) jitRegGenSeen(f *frame, e *jitRegEntry, rpc int, it *Object) {
+func (r *Runtime) jitRegGenSeen(f *frame, e *jitRegEntry, rpc int, it Object) {
 	cl := f.cl
-	if it.class != ClassGenerator || cl == nil || e == nil || e.invalid {
+	if r.objClass(it) != ClassGenerator || cl == nil || e == nil || e.invalid {
 		return
 	}
-	g := genOf(it)
+	g := r.genOf(it)
 	if !g.reg || g.async || g.cl == nil || g.cl.env != cl.env || g.cl.realm != cl.realm || g.cl.realm != nil && g.cl.realm != r.Realm ||
 		!jitRegGenCallable(g.cl) {
 		return
@@ -372,8 +372,8 @@ func (r *Runtime) jitRegGenMove(l *jitRegLevel, c *abi.Context, from, to unsafe.
 	jit.RebaseExitLocals(c, from, to)
 	s := r.jit
 	if k := s.calleeCtxOf(l.ctx); k < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[k]).Live() == abi.LiveCall {
-		if wb := int(jitLevelOf(s.ssaCtxs[k]).Base()); wb >= 2 && wb <= len(r.stack) && r.stack[wb-1].ref == from {
-			r.stack[wb-1].ref = to
+		if wb := int(jitLevelOf(s.ssaCtxs[k]).Base()); wb >= 2 && wb <= len(r.stack) && jitSlotWord(&r.stack[wb-1]) == uint64(uintptr(from)) {
+			jitSetSlotWord(&r.stack[wb-1], uint64(uintptr(to)))
 		}
 	}
 }
@@ -385,7 +385,7 @@ func (r *Runtime) jitRegGenFill(f *frame, l *jitRegLevel) {
 	f.this, f.callee = g.this, g.callee
 	f.args = nil
 	f.handlers, f.openUpvalues = nil, nil
-	g.frameRare(f)
+	g.frameRare(r, f)
 	f.savedSP = 0
 	f.regKind = 0
 }

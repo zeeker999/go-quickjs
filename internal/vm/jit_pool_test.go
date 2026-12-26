@@ -4,10 +4,7 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
-	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -16,30 +13,32 @@ import (
 // inline-property capacities and growth into separate property storage.
 func TestJITObjectPoolLayouts(t *testing.T) {
 	t.Parallel()
-	proto := newObject(nil, ClassObject)
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	proto := r.newObj(0, ClassObject)
 	root := &shape{proto: proto}
 	for n := 0; n <= 16; n++ {
 		pool := &abi.ObjectPool{Size: abi.PoolSize}
-		jitFillObjectPool(pool, proto, root, n)
-		want := newLiteralObject(proto, ClassObject, n)
-		if pool.Count != pool.Size || pool.Proto != unsafe.Pointer(proto) {
-			t.Fatalf("size %d: count %d, prototype %p", n, pool.Count, pool.Proto)
+		r.jitFillObjectPool(pool, proto, root, n)
+		want := r.newLiteralObject(proto, ClassObject, n)
+		if pool.Count != pool.Size || pool.ProtoRef != uint32(proto) {
+			t.Fatalf("size %d: count %d, prototype %#x", n, pool.Count, pool.ProtoRef)
 		}
 		for i := range int(pool.Count) {
-			o := (*Object)(pool.Objects[i])
-			if o.proto() != proto || o.shape != root || o.class != want.class || o.flags != want.flags || o.valn != 0 || int(o.valc) != int(want.valc) {
+			o := Object(pool.Refs[i])
+			if r.objProto(o) != proto || r.objShape(o) != root || r.objClass(o) != r.objClass(want) || r.objFlags(o) != r.objFlags(want) || r.objValn(o) != 0 || int(r.objValc(o)) != int(r.objValc(want)) {
 				t.Fatalf("size %d, object %d: wrong initial layout", n, i)
 			}
-			o.shape = nil
-			for j := 0; j <= int(want.valc); j++ {
-				o.appendProp(Property{key: Atom(100 + j), value: Int(i + j)})
+			r.objSetShape(o, nil)
+			for j := 0; j <= int(r.objValc(want)); j++ {
+				r.objAppendProp(o, Property{key: Atom(100 + j), value: Int(i + j)})
 			}
-			if o.flags&objInlineProps != 0 {
+			if r.objFlags(o)&objInlineProps != 0 {
 				t.Fatalf("size %d, object %d: growth did not leave inline storage", n, i)
 			}
 		}
 		for i := range int(pool.Count) {
-			if got := (*Object)(pool.Objects[i]).vals()[0]; got != Int(i) {
+			if got := r.objVals(Object(pool.Refs[i]))[0]; got != Int(i) {
 				t.Fatalf("size %d, object %d: property storage shared", n, i)
 			}
 		}
@@ -49,17 +48,23 @@ func TestJITObjectPoolLayouts(t *testing.T) {
 // Keeping one pool object must not retain any other object from its refill,
 // or the graph reachable from that other object, as a slab allocation would.
 func TestJITObjectPoolIndependentLifetimes(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
 	for n := 0; n <= 9; n++ {
+		sc := r.heap.OpenHandleScope()
 		pool := &abi.ObjectPool{Size: abi.PoolSize}
-		jitFillObjectPool(pool, nil, nil, n)
-		kept := (*Object)(pool.Objects[0])
-		other := weak.Make((*Object)(pool.Objects[1]))
-		clear(pool.Objects[:])
-		runtime.GC()
-		if other.Value() != nil {
+		r.jitFillObjectPool(pool, 0, nil, n)
+		kept := Object(pool.Refs[0])
+		r.heap.PinValue(Obj(kept).HeapValue())
+		other := watchObject(r, Object(pool.Refs[1]))
+		clear(pool.Refs[:])
+		pool.Count = 0
+		r.heap.CollectMajor()
+		if other.alive() {
 			t.Fatalf("size %d: keeping one object retains another", n)
 		}
-		runtime.KeepAlive(kept)
+		r.heap.CloseHandleScope(sc)
 	}
 }
 
@@ -164,11 +169,11 @@ s + ""
 		t.Fatalf("no native entry: %+v", st)
 	}
 	x, y := globalObject(r, "x"), globalObject(r, "y")
-	if x.shape != y.shape || x.shape.unique || x.shape.n != 2 || x.shape.root().rootClass != emptyRootClass {
-		t.Errorf("layouts %p and %p (unique %v, n %d)", x.shape, y.shape, x.shape.unique, x.shape.n)
+	if r.objShape(x) != r.objShape(y) || r.objShape(x).unique || r.objShape(x).n != 2 || r.objShape(x).root().rootClass != emptyRootClass {
+		t.Errorf("layouts %p and %p (unique %v, n %d)", r.objShape(x), r.objShape(y), r.objShape(x).unique, r.objShape(x).n)
 	}
-	if x.valc != emptyLiteralRoom || y.valc != emptyLiteralRoom {
-		t.Errorf("room %d and %d, want %d", x.valc, y.valc, emptyLiteralRoom)
+	if r.objValc(x) != emptyLiteralRoom || r.objValc(y) != emptyLiteralRoom {
+		t.Errorf("room %d and %d, want %d", r.objValc(x), r.objValc(y), emptyLiteralRoom)
 	}
 }
 
@@ -205,8 +210,8 @@ s + ""
 		t.Fatalf("no native entry: %+v", st)
 	}
 	x := globalObject(r, "x")
-	if x.valn != 11 || x.valc != 11 || x.shape.unique || x.shape.root().rootClass != emptyRootClass {
-		t.Errorf("the last object: %d properties in room for %d (unique %v)", x.valn, x.valc, x.shape.unique)
+	if r.objValn(x) != 11 || r.objValc(x) != 11 || r.objShape(x).unique || r.objShape(x).root().rootClass != emptyRootClass {
+		t.Errorf("the last object: %d properties in room for %d (unique %v)", r.objValn(x), r.objValc(x), r.objShape(x).unique)
 	}
 	if ic := emptySiteOf(t, r, "mk"); emptySiteNames(ic) != 11 || ic.fills != 0 {
 		t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)
@@ -234,8 +239,8 @@ n + ""
 		t.Fatalf("got %q", got)
 	}
 	y := globalObject(r, "y")
-	if y.valn != 11 || y.valc != 11 {
-		t.Errorf("the last object of a site native code ran first: %d properties in room for %d", y.valn, y.valc)
+	if r.objValn(y) != 11 || r.objValc(y) != 11 {
+		t.Errorf("the last object of a site native code ran first: %d properties in room for %d", r.objValn(y), r.objValc(y))
 	}
 	if ic := emptySiteOf(t, r, "mk2"); emptySiteNames(ic) != 11 || ic.fills != 0 {
 		t.Errorf("the site native code ran first: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)

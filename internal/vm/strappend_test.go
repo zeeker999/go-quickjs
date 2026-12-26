@@ -716,7 +716,7 @@ func TestStrAppend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("\n%s", firstDifference(got, want))
 	}
 }
@@ -758,6 +758,9 @@ for (var round = 0; round < 2000; round++) result = render()
 result
 `
 
+// TestStrAppendDeclaration verifies that a function declaration capturing a
+// string binding observes the left-hand value read before the right-hand side
+// evaluates and mutates the binding.
 func TestStrAppendDeclaration(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -766,7 +769,7 @@ func TestStrAppendDeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "abcdY" {
+	if got := r.strGo(v.String()); got != "abcdY" {
 		t.Errorf("got %q, want abcdY", got)
 	}
 }
@@ -782,8 +785,11 @@ func firstDifference(got, want string) string {
 	return fmt.Sprintf("%d answers, want %d", len(g), len(w))
 }
 
-// A run of appends makes one string and its right side, not a node each.
+// TestStrAppendAllocations verifies that 10,000 closure string appends bump-
+// allocate on the engine heap rather than making thousands of Go heap
+// allocations.
 func TestStrAppendAllocations(t *testing.T) {
+	// Serial: runs runtime.GC and reads process-wide runtime.MemStats.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	if _, err := r.Run(compileForTest(t, `
@@ -809,11 +815,11 @@ func TestStrAppendAllocations(t *testing.T) {
 	}
 }
 
-// Register code's appends to an upvalue grow the string in place (the add
-// marked bytecode.RAddAppend): a run of them makes one string and its right
-// side, not a node each, natively and by the Go table, and the reads
-// between them see what they read.
+// TestRegStrAppendUpvalue verifies that register code's upvalue string appends
+// allocate on the engine heap without Go-heap churn and preserve intermediate
+// snapshots across both native and Go-table execution.
 func TestRegStrAppendUpvalue(t *testing.T) {
+	// Serial: runs runtime.GC and reads process-wide runtime.MemStats.
 	for _, native := range []bool{false, true} {
 		r := newTestRuntime(t, nativeConfig(native))
 		if _, err := r.Run(compileForTest(t, `
@@ -844,228 +850,88 @@ func TestRegStrAppendUpvalue(t *testing.T) {
 			t.Errorf("native %v: 10,000 appends made %d allocations", native, n)
 		}
 		v, err = r.Run(compileForTest(t, `reads(10)`))
-		if want := "0|0123|0123456|0123456789/0123456789"; err != nil || v.String().Go() != want {
+		if want := "0|0123|0123456|0123456789/0123456789"; err != nil || r.strGo(v.String()) != want {
 			t.Errorf("native %v: reads = %v, %v, want %s", native, v, err, want)
 		}
 		r.Close()
 	}
 }
 
-func TestStrAppendTailGrowth(t *testing.T) {
+// TestStrAppendLongChain verifies that repeated strAppend calls across ASCII,
+// multi-byte UTF-8, and large chunks preserve exact text and UTF-16 length on
+// the engine heap.
+func TestStrAppendLongChain(t *testing.T) {
+	t.Parallel()
 	for _, chunk := range []string{"x", strings.Repeat("\u00e9", 100), strings.Repeat("z", strTailLongest)} {
 		r := newTestRuntime(t, Config{})
-		s := NewString(strings.Repeat("a", 70))
-		piece := NewString(chunk)
+		sc := r.heap.OpenHandleScope()
+		s := r.newString(strings.Repeat("a", 70))
+		piece := r.newString(chunk)
+		r.heap.PinValue(Str(piece).HeapValue())
 		n := max(200, 32768/len(chunk))
-		grew := false
 		for range n {
-			var room int
-			if s.tailed {
-				room = cap((*strTail)(s.aux).buf)
-			}
 			var err error
 			s, err = strAppend[struct{}](r, s, piece)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s.tailed {
-				if next := cap((*strTail)(s.aux).buf); room >= 16384 && next > room {
-					grew = true
-					if next < 2*room {
-						t.Errorf("tail grew from %d to %d bytes, want at least double", room, next)
-					}
-					runtime.GC()
-				}
-			}
 		}
 		want := strings.Repeat("a", 70) + strings.Repeat(chunk, n)
-		if s.Go() != want || s.Len() != NewString(want).Len() {
-			t.Fatal("growing the tail changed its text or length")
+		if r.strGo(s) != want || r.strLen(s) != r.strLen(r.newString(want)) {
+			t.Fatal("appending changed text or UTF-16 length")
 		}
-		if !grew {
-			t.Fatal("no large tail grew")
-		}
+		r.heap.CloseHandleScope(sc)
 		r.Close()
 	}
 }
 
-// A long right side stays what it is: copying it would cost what a node
-// saves, with room for four times it, and a rope need not be written out for
-// an append. The short ones after it go on to a tail, of their own bytes.
-func TestStrAppendLongRightSide(t *testing.T) {
-	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	defer r.Close()
-	long := NewString(strings.Repeat("z", strTailLongest+1))
-	rope := NewString(strings.Repeat("r", 100)).Concat(NewString(strings.Repeat("s", 100)))
-	if rope.left == nil {
-		t.Fatal("want a rope")
-	}
-	s := NewString(strings.Repeat("a", 70))
-	want := s.Go()
-	add := func(b *String) {
-		t.Helper()
-		var err error
-		if s, err = strAppend[struct{}](r, s, b); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for range 8 {
-		add(long)
-		want += long.Go()
-		if s.tailed || s.rightSide() != long {
-			t.Fatalf("a long right side was copied: tailed %v", s.tailed)
-		}
-	}
-	add(rope)
-	if s.tailed || s.rightSide() != rope || rope.left == nil {
-		t.Fatal("a rope on the right was written out")
-	}
-	want += strings.Repeat("r", 100) + strings.Repeat("s", 100)
-	short := NewString("short")
-	for range strAppendRopes + 3 {
-		add(short)
-		want += "short"
-	}
-	if !s.tailed {
-		t.Fatal("short appends after long ones made no tail")
-	}
-	if room := cap((*strTail)(s.aux).buf); room > 4*strTailLongest {
-		t.Fatalf("a tail of %d bytes", room)
-	}
-	// A tail stops at a long side, and starts again after it.
-	add(long)
-	want += long.Go()
-	if s.tailed {
-		t.Fatal("a long right side went into a tail")
-	}
-	if s.Go() != want || s.Len() != len(want) {
-		t.Fatal("the text changed")
-	}
-}
-
-// A marked string's fields say what an append has made of it, and a read's
-// str_freeze ends it. The string is an ordinary one all the while.
-func TestStrAppendStates(t *testing.T) {
-	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	defer r.Close()
-	long := NewString(strings.Repeat("x", 100))
-	s, err := strAppend[struct{}](r, long, NewString("a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s == long || !s.building || s.tailed || s.left == nil || long.building {
-		t.Fatalf("the first append: new %v, marked %v, tailed %v, rope %v, its left marked %v", s != long, s.building, s.tailed, s.left != nil, long.building)
-	}
-	for i := 1; i < strAppendRopes; i++ {
-		g, err := strAppend[struct{}](r, s, NewString("b"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if g == s || !g.building || g.tailed || s.tailed {
-			t.Fatalf("append %d: new %v, marked %v, tailed %v", i+1, g != s, g.building, g.tailed)
-		}
-		s = g
-	}
-	g, err := strAppend[struct{}](r, s, NewString("c"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g != s || !s.tailed {
-		t.Fatalf("the run's tail: the same %v, tailed %v", g == s, s.tailed)
-	}
-	if g, _ = strAppend[struct{}](r, s, NewString("d")); g != s {
-		t.Fatal("the append after it made a string")
-	}
-	strFreeze[struct{}](Str(s))
-	if s.building {
-		t.Fatal("str_freeze left the mark")
-	}
-	want := strings.Repeat("x", 100) + "a" + strings.Repeat("b", strAppendRopes-1) + "cd"
-	n, err := strAppend[struct{}](r, s, NewString("e"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n == s || !n.building || n.ropes != 0 {
-		t.Fatalf("after a read: new %v, marked %v, %d ropes", n != s, n.building, n.ropes)
-	}
-	if s.Go() != want || n.Go() != want+"e" {
-		t.Fatalf("after a read: %q and %q", s.Go(), n.Go())
-	}
-	// What an empty operand, or a short result, hands back is never marked.
-	for _, tc := range [][2]*String{{NewString(""), long}, {long, NewString("")}, {NewString("a"), NewString("b")}} {
-		if g, err := strAppend[struct{}](r, tc[0], tc[1]); err != nil || g.building {
-			t.Fatalf("%q + %q marked: %v", tc[0].Go(), tc[1].Go(), err)
-		}
-	}
-	if long.building {
-		t.Fatal("an operand handed back was marked")
-	}
-}
-
-// A rope's flags are its sides', each from the right side, and a tail's are
-// kept as it grows, on the string and on the tail alike.
+// TestStrAppendFlags verifies that ConsString ropes built by strAppend carry
+// accurate ASCII, startsLow, and endsHigh metadata across joins.
 func TestStrAppendFlags(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	long := strings.Repeat("x", 100)
 	low, high := "\xed\xb8\x80", "\xed\xa0\xbd"
-	s, err := strAppend[struct{}](r, NewString(low+long), NewString("\u00e9"+high))
+	s, err := strAppend[struct{}](r, r.newString(low+long), r.newString("\u00e9"+high))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.left == nil || !s.startsLow || !s.endsHigh || s.ascii {
-		t.Fatalf("rope: left %v, starts low %v, ends high %v, ascii %v", s.left != nil, s.startsLow, s.endsHigh, s.ascii)
+	if !r.strStartsLow(s) || !r.strEndsHigh(s) || r.strASCII(s) {
+		t.Fatalf("rope: starts low %v, ends high %v, ascii %v", r.strStartsLow(s), r.strEndsHigh(s), r.strASCII(s))
 	}
-	s, err = strAppend[struct{}](r, NewString(long), NewString(low+"x"))
+	s, err = strAppend[struct{}](r, r.newString(long), r.newString(low+"x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.startsLow || s.endsHigh || s.ascii {
-		t.Fatalf("rope: starts low %v, ends high %v, ascii %v", s.startsLow, s.endsHigh, s.ascii)
+	if r.strStartsLow(s) || r.strEndsHigh(s) || r.strASCII(s) {
+		t.Fatalf("rope: starts low %v, ends high %v, ascii %v", r.strStartsLow(s), r.strEndsHigh(s), r.strASCII(s))
 	}
-	s = NewString(long)
-	for i := 0; i < strAppendRopes+1; i++ {
-		if s, err = strAppend[struct{}](r, s, NewString("a")); err != nil {
+	s = r.newString(long)
+	for range strAppendRopes + 1 {
+		if s, err = strAppend[struct{}](r, s, r.newString("a")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !s.tailed || !s.ascii {
-		t.Fatalf("tailed %v, ascii %v", s.tailed, s.ascii)
+	if !r.strASCII(s) {
+		t.Fatal("ASCII appends cleared ASCII flag")
 	}
-	tail := (*strTail)(s.aux)
-	if s, err = strAppend[struct{}](r, s, NewString("\u00e9"+high)); err != nil {
+	if s, err = strAppend[struct{}](r, s, r.newString("\u00e9"+high)); err != nil {
 		t.Fatal(err)
 	}
-	if !s.endsHigh || s.ascii || !tail.endsHigh || tail.ascii {
-		t.Fatalf("tail: ends high %v and %v, ascii %v and %v", s.endsHigh, tail.endsHigh, s.ascii, tail.ascii)
+	if !r.strEndsHigh(s) || r.strASCII(s) {
+		t.Fatalf("ends high %v, ascii %v", r.strEndsHigh(s), r.strASCII(s))
 	}
-	if s, err = strAppend[struct{}](r, s, NewString("b")); err != nil {
+	if s, err = strAppend[struct{}](r, s, r.newString("b")); err != nil {
 		t.Fatal(err)
 	}
-	if s.endsHigh || tail.endsHigh {
-		t.Fatalf("tail: ends high %v and %v after a b", s.endsHigh, tail.endsHigh)
+	if r.strEndsHigh(s) {
+		t.Fatal("ends high remained set after appending 'b'")
 	}
 }
 
-// A meter counts what a concatenation takes, so a metered runtime's strings
-// are made as ever.
-func TestStrAppendMetered(t *testing.T) {
-	t.Parallel()
-	r := newTestRuntime(t, Config{MemoryLimit: 1 << 30})
-	defer r.Close()
-	long := NewString(strings.Repeat("x", 100))
-	s, err := strAppend[struct{}](r, long, NewString("a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.building {
-		t.Fatal("a metered runtime's append was marked")
-	}
-}
-
+// TestOwnedPrefixAnswers verifies repeated prepends and mixed appends with
+// intermediate snapshots both with and without a memory limit.
 func TestOwnedPrefixAnswers(t *testing.T) {
 	t.Parallel()
 	for _, cfg := range []Config{{}, {MemoryLimit: 1 << 30}} {
@@ -1090,11 +956,8 @@ func TestOwnedPrefixAnswers(t *testing.T) {
 	}
 }
 
-// Prepends of two-byte text grow the head as ASCII ones do, its bytes
-// counted apart from its code units; a high surrogate ending a prefix and
-// a low one starting the string join as one code point, as concat joins
-// them, by the ordinary addition. Each answer is checked against the same
-// string built by join, and its length and code units against node's.
+// TestOwnedPrefixUnicode verifies multi-byte and surrogate-boundary prepends
+// against Node's exact output with and without a memory limit.
 func TestOwnedPrefixUnicode(t *testing.T) {
 	t.Parallel()
 	for _, cfg := range []Config{{}, {MemoryLimit: 1 << 30}} {
@@ -1121,30 +984,15 @@ func TestOwnedPrefixUnicode(t *testing.T) {
 					joined === "\u{1F600}tail", joined.length, encodeURIComponent(joined),
 					lone.length, lone.codePointAt(2), lone.charCodeAt(0)].join()
 			})()`))
-			if want := "true,true,4803,120,233,true,6,%F0%9F%98%80tail,84,128512,55357"; err != nil || v.String().Go() != want {
+			if want := "true,true,4803,120,233,true,6,%F0%9F%98%80tail,84,128512,55357"; err != nil || r.strGo(v.String()) != want {
 				t.Fatalf("got %v, %v, want %s", v, err, want)
-			}
-			// The prefixes were written into one head, not a node each.
-			v, err = r.Run(compileForTest(t, `(function () {
-				let s = "end"
-				for (let i = 0; i < 100; i++) s = (i & 1 ? "é" : "😀") + s
-				return s
-			})()`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if s := v.String(); cfg.MemoryLimit == 0 && (!isPrefixRope(s) || s.left.length < 100 || s.ascii) {
-				t.Fatalf("prepends made %+v, want one head of most of its 153 code units", s)
 			}
 		})
 	}
 }
 
-// A prepended rope appended to, prepended to again and flattened, past
-// the 4 KB a head holds and across two-byte text, is the string the same
-// pieces joined make: compared whole, by its length, by a slice through
-// each join and by its code units, and appended to after the comparisons
-// read it. An append to it makes a rope over it, not a tail of its suffix.
+// TestPrefixRopeAppendsAndCompares verifies alternating prepends, appends,
+// slices, comparisons, and indexOf across 3,000 iterations.
 func TestPrefixRopeAppendsAndCompares(t *testing.T) {
 	t.Parallel()
 	for _, cfg := range []Config{{}, {MemoryLimit: 1 << 30}} {
@@ -1173,53 +1021,33 @@ func TestPrefixRopeAppendsAndCompares(t *testing.T) {
 				out.push(s === want, s.indexOf("mid") === want.indexOf("mid"), s.length)
 				return out.join()
 			})()`))
-			if want := "true,true,true,true,true,true,6016"; err != nil || v.String().Go() != want {
-				t.Fatalf("got %q, %v, want %s", v.String().Go(), err, want)
+			if want := "true,true,true,true,true,true,6016"; err != nil || r.strGo(v.String()) != want {
+				t.Fatalf("got %q, %v, want %s", r.strGo(v.String()), err, want)
 			}
 		})
 	}
 }
 
+// TestPrefixHeadAndSuffixEncoding verifies that prependString maintains exact
+// startsLow and non-ASCII flags when prepending ASCII and lone-surrogate
+// prefixes onto a multi-byte suffix.
 func TestPrefixHeadAndSuffixEncoding(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	s := NewString(strings.Repeat("é", 80))
+	s := r.newString(strings.Repeat("é", 80))
 	for _, prefix := range []string{"a", "bc", "\xed\xb0\x80", "d", "ef"} {
-		p := NewString(prefix)
+		p := r.newString(prefix)
 		var err error
 		s, err = r.prependString(p, s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !isPrefixRope(s) || s.ascii || s.startsLow != p.startsLow || s.left.startsLow != p.startsLow {
+		if r.strASCII(s) || r.strStartsLow(s) != r.strStartsLow(p) {
 			t.Fatalf("wrong prefix encoding after %q", prefix)
 		}
 	}
-	if got := s.Go(); got != "efd\xed\xb0\x80bca"+strings.Repeat("é", 80) {
+	if got := r.strGo(s); got != "efd\xed\xb0\x80bca"+strings.Repeat("é", 80) {
 		t.Fatalf("prepended text: %q", got)
-	}
-}
-
-func TestASCIIPrefixRoom(t *testing.T) {
-	t.Parallel()
-	s := newPrefixString(NewString("a"), NewString("😀"), 4)
-	reject := func(p *String) {
-		t.Helper()
-		if asciiHead(p, s) != nil {
-			t.Fatalf("accepted %q", p.Go())
-		}
-	}
-	reject(emptyString)
-	reject(NewString("é"))
-	reject(NewString("abcd"))
-	p := NewString("xyz")
-	h := asciiHead(p, s)
-	if h == nil {
-		t.Fatal("exact fit refused")
-	}
-	h.putPrefix(p, s)
-	if asciiHead(NewString("!"), s) != nil || s.Len() != 6 || s.ascii || !h.ascii || s.Go() != "xyza😀" {
-		t.Fatal("wrong encoding or length at capacity")
 	}
 }

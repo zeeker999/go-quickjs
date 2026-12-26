@@ -22,20 +22,28 @@ import (
 
 // Encode converts a Go value to a JavaScript value.
 func (r *Runtime) Encode(v any) (Value, error) {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}, ErrClosed
 	}
+	defer g.Exit()
 	out, err := r.encode(v)
 	if err != nil {
+		g.Complete()
 		return Value{}, err
 	}
-	return Value{v: out, rt: r.rt}, nil
+	g.Complete()
+	return wrapValue(r.rt, out), nil
 }
 
 func (r *Runtime) encode(v any) (vm.Value, error) { return encodeValue(r.rt, v) }
 
 // encodeValue converts a Go value into the engine's representation.
 func encodeValue(rt *vm.Runtime, v any) (vm.Value, error) {
+	if h := rt.Heap(); h != nil {
+		h.EnterNoGC()
+		defer h.LeaveNoGC()
+	}
 	switch x := v.(type) {
 	case nil:
 		return vm.Null, nil
@@ -47,7 +55,7 @@ func encodeValue(rt *vm.Runtime, v any) (vm.Value, error) {
 	case bool:
 		return vm.Bool(x), nil
 	case string:
-		return vm.Str(vm.NewString(x)), nil
+		return vm.Str(rt.NewString(x)), nil
 	case int:
 		return vm.Float(float64(x)), nil
 	case int8:
@@ -144,7 +152,7 @@ func encodeAt(rt *vm.Runtime, rv reflect.Value, depth int) (vm.Value, error) {
 	case reflect.Float32, reflect.Float64:
 		return vm.Float(rv.Float()), nil
 	case reflect.String:
-		return vm.Str(vm.NewString(rv.String())), nil
+		return vm.Str(rt.NewString(rv.String())), nil
 
 	case reflect.Slice, reflect.Array:
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
@@ -418,7 +426,17 @@ func (v Value) Decode(dst any) error {
 	if v.closed() {
 		return ErrClosed
 	}
-	return decodeInto(v.rt, v.v, rv.Elem())
+	if v.rt == nil {
+		return decodeInto(nil, v.v, rv.Elem())
+	}
+	g, _, ok := v.enterHost(false)
+	if !ok {
+		return ErrClosed
+	}
+	defer g.Exit()
+	err := decodeInto(v.rt, v.v, rv.Elem())
+	g.Complete()
+	return err
 }
 
 // decodeInto converts one value into a settable destination. rt is nil for
@@ -436,7 +454,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 	// A destination of type Value or any takes the value as-is.
 	switch dst.Type() {
 	case reflect.TypeOf(Value{}):
-		dst.Set(reflect.ValueOf(Value{v: val, rt: rt}))
+		dst.Set(reflect.ValueOf(wrapValue(rt, val)))
 		return nil
 	}
 	if dst.Kind() == reflect.Interface && dst.NumMethod() == 0 {
@@ -466,7 +484,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 		return nil
 
 	case reflect.Bool:
-		dst.SetBool(val.Truthy())
+		dst.SetBool(rt.Truthy(val))
 		return nil
 
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -514,7 +532,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 		if err != nil {
 			return err
 		}
-		dst.SetString(s.Go())
+		dst.SetString(rt.StrCopyGo(s))
 		return nil
 
 	case reflect.Slice:
@@ -522,10 +540,10 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 			dst.Set(reflect.Zero(dst.Type()))
 			return nil
 		}
-		if !vm.IsArray(val) {
-			return fmt.Errorf("cannot decode %s into %s", describeKind(val), dst.Type())
+		if !rt.IsArray(val) {
+			return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
 		}
-		elems := vm.ArrayElements(val.Object())
+		elems := rt.ArrayElements(val.Object())
 		out := reflect.MakeSlice(dst.Type(), len(elems), len(elems))
 		for i, el := range elems {
 			if vm.IsHole(el) {
@@ -544,7 +562,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 			return nil
 		}
 		if !val.IsObject() {
-			return fmt.Errorf("cannot decode %s into %s", describeKind(val), dst.Type())
+			return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
 		}
 		if dst.Type().Key().Kind() != reflect.String {
 			return fmt.Errorf("quickjs: a map key must be a string, not %s", dst.Type().Key())
@@ -569,7 +587,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 			return nil
 		}
 		if !val.IsObject() {
-			return fmt.Errorf("cannot decode %s into %s", describeKind(val), dst.Type())
+			return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
 		}
 		t := dst.Type()
 		for i := 0; i < t.NumField(); i++ {
@@ -623,14 +641,14 @@ func naturalAt(rt *vm.Runtime, val vm.Value, depth int) (any, error) {
 	case vm.KindNumber:
 		return val.Number(), nil
 	case vm.KindString:
-		return val.String().Go(), nil
+		return rt.StrCopyGo(val.String()), nil
 	case vm.KindBigInt:
-		return val.BigInt().String(), nil
+		return rt.ValueBigIntText(val), nil
 	case vm.KindSymbol:
-		return val.Symbol().String(), nil
+		return rt.SymbolString(val.Symbol()), nil
 	}
-	if vm.IsArray(val) {
-		elems := vm.ArrayElements(val.Object())
+	if rt.IsArray(val) {
+		elems := rt.ArrayElements(val.Object())
 		out := make([]any, len(elems))
 		for i, el := range elems {
 			if vm.IsHole(el) {
@@ -644,9 +662,9 @@ func naturalAt(rt *vm.Runtime, val vm.Value, depth int) (any, error) {
 		}
 		return out, nil
 	}
-	if vm.IsCallable(val) {
+	if rt.IsCallable(val) {
 		// A function has no natural Go form, so it stays a Value.
-		return Value{v: val, rt: rt}, nil
+		return wrapValue(rt, val), nil
 	}
 	out := make(map[string]any)
 	for _, k := range rt.OwnKeys(val.Object()) {
@@ -663,11 +681,11 @@ func naturalAt(rt *vm.Runtime, val vm.Value, depth int) (any, error) {
 	return out, nil
 }
 
-func describeKind(v vm.Value) string {
+func describeKind(rt *vm.Runtime, v vm.Value) string {
 	switch {
-	case vm.IsArray(v):
+	case rt.IsArray(v):
 		return "array"
-	case vm.IsCallable(v):
+	case rt.IsCallable(v):
 		return "function"
 	}
 	return v.Kind().String()

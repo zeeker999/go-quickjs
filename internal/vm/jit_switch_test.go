@@ -112,7 +112,7 @@ func TestJITSwitchCompares(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 					t.Fatalf("%s: got %q, interpreter %q", call, got, want)
 				}
 			}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/engine"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/module"
@@ -221,7 +222,7 @@ type suspendingData struct {
 }
 
 func (a *api) suspendingOf(v vm.Value) *suspendingData {
-	d, _ := vm.HostData(v).(*suspendingData)
+	d, _ := vm.HostData(a.rt, v).(*suspendingData)
 	return d
 }
 
@@ -237,20 +238,20 @@ func (a *api) newSuspending(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.
 		return vm.Undefined, err
 	}
 	fn := arg(args, 0)
-	if !vm.IsCallable(fn) || !fn.IsObject() {
+	if !rt.IsCallable(fn) || !fn.IsObject() {
 		return vm.Undefined, t.typeError("Argument 0 must be a function")
 	}
 	if s, ok := vm.HostSlot(rt, fn).(*funcSlot); ok && s != nil {
 		return vm.Undefined, t.typeError("Argument 0 must not be a WebAssembly function")
 	}
-	return vm.Obj(vm.HostObject(a.suspendingProto, &suspendingData{fn: fn})), nil
+	return vm.Obj(vm.HostObject(rt, a.suspendingProto, &suspendingData{fn: fn})), nil
 }
 
 // promising is WebAssembly.promising(function).
 func (a *api) promising(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
 	t := a.thrower("WebAssembly.promising()")
 	fn := arg(args, 0)
-	if !vm.IsCallable(fn) || !fn.IsObject() {
+	if !rt.IsCallable(fn) || !fn.IsObject() {
 		return vm.Undefined, t.typeError("Argument 0 must be a function")
 	}
 	s, ok := vm.HostSlot(rt, fn).(*funcSlot)
@@ -411,7 +412,12 @@ func (a *api) await(s *jspiStack, su *suspension, ret vm.Value) error {
 // import through, of canonical type c.
 func (a *api) suspendingFunction(d *suspendingData, c module.CanonicalIndex, index uint32) *engine.Function {
 	sig := module.Canonical(c).Func
+	var root *heap.RootCell
+	if d.fn.NeedsHostRoot() {
+		root = a.rt.NewHostRoot(d.fn)
+	}
 	fn := engine.NewHostFunction(c, "", func(ctx context.Context, caller *engine.Instance, args, results []engine.Val) error {
+		runtime.KeepAlive(root)
 		sc := stackOf(ctx)
 		if sc == nil {
 			msg := "trying to suspend without WebAssembly.promising"

@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"sync/atomic"
 	"unsafe"
 
@@ -129,7 +128,8 @@ func (r *Runtime) nativeLoopTyped(st *regState, ctx *nativeCtx, f *frame, c *reg
 			// The base frame returned, or yielded (2): its value in the
 			// scratch.
 			ctx.retDone = 0
-			v := Value{num: math.Float64frombits(ctx.scratch[sV0]), ref: *(*unsafe.Pointer)(unsafe.Pointer(&ctx.scratch[sV1]))}
+			v := Value(ctx.scratch[sV0])
+			ctx.scratch[sV0] = 0
 			ctx.scratch[sV1] = 0
 			if d == 2 {
 				// rhYield's suspension, which no handler takes.
@@ -209,15 +209,15 @@ func nativeCallMissTyped(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *re
 	r, f, c := st.r, st.f, st.c
 	win := regWindow(r.stack, st.wb+int(w.A()))
 	calls := f.cl.regCalls
-	if uint(w.C()) >= uint(len(calls)) || !regIsObject(&win[0]) {
+	if uint(w.C()) >= uint(len(calls)) || !win[0].IsObject() {
 		return regTypedTable[w.Op()](regs, w, pc, st)
 	}
-	e, o := &calls[w.C()], (*Object)(win[0].ref)
+	e, o := &calls[w.C()], win[0].Object()
 	method := w.Op().MethodCall()
 	if e.callee == o || e.kind == regCallGen || e.kind == regCallMarked || method && pc < len(c.rc.Marks) && c.rc.Marks[pc] != 0 {
 		return regTypedTable[w.Op()](regs, w, pc, st)
 	}
-	if fd := o.fn(); fd != nil && fd.closure != nil && !fd.bound {
+	if fd := st.r.objFn(o); fd != nil && fd.closure != nil && !fd.bound {
 		// Only a callee the handler enters with a frame: a leaf rhCallW's
 		// miss answers without one (pureCall, leafCall), and a frame that
 		// keeps its arguments is entered by regEnterW, each cheaper than

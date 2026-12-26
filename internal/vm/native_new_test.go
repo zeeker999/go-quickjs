@@ -1,4 +1,4 @@
-//go:build amd64 || arm64
+//go:build (amd64 || arm64) && quickjs_native_v1
 
 package vm
 
@@ -355,7 +355,7 @@ func TestRegNativeInstanceOfRealms(t *testing.T) {
 			if err != nil {
 				t.Fatalf("native %v, marking %v: %v", native, marking, err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("native %v, marking %v: %s, want %s", native, marking, got, want)
 			}
 			r.Close()

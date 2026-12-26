@@ -38,7 +38,7 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 	// Each upvalue the code asked for names one of the caller's bindings. A
 	// local is captured from the live frame, which is what lets the evaluated
 	// code write to it; an upvalue of the caller is shared directly.
-	cl.upvalues = make([]*upvalue, len(fn.Upvalues))
+	cl.upvalues = make([]upvalue, len(fn.Upvalues))
 	for i, desc := range fn.Upvalues {
 		if desc.FromParent {
 			cl.upvalues[i] = r.captureLocal(caller, int(desc.Index))
@@ -50,13 +50,12 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 		}
 		// Nothing to bind to, which the compiler should have prevented; an
 		// unbound box reads as undefined rather than crashing.
-		cl.upvalues[i] = &upvalue{}
-		cl.upvalues[i].slot = &cl.upvalues[i].closed
+		cl.upvalues[i] = r.newClosedUpval(Undefined)
 	}
 
 	// The code shares the caller's `this`, `new.target`, `arguments` and home
 	// object, which is what an arrow does -- so it is run as one.
-	callee := newObject(r.proto.function, ClassFunction)
+	callee := r.newObj(r.proto.function, ClassFunction)
 	fd := &funcData{
 		closure: cl,
 		name:    "eval",
@@ -69,12 +68,12 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 	}
 	// The evaluated code can read new.target however it is written.
 	fd.extra.setNewTarget(caller.newTarget)
-	if caller.callee != nil {
-		if outer := caller.callee.fn(); outer != nil {
+	if caller.callee != 0 {
+		if outer := r.objFn(caller.callee); outer != nil {
 			fd.cls = outer.cls
 		}
 	}
-	callee.setData(fd)
+	r.objSetData(callee, fd)
 	if verifyShapes {
 		checkScopes(cl.fn, fd.extra)
 	}
@@ -87,7 +86,7 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 func (r *Runtime) evalDynamicFunction(src string) (Value, error) {
 	v, err := r.evalIndirect(src)
 	if err == nil && v.IsObject() {
-		if fd := v.Object().fn(); fd != nil && fd.closure != nil {
+		if fd := r.objFn(v.Object()); fd != nil && fd.closure != nil {
 			fd.closure.fn.Anonymous = true
 		}
 	}

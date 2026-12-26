@@ -26,6 +26,7 @@ import (
 type jitRegTop struct {
 	region, window uintptr
 	e              *jitRegEntry
+	ctx            *abi.Context
 }
 
 // jitRegLevelTops gives visit the top of each stretch of levels of native
@@ -35,7 +36,7 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 	s := r.jit
 	for i, c := range s.ssaCtxs {
 		lv := jitLevelOf(c)
-		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals())}
+		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals()), ctx: c}
 		switch lv.Live() {
 		case abi.LiveCall:
 			cl := r.jitCtxClosure(c)
@@ -123,7 +124,7 @@ func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
 			wb, in := r.jitScanRecordAt(l)
 			if in {
 				l.root = s.isRegRunWindow(wb)
-				if !l.root && wb >= 2 {
+				if !l.root && wb >= bytecode.RFrameRecRegs {
 					// A native call's level, its record the two values
 					// below its window. A run's own has none there: one
 					// at the stack's first value, an address made below
@@ -167,7 +168,7 @@ func (r *Runtime) jitScanRecordAt(l jitScanLevel) (int, bool) {
 		return 0, false
 	}
 	f := l.e.code.Frame()
-	if wb := at - int(f.FrameLocals+f.Scratch); wb >= 2 {
+	if wb := at - int(f.FrameLocals+f.Scratch); wb >= bytecode.RFrameRecRegs {
 		return wb, true
 	}
 	return 0, false
@@ -181,7 +182,7 @@ func (r *Runtime) jitStackIndex(addr uintptr) (int, bool) {
 		return 0, false
 	}
 	base := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
-	const vs = unsafe.Sizeof(Value{})
+	const vs = unsafe.Sizeof(Value(0))
 	off := addr - base
 	if addr < base || off >= uintptr(n)*vs || off%vs != 0 {
 		return 0, false

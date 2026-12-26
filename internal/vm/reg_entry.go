@@ -87,6 +87,9 @@ func regBindPlan(fd *funcData, c *regCode) {
 	if cl := fd.closure; cl.reg == nil {
 		cl.realm.agent.regExtend(cl, c)
 		cl.reg = c
+		if c != nil && cl.closureCode != nil {
+			cl.realm.agent.attachCodeRecord(cl.closureCode, c)
+		}
 	}
 }
 

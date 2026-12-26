@@ -80,7 +80,15 @@ func TestNoSymbolInAPackageVariable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if vm := l.pkgs[module+"/internal/vm"]; vm == nil || vm.Scope().Lookup("Symbol") == nil || vm.Scope().Lookup("NewSymbol") == nil {
+		vmPkg := l.pkgs[module+"/internal/vm"]
+		hasNewSym := vmPkg != nil && vmPkg.Scope().Lookup("NewSymbol") != nil
+		if !hasNewSym && vmPkg != nil {
+			if rt, ok := vmPkg.Scope().Lookup("Runtime").(*types.TypeName); ok {
+				ms := types.NewMethodSet(types.NewPointer(rt.Type()))
+				hasNewSym = ms.Lookup(vmPkg, "NewSymbol") != nil || ms.Lookup(vmPkg, "newSymbol") != nil
+			}
+		}
+		if vmPkg == nil || vmPkg.Scope().Lookup("Symbol") == nil || !hasNewSym {
 			t.Fatal("internal/vm's Symbol and NewSymbol were not found: the test looks for nothing")
 		}
 	}
@@ -192,9 +200,9 @@ func symbolsAssigned(f *ast.File, pkg *types.Package, report func(ast.Node, stri
 			case *ast.CallExpr:
 				switch fn := n.Fun.(type) {
 				case *ast.Ident:
-					found = found || fn.Name == "NewSymbol"
+					found = found || fn.Name == "NewSymbol" || fn.Name == "newSymbol"
 				case *ast.SelectorExpr:
-					found = found || fn.Sel.Name == "NewSymbol"
+					found = found || fn.Sel.Name == "NewSymbol" || fn.Sel.Name == "newSymbol"
 				}
 			}
 			return !found

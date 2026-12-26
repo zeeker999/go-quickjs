@@ -49,8 +49,8 @@ func TestJITCatchInCode(t *testing.T) {
 				cl := jitGlobalClosureForTest(r, c.name)
 				v, _ := jitViewForTest(r, cl)
 				before, interp := e.ssaStats, r.jit.interpreted
-				if got, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || got.String().Go() != c.want {
-					t.Fatalf("%s = %s, %v; want %s", c.run, got.String().Go(), err, c.want)
+				if got, err := r.Run(compileForTest(t, "''+"+c.run)); err != nil || r.strGo(got.String()) != c.want {
+					t.Fatalf("%s = %s, %v; want %s", c.run, r.strGo(got.String()), err, c.want)
 				}
 				st := e.ssaStats
 				if st.caught == before.caught || st.hosts != before.hosts || st.guards != before.guards || r.jit.interpreted != interp || !v.same(r, cl) {

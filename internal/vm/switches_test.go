@@ -61,7 +61,7 @@ var testRuntimeMade []func(tb testing.TB, r *Runtime)
 func checkApartHeap(tb testing.TB, r *Runtime) {
 	w := weak.Make(r)
 	tb.Cleanup(func() {
-		if r := w.Value(); r != nil && r.stack != nil {
+		if r := w.Value(); r != nil && r.stack != nil && !r.heapClosed {
 			if h := r.ApartHeap(); h.Unmarked != 0 {
 				tb.Errorf("%d objects apart whose layouts do not say so; the first: %v", h.Unmarked, h.First)
 			}

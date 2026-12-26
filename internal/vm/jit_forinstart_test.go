@@ -69,7 +69,7 @@ func TestJITForInStart(t *testing.T) {
 			}
 			r := jitAgreesForTest(t, forInStartSetup, rounds...)
 			v, err := r.Run(compileForTest(t, "all()"))
-			if err != nil || v.String().Go() != forInStartWant {
+			if err != nil || r.strGo(v.String()) != forInStartWant {
 				t.Fatalf("all() = %v, %v; want Node's %s", v, err, forInStartWant)
 			}
 			for _, c := range []struct {
@@ -80,7 +80,7 @@ func TestJITForInStart(t *testing.T) {
 				{`''+count(inst, 1000)`, "2000"},
 			} {
 				v, calls := jitCountGoCalls(t, r, c.src)
-				if v.String().Go() != c.want {
+				if r.strGo(v.String()) != c.want {
 					t.Fatalf("%s = %v, want %s", c.src, v, c.want)
 				}
 				// A thousand loops, each started and stepped natively: at
@@ -93,7 +93,7 @@ func TestJITForInStart(t *testing.T) {
 			// sees, or an enumerable key, which invalidates its chain's:
 			// the loops over its objects see both.
 			v, err = r.Run(compileForTest(t, "grow()"))
-			if err != nil || v.String().Go() != forInStartGrown {
+			if err != nil || r.strGo(v.String()) != forInStartGrown {
 				t.Fatalf("grow() = %v, %v; want Node's %s", v, err, forInStartGrown)
 			}
 		})
@@ -119,7 +119,7 @@ func TestJITForInNoKeys(t *testing.T) {
 			}
 			r := jitAgreesForTest(t, forInNoKeysSetup, rounds...)
 			v, err := r.Run(compileForTest(t, "run()"))
-			if err != nil || v.String().Go() != forInNoKeysWant {
+			if err != nil || r.strGo(v.String()) != forInNoKeysWant {
 				t.Fatalf("run() = %v, %v; want Node's %s", v, err, forInNoKeysWant)
 			}
 		})
@@ -174,7 +174,7 @@ func TestJITForInStartRecord(t *testing.T) {
 			}
 			r := jitAgreesForTest(t, forInRecordSetup, rounds...)
 			v, err := r.Run(compileForTest(t, "all()"))
-			if err != nil || v.String().Go() != forInRecordWant {
+			if err != nil || r.strGo(v.String()) != forInRecordWant {
 				t.Fatalf("all() = %v, %v; want Node's %s", v, err, forInRecordWant)
 			}
 			for _, c := range []struct {
@@ -184,7 +184,7 @@ func TestJITForInStartRecord(t *testing.T) {
 				{`''+count(p, 1000)`, "9000"},
 			} {
 				v, calls := jitCountGoCalls(t, r, c.src)
-				if v.String().Go() != c.want {
+				if r.strGo(v.String()) != c.want {
 					t.Fatalf("%s = %v, want %s", c.src, v, c.want)
 				}
 				// A thousand loops, the first making the keys, each

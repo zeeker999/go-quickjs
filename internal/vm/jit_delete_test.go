@@ -210,7 +210,7 @@ func TestJITDeleteGoCalls(t *testing.T) {
 	} {
 		before := c.e.ssaStats
 		v, err := r.Run(compileForTest(t, c.src))
-		if err != nil || v.String().Go() != c.want {
+		if err != nil || r.strGo(v.String()) != c.want {
 			t.Fatalf("%s: %v, %v, want %s", c.src, v, err, c.want)
 		}
 		if left := c.e.ssaStats.hosts - before.hosts; left != c.exits {

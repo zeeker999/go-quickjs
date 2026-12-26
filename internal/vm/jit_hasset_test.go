@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The in operator's cache (hasCache) holds four answers to a set, the
@@ -125,7 +127,7 @@ func TestJITInRopeKeysCrowded(t *testing.T) {
 	o := globalObject(r, "obj")
 	bySet := map[uint64][]int{}
 	for i, k := range all {
-		s := hasSetOf(k.ref, o.shape)
+		s := hasSetOf(k.String(), r.objShape(o))
 		bySet[s] = append(bySet[s], i)
 	}
 	var chosen []int
@@ -139,7 +141,7 @@ func TestJITInRopeKeysCrowded(t *testing.T) {
 		t.Skip("no set of hasCache holds five of the two hundred keys")
 	}
 	for _, ks := range bySet {
-		if len(chosen) < 20 && len(ks) <= hasCacheWays && hasSetOf(all[ks[0]].ref, o.shape) != hasSetOf(all[chosen[0]].ref, o.shape) {
+		if len(chosen) < 20 && len(ks) <= hasCacheWays && hasSetOf(all[ks[0]].String(), r.objShape(o)) != hasSetOf(all[chosen[0]].String(), r.objShape(o)) {
 			chosen = append(chosen, ks[0])
 		}
 	}
@@ -185,10 +187,10 @@ func ropeKeys(t *testing.T, r *Runtime) []Value {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := ka.Object().elemsOf()
+	keys := r.objElems(ka.Object())
 	ropes := 0
 	for _, k := range keys {
-		if k.String().left != nil {
+		if r.heap.StringKind(heap.Ref(k.String())) == heap.KindConsString {
 			ropes++
 		}
 	}
@@ -204,7 +206,7 @@ func ropeKeysCrowded(r *Runtime, keys []Value) int {
 	o := globalObject(r, "obj")
 	n := map[uint64]int{}
 	for _, k := range keys {
-		n[hasSetOf(k.ref, o.shape)]++
+		n[hasSetOf(k.String(), r.objShape(o))]++
 	}
 	crowded := 0
 	for _, c := range n {
@@ -265,11 +267,11 @@ function inSome(ks, n) { var s = 0; for (var j = 0; j < n; j++) if (ks[j % ks.le
 		return v
 	}
 	sh := r.ensureShape(global("obj").Object())
-	keys := global("keys").Object().elemsOf()
+	keys := r.objElems(global("keys").Object())
 	sets := map[uint64][]int{}
 	var five []int
 	for i, k := range keys {
-		set := hasSetOf(k.ref, sh)
+		set := hasSetOf(k.String(), sh)
 		if sets[set] = append(sets[set], i); len(sets[set]) == 5 {
 			five = sets[set]
 			break
@@ -313,24 +315,24 @@ function inSome(ks, n) { var s = 0; for (var j = 0; j < n; j++) if (ks[j % ks.le
 	if calls != base {
 		t.Errorf("four keys of one set: %d calls of Go in 400 turns, one key %d, want as many", calls, base)
 	}
-	set := hasSetOf(keys[five[0]].ref, sh)
+	set := hasSetOf(keys[five[0]].String(), sh)
 	ways := r.turnCachesBack().has[set*hasCacheWays : (set+1)*hasCacheWays]
 	for w, i := range []int{3, 2, 1, 0} {
-		if ways[w].key != keys[five[i]].ref {
+		if ways[w].key != keys[five[i]].String() {
 			t.Fatalf("way %d holds another key than the %dth noted", w, i+1)
 		}
 	}
 	run("pick5", 5)
-	if ways[0].key != keys[five[4]].ref {
+	if ways[0].key != keys[five[4]].String() {
 		t.Error("the fifth key is not the newest of its set")
 	}
 	for w := range ways {
-		if ways[w].key == keys[five[0]].ref {
+		if ways[w].key == keys[five[0]].String() {
 			t.Errorf("the oldest key is still in way %d", w)
 		}
 	}
 	for w, i := range []int{3, 2, 1} {
-		if ways[w+1].key != keys[five[i]].ref {
+		if ways[w+1].key != keys[five[i]].String() {
 			t.Errorf("way %d holds another key than the %dth noted", w+1, i+1)
 		}
 	}

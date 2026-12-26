@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // A shape is an object's layout -- the keys of its property table, their
@@ -71,7 +73,7 @@ type shape struct {
 	// (setProto) -- but for the layouts of the objects that keep their
 	// prototype in their table instead, which say none (objPolyProto,
 	// polyproto.go).
-	proto *Object
+	proto Object
 	// more is the transitions out of the shape past the first (next), by
 	// their edges' words (shapeEdge.word).
 	more map[uint64]*shape
@@ -169,6 +171,9 @@ type shape struct {
 	// values in a table of its own rather than in its allocation, and so may
 	// the objects of every shape grown from it (shapeapart.go).
 	apart bool
+	// Engine heap RecordShape metadata (Stage 10B).
+	recordDead bool
+	recordID   uint32
 }
 
 // number is s's number (num), 0 for no shape.
@@ -323,43 +328,20 @@ type protoCell struct {
 // through it, whose cells its change invalidates too, weakly held as V8's
 // prototype users are.
 type protoInfo struct {
+	rt    *Runtime
 	cell  *protoCell
-	users []weak.Pointer[Object]
-	// up is the prototype the object is registered with as a user, nil for
-	// none: a change of its prototype leaves it behind, and one on the
-	// chain above ends the registration (invalidate). While it is the
-	// object's prototype, every object further up is registered too, so
-	// that a change of any reaches the object's cell.
-	up *Object
+	users []Object
+	up    Object
 }
 
-// nullChain is the cell of the empty chain, a receiver's with no
-// prototype, which nothing invalidates.
 var nullChain = &protoCell{valid: true}
 
-// absentHolder holds what an entry for a property found nowhere on the
-// chain answers: a read of it is undefined. Its one key is a tombstone, so
-// that what reads an entry's holder for the key finds it is not there.
-//
-// It is made statically, as a literal, as main made it, rather than by a
-// function at the package's initialization: a variable so made goes to the
-// binary's initialized data rather than to its zeroed data, and moving its
-// 8 bytes from one to the other had moved the Go runtime's hot variables
-// (runtime.writeBarrier, gcController) in their cache lines.
-var absentHolder = &Object{
-	valp: &[]Value{Undefined}[0], valn: 1, valc: 1, mark: processMark,
-	shape: &shape{unique: true, n: 1, keys: []propKey{{key: atomEmpty, flags: propDeleted}}},
-}
+// absentHolder is a sentinel Object ID (never a valid heap.Ref) representing
+// a cached property lookup that found no matching property on the prototype chain.
+const absentHolder Object = ^Object(0)
 
-// invalidate makes the cell of the chain from info's object, and of every
-// chain through it, invalid, each object given a new one: what an entry
-// checked no longer holds. The chains through it are registered no more, as
-// they go on from the object by what it comes to be: chainCell registers
-// each again as it is next asked for, up to the first object whose own
-// registration holds. Each list is emptied as it is read, so that objects
-// each once on the other's chain end there; and the objects below are a list,
-// not a recursion, as a chain is as long as a program makes it.
 func (info *protoInfo) invalidate() {
+	r := info.rt
 	var buf [8]*protoInfo
 	for below := append(buf[:0], info); len(below) != 0; {
 		info, below = below[len(below)-1], below[:len(below)-1]
@@ -370,10 +352,10 @@ func (info *protoInfo) invalidate() {
 		info.cell = &protoCell{valid: true}
 		users := info.users
 		info.users = nil
-		for _, w := range users {
-			if u := w.Value(); u != nil {
-				if ui := infoOf[struct{}](u.shape); ui != nil {
-					ui.up = nil
+		for _, u := range users {
+			if u != 0 && r != nil {
+				if ui := infoOf[struct{}](r.objShape(u)); ui != nil {
+					ui.up = 0
 					below = append(below, ui)
 				}
 			}
@@ -383,70 +365,67 @@ func (info *protoInfo) invalidate() {
 	}
 }
 
-// protoChanged is called before o's layout or prototype changes: the cells
-// of the chains through o, if any, are invalid.
 func (s *shape) protoChanged() {
 	if s != nil && s.side != nil && s.side.info != nil {
 		s.side.info.invalidate()
 	}
 }
 
-// chainCell is the validity cell of the prototype chain from p up, or nil
-// if one cannot be kept: each object on it given a layout of its own and
-// its info, and registered with the one above it, up to one registered
-// already (protoInfo's up).
-func (r *Runtime) chainCell(p *Object) *protoCell {
-	var buf [8]*Object
+func (r *Runtime) chainCell(p Object) *protoCell {
+	var buf [8]Object
 	chain := buf[:0]
-	for q := p; q != nil; q = q.proto() {
+	for q := p; q != 0; q = r.objProto(q) {
 		if !r.chainLayout(q) {
 			return nil
 		}
-		if info := infoOf[struct{}](q.shape); info != nil && info.up == q.proto() {
+		if info := infoOf[struct{}](r.objShape(q)); info != nil && info.up == r.objProto(q) {
 			break
 		}
 		chain = append(chain, q)
 	}
 	for i := len(chain) - 1; i >= 0; i-- {
 		q := chain[i]
-		info := infoOf[struct{}](q.shape)
+		qs := r.objShape(q)
+		info := infoOf[struct{}](qs)
 		if info == nil {
-			info = newProtoInfo[struct{}](q.shape)
+			info = r.newProtoInfo(qs)
 		}
-		up := q.proto()
-		if up != nil {
-			u := protoUser[struct{}](up, q)
-			up.shape.side.info.users = append(up.shape.side.info.users, u)
+		up := r.objProto(q)
+		if up != 0 {
+			u := r.protoUser(up, q)
+			ups := r.objShape(up)
+			ups.side.info.users = append(ups.side.info.users, u)
+			if ups.recordID != 0 {
+				r.heap.TouchRecord(heap.RecordShape, ups.recordID)
+			}
 		}
 		info.up = up
 	}
 	if verifyShapes {
-		verifyChain[struct{}](p, nil)
+		r.verifyChain(p, nil)
 	}
-	if p == nil {
+	if p == 0 {
 		return nullChain
 	}
-	return infoOf[struct{}](p.shape).cell
+	return infoOf[struct{}](r.objShape(p)).cell
 }
 
-// chainLayout gives p, an object of a chain chainCell is asked for, a layout
-// of its own that holds its prototype, and reports whether it can.
-func (r *Runtime) chainLayout(p *Object) bool {
-	if p.flags&objPolyProto != 0 {
-		depoly[struct{}](p)
+func (r *Runtime) chainLayout(p Object) bool {
+	if r.objFlags(p)&objPolyProto != 0 {
+		r.depoly(p)
 	}
-	switch s := p.shape; {
+	switch s := r.objShape(p); {
 	case s == nil:
-		if !shapeClass(p.class) || r.shapes.building {
+		if !shapeClass(r.objClass(p)) || r.shapes.building {
 			return false
 		}
-		p.shape = newUniqueShape(r.shapes, nil, nil, nil)
+		r.objSetShape(p, newUniqueShape(r.shapes, 0, nil, nil))
 	case s.loose:
-		if r.ensureProtoShape(p); p.shape.loose {
+		if r.ensureProtoShape(p); r.objShape(p).loose {
 			return false
 		}
 	case !s.unique:
-		p.layoutChanged()
+		r.layoutChanged(p)
 	}
 	return true
 }
@@ -510,7 +489,7 @@ type shapeTree struct {
 	// the store's length (setIndexed): past fastPropertiesSoftLimit of
 	// them beyond its layout's room, the object is a dictionary
 	// (shapeAdded).
-	keyed *Object
+	keyed Object
 	// The room of the realm's has, which was the tree's.
 	_ uintptr
 	// swept is set once a collection has run since the last sweep, by a
@@ -563,6 +542,11 @@ type shapeTree struct {
 	// walks counts ApartHeap's walks of the runtime's heap, each of which
 	// marks what it has visited by its number (memoryMeter's epoch).
 	walks uint16
+	// rt is the owning Runtime for RecordShape registration (Stage 10B).
+	rt *Runtime
+	// pendingShapes holds root shapes created on inline hot paths (siteRoot,
+	// ctorRoot) awaiting registration into Runtime.heap's RecordShape table.
+	pendingShapes []*shape
 }
 
 const (
@@ -636,93 +620,78 @@ var dictShape = &shape{}
 // dictObject reports whether o is a dictionary object (dictShape). The
 // global object is not, whose globals built when first read are not in
 // its table until then.
-func (r *Runtime) dictObject(o *Object) bool {
-	s := o.shape
-	return s != nil && (s.unique || s.loose) && o.class == ClassObject && o != r.global
+func (r *Runtime) dictObject(o Object) bool {
+	s := r.objShape(o)
+	return s != nil && (s.unique || s.loose) && r.objClass(o) == ClassObject && o != r.global
 }
 
-// dictRead is the read of key from dictionary object o that c's entry for
-// dictionary objects answers: an own plain data property, found in o's
-// table; or, where the entry names prototypes, the property it found on
-// them, o having none of the name.
-func (r *Runtime) dictRead(c *propCache, o *Object, key Atom) (Value, bool) {
-	if !r.dictObject(o) && o.flags&objPolyProto == 0 {
+func (r *Runtime) dictRead(c *propCache, o Object, key Atom) (Value, bool) {
+	if !r.dictObject(o) && r.objFlags(o)&objPolyProto == 0 {
 		return Undefined, false
 	}
-	i := o.findOwn(key)
-	if c.p1 == nil {
-		if i < 0 || o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+	i := r.objFindOwn(o, key)
+	if c.p1 == 0 {
+		if i < 0 || r.objShape(o).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 			return Undefined, false
 		}
-		return o.vals()[i], true
+		return r.objValAt(o, int(i)), true
 	}
-	if i >= 0 || o.proto() != c.p1 || c.p1.shape != c.s1 {
+	if i >= 0 || r.objProto(o) != c.p1 || r.objShape(c.p1) != c.s1 {
 		return Undefined, false
 	}
 	h := c.p1
-	if c.p2 != nil {
-		if h.proto() != c.p2 || c.p2.shape != c.s2 {
+	if c.p2 != 0 {
+		if r.objProto(h) != c.p2 || r.objShape(c.p2) != c.s2 {
 			return Undefined, false
 		}
 		h = c.p2
 	}
-	v := h.vals()[c.idx]
-	if o.flags&objPolyProto != 0 {
-		// The entry forgotten: what the cache holds changed, a learning
-		// the read's caller tells (regFilled).
-		polyReread[struct{}](c, o)
+	v := r.objValAt(h, int(c.idx))
+	if r.objFlags(o)&objPolyProto != 0 {
+		r.polyReread(c, o)
 		r.jitCacheLearned()
 	}
 	return v, true
 }
 
-// dictSite reports whether a site's cache c, meeting dictionary object o,
-// is to remember dictionary objects rather than o's layout: it already
-// does, or it remembers another such layout -- a second dictionary object,
-// or o's own replaced -- or o's layout no cache may hold.
-func dictSite(c *propCache, o *Object) bool {
+func (r *Runtime) dictSite(c *propCache, o Object) bool {
 	if c.shape == nil {
-		// A cache of no site's, which the JIT fills to learn o's layout:
-		// a site's starts at noShape (newPropCaches).
 		return false
 	}
-	if o.shape.loose || c.shape == dictShape {
+	os := r.objShape(o)
+	if os.loose || c.shape == dictShape {
 		return true
 	}
 	s := c.shape
-	return c.fills > 0 && s != nil && s != noShape && s != o.shape && (s.unique || s.loose)
+	return c.fills > 0 && s != nil && s != noShape && s != os && (s.unique || s.loose)
 }
 
-// fillDictCache is fillPropCache for a dictionary object at a site that
-// remembers them (dictSite): an own plain data property, or one found on
-// its first two prototypes, which the entry checks as any entry does,
-// with fills its count of fills. The entry is no shape the JIT's code is
-// compiled for.
-func (r *Runtime) fillDictCache(c *propCache, o *Object, key Atom, fills uint8) {
-	if i := o.findOwn(key); i >= 0 {
-		if o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
+func (r *Runtime) fillDictCache(c *propCache, o Object, key Atom, fills uint8) {
+	if i := r.objFindOwn(o, key); i >= 0 {
+		if r.objShape(o).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
 			r.fillCache(c, propCache{shape: dictShape, idx: -1, fills: fills}, false)
 		}
 		return
 	}
-	var up [2]*Object
+	var up [2]Object
 	h := o
 	for depth := 0; depth < 2; depth++ {
-		if h = h.proto(); h == nil {
+		if h = r.objProto(h); h == 0 {
 			return
 		}
 		r.ensureProtoShape(h)
-		if h.cacheShape() == nil || !shapeClass(h.class) || synthesized(h.class, key) {
+		hcls := r.objClass(h)
+		if r.cacheShape(h) == nil || !shapeClass(hcls) || synthesized(hcls, key) {
 			return
 		}
 		up[depth] = h
-		if j := h.findOwn(key); j >= 0 {
-			if h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if j := r.objFindOwn(h, key); j >= 0 {
+			if r.objShape(h).keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return
 			}
-			n := propCache{shape: dictShape, idx: j, fills: fills, p1: up[0], s1: rememberObj(up[0])}
+			n := propCache{shape: dictShape, idx: j, fills: fills, p1: up[0], s1: r.rememberObj(up[0])}
 			if depth == 1 {
-				n.p2, n.s2 = up[1], rememberObj(up[1])
+				n.p2, n.s2 = up[1], r.rememberObj(up[1])
 			}
 			r.fillCache(c, n, false)
 			return
@@ -757,6 +726,7 @@ func (t *shapeTree) root(c Class) *shape {
 	s := t.roots[c]
 	if s == nil {
 		s = &shape{tree: t, num: t.nextNum(), generic: true, rootClass: c}
+		t.registerShape(s)
 		t.roots[c] = s
 		t.count++
 	}
@@ -767,61 +737,48 @@ func (t *shapeTree) root(c Class) *shape {
 // properties nor a prototype, which has no layout. The first object made on
 // a prototype keeps it as its table's first value (objPolyProto), its
 // layout's being nil.
-func (o *Object) proto() *Object {
-	if o.flags&objPolyProto != 0 {
-		return (*Object)(o.valp.ref)
+func (r *Runtime) objProto(o Object) Object {
+	if o == 0 {
+		return 0
 	}
-	if s := o.shape; s != nil {
+	if r.objFlags(o)&objPolyProto != 0 {
+		return r.objValAt(o, 0).Object()
+	}
+	if s := r.objShape(o); s != nil {
 		return s.proto
 	}
-	return nil
+	return 0
 }
 
-// layoutProto is proto for an object that cannot keep its prototype in its
-// table, which only an ordinary object does (objPolyProto): its layout's.
-// It is smaller where it is inlined -- plainArray, which its callers then
-// inline.
-func (o *Object) layoutProto() *Object {
-	if s := o.shape; s != nil {
+func (r *Runtime) layoutProto(o Object) Object {
+	if s := r.objShape(o); s != nil {
 		return s.proto
 	}
-	return nil
+	return 0
 }
 
-// rootFor is the layout an object of class c with prototype p starts from,
-// with no properties: nil for no prototype. Objects of a class and a
-// prototype share it, kept on the prototype's own layout (roots) -- a node
-// of its tree, or, for a class whose objects join none or a prototype in
-// no tree, a loose template its objects leave as they are given a property
-// (shapeAdded). While the realm is being made, or once the tree is full,
-// each object gets one of its own. A prototype whose layout is in no tree --
-// a dictionary's, which a cache may remember and no tree made -- has its
-// objects join the tree of the chain above it, its runtime's, or a cache's
-// (rootIn).
-func rootFor(c Class, p *Object) *shape {
-	// The first root a prototype's layout keeps, a tree's, is most often
-	// the one: small enough to be made where an object is.
-	if p != nil && p.shape != nil && p.shape.unique {
-		if s := p.shape.protoRoot(); s != nil && s.rootClass == c && s.tree != nil {
-			return s
+func (r *Runtime) rootFor(c Class, p Object) *shape {
+	if p != 0 {
+		if ps := r.objShape(p); ps != nil && ps.unique {
+			if s := ps.protoRoot(); s != nil && s.rootClass == c && s.tree != nil {
+				return s
+			}
 		}
 	}
-	return rootIn(nil, c, p)
+	return r.rootIn(nil, c, p)
 }
 
-// rootIn is rootFor with tree, where the prototype's chain has none: the
-// runtime's, as a cache meets an object (ensureShape).
-func rootIn(tree *shapeTree, c Class, p *Object) *shape {
-	if p == nil {
+func (r *Runtime) rootIn(tree *shapeTree, c Class, p Object) *shape {
+	if p == 0 {
 		return nil
 	}
-	if p.flags&objProtoMet == 0 && c == ClassObject {
-		return firstRoot[struct{}](c, p)
+	if r.objFlags(p)&objProtoMet == 0 && c == ClassObject {
+		return r.firstRoot(c, p)
 	}
-	ps := p.ownLayout()
+	ps := r.ownLayout(p)
 	t := ps.tree
-	for q := p.proto(); t == nil && !ps.loose && q != nil; q = q.proto() {
-		t = q.cacheTree()
+	for q := r.objProto(p); t == nil && !ps.loose && q != 0; q = r.objProto(q) {
+		t = r.cacheTree(q)
 	}
 	if t == nil && !ps.loose {
 		t = tree
@@ -834,9 +791,6 @@ func rootIn(tree *shapeTree, c Class, p *Object) *shape {
 		}
 		if s.rootClass == c {
 			if s.tree == nil && t != nil && shapeClass(c) && !t.building {
-				// A template made while p's layout was in no tree, which
-				// it has since joined (ensureProtoShape): its objects join
-				// it as well.
 				at = i
 				break
 			}
@@ -849,6 +803,7 @@ func rootIn(tree *shapeTree, c Class, p *Object) *shape {
 		return newUniqueShape(t, p, nil, nil)
 	case t != nil && shapeClass(c) && takeShape[struct{}](t, p):
 		s = &shape{tree: t, num: t.nextNum(), proto: p, generic: true, rootClass: c}
+		t.registerShape(s)
 	case t != nil && shapeClass(c):
 		return newUniqueShape(t, p, nil, nil)
 	default:
@@ -858,95 +813,73 @@ func rootIn(tree *shapeTree, c Class, p *Object) *shape {
 	return s
 }
 
-// ownLayout is o's layout, made its own first if it is shared -- a node of
-// a tree, a loose template -- or if o has none: what keeps the roots of
-// the objects o is the prototype of, as V8 gives a prototype a map of its
-// own (OptimizeAsPrototype).
-func (o *Object) ownLayout() *shape {
-	if o.flags&objPolyProto != 0 {
-		depoly[struct{}](o)
+func (r *Runtime) ownLayout(o Object) *shape {
+	if r.objFlags(o)&objPolyProto != 0 {
+		r.depoly(o)
 	}
-	s := o.shape
+	s := r.objShape(o)
 	switch {
 	case s == nil:
-		s = newLooseShape(nil, nil)
-		o.shape = s
+		s = newLooseShape(0, nil)
+		r.objSetShape(o, s)
 	case !s.unique:
-		o.layoutChanged()
-		s = o.shape
+		r.layoutChanged(o)
+		s = r.objShape(o)
 	}
-	if p := s.proto; p != nil && (p.flags&objPolyProto != 0 || p.shape != nil && !p.shape.unique) {
-		optimizeAsPrototype(p)
+	if p := s.proto; p != 0 && (r.objFlags(p)&objPolyProto != 0 || (r.objShape(p) != nil && !r.objShape(p).unique)) {
+		r.optimizeAsPrototype(p)
 	}
 	return s
 }
 
-// optimizeAsPrototype gives o, as it becomes a prototype, and each object
-// on its prototype chain a layout of its own: one that keeps its prototype
-// in its table (objPolyProto) its prototype in its layout again (depoly),
-// one of a shared layout a copy (layoutChanged). A chain through o then
-// takes its validity cell (chainCell) with no layout changed, as a compile
-// asks for it (jitStableCell). A loose layout stays loose until a cell is
-// taken for its chain (chainCell's ensureProtoShape); an object with no
-// layout, no properties and no prototype, is given one then too.
-//
 //go:noinline
-func optimizeAsPrototype(o *Object) {
-	for q := o; q != nil; q = q.proto() {
-		if q.flags&objPolyProto != 0 {
-			depoly[struct{}](q)
+func (r *Runtime) optimizeAsPrototype(o Object) {
+	for q := o; q != 0; q = r.objProto(q) {
+		if r.objFlags(q)&objPolyProto != 0 {
+			r.depoly(q)
 			continue
 		}
-		if s := q.shape; s != nil && !s.unique {
-			q.layoutChanged()
+		if s := r.objShape(q); s != nil && !s.unique {
+			r.layoutChanged(q)
 		}
 	}
 }
 
-// setProto makes p o's prototype, which is its layout's: an object with no
-// properties takes the root its class's objects with that prototype share,
-// one of a shared layout the shared layout of p with its keys at their
-// positions (protoTransition), and any other a layout of its own, changed
-// in place if no cache has remembered it and a new one otherwise
-// (layoutChanged), so that no cache takes the object for what it was. The
-// caller has done what
-// a prototype's change asks of the chains through o (setProtoOf).
-func (o *Object) setProto(p *Object) {
-	if o.flags&objElemsWatched != 0 && o.proto() != p {
-		elemsBroken[struct{}](o)
+func (r *Runtime) objSetProto(o Object, p Object) {
+	if r.objFlags(o)&objElemsWatched != 0 && r.objProto(o) != p {
+		r.elemsBroken(o)
 	}
-	s := o.shape
+	s := r.objShape(o)
 	switch {
-	case (o.flags&objPolyProto != 0 || o.valn == 0) && polySetProto[struct{}](o, p):
-	case s == nil && p == nil || s != nil && s.proto == p:
-	case o.valn == 0 && (s == nil || !s.unique):
-		if o.flags&objInlineProps == 0 && o.valc != 0 {
-			// Emptied, in a table of its own, which it gives up rather
-			// than have the root of every object made on p apart
-			// (shapeapart.go).
-			o.setVals(nil)
+	case (r.objFlags(o)&objPolyProto != 0 || r.objValn(o) == 0) && r.polySetProto(o, p):
+	case s == nil && p == 0 || s != nil && s.proto == p:
+	case r.objValn(o) == 0 && (s == nil || !s.unique):
+		if r.objFlags(o)&objInlineProps == 0 && r.objValc(o) != 0 {
+			oh := r.heap.ObjectHeader(heap.Ref(o))
+			oh.Vals = heap.RefNull
+			oh.Valn = 0
 		}
-		o.shape = rootFor(o.class, p)
-	case !s.unique && protoTransition[struct{}](o, s, p):
+		r.objSetShape(o, r.rootFor(r.objClass(o), p))
+	case !s.unique && r.protoTransition(o, s, p):
 	default:
-		// Its table is as it was: what was pristine of it still is.
 		pristine := s.pristine
-		o.layoutChanged()
-		o.shape.proto, o.shape.pristine = p, pristine
-		if p != nil && (p.flags&objPolyProto != 0 || p.shape != nil && !p.shape.unique) {
-			optimizeAsPrototype(p)
+		r.layoutChanged(o)
+		ns := r.objShape(o)
+		ns.proto, ns.pristine = p, pristine
+		if ns.recordID != 0 {
+			r.heap.TouchRecord(heap.RecordShape, ns.recordID)
+		}
+		if p != 0 && (r.objFlags(p)&objPolyProto != 0 || (r.objShape(p) != nil && !r.objShape(p).unique)) {
+			r.optimizeAsPrototype(p)
 		}
 	}
 }
 
-// orRoot is s, or, where s is nil -- a literal's or a constructor's root
-// that cannot be had (siteRoot, ctorRoot) -- the root of class c and
-// prototype p.
-func (s *shape) orRoot(c Class, p *Object) *shape {
+func (r *Runtime) orRoot(s *shape, c Class, p Object) *shape {
 	if s != nil {
 		return s
 	}
-	return rootFor(c, p)
+	return r.rootFor(c, p)
 }
 
 // siteRoot is the empty shape the objects an object literal makes start from,
@@ -959,7 +892,7 @@ func (s *shape) orRoot(c Class, p *Object) *shape {
 // objects have had, proto (orRoot), and while the tree is full, which the
 // site asks again at its next run. A root is counted only until the code
 // stops running (settleSites).
-func (t *shapeTree) siteRoot(c *propCache, proto *Object) *shape {
+func (t *shapeTree) siteRoot(c *propCache, proto Object) *shape {
 	if s := c.shape; s != noShape {
 		if s != nil && s.proto != proto {
 			return nil
@@ -977,6 +910,7 @@ func (t *shapeTree) siteRoot(c *propCache, proto *Object) *shape {
 	var s *shape
 	if !t.building {
 		s = &shape{tree: t, num: t.nextNum(), proto: proto}
+		t.pendingShapes = append(t.pendingShapes, s)
 		t.count++
 	}
 	c.shape = s
@@ -992,11 +926,11 @@ func (t *shapeTree) siteRoot(c *propCache, proto *Object) *shape {
 // prototype's own layout, and the objects of any other then grow from that
 // one (keptCtorRoot), so that a constructor alternating between prototypes
 // adds no shape to the tree after the first of each.
-func (t *shapeTree) ctorRoot(fd *funcData, proto *Object) *shape {
+func (t *shapeTree) ctorRoot(fd *funcData, proto Object) *shape {
 	if s := fd.ctorShape(); s != nil && s.proto == proto {
 		return s
 	}
-	if t.building || t.count >= maxShapes || proto.flags&objProtoMet == 0 && fd.closure != nil && fd.closure.freshProtos {
+	if t.building || t.count >= maxShapes || t.rt.objFlags(proto)&objProtoMet == 0 && fd.closure != nil && fd.closure.freshProtos {
 		// None, and the object is made of its class's root, or, on a
 		// prototype no object has had, of a class a factory makes, with the
 		// prototype in its table (newOrdinary). A full tree has room again
@@ -1118,14 +1052,13 @@ func firstRoom[_ any](root *shape, fd *funcData) int {
 	if root == nil {
 		return n
 	}
-	if fd.ctorKind == ctorDerived {
-		// Its object is made before super() runs the parent's body, for
-		// both to fill.
-		for c := fd.superCtor(); c != nil && n < maxRoom; {
-			if c = c.proto(); c == nil {
+	if fd.ctorKind == ctorDerived && root.tree != nil && root.tree.rt != nil {
+		r := root.tree.rt
+		for c := fd.superCtor(); c != 0 && n < maxRoom; {
+			if c = r.objProto(c); c == 0 {
 				break
 			}
-			p := c.fn()
+			p := r.objFn(c)
 			if p == nil || p.closure == nil {
 				break
 			}
@@ -1196,54 +1129,38 @@ func (root *shape) tracked() bool {
 // place, other than through a cache's entry: the object, if pristine, is no
 // longer, and a global object's binding, if constant and v another value than
 // it has, varies from now on (globalCells).
-func (o *Object) written(i int32, v Value) {
-	if s := o.shape; s.unique && s.side != nil {
-		writtenSlow[struct{}](o, i, v)
+func (r *Runtime) written(o Object, i int32, v Value) {
+	if s := r.objShape(o); s != nil && s.unique && s.side != nil {
+		r.writtenSlow(o, i, v)
 	}
 }
 
-// writtenSlow is written's for the few layouts that may be either's: an
-// object's own, with a side, as a pristine one (armObject) and a global
-// object's have. A shared layout may have a side too, of the code that
-// relies on it (inside), and is neither.
-//
 //go:noinline
-func writtenSlow[_ any](o *Object, i int32, v Value) {
-	s := o.shape
+func (r *Runtime) writtenSlow(o Object, i int32, v Value) {
+	s := r.objShape(o)
 	s.pristine = false
 	if s.side != nil && s.side.globals != nil {
-		globalWritten(o, i, v)
+		r.globalWritten(o, i, v)
 	}
 }
 
-// redefined is written for a property at position i of o that is about to be
-// defined again: a binding there varies from now on whatever it has. One
-// deleted is told by the object's flags (tombstone), a pristine object's
-// layout being replaced (layoutChanged).
-func (o *Object) redefined(i int32) {
-	if s := o.shape; s.unique && s.side != nil {
-		redefinedSlow[struct{}](o, i)
+func (r *Runtime) redefined(o Object, i int32) {
+	if s := r.objShape(o); s != nil && s.unique && s.side != nil {
+		r.redefinedSlow(o, i)
 	}
 }
 
-// redefinedSlow is writtenSlow for redefined.
-//
 //go:noinline
-func redefinedSlow[_ any](o *Object, i int32) {
-	s := o.shape
+func (r *Runtime) redefinedSlow(o Object, i int32) {
+	s := r.objShape(o)
 	s.pristine = false
 	if s.side != nil && s.side.globals != nil {
-		globalRedefined(o, i)
+		r.globalRedefined(o, i)
 	}
 }
 
-// remember is s, marked as kept by a cache, for the cache to keep: counted
-// against its parent's fanout the first time (keptOut), and put back in the
-// tree if a sweep had dropped it (rememberSlow).
 func remember(s *shape) *shape {
 	if verifyShapes && s != nil && s.loose && s.unique {
-		// Of one object, changed in place under whatever keeps it. A loose
-		// template, which its objects leave to change, may be kept.
 		panic("vm: a layout that changes in place is kept")
 	}
 	if s != nil && s.marks&(shapeSeen|shapeDropped) != shapeSeen {
@@ -1252,20 +1169,14 @@ func remember(s *shape) *shape {
 	return s
 }
 
-// rememberObj is remember of o's layout, o moved off a layout a sweep
-// dropped first (undrop): what every place that keeps an object's own
-// layout keeps.
-func rememberObj(o *Object) *shape {
-	o.undrop()
-	return remember(o.shape)
+func (r *Runtime) rememberObj(o Object) *shape {
+	r.undrop(o)
+	return remember(r.objShape(o))
 }
 
-// undrop moves o off a layout a sweep dropped, to the one the tree holds
-// for its keys (canonicalShape): before anything keeps o's layout, so that
-// nothing keeps a dropped one.
-func (o *Object) undrop() {
-	if s := o.shape; s != nil && s.marks&shapeDropped != 0 {
-		undropSlow[struct{}](o)
+func (r *Runtime) undrop(o Object) {
+	if s := r.objShape(o); s != nil && s.marks&shapeDropped != 0 {
+		r.undropSlow(o)
 	}
 }
 
@@ -1321,17 +1232,18 @@ func (s *shape) seen() bool { return s.marks&shapeSeen != 0 }
 
 // newUniqueShape makes a shape of its own for an object of the given keys,
 // keeping its index.
-func newUniqueShape(t *shapeTree, proto *Object, keys []propKey, index *propIndex) *shape {
+func newUniqueShape(t *shapeTree, proto Object, keys []propKey, index *propIndex) *shape {
 	u := &shape{tree: t, proto: proto, unique: true, n: int32(len(keys)), keys: keys, index: index}
 	if t != nil {
 		u.num = t.nextNum()
+		t.registerShape(u)
 	}
 	return u
 }
 
 // newLooseShape makes a loose shape of its own for an object of the given
 // keys.
-func newLooseShape(proto *Object, keys []propKey) *shape {
+func newLooseShape(proto Object, keys []propKey) *shape {
 	return &shape{proto: proto, unique: true, loose: true, n: int32(len(keys)), keys: keys}
 }
 
@@ -1349,18 +1261,15 @@ func (s *shape) extendKeys(k propKey) []propKey {
 
 // cacheShape is the object's shape as a cache may remember it: nil for
 // none, or a loose one.
-func (o *Object) cacheShape() *shape {
-	if s := o.shape; s != nil && !s.loose {
+func (r *Runtime) cacheShape(o Object) *shape {
+	if s := r.objShape(o); s != nil && !s.loose {
 		return s
 	}
 	return nil
 }
 
-// cacheTree is the tree of the object's shape as a cache may remember it: nil
-// for none, for a loose one, and for one of a kind that is in no tree, which a
-// dictionary grown past the keys a table scans is given (shapeAdded).
-func (o *Object) cacheTree() *shapeTree {
-	if s := o.cacheShape(); s != nil {
+func (r *Runtime) cacheTree(o Object) *shapeTree {
+	if s := r.cacheShape(o); s != nil {
 		return s.tree
 	}
 	return nil
@@ -1431,6 +1340,7 @@ func (s *shape) child(e shapeEdge) *shape {
 	// transition a sweep made weak may have lent its keys' room.
 	inPlace := s.next == nil && s.marks&shapeLent == 0
 	c := &shape{tree: t, num: t.nextNum(), parent: s, proto: s.proto, key: e.key, flags: e.flags, n: s.n + 1, keys: s.extendKeys(propKey(e))}
+	t.registerShape(c)
 	if inPlace && s.index != nil {
 		// Its keys extend s's in place, and its index s's, as V8's maps
 		// along a transition chain share one descriptor array, each the
@@ -1512,36 +1422,30 @@ func (s *shape) reconfigured(i int32, flags propFlags) *shape {
 
 // shapeIndex is the lookup index of the object's table, or nil for one small
 // enough to scan.
-func (o *Object) shapeIndex() *propIndex {
-	if s := o.shape; s != nil {
+func (r *Runtime) shapeIndex(o Object) *propIndex {
+	if s := r.objShape(o); s != nil {
 		return s.index
 	}
 	return nil
 }
 
-// shapeAdded brings the object's shape up to the property just appended to its
-// table, whose value is the last of vals.
-func (o *Object) shapeAdded(k propKey) {
-	if o.flags&objElemsWatched != 0 && k.key.IsIndex() {
-		elemsBroken[struct{}](o)
+func (r *Runtime) shapeAdded(o Object, k propKey) {
+	if r.objFlags(o)&objElemsWatched != 0 && k.key.IsIndex() {
+		r.elemsBroken(o)
 	}
-	s := o.shape
-	n := int(o.valn)
+	s := r.objShape(o)
+	n := int(r.objValn(o))
 	if s == nil {
-		// A first property of an object with no prototype, which has no
-		// layout until it has one (rootFor): no tree to join, and a layout
-		// no cache will see holds the keys.
-		o.shape = newLooseShape(nil, append(make([]propKey, 0, max(n, 2)), k))
+		r.objSetShape(o, newLooseShape(0, append(make([]propKey, 0, max(n, 2)), k)))
 		if n > linearScanLimit {
-			o.buildIndex()
+			r.objBuildIndex(o)
 		}
 		return
 	}
 	if s.loose {
 		if !s.unique {
-			// A template: the object's own copy, then its key.
 			s = newLooseShape(s.proto, append(s.keys[:s.n:s.n], k))
-			o.shape = s
+			r.objSetShape(o, s)
 		} else {
 			s.keys = append(s.keys[:s.n], k)
 			s.n = int32(n)
@@ -1549,138 +1453,129 @@ func (o *Object) shapeAdded(k propKey) {
 		if s.index != nil && !s.borrowed {
 			s.index.add(k.key, int32(n-1))
 		} else if s.index != nil || n > linearScanLimit {
-			// A table that needs an index of its own: no tree to join, but a
-			// layout a cache may remember, as one of a kind.
 			s.loose = false
-			o.buildIndex()
+			r.objBuildIndex(o)
 		}
 		return
 	}
 	if s.unique {
 		s.protoChanged()
 		if s.seen() && (s.tree == nil || !s.tree.building) {
-			// A new identity, so that what was cached of the old one misses.
 			ns := newUniqueShape(s.tree, s.proto, s.keys[:s.n], s.index)
-			// The prototype's roots and side go with its layout (passSide).
 			ns.borrowed, ns.parent = s.borrowed, s.protoRoot()
 			ns.side, s.side = s.side, nil
 			s = ns
-			o.shape = s
+			r.objSetShape(o, s)
 		}
 		s.keys = append(s.keys[:s.n], k)
 		s.n = int32(n)
 		if s.index != nil && !s.borrowed {
 			s.index.add(k.key, int32(n-1))
 		} else if s.index != nil || n > linearScanLimit {
-			// A borrowed index is the layout's, which has no such key: the
-			// object's own is made of its table.
-			o.buildIndex()
+			r.objBuildIndex(o)
 		}
 		return
 	}
 	if s.tree.keyed == o && int(s.n) >= fastPropertiesSoftLimit && int(s.n) >= fastPropertiesSoftLimit+int(s.root().slack) {
-		// A keyed store's past the soft limit: a dictionary, as V8's
-		// TooManyFastProperties has it, rather than a chain of layouts
-		// for each set of keys a program makes up.
 		s.tree.stats.Dictionary++
-		o.shape = newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil)
-		o.buildIndex()
+		r.objSetShape(o, newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil))
+		r.objBuildIndex(o)
 		return
 	}
 	if c := s.child(shapeEdge(k)); c != nil {
-		o.shape = c
-		o.noteApart(apartGrown)
+		r.objSetShape(o, c)
+		r.noteApart(o, apartGrown)
 		if n > linearScanLimit && c.index == nil {
-			// The objects of this shape all have this layout, so the index
-			// built from this one is theirs.
-			o.buildIndex()
+			r.objBuildIndex(o)
 		}
 		return
 	}
-	o.shape = newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil)
+	r.objSetShape(o, newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil))
 	if n > linearScanLimit {
-		o.buildIndex()
+		r.objBuildIndex(o)
 	}
 }
 
-// transition is the shape the object's would become with key added with the
-// given attributes, where its layout is shared and was last extended so -- the
-// common case of objects built alike -- or nil. A transition out of a layout
-// is for a key the layout does not have, so the object does not have it.
-func (o *Object) transition(key Atom, flags propFlags) *shape {
-	if s := o.shape; s != nil && s.next != nil && s.nextEdge() == (shapeEdge{key, flags}) {
+func (r *Runtime) objTransition(o Object, key Atom, flags propFlags) *shape {
+	if s := r.objShape(o); s != nil && s.next != nil && s.nextEdge() == (shapeEdge{key, flags}) {
 		return s.next
 	}
 	return nil
 }
 
-// appendTransition appends the value of a property the object is known not
-// to have, giving it the shape transition found for it, which has its key.
-func (o *Object) appendTransition(v Value, next *shape) {
-	if int(o.valn) == int(o.valc) {
-		o.outgrowProps()
-		if !next.apart {
-			markApart[struct{}](next, apartGrown)
+func (r *Runtime) appendTransition(o Object, v Value, next *shape) {
+	if sid := next.recordID; sid != 0 {
+		if n, ok := r.heap.ObjAppendInlineFast(heap.Ref(o), v.HeapValue(), sid); ok {
+			if next.index == nil && int(n) > linearScanLimit {
+				r.objBuildIndex(o)
+			}
+			if verifyShapes {
+				r.checkShape(o)
+			}
+			return
 		}
 	}
-	o.putVal(v)
-	o.shape = next
-	if next.index == nil && int(o.valn) > linearScanLimit {
-		o.buildIndex()
+	if r.objValn(o) == r.objValc(o) {
+		sc := r.heap.OpenHandleScope()
+		if v.IsHeapRef() {
+			r.heap.PinValue(v.HeapValue())
+		}
+		if sid := r.ensureShapeRecord(next); sid != 0 {
+			r.heap.PinRecord(heap.RecordShape, sid)
+		}
+		r.outgrowProps(o)
+		r.heap.CloseHandleScope(sc)
+		if !next.apart {
+			r.markApart(next, apartGrown)
+		}
+	}
+	r.objAppendVal(o, v)
+	r.objSetShape(o, next)
+	if next.index == nil && int(r.objValn(o)) > linearScanLimit {
+		r.objBuildIndex(o)
 	}
 	if verifyShapes {
-		checkShape(o)
+		r.checkShape(o)
 	}
 }
 
-// layoutChanged gives the object a layout of its own before its table changes
-// other than by an append -- a property deleted or moved, an attribute changed
-// -- so that no cache takes it for what it was, and so that its keys are its
-// own to change. The index is kept, which the change then keeps up to date.
-func (o *Object) layoutChanged() {
-	s := o.shape
+func (r *Runtime) layoutChanged(o Object) {
+	s := r.objShape(o)
 	if s == nil {
 		return
 	}
-	if o.flags&objGlobalBindings != 0 && s.tree != nil && !s.tree.building {
+	if r.objFlags(o)&objGlobalBindings != 0 && s.tree != nil && !s.tree.building {
 		s.tree.globalEpoch++
 	}
 	s.protoChanged()
 	if s.loose {
 		if !s.unique {
-			o.shape = newLooseShape(s.proto, slices.Clone(s.keys[:s.n]))
-			o.shape.index = s.index
-			o.shape.borrowed = s.index != nil
+			ns := newLooseShape(s.proto, slices.Clone(s.keys[:s.n]))
+			ns.index = s.index
+			ns.borrowed = s.index != nil
+			r.objSetShape(o, ns)
 		}
 		return
 	}
 	if s.unique && !s.seen() {
-		// No cache has remembered the layout, so none can take it for what
-		// it was: it changes in place.
-		if s.index == nil && int(o.valn) > linearScanLimit {
-			o.buildIndex()
+		if s.index == nil && int(r.objValn(o)) > linearScanLimit {
+			r.objBuildIndex(o)
 		}
 		return
 	}
 	index := s.index
 	keys := s.keys[:s.n]
 	if !s.unique {
-		// A shared layout's keys are not the object's to change.
 		keys = slices.Clone(keys)
 	}
 	ns := newUniqueShape(s.tree, s.proto, keys, index)
-	// A shared index is the layout's, which this object is leaving: it
-	// borrows it rather than copying it, its table's positions being the
-	// layout's until it adds a key (see borrowed).
 	ns.borrowed = s.borrowed || !s.unique && index != nil
 	if s.unique {
-		// A prototype's cell and users go with its layout, and so do the
-		// roots of the objects it is the prototype of.
 		passSide[struct{}](ns, s)
 	}
-	o.shape = ns
-	if index == nil && int(o.valn) > linearScanLimit {
-		o.buildIndex()
+	r.objSetShape(o, ns)
+	if index == nil && int(r.objValn(o)) > linearScanLimit {
+		r.objBuildIndex(o)
 	}
 }
 
@@ -1709,7 +1604,7 @@ func (o *Object) layoutChanged() {
 type propCache struct {
 	shape  *shape
 	next   *shape
-	p1, p2 *Object
+	p1, p2 Object
 	s1, s2 *shape
 	// cell is, for a read found past two prototypes or found nowhere, the
 	// validity cell of the chain from p1, o's prototype, up (protoCell);
@@ -1744,11 +1639,15 @@ type propCache struct {
 	// and newPropCaches to noShape: the zero value's nil would match an
 	// object with no shape.
 	ownShape *shape
+	// ownShapeID and shapeID mirror ownShape.recordID and shape.recordID for
+	// direct 32-bit comparisons in native handlers without dereferencing *shape.
+	ownShapeID uint32
+	shapeID    uint32
 }
 
 // ownOf is the ownShape of a cache entry n: see propCache.
 func ownOf(n *propCache) *shape {
-	if n.shape != nil && n.p1 == nil && n.cell == nil && !n.getter && n.next == nil {
+	if n.shape != nil && n.p1 == 0 && n.cell == nil && !n.getter && n.next == nil {
 		return n.shape
 	}
 	return noShape
@@ -1764,6 +1663,12 @@ func (c *propCache) refill(n propCache, jit bool) {
 		poly = jitNoteSeen(poly, *c, n)
 	}
 	n.ownShape = ownOf(&n)
+	if n.ownShape != nil {
+		n.ownShapeID = n.ownShape.recordID
+	}
+	if n.shape != nil {
+		n.shapeID = n.shape.recordID
+	}
 	*c = n
 	c.poly = poly
 }
@@ -1919,27 +1824,31 @@ func notePoly(p *propPoly, old, n propCache) *propPoly {
 // a list's two node classes -- reads each from its entry, rather than
 // filling again at each, which had counted as a fill each time, the site
 // giving up its cache (maxCacheFills) after sixteen.
-func (c *propCache) polyEntry(o *Object) (*propCache, *Object) {
+func (r *Runtime) polyEntry(c *propCache, o Object) (*propCache, Object) {
 	if p := c.poly; p != nil {
 		for i := range p.n {
 			e := &p.entries[i]
-			if h := e.holder(o); h != nil {
+			if h := r.cacheHolder(e, o); h != 0 {
 				return e, h
 			}
 		}
 	}
-	return nil, nil
+	return nil, 0
 }
 
-// cachedProp is a property read of o that its cache answers. It reports false
-// for anything else, which is left to getValueProp, having filled the cache
-// for the next read where it can.
-func (r *Runtime) cachedProp(c *propCache, o *Object, key Atom) (Value, bool) {
-	if h := c.holder(o); h != nil {
+func (r *Runtime) holderVal(h Object, idx int32) Value {
+	if h == absentHolder {
+		return Undefined
+	}
+	return r.objValAt(h, int(idx))
+}
+
+func (r *Runtime) cachedProp(c *propCache, o Object, key Atom) (Value, bool) {
+	if h := r.cacheHolder(c, o); h != 0 {
 		if verifyShapes {
 			r.verifyPropCache(o, h, c, key)
 		}
-		return h.vals()[c.idx], true
+		return r.holderVal(h, c.idx), true
 	}
 	if c.shape == dictShape {
 		if v, ok := r.dictRead(c, o, key); ok {
@@ -1949,24 +1858,19 @@ func (r *Runtime) cachedProp(c *propCache, o *Object, key Atom) (Value, bool) {
 	if c.fills >= maxCacheFills {
 		return r.sharedProp(o, key, true)
 	}
-	if e, h := c.polyEntry(o); e != nil && !e.getter {
+	if e, h := r.polyEntry(c, o); e != nil && !e.getter {
 		if verifyShapes {
 			r.verifyPropCache(o, h, e, key)
 		}
-		return h.vals()[e.idx], true
+		return r.holderVal(h, e.idx), true
 	}
 	r.fillPropCache(c, o, key, false)
 	return Undefined, false
 }
 
-// cachedGet is cachedProp for OpGetProp, whose cache may also remember an
-// accessor: a hit on one calls the getter, with o as this, as a call from the
-// interpreter's loop is made. A class's getter is read as often as a field.
-// It reports false for anything the cache does not answer, which is left to
-// getValueProp, and an error only with true.
-func (r *Runtime) cachedGet(c *propCache, o *Object, key Atom) (Value, bool, error) {
-	if h := c.holder(o); h != nil {
-		v := h.vals()[c.idx]
+func (r *Runtime) cachedGet(c *propCache, o Object, key Atom) (Value, bool, error) {
+	if h := r.cacheHolder(c, o); h != 0 {
+		v := r.holderVal(h, c.idx)
 		if !c.getter {
 			if verifyShapes {
 				r.verifyPropCache(o, h, c, key)
@@ -1974,17 +1878,17 @@ func (r *Runtime) cachedGet(c *propCache, o *Object, key Atom) (Value, bool, err
 			return v, true, nil
 		}
 		if verifyShapes {
-			checkShape(o)
-			checkShape(h)
-			if k := h.shape.keys[c.idx]; k.key != key || k.flags&propAccessor == 0 {
+			r.checkShape(o)
+			r.checkShape(h)
+			if k := r.objShape(h).keys[c.idx]; k.key != key || k.flags&propAccessor == 0 {
 				panic("property cache's accessor is not where it was for " + r.atoms.name(key))
 			}
 		}
-		a := v.accessorPair()
-		if a == nil || a.getter == nil {
+		g, _, ok := r.accessorOf(v)
+		if !ok || g == 0 {
 			return Undefined, true, nil
 		}
-		v, err := r.callDirect(Obj(a.getter), Obj(o), nil)
+		v, err := r.callDirect(Obj(g), Obj(o), nil)
 		return v, true, err
 	}
 	if c.shape == dictShape {
@@ -1993,62 +1897,48 @@ func (r *Runtime) cachedGet(c *propCache, o *Object, key Atom) (Value, bool, err
 		}
 	}
 	if c.fills >= maxCacheFills {
-		// A site that has given up: the runtime's cache answers, which
-		// has what its own entries had too.
 		v, ok := r.sharedProp(o, key, true)
 		return v, ok, nil
 	}
-	if e, h := c.polyEntry(o); e != nil {
-		v := h.vals()[e.idx]
+	if e, h := r.polyEntry(c, o); e != nil {
+		v := r.holderVal(h, e.idx)
 		if !e.getter {
 			if verifyShapes {
 				r.verifyPropCache(o, h, e, key)
 			}
 			return v, true, nil
 		}
-		a := v.accessorPair()
-		if a == nil || a.getter == nil {
+		g, _, ok := r.accessorOf(v)
+		if !ok || g == 0 {
 			return Undefined, true, nil
 		}
-		v, err := r.callDirect(Obj(a.getter), Obj(o), nil)
+		v, err := r.callDirect(Obj(g), Obj(o), nil)
 		return v, true, err
 	}
 	r.fillPropCache(c, o, key, true)
 	return Undefined, false, nil
 }
 
-// own is the value of the property the cache says o has itself: o is of the
-// shape it remembers, and the property is its own and holds data. The shape
-// settles the layout and the attributes, so the value is where the cache
-// says. It is small enough to be inlined where a read is made, and asks
-// less than scanning even a small table.
-func (c *propCache) own(o *Object) (Value, bool) {
-	if o.shape == c.ownShape {
-		return o.vals()[c.idx], true
+func (r *Runtime) cacheOwn(c *propCache, o Object) (Value, bool) {
+	if r.objShape(o) == c.ownShape {
+		return r.objValAt(o, int(c.idx)), true
 	}
 	return Undefined, false
 }
 
-// noteOwn remembers a plain own property a read found at index i of o's
-// table, for own to answer the next object of its shape -- unless the site
-// has met too many shapes to keep trying.
-func (r *Runtime) noteOwn(c *propCache, o *Object, i int32) {
-	o.undrop()
-	if s := o.shape; c.fills < maxCacheFills && s != nil && (s.unique || s.loose) && dictSite(c, o) {
-		// A site meeting dictionary objects remembers them all (dictShape),
-		// rather than each one's layout until it gives up.
+func (r *Runtime) noteOwn(c *propCache, o Object, i int32) {
+	r.undrop(o)
+	if s := r.objShape(o); c.fills < maxCacheFills && s != nil && (s.unique || s.loose) && r.dictSite(c, o) {
 		if c.shape != dictShape {
 			r.fillCache(c, propCache{shape: dictShape, idx: -1, fills: c.fills + 1}, false)
 		}
 		return
 	}
-	if c.fills < maxCacheFills && o.cacheShape() != nil {
-		// Native code searches a small object's own table itself.
-		r.fillCache(c, propCache{shape: rememberObj(o), idx: i, fills: c.fills + 1}, false)
+	if c.fills < maxCacheFills && r.cacheShape(o) != nil {
+		r.fillCache(c, propCache{shape: r.rememberObj(o), idx: i, fills: c.fills + 1}, false)
 		return
 	}
-	if s := o.cacheShape(); c.fills >= maxCacheFills && s != nil && o.class == ClassObject {
-		// A site that has given up remembers it in its own table (megaOwn).
+	if s := r.cacheShape(o); c.fills >= maxCacheFills && s != nil && r.objClass(o) == ClassObject {
 		if c.poly == nil {
 			c.poly = &propPoly{}
 		}
@@ -2060,66 +1950,56 @@ func (r *Runtime) noteOwn(c *propCache, o *Object, i int32) {
 	}
 }
 
-// ownScan is a plain own property of an ordinary object's small table, which
-// the cache then remembers for objects of o's shape -- unless one of the
-// site's other entries (poly) already does, which answers.
-func (r *Runtime) ownScan(c *propCache, o *Object, key Atom) (Value, bool) {
+func (r *Runtime) ownScan(c *propCache, o Object, key Atom) (Value, bool) {
 	if p := c.poly; p != nil {
 		if c.fills < maxCacheFills {
-			if e, h := c.polyEntry(o); h == o && !e.getter {
-				return o.vals()[e.idx], true
+			if e, h := r.polyEntry(c, o); h == o && !e.getter {
+				return r.objValAt(o, int(e.idx)), true
 			}
 		} else if m := p.mega; m != nil && m.own != nil {
-			if s := o.shape; s != nil && o.class == ClassObject {
+			if s := r.objShape(o); s != nil && r.objClass(o) == ClassObject {
 				ways := (*[megaWays]megaEntry)(m.own[megaSet(s):])
 				for i := range ways {
 					if ways[i].shape == s {
-						return o.vals()[ways[i].idx], true
+						return r.objValAt(o, int(ways[i].idx)), true
 					}
 				}
 			}
 		}
 	}
-	v, i, ok := plainOwnAt(o, key)
+	v, i, ok := r.plainOwnAt(o, key)
 	if ok {
 		r.noteOwn(c, o, i)
 	}
 	return v, ok
 }
 
-// holder is the object the cache says has the property for o, or nil if o is
-// not what the cache remembers.
-func (c *propCache) holder(o *Object) *Object {
-	if o.shape != c.shape {
-		return nil
+func (r *Runtime) cacheHolder(c *propCache, o Object) Object {
+	if r.objShape(o) != c.shape {
+		return 0
 	}
-	// o's layout says its prototype, p1, and each holder's the next: a
-	// layout a cache remembers is given a new identity for a new prototype
-	// (setProto), and a shared one never has another.
 	if c.cell != nil {
-		// Past two prototypes, or nowhere (absentHolder): the chain from o's
-		// prototype up as it was (protoCell).
 		if !c.cell.valid {
-			return nil
+			return 0
 		}
 		if verifyShapes {
-			verifyChain[struct{}](o.proto(), c.cell)
+			r.verifyChain(r.objProto(o), c.cell)
 		}
 		return c.p2
 	}
 	p := c.p1
-	if p == nil {
+	if p == 0 {
 		return o
 	}
-	if p.shape != c.s1 {
-		return nil
+	if r.objShape(p) != c.s1 {
+		return 0
 	}
 	q := c.p2
-	if q == nil {
+	if q == 0 {
 		return p
 	}
-	if q.shape != c.s2 {
-		return nil
+	if r.objShape(q) != c.s2 {
+		return 0
 	}
 	return q
 }
@@ -2143,7 +2023,7 @@ const (
 // entry two cache lines at most.
 type sharedEntry struct {
 	shape  *shape
-	p1, p2 *Object
+	p1, p2 Object
 	s1, s2 *shape
 	cell   *protoCell
 	key    Atom
@@ -2151,70 +2031,55 @@ type sharedEntry struct {
 }
 
 // holder is propCache.holder of the entry's fields, for o of its shape.
-func (e *sharedEntry) holder(o *Object) *Object {
-	// The caller has found o of the entry's layout, which says its
-	// prototype, as propCache.holder's does.
+func (r *Runtime) sharedHolder(e *sharedEntry, o Object) Object {
 	if e.cell != nil {
 		if !e.cell.valid {
-			return nil
+			return 0
 		}
 		if verifyShapes {
-			verifyChain[struct{}](o.proto(), e.cell)
+			r.verifyChain(r.objProto(o), e.cell)
 		}
 		return e.p2
 	}
 	p := e.p1
-	if p == nil {
+	if p == 0 {
 		return o
 	}
-	if p.shape != e.s1 {
-		return nil
+	if r.objShape(p) != e.s1 {
+		return 0
 	}
 	q := e.p2
-	if q == nil {
+	if q == 0 {
 		return p
 	}
-	if q.shape != e.s2 {
-		return nil
+	if r.objShape(q) != e.s2 {
+		return 0
 	}
 	return q
 }
 
-// sharedProp is cachedProp for a read whose own cache has given up, answered
-// by the realm's shared cache, and filling it. named says that the read's
-// site names key, o.x, rather than computing it, o[k] (fillCacheOf).
-func (r *Runtime) sharedProp(o *Object, key Atom, named bool) (Value, bool) {
+func (r *Runtime) sharedProp(o Object, key Atom, named bool) (Value, bool) {
 	s := r.ensureShape(o)
-	if s == nil || key.IsIndex() || o.flags&objPolyProto != 0 || r.dictObject(o) {
-		// Or a layout that says nothing of its prototype, or a
-		// dictionary's of its own, which no entry would meet again.
+	if s == nil || key.IsIndex() || r.objFlags(o)&objPolyProto != 0 || r.dictObject(o) {
 		return Undefined, false
 	}
 	if r.shared == nil {
 		r.sharedMade()
 	}
-	// The shape and the key mixed by a multiplication, whose top bits are
-	// the index: the shapes of a hierarchy are allocated near each other,
-	// and their low bits, with a key's, collided in a cache of pairs.
 	mix := (s.number() ^ uint64(key)<<24) * 0x9e3779b97f4a7c15
 	i := uintptr(mix>>(64-sharedCacheBits)) &^ 1
 	e := &r.shared[i]
 	if e.shape == s && e.key == key {
-		if h := e.holder(o); h != nil {
-			return h.vals()[e.idx], true
+		if h := r.sharedHolder(e, o); h != 0 {
+			return r.holderVal(h, e.idx), true
 		}
 	}
 	f := &r.shared[i+1]
 	if f.shape == s && f.key == key {
-		if h := f.holder(o); h != nil {
-			return h.vals()[f.idx], true
+		if h := r.sharedHolder(f, o); h != 0 {
+			return r.holderVal(h, f.idx), true
 		}
 	}
-	// A cache of a site's kind, which remembers a key found past two
-	// prototypes or nowhere by the chain's cell (fillChainCache): a read
-	// of what objects of many layouts have not -- a props object's ref,
-	// which a render reads of every element -- found its way up each
-	// time.
 	c := propCache{shape: noShape, ownShape: noShape}
 	learns := r.jitLearnsNow()
 	r.fillCacheOf(&c, o, key, false, named)
@@ -2222,23 +2087,15 @@ func (r *Runtime) sharedProp(o *Object, key Atom, named bool) (Value, bool) {
 	if c.fills == 0 {
 		return Undefined, false
 	}
-	h := c.holder(o)
+	h := r.cacheHolder(&c, o)
 	if verifyShapes {
 		r.verifyPropCache(o, h, &c, key)
 	}
-	// The new entry goes first in its pair, the one there moving second
-	// and the second's leaving, as V8's stub cache retires its primary
-	// entry to its secondary table (stub-cache.cc 98-117): of two keys of
-	// one pair each keeps an entry, whatever is filled between their reads.
-	// An entry of the shape and the key that answers no more is replaced
-	// where it is. One turn for the whole cache, which every fill flipped,
-	// had given two keys filled an even number of fills apart the same
-	// entry of their pair, each read replacing the other's for good.
 	if !(e.shape == s && e.key == key) {
 		*f = *e
 	}
 	*e = sharedEntry{shape: c.shape, p1: c.p1, p2: c.p2, s1: c.s1, s2: c.s2, cell: c.cell, key: key, idx: c.idx}
-	return h.vals()[c.idx], true
+	return r.holderVal(h, c.idx), true
 }
 
 // deepAdd is an addition of key along the shared transition from from to
@@ -2250,7 +2107,7 @@ type deepAdd struct {
 	key        Atom
 	n          int32
 	from, next *shape
-	up         [deepAddDepth]*Object
+	up         [deepAddDepth]Object
 	shapes     [deepAddDepth]*shape
 }
 
@@ -2290,8 +2147,8 @@ func deepSetOf(s *shape, key Atom) uintptr {
 // property the long way, every prototype asked for the name, and the
 // prototypes asked again by the site's cache, which could not hold the
 // chain.
-func (r *Runtime) deepStore(o *Object, key Atom, v Value) bool {
-	s, t := o.shape, r.deep
+func (r *Runtime) deepStore(o Object, key Atom, v Value) bool {
+	s, t := r.objShape(o), r.deep
 	if s == nil || t == nil {
 		return false
 	}
@@ -2303,48 +2160,43 @@ func (r *Runtime) deepStore(o *Object, key Atom, v Value) bool {
 			break
 		}
 	}
-	if e == nil || o.flags&objExtensible == 0 {
+	if e == nil || r.objFlags(o)&objExtensible == 0 {
 		return false
 	}
-	p := o.proto()
+	p := r.objProto(o)
 	for i := range int(e.n) {
-		if p != e.up[i] || p.shape != e.shapes[i] {
+		if p != e.up[i] || r.objShape(p) != e.shapes[i] {
 			return false
 		}
-		p = p.proto()
+		p = r.objProto(p)
 	}
-	if p != nil {
+	if p != 0 {
 		return false
 	}
 	if verifyShapes {
 		r.verifyStoreCache(&propCache{shape: s, next: e.next}, o, key)
 	}
-	o.appendTransition(v, e.next)
+	r.appendTransition(o, v, e.next)
 	return true
 }
 
-// fillDeepStore remembers in the realm's cache of additions the addition
-// of key a write just made to o, of shape before then, if it took a shared
-// transition along a chain of up to deepAddDepth prototypes none of which
-// intercepts it -- what fillStoreCache requires of a site's.
-func (r *Runtime) fillDeepStore(o *Object, before *shape, key Atom) {
+func (r *Runtime) fillDeepStore(o Object, before *shape, key Atom) {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
-	next := o.shape
+	next := r.objShape(o)
 	if before.unique || next == nil || next == before || next.unique || next.loose || next.parent != before ||
-		next.key != key || next.flags&(plain|propWritable) != propWritable || o.flags&objPolyProto != 0 {
-		// Or o's prototype is in its table: one no other object has had,
-		// which no entry would meet again (polyproto.go).
+		next.key != key || next.flags&(plain|propWritable) != propWritable || r.objFlags(o)&objPolyProto != 0 {
 		return
 	}
 	var e deepAdd
-	for p := o.proto(); p != nil; p = p.proto() {
+	for p := r.objProto(o); p != 0; p = r.objProto(p) {
 		if e.n == deepAddDepth {
 			return
 		}
-		if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
+		pcls := r.objClass(p)
+		if r.ensureProtoShape(p) == nil || !shapeClass(pcls) || synthesized(pcls, key) || !r.passesWrite(p, key) {
 			return
 		}
-		e.up[e.n], e.shapes[e.n] = p, rememberObj(p)
+		e.up[e.n], e.shapes[e.n] = p, r.rememberObj(p)
 		e.n++
 	}
 	e.key, e.from, e.next = key, remember(before), remember(next)
@@ -2393,7 +2245,7 @@ func synthesized(c Class, key Atom) bool {
 // question of the JIT's or a runtime's shared cache fills to learn where
 // o has key -- whose learning teaches no function anything
 // (jitLearnsBack).
-func (r *Runtime) fillScratch(c *propCache, o *Object, key Atom, accessors bool) {
+func (r *Runtime) fillScratch(c *propCache, o Object, key Atom, accessors bool) {
 	learns := r.jitLearnsNow()
 	r.fillPropCache(c, o, key, accessors)
 	r.jitLearnsBack(learns)
@@ -2406,7 +2258,7 @@ func (r *Runtime) fillScratch(c *propCache, o *Object, key Atom, accessors bool)
 // looks; the read itself is done by the caller.
 //
 // With accessors set, an accessor property is remembered too, for cachedGet.
-func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors bool) {
+func (r *Runtime) fillPropCache(c *propCache, o Object, key Atom, accessors bool) {
 	r.fillCacheOf(c, o, key, accessors, true)
 }
 
@@ -2417,24 +2269,16 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 // and a program that looks every word it meets up in a table of the few it
 // knows filled the cache with the others, where they pushed out what sites
 // do read.
-func (r *Runtime) fillCacheOf(c *propCache, o *Object, key Atom, accessors, named bool) {
-	o.undrop()
+func (r *Runtime) fillCacheOf(c *propCache, o Object, key Atom, accessors, named bool) {
+	r.undrop(o)
 	if c.fills >= maxCacheFills || key.IsIndex() {
 		return
 	}
-	if r.dictObject(o) && dictSite(c, o) {
+	if r.dictObject(o) && r.dictSite(c, o) {
 		r.fillDictCache(c, o, key, c.fills+1)
 		return
 	}
-	if o.class == ClassTypedArray {
-		// A typed array's method or property its prototypes answer,
-		// which no cache holds: noted for the JIT's code
-		// (jitNoteDeepRead), as a read past what a cache holds is, so
-		// that code compiled for the site reads it natively from the
-		// first, as V8's feedback names a typed array's map at a load.
-		// Each such site had been learned at a deoptimization of its
-		// own: a function calling eight of a BigInt64Array's methods,
-		// one a run.
+	if r.objClass(o) == ClassTypedArray {
 		if jitBuilt && r.jitOn() {
 			r.jitNoteDeepRead(c, o, key)
 		}
@@ -2443,50 +2287,33 @@ func (r *Runtime) fillCacheOf(c *propCache, o *Object, key Atom, accessors, name
 	if r.ensureShape(o) == nil {
 		return
 	}
-	var up [2]*Object
+	var up [2]Object
 	h := o
 	for depth := 0; ; depth++ {
-		if h.cacheShape() == nil || !shapeClass(h.class) || synthesized(h.class, key) && (depth != 0 || !ownProto(h, key)) {
+		hcls := r.objClass(h)
+		if r.cacheShape(h) == nil || !shapeClass(hcls) || synthesized(hcls, key) && (depth != 0 || !r.ownProto(h, key)) {
 			return
 		}
-		if i := h.findOwn(key); i >= 0 {
-			flags := h.shape.keys[i].flags
+		if i := r.objFindOwn(h, key); i >= 0 {
+			flags := r.objShape(h).keys[i].flags
 			getter := flags&propAccessor != 0
 			if flags&(propPrivate|propDeleted|propUninit) != 0 || getter && !accessors {
 				return
 			}
-			n := propCache{shape: rememberObj(o), idx: i, fills: c.fills + 1, getter: getter}
+			n := propCache{shape: r.rememberObj(o), idx: i, fills: c.fills + 1, getter: getter}
 			if depth >= 1 {
-				n.p1, n.s1 = up[0], rememberObj(up[0])
+				n.p1, n.s1 = up[0], r.rememberObj(up[0])
 			}
 			if depth == 2 {
-				n.p2, n.s2 = up[1], rememberObj(up[1])
+				n.p2, n.s2 = up[1], r.rememberObj(up[1])
 			}
 			r.fillCache(c, n, jitBuilt && r.jitOn())
 			if getter && depth == 0 && jitBuilt && r.jitOn() {
-				// The getter the entry names no object to read from,
-				// noted for the JIT's code.
-				jitNoteOwnGetter(c, o, i)
+				r.jitNoteOwnGetter(c, o, i)
 			}
 			return
 		}
-		if depth == 0 && o.flags&objPolyProto != 0 {
-			// o's layout does not say its prototype (polyproto.go): an
-			// entry for objects of no layout's, which names the prototype
-			// and checks it, as a dictionary's does (dictRead) -- a
-			// singleton made on a prototype of its own, read in a loop, is
-			// read through it; one made on a fresh prototype each time
-			// misses it as it missed every entry on main. Only a site's
-			// first such entry is made, and counts as no fill: a site
-			// meeting a fresh prototype each time keeps its first rather
-			// than making one for each. A cache of no site's (the
-			// realm's shared one, the JIT's) keeps none. Each miss after
-			// it, a fill refused, counts as one: a site whose misses no
-			// entry can hold moves on to giving up (maxCacheFills), as an
-			// inline cache's every miss that reaches the runtime moves its
-			// state on, where it had stayed with its first entry for good
-			// -- and its code, the baseline tier's, kept probing it and
-			// missing into the handler.
+		if depth == 0 && r.objFlags(o)&objPolyProto != 0 {
 			if c.shape != nil && c.shape != dictShape {
 				r.fillDictCache(c, o, key, c.fills)
 			} else if c.shape == dictShape {
@@ -2494,105 +2321,78 @@ func (r *Runtime) fillCacheOf(c *propCache, o *Object, key Atom, accessors, name
 			}
 			return
 		}
-		if depth == 2 || h.proto() == nil {
-			// The chain's cell first, which gives each prototype on it a
-			// layout of its own, so that the JIT notes the layouts the
-			// chain keeps.
+		if depth == 2 || r.objProto(h) == 0 {
 			r.fillChainCache(c, o, h, depth, key, named)
-			if depth == 2 && h.proto() != nil && jitBuilt && r.jitOn() {
-				// Deeper than the cache holds: noted for the JIT's code.
+			if depth == 2 && r.objProto(h) != 0 && jitBuilt && r.jitOn() {
 				r.jitNoteDeepRead(c, o, key)
 			}
 			return
 		}
-		h = h.proto()
+		h = r.objProto(h)
 		r.ensureProtoShape(h)
 		up[depth] = h
 	}
 }
 
-// ownProto reports whether key is the prototype a function o has made in
-// its table, which its layout then says it has: synthesized for a
-// function that still owes it (funcData's protoPending), whose read makes
-// it, and an own data property from then on, which a cache remembers as
-// any other -- a read of F.prototype for each of Class.create's classes, or
-// each component a render meets, had gone the long way every time.
-func ownProto(o *Object, key Atom) bool {
-	if key != atomPrototype || o.class != ClassFunction {
+func (r *Runtime) ownProto(o Object, key Atom) bool {
+	if key != atomPrototype || r.objClass(o) != ClassFunction {
 		return false
 	}
-	if fd := o.fn(); fd == nil || fd.protoPending {
+	if fd := r.objFn(o); fd == nil || fd.protoPending {
 		return false
 	}
-	return o.findOwn(key) >= 0
+	return r.objFindOwn(o, key) >= 0
 }
 
-// maxChainDepth bounds how far up a read's cache follows a prototype chain
-// for a property (fillChainCache).
 const maxChainDepth = 32
 
-// fillChainCache remembers a read of key on o found past its second
-// prototype, or found nowhere, h being the last object the read's walk
-// looked in, depth up: by the validity cell of o's prototype chain, as
-// V8's loads of a property up a long chain, or of one nothing has, check
-// one cell rather than each holder (protoCell).
-func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, key Atom, named bool) {
-	o.undrop()
+func (r *Runtime) fillChainCache(c *propCache, o Object, h Object, depth int, key Atom, named bool) {
+	r.undrop(o)
 	if c.shape == nil {
-		// A cache of no site's, which the JIT fills to learn o's layout,
-		// learning a deep read its own way (jitDeepReadOf).
 		return
 	}
 	holder := absentHolder
 	idx := int32(0)
-	for h.proto() != nil {
+	for r.objProto(h) != 0 {
 		if depth++; depth > maxChainDepth {
 			return
 		}
-		h = h.proto()
+		h = r.objProto(h)
 		r.ensureProtoShape(h)
-		if h.cacheShape() == nil || !shapeClass(h.class) || synthesized(h.class, key) {
+		hcls := r.objClass(h)
+		if r.cacheShape(h) == nil || !shapeClass(hcls) || synthesized(hcls, key) {
 			return
 		}
-		if i := h.findOwn(key); i >= 0 {
-			if h.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+		if i := r.objFindOwn(h, key); i >= 0 {
+			if r.objShape(h).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return
 			}
 			holder, idx = h, i
 			break
 		}
 	}
-	// A site whose objects of other shapes have the property keeps their
-	// entry among its others (refill's notePoly) as it takes this one, as
-	// V8's polymorphic cache keeps both maps: a read of a key an object of
-	// one shape has and of another has not -- a props object's key, an
-	// element's $$typeof met on an array -- had gone the long way at every
-	// object of the second.
-	cell := r.chainCell(o.proto())
+	cell := r.chainCell(r.objProto(o))
 	if cell == nil {
 		return
 	}
-	n := propCache{shape: rememberObj(o), idx: idx, fills: c.fills + 1, p1: o.proto(), p2: holder, cell: cell}
+	n := propCache{shape: r.rememberObj(o), idx: idx, fills: c.fills + 1, p1: r.objProto(o), p2: holder, cell: cell}
 	r.fillCache(c, n, false)
 	if named && jitBuilt && r.jitOn() {
 		r.jitNoteChainRead(o, key)
 	}
 }
 
-// setPropCached is setValueProp for an object, with the site's cache: a write
-// the cache answers is done here, and anything else is done as usual and then
-// remembered where it can be.
-func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, strict bool) error {
-	o.undrop()
-	if s := o.shape; s == c.shape {
+func (r *Runtime) setPropCached(c *propCache, o Object, key Atom, v Value, strict bool) error {
+	r.undrop(o)
+	os := r.objShape(o)
+	if os == c.shape {
 		if done, err := r.storeCached(c, o, key, v); done {
 			return err
 		}
 	}
-	if p := c.poly; p != nil && o.shape != nil {
-		// The site's entries for its other shapes (poly).
+	if p := c.poly; p != nil && os != nil {
 		for i := range p.n {
-			if e := &p.entries[i]; e.shape == o.shape {
+			if e := &p.entries[i]; e.shape == os {
 				if done, err := r.storeCached(e, o, key, v); done {
 					return err
 				}
@@ -2600,28 +2400,20 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 		}
 	}
 	if c.shape == dictShape && r.dictObject(o) {
-		// An entry for dictionary objects: a plain writable property the
-		// object has, written in its table (dictShape).
-		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
-			o.written(i, v)
-			o.vals()[i] = v
+		if i := r.objFindOwn(o, key); i >= 0 && r.objShape(o).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
+			r.written(o, i, v)
+			r.storeProp(o, i, v)
 			return nil
 		}
 	}
 	gaveUp := c.fills >= maxCacheFills
-	if gaveUp && o.class == ClassObject && o.shape != nil {
-		// A write of a plain writable property the object has, at a site
-		// that has given up: made in its table, found by its layout --
-		// ast.type = null over Typescript's AST nodes of every class, which
-		// had been setProp's whole walk.
-		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
-			o.written(i, v)
-			o.vals()[i] = v
+	if gaveUp && r.objClass(o) == ClassObject && os != nil {
+		if i := r.objFindOwn(o, key); i >= 0 && os.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
+			r.written(o, i, v)
+			r.storeProp(o, i, v)
 			return nil
 		}
-		if o.flags&objPolyProto != 0 {
-			// A prototype kept in the object is not part of its shape.
-			// fillDeepStore keeps no transition for such a receiver.
+		if r.objFlags(o)&objPolyProto != 0 {
 			_, err := r.setProp(o, key, v, Obj(o), strict)
 			return err
 		}
@@ -2629,121 +2421,97 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 	if gaveUp && !key.IsIndex() && r.deepStore(o, key, v) {
 		return nil
 	}
-	before := o.shape
+	before := os
 	if !gaveUp && (before == nil || before.loose) {
 		before = storeShape[struct{}](r, o, key)
 	}
 	if _, err := r.setProp(o, key, v, Obj(o), strict); err != nil {
 		return err
 	}
-	if before != nil && !key.IsIndex() && shapeClass(o.class) && !synthesized(o.class, key) {
+	ocls := r.objClass(o)
+	if before != nil && !key.IsIndex() && shapeClass(ocls) && !synthesized(ocls, key) {
 		if gaveUp {
 			r.fillDeepStore(o, before, key)
 			return nil
 		}
-		if r.dictObject(o) && dictSite(c, o) {
-			if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
+		if r.dictObject(o) && r.dictSite(c, o) {
+			if i := r.objFindOwn(o, key); i >= 0 && r.objShape(o).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
 				r.fillCache(c, propCache{shape: dictShape, idx: -1, fills: c.fills + 1}, false)
 			}
 			return nil
 		}
-		if o.shape == before && r.fillSetterCache(c, o, key, before) {
+		if r.objShape(o) == before && r.fillSetterCache(c, o, key, before) {
 			return nil
 		}
 		if fillStoreAt(r, c, o, before, key) {
-			// A write no cache holds -- an addition past a chain no cell
-			// can be kept for -- counts as a fill too, so that the site
-			// gives up asking: it had walked the chain again at every write,
-			// after the write's own walk.
 			r.countFill(c)
 		}
 	}
 	return nil
 }
 
-// storeCached is the write of v to o's key that entry c of a write site
-// answers, o being of c's shape: a plain writable property o has, a setter
-// its prototypes have, or an addition along c's transition. It reports
-// whether it made the write.
-func (r *Runtime) storeCached(c *propCache, o *Object, key Atom, v Value) (bool, error) {
+func (r *Runtime) storeCached(c *propCache, o Object, key Atom, v Value) (bool, error) {
 	if c.next == nil {
 		if verifyShapes {
-			checkShape(o)
+			r.checkShape(o)
 		}
-		o.vals()[c.idx] = v
+		r.storeProp(o, c.idx, v)
 		return true, nil
 	}
 	if c.next == setterNext {
 		return r.cachedSetter(c, o, key, v)
 	}
-	// adds's test, an entry of a chain longer than an entry holds
-	// (fillChainStore) answered by the chain's cell.
-	if o.flags&objExtensible != 0 && (c.p1 == nil || c.p1.shape == c.s1 || c.cell != nil && c.cell.valid) &&
-		(c.p2 == nil || c.p2.shape == c.s2) {
+	if r.objFlags(o)&objExtensible != 0 && (c.p1 == 0 || r.objShape(c.p1) == c.s1 || c.cell != nil && c.cell.valid) &&
+		(c.p2 == 0 || r.objShape(c.p2) == c.s2) {
 		if verifyShapes {
 			r.verifyStoreCache(c, o, key)
 		}
-		o.appendTransition(v, c.next)
+		r.appendTransition(o, v, c.next)
 		return true, nil
 	}
 	return false, nil
 }
 
-// adds reports whether the property a write cache says is added may be
-// added to o, which has the shape the cache remembers: o is extensible, and
-// its prototype chain is the one found to have no setter or read-only
-// property of the name to intercept the write. The layouts say the chain:
-// o's its prototype, p1, p1's p2, and p2's none (propCache.holder).
-func (c *propCache) adds(o *Object) bool {
-	return o.flags&objExtensible != 0 && (c.p1 == nil || c.p1.shape == c.s1) && (c.p2 == nil || c.p2.shape == c.s2)
+func (r *Runtime) cacheAdds(c *propCache, o Object) bool {
+	return r.objFlags(o)&objExtensible != 0 && (c.p1 == 0 || r.objShape(c.p1) == c.s1) && (c.p2 == 0 || r.objShape(c.p2) == c.s2)
 }
 
-// verifyStoreCache checks a write the cache answers for o, of key, in a build
-// with the quickjs_verify tag: o's layout is its shape's, and nothing up its
-// prototype chain intercepts an addition of the name.
-func (r *Runtime) verifyStoreCache(c *propCache, o *Object, key Atom) {
-	checkShape(o)
+func (r *Runtime) verifyStoreCache(c *propCache, o Object, key Atom) {
+	r.checkShape(o)
 	if c.next == nil {
-		if k := o.shape.keys[c.idx]; k.key != key || k.flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) != propWritable {
+		if k := r.objShape(o).keys[c.idx]; k.key != key || k.flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) != propWritable {
 			panic("write cache's property is not a plain writable " + r.atoms.name(key))
 		}
 		return
 	}
-	for p := o.proto(); p != nil; p = p.proto() {
-		checkShape(p)
-		if !passesWrite(p, key) {
+	for p := r.objProto(o); p != 0; p = r.objProto(p) {
+		r.checkShape(p)
+		if !r.passesWrite(p, key) {
 			panic("write cache adds " + r.atoms.name(key) + " past a prototype that intercepts it")
 		}
 	}
 }
 
-// cachedData is a read of o's key that its cache answers with a plain data
-// property, for a read that may not call a getter: an accessor's entry,
-// which cachedGet keeps, is no answer. A cache that has given up leaves the
-// read to the realm's shared cache, as cachedGet's does. It reports false
-// for anything else, and fills nothing of the site's, but may forget its
-// entry for dictionary objects (dictRead), a learning its caller tells
-// (regFilled) where o may keep its prototype in its table.
-func (r *Runtime) cachedData(c *propCache, o *Object, key Atom) (Value, bool) {
-	if h := c.holder(o); h != nil {
+func (r *Runtime) cachedData(c *propCache, o Object, key Atom) (Value, bool) {
+	if h := r.cacheHolder(c, o); h != 0 {
 		if c.getter {
 			return Undefined, false
 		}
 		if verifyShapes {
 			r.verifyPropCache(o, h, c, key)
 		}
-		return h.vals()[c.idx], true
+		return r.holderVal(h, c.idx), true
 	}
 	if c.shape == dictShape {
 		if v, ok := r.dictRead(c, o, key); ok {
 			return v, true
 		}
 	}
-	if e, h := c.polyEntry(o); e != nil && !e.getter {
+	if e, h := r.polyEntry(c, o); e != nil && !e.getter {
 		if verifyShapes {
 			r.verifyPropCache(o, h, e, key)
 		}
-		return h.vals()[e.idx], true
+		return r.holderVal(h, e.idx), true
 	}
 	if c.fills >= maxCacheFills {
 		return r.sharedProp(o, key, true)
@@ -2751,45 +2519,29 @@ func (r *Runtime) cachedData(c *propCache, o *Object, key Atom) (Value, bool) {
 	return Undefined, false
 }
 
-// ensureShape gives an object with an empty table, of a class that may have a
-// shape, its class's empty shape, which is its layout, so that a cache can
-// remember it: most arrays and functions never have a property of their own
-// added, which is what gives an object a shape otherwise. It returns the
-// object's shape, or nil.
-func (r *Runtime) ensureShape(o *Object) *shape {
-	s := o.shape
-	if !shapeClass(o.class) || r.shapes.building {
-		return o.cacheShape()
+func (r *Runtime) ensureShape(o Object) *shape {
+	s := r.objShape(o)
+	cls := r.objClass(o)
+	if !shapeClass(cls) || r.shapes.building {
+		return r.cacheShape(o)
 	}
 	switch {
 	case s == nil:
-		o.shape = r.shapes.root(o.class)
-	case s.loose && s.generic && o.valn == 0:
-		// The template of a prototype in no tree, whose objects join the
-		// runtime's once a cache meets one (rootIn).
-		o.shape = rootIn(r.shapes, o.class, s.proto)
+		r.objSetShape(o, r.shapes.root(cls))
+	case s.loose && s.generic && r.objValn(o) == 0:
+		r.objSetShape(o, r.rootIn(r.shapes, cls, s.proto))
 	}
-	return o.cacheShape()
+	return r.cacheShape(o)
 }
 
-// storeShape is the shape of o, which has none or a loose one, as a write of
-// key to o is about to be made that a site's cache may remember: ensureShape's
-// for an object of an empty table, and, for a property o has already, one of
-// its own that a cache may remember (ensureProtoShape), which an object of a
-// class other than an ordinary one's -- those a cache remembers as
-// dictionaries (dictSite) -- is given once, so that a loop writing it is
-// answered by the cache and by the JIT's code. An addition leaves the loose
-// shape, which it and a deletion then change in place, and is remembered by
-// no cache (fillStoreCache). A site that meets a new object of a loose shape
-// at each write gives up, and gives no more of them a shape.
-//
 //go:noinline
-func storeShape[_ any](r *Runtime, o *Object, key Atom) *shape {
-	s := o.shape
+func storeShape[_ any](r *Runtime, o Object, key Atom) *shape {
+	s := r.objShape(o)
 	if s == nil || s.generic {
 		return r.ensureShape(o)
 	}
-	if o.class != ClassObject && shapeClass(o.class) && !key.IsIndex() && o.findOwn(key) >= 0 {
+	cls := r.objClass(o)
+	if cls != ClassObject && shapeClass(cls) && !key.IsIndex() && r.objFindOwn(o, key) >= 0 {
 		if s := r.ensureProtoShape(o); s != nil {
 			return s
 		}
@@ -2797,31 +2549,19 @@ func storeShape[_ any](r *Runtime, o *Object, key Atom) *shape {
 	return s
 }
 
-// ensureProtoShape is ensureShape for an object a cache meets as a prototype.
-// One that has a loose shape got its first property while its own prototype
-// had none -- as %MapIteratorPrototype% did, made in the realm before
-// %IteratorPrototype% was filled in -- and is given a layout a cache may
-// remember, of its own, which changes with its table, so that the methods on
-// it can be remembered. A receiver is not, but by a write of a
-// property it has already (storeShape): an object with a loose shape, such
-// as one with a null prototype used as a dictionary, would then pay for a new
-// layout at every key added to it.
-func (r *Runtime) ensureProtoShape(o *Object) *shape {
-	if o.flags&objPolyProto != 0 {
-		depoly[struct{}](o)
+func (r *Runtime) ensureProtoShape(o Object) *shape {
+	if r.objFlags(o)&objPolyProto != 0 {
+		r.depoly(o)
 	}
-	if s := o.shape; s != nil && s.loose && shapeClass(o.class) && !r.shapes.building {
+	if s := r.objShape(o); s != nil && s.loose && shapeClass(r.objClass(o)) && !r.shapes.building {
 		return keptShape[struct{}](r, o)
 	}
 	return r.ensureShape(o)
 }
 
-// keptShape gives o, of a loose shape, one of its own of the same keys that
-// a cache may remember, and returns it.
-//
 //go:noinline
-func keptShape[_ any](r *Runtime, o *Object) *shape {
-	s := o.shape
+func keptShape[_ any](r *Runtime, o Object) *shape {
+	s := r.objShape(o)
 	keys := s.keys[:s.n]
 	if !s.unique {
 		keys = slices.Clone(keys)
@@ -2829,111 +2569,90 @@ func keptShape[_ any](r *Runtime, o *Object) *shape {
 	ns := newUniqueShape(r.shapes, s.proto, keys, s.index)
 	ns.borrowed = s.borrowed || !s.unique && s.index != nil
 	if s.unique {
-		// As passSide; s, loose, is in no cache, and is garbage.
 		ns.parent, ns.side = s.protoRoot(), s.side
 	}
-	o.shape = ns
+	r.objSetShape(o, ns)
 	return ns
 }
 
-// passesWrite reports whether a prototype lets an assignment of key to an
-// object inheriting from it add the property to the object: it has no such
-// property, or a plain writable one, which the new one shadows -- not a setter,
-// and not a read-only one.
-func passesWrite(p *Object, key Atom) bool {
-	i := p.findOwn(key)
-	return i < 0 || p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable
+func (r *Runtime) passesWrite(p Object, key Atom) bool {
+	i := r.objFindOwn(p, key)
+	return i < 0 || r.objShape(p).keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable
 }
 
-// fillStoreCache remembers a write of key to o, whose shape was before: a
-// write to a plain writable property o had, or the addition of one along a
-// shared transition with a prototype chain the cache can check.
-func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Atom) {
+func (r *Runtime) fillStoreCache(c *propCache, o Object, before *shape, key Atom) {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
-	if o.shape == before {
-		if i := o.findOwn(key); i >= 0 && !before.loose && before.keys[i].flags&(plain|propWritable) == propWritable {
-			// A loose layout changes in place, as the property is deleted too:
-			// an entry of one would go on answering for it.
-			if jitBuilt && !globalVaries(o, key) {
-				// Written once: a constant binding, whose next write Go
-				// makes (globalCells).
+	if r.objShape(o) == before {
+		if i := r.objFindOwn(o, key); i >= 0 && !before.loose && before.keys[i].flags&(plain|propWritable) == propWritable {
+			if jitBuilt && !r.globalVaries(o, key) {
 				return
 			}
 			r.fillCache(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1}, jitBuilt && r.jitOn())
 		}
 		return
 	}
-	next := o.shape
+	next := r.objShape(o)
 	if before.unique || next == nil || next.unique || next.loose || next.parent != before || next.key != key ||
-		next.flags&(plain|propWritable) != propWritable || o.flags&objPolyProto != 0 {
-		// Or o's layout does not say its prototype (polyproto.go).
+		next.flags&(plain|propWritable) != propWritable || r.objFlags(o)&objPolyProto != 0 {
 		return
 	}
-	var up [2]*Object
-	p := o.proto()
-	for depth := 0; p != nil; depth++ {
+	var up [2]Object
+	p := r.objProto(o)
+	for depth := 0; p != 0; depth++ {
 		if depth == 2 {
 			if jitBuilt && r.jitOn() {
-				// Deeper than the cache holds: noted for the JIT's code.
-				r.jitNoteDeepAdd(c, before, remember(next), o.proto())
+				r.jitNoteDeepAdd(c, before, remember(next), r.objProto(o))
 			}
 			return
 		}
-		if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
+		pcls := r.objClass(p)
+		if r.ensureProtoShape(p) == nil || !shapeClass(pcls) || synthesized(pcls, key) || !r.passesWrite(p, key) {
 			return
 		}
 		up[depth] = p
-		p = p.proto()
+		p = r.objProto(p)
 	}
 	n := propCache{shape: remember(before), next: remember(next), fills: c.fills + 1, p1: up[0], p2: up[1]}
-	if up[0] != nil {
-		n.s1 = rememberObj(up[0])
+	if up[0] != 0 {
+		n.s1 = r.rememberObj(up[0])
 	}
-	if up[1] != nil {
-		n.s2 = rememberObj(up[1])
+	if up[1] != 0 {
+		n.s2 = r.rememberObj(up[1])
 	}
 	r.fillCache(c, n, jitBuilt && r.jitOn())
 }
 
-// verifyPropCache checks a cache's answer against the read it stands for, and
-// the layout of the object read against its shape. It runs in a build with
-// the quickjs_verify tag, which is what the conformance suite is run with to
-// catch a table changed without its shape.
-func (r *Runtime) verifyPropCache(o, h *Object, c *propCache, key Atom) {
-	checkShape(o)
+func (r *Runtime) verifyPropCache(o, h Object, c *propCache, key Atom) {
+	r.checkShape(o)
 	if h != absentHolder {
-		checkShape(h)
+		r.checkShape(h)
 	}
 	want, err := r.getValueProp(Obj(o), key)
-	got := h.vals()[c.idx]
+	got := r.holderVal(h, c.idx)
 	if err != nil || !want.sameBits(got) {
 		panic("property cache disagrees with lookup for " + r.atoms.name(key))
 	}
 }
 
-// checkShape panics if an object's table does not have the layout its shape
-// says.
-func checkShape(o *Object) {
-	s := o.shape
+func (r *Runtime) checkShape(o Object) {
+	s := r.objShape(o)
+	vn := int(r.objValn(o))
 	if s == nil {
-		if o.valn != 0 {
+		if vn != 0 {
 			panic("properties without a shape")
 		}
 		return
 	}
-	if int(s.n) != int(o.valn) || len(s.keys) < int(o.valn) {
+	if int(s.n) != vn || len(s.keys) < vn {
 		panic("shape size disagrees with table")
 	}
-	if o.flags&objPolyProto != 0 && (s.proto != nil || s.n == 0 || s.keys[0].key != atomProtoSlot) {
+	if r.objFlags(o)&objPolyProto != 0 && (s.proto != 0 || s.n == 0 || s.keys[0].key != atomProtoSlot) {
 		panic("an object that keeps its prototype in its table has a layout that says another")
 	}
 	if s.side != nil && s.side.globals != nil {
-		checkGlobalCells(o)
+		r.checkGlobalCells(o)
 	}
 	if x := s.index; x != nil {
-		// An index may be shared along a chain of layouts, or borrowed from
-		// one: it names each live key at its position, and may name keys
-		// past the table, or ones deleted where a tombstone is.
 		keys := s.keys[:s.n]
 		for i, k := range keys {
 			if j, ok := x.slots.get(k.key); k.flags&propDeleted == 0 && (!ok || j != int32(i)) {
@@ -2949,16 +2668,14 @@ func checkShape(o *Object) {
 	if s.unique || s.loose {
 		return
 	}
-	if err := checkApart(o); err != nil {
+	if err := r.checkApart(o); err != nil {
 		panic(err)
 	}
-	for i := int(o.valn) - 1; i >= 0; i-- {
+	for i := vn - 1; i >= 0; i-- {
 		if s == nil || s.keys[i] != (propKey{s.key, s.flags}) {
 			panic("shape disagrees with table")
 		}
 		if s.parent == nil && int(s.n) == i+1 {
-			// A literal's layout of many keys, grown from no root
-			// (literalLayout): the keys before its last are its own.
 			return
 		}
 		s = s.parent

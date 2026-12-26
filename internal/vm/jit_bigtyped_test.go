@@ -85,7 +85,7 @@ func TestJITBigTypedArrays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != bigTypedWant {
+		if got := r.strGo(v.String()); got != bigTypedWant {
 			t.Errorf("marking %v: rounds() = %s, want Node's %s", marking, got, bigTypedWant)
 		}
 		for _, name := range []string{"reads", "readsU", "loops", "loopsU"} {
@@ -155,7 +155,7 @@ func TestJITBigTypedWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != bigWriteWant {
+		if got := r.strGo(v.String()); got != bigWriteWant {
 			t.Errorf("marking %v: rounds() = %s, want Node's %s", marking, got, bigWriteWant)
 		}
 		for _, name := range []string{"wr", "wrU"} {
@@ -163,7 +163,7 @@ func TestJITBigTypedWrites(t *testing.T) {
 			st := e.ssaStats
 			call := name + "(" + map[string]string{"wr": "a", "wrU": "u"}[name] + ", 5000)"
 			v, calls := jitCountGoCalls(t, r, "''+"+call)
-			if got, want := v.String().Go(), "14989"; got != want {
+			if got, want := r.strGo(v.String()), "14989"; got != want {
 				t.Errorf("marking %v: %s = %s, want %s", marking, call, got, want)
 			}
 			if e.ssaStats.entries == st.entries {

@@ -49,7 +49,7 @@ func asmBackgroundForTest(t *testing.T, src, call string) [2]string {
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}
-		out[round] = strings.ReplaceAll(v.String().Go(), "\r\n", "\n")
+		out[round] = strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n")
 		for _, j := range r.jit.regJobs {
 			<-j.done
 		}
@@ -98,7 +98,7 @@ func TestAsmJITOpsThroughCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n"); got != want {
+			if got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"); got != want {
 				t.Errorf("native code differs from Node and the typed interpreter:\n%s", firstDiff(got, want))
 			}
 			for name, how := range asmJITNative(r, "asmOpsModule", []string{"iop", "ibr", "dop", "dbr", "store", "load", "loadOff", "globals", "loop"}) {
@@ -203,7 +203,7 @@ func TestAsmJITInlinedExits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n"); got != typed {
+			if got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"); got != typed {
 				t.Errorf("native code differs from the typed interpreter:\n%s", firstDiff(got, typed))
 			}
 			for name, how := range asmJITNative(r, "inlineExitsModule", []string{"outerConv", "outerConvF", "outerSum", "outerD", "fibw", "deepw", "outerG"}) {

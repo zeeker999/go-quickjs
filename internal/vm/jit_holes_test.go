@@ -84,7 +84,7 @@ func TestJITHoleStores(t *testing.T) {
 			t.Fatal(err)
 		}
 		gv, err := r.Run(compileForTest(t, `fill(300)`))
-		if err != nil || gv.String().Go() != wv.String().Go() {
+		if err != nil || r.strGo(gv.String()) != want.strGo(wv.String()) {
 			t.Fatalf("round %d: %v, %v; interpreter %v", i, gv, err, wv)
 		}
 	}

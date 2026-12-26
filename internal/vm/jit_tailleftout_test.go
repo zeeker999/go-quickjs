@@ -92,7 +92,7 @@ func jitRunRoundsLikeInterpForTest(t *testing.T, r *Runtime, setup string, round
 		if werr != nil || gerr != nil {
 			t.Fatalf("round %d (%s): error %v, interpreter's %v", i, src, gerr, werr)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 		}
 	}
@@ -246,11 +246,11 @@ func TestJITTailCallLeftOutSweptBelow(t *testing.T) {
 				src := "''+deep(40, " + f + ")"
 				wv, werr := want.Run(compileForTest(t, src))
 				gv, gerr := r.Run(compileForTest(t, src))
-				if werr != nil || gerr != nil || gv.String().Go() != wv.String().Go() {
+				if werr != nil || gerr != nil || r.strGo(gv.String()) != want.strGo(wv.String()) {
 					t.Fatalf("%+v %s: %v, %v; the interpreter's %v, %v", c, src, gv, gerr, wv, werr)
 				}
 				for i := max(r.stackHigh, r.stackTop); i < len(r.stack); i++ {
-					if r.stack[i] != (Value{}) {
+					if r.stack[i] != 0 && r.stack[i] != Undefined {
 						t.Fatalf("%+v %s: slot %d past the high water %d holds %v", c, src, i, r.stackHigh, r.stack[i])
 					}
 				}

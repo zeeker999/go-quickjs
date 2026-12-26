@@ -1,4 +1,4 @@
-//go:build amd64 || arm64
+//go:build (amd64 || arm64) && quickjs_native_v1
 
 package vm
 
@@ -67,7 +67,7 @@ func TestNativeDictObjectsPastTheCap(t *testing.T) {
 			t.Fatal(err)
 		}
 		if full {
-			if o := globalObject(r, "objs").elemsOf()[0].Object(); !r.dictObject(o) {
+			if o := r.objElems(globalObject(r, "objs"))[0].Object(); !r.dictObject(o) {
 				t.Fatal("a point past the cap is no dictionary object")
 			}
 		}

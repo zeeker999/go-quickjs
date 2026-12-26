@@ -19,7 +19,7 @@ func (r *Runtime) regSetFieldInit(f *frame, c *regCode, pc int, w bytecode.RInst
 	a := regs[w.A()]
 	b := regs[w.B()]
 	if a.IsObject() && b.IsObject() {
-		if fd := a.Object().fn(); fd != nil {
+		if fd := r.objFn(a.Object()); fd != nil {
 			fd.setFieldInit(b.Object())
 		}
 	}
@@ -35,7 +35,7 @@ func (r *Runtime) regDefineMethod(f *frame, c *regCode, pc int, w bytecode.RInst
 		// A static member named after a function's synthesized length
 		// or name replaces it in place, so it has to exist first.
 		r.materializeFunctionProp(a.Object(), key)
-		a.Object().setOwnRaw(key, b, propWritable|propConfigurable)
+		r.objSetOwnRaw(a.Object(), key, b, propWritable|propConfigurable)
 	}
 	return nil
 }
@@ -142,17 +142,17 @@ func (r *Runtime) regDefinePrivateField(f *frame, c *regCode, pc int, w bytecode
 		// A private field can only be added once. A constructor that
 		// returns an object it has already built would otherwise give
 		// it the same field twice.
-		if a.Object().getOwn(key).ok() {
+		if r.objGetOwn(a.Object(), key).ok() {
 			return r.throwTypeError("%s is already present on this object", r.atoms.name(key))
 		}
-		if !a.Object().IsExtensible() {
+		if !r.objIsExtensible(a.Object()) {
 			return r.throwTypeError("cannot add %s to a non-extensible object", r.atoms.name(key))
 		}
 		flags := propFlags(propWritable | propPrivate)
 		if op == bytecode.RDefinePrivateMethod {
 			flags = propPrivate
 		}
-		a.Object().setOwnRaw(key, b, flags)
+		r.objSetOwnRaw(a.Object(), key, b, flags)
 	}
 	return nil
 }
@@ -176,7 +176,7 @@ func (r *Runtime) regPrivateIn(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 	if !b.IsObject() {
 		return r.throwTypeError("the right operand of \"in\" must be an object, not %s", r.describe(b))
 	}
-	regs[w.A()] = Bool(b.Object().getOwn(regPrivateKey(f, x)).ok())
+	regs[w.A()] = Bool(r.objGetOwn(b.Object(), regPrivateKey(f, x)).ok())
 	return nil
 }
 
@@ -190,7 +190,7 @@ func (r *Runtime) regSuperCallOf(f *frame, c *regCode, pc int, w bytecode.RInstr
 		args = f.args
 	case bytecode.RSuperSpread:
 		if b.IsObject() {
-			args = b.Object().elemsOf()
+			args = r.objElems(b.Object())
 		}
 	default:
 		// The arguments in their registers, as a call passes them: the
@@ -249,7 +249,7 @@ func (r *Runtime) regSuperBase(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 	if err != nil {
 		return err
 	}
-	if base == nil {
+	if base == 0 {
 		// No prototype to reach: the reference has a null base, which the
 		// read or the write reports once it gets there.
 		regs[w.A()] = Null
@@ -340,7 +340,7 @@ func (r *Runtime) regDeleteSuper(f *frame, c *regCode, pc int, w bytecode.RInstr
 
 // regCloseRegsOp is close_regs.
 func (r *Runtime) regCloseRegsOp(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	regCloseRegs(f, regs, int(w.A()), int(w.B()))
+	r.regCloseRegs(f, regs, int(w.A()), int(w.B()))
 	return nil
 }
 
@@ -364,19 +364,19 @@ func (r *Runtime) regGetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 	ob, key := b.Object(), regPrivateKey(f, regs[w.C()])
 	if site := aux >> 16; site != 0 {
 		e := &f.cl.ic[site]
-		if ob.shape == e.ownShape && ob.shape.keys[e.idx].key == key {
-			regs[w.A()] = ob.vals()[e.idx]
+		if r.objShape(ob) == e.ownShape && r.objShape(ob).keys[e.idx].key == key {
+			regs[w.A()] = r.objVals(ob)[e.idx]
 			return nil
 		}
-		if p, h := e.polyEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
-			regs[w.A()] = ob.vals()[p.idx]
+		if p, h := r.polyEntry(e, ob); h == ob && r.objShape(ob).keys[p.idx].key == key {
+			regs[w.A()] = r.objVals(ob)[p.idx]
 			return nil
 		}
-		if i := ob.findOwn(key); i >= 0 && ob.shape.keys[i].flags&(propAccessor|propDeleted|propUninit) == 0 {
+		if i := r.objFindOwn(ob, key); i >= 0 && r.objShape(ob).keys[i].flags&(propAccessor|propDeleted|propUninit) == 0 {
 			learns := r.jitLearnsNow()
 			r.noteOwn(e, ob, i)
 			r.regFilled(f.cl, learns)
-			regs[w.A()] = ob.vals()[i]
+			regs[w.A()] = r.objVals(ob)[i]
 			return nil
 		}
 	}
@@ -405,20 +405,20 @@ func (r *Runtime) regSetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 	ob, key, v := a.Object(), regPrivateKey(f, regs[w.C()]), regs[w.B()]
 	if site := aux >> 16; site != 0 {
 		e := &f.cl.ic[site]
-		if ob.shape == e.ownShape && ob.shape.keys[e.idx].key == key {
-			ob.vals()[e.idx] = v
+		if r.objShape(ob) == e.ownShape && r.objShape(ob).keys[e.idx].key == key {
+			r.storeProp(ob, e.idx, v)
 			return nil
 		}
-		if p, h := e.polyEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
-			ob.vals()[p.idx] = v
+		if p, h := r.polyEntry(e, ob); h == ob && r.objShape(ob).keys[p.idx].key == key {
+			r.storeProp(ob, p.idx, v)
 			return nil
 		}
-		if i := ob.findOwn(key); i >= 0 &&
-			ob.shape.keys[i].flags&(propAccessor|propDeleted|propUninit|propWritable) == propWritable {
+		if i := r.objFindOwn(ob, key); i >= 0 &&
+			r.objShape(ob).keys[i].flags&(propAccessor|propDeleted|propUninit|propWritable) == propWritable {
 			learns := r.jitLearnsNow()
 			r.noteOwn(e, ob, i)
 			r.regFilled(f.cl, learns)
-			ob.vals()[i] = v
+			r.storeProp(ob, i, v)
 			return nil
 		}
 	}
@@ -455,16 +455,17 @@ func regSyncThis(f *frame, regs *[1 << 16]Value) {
 
 // regCloseRegs closes the upvalues f's closures keep open on its n
 // registers from first: a scope's bindings, which its next entry makes new.
-func regCloseRegs(f *frame, regs *[1 << 16]Value, first, n int) {
+func (r *Runtime) regCloseRegs(f *frame, regs *[1 << 16]Value, first, n int) {
 	if len(f.openUpvalues) == 0 {
 		return
 	}
 	kept := f.openUpvalues[:0]
 	for _, u := range f.openUpvalues {
 		closed := false
+		slot := r.upvalSlotPtr(u)
 		for i := first; i < first+n; i++ {
-			if u.slot == &regs[i] {
-				u.close()
+			if slot == &regs[i] {
+				r.closeUpval(u)
 				closed = true
 				break
 			}

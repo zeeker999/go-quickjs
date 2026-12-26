@@ -140,12 +140,12 @@ func callStateRuntime(t *testing.T, cfg Config) *Runtime {
 		r.SetJITWarmUp(8, 8)
 		r.SetJITBackground(false)
 	}
-	r.global.setOwnRaw(r.atoms.intern("leave"), r.NewFunction("leave", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
-		e := args[1].Object().fn().closure.closureCode.jitReg
+	r.objSetOwnRaw(r.global, r.atoms.intern("leave"), r.NewFunction("leave", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+		e := r.objFn(args[1].Object()).closure.closureCode.jitReg
 		if r.jit == nil || e == nil || e.life == nil {
 			return Undefined, nil
 		}
-		switch args[0].String().Go() {
+		switch r.strGo(args[0].String()) {
 		case "due":
 			e.life.reopt = true
 		case "slow":
@@ -186,7 +186,7 @@ func TestJITCallStateLive(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					return strings.Split(v.String().Go(), ",")
+					return strings.Split(r.strGo(v.String()), ",")
 				}
 				want := run(callStateRuntime(t, Config{}))
 				mode, runs := 0, i%4

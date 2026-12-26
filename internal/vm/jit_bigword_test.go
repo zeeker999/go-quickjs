@@ -215,14 +215,14 @@ func TestJITBigWords(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), bigWordWant[src]; g != w {
+			if g, w := r.strGo(got.String()), bigWordWant[src]; g != w {
 				t.Fatalf("table exits %v, round %d: %s = %s, want %s", table, i, src, g, w)
 			}
 			interp, err := want.Run(compileForTest(t, src))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := interp.String().Go(), bigWordWant[src]; g != w {
+			if g, w := want.strGo(interp.String()), bigWordWant[src]; g != w {
 				t.Fatalf("interpreter: %s = %s, want %s", src, g, w)
 			}
 		}
@@ -297,7 +297,7 @@ func TestJITBigIntMethods(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if g := got.String().Go(); g != c.want {
+		if g := r.strGo(got.String()); g != c.want {
 			t.Fatalf("round %d: %s = %s, want %s", i, c.src, g, c.want)
 		}
 	}
@@ -321,7 +321,7 @@ func TestJITBigIntMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := got.String().Go(); g != "patched20853:21" {
+	if g := r.strGo(got.String()); g != "patched20853:21" {
 		t.Fatalf("patched: %s, want patched20853:21", g)
 	}
 }
@@ -415,7 +415,7 @@ func TestJITPow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if g := got.String().Go(); g != want[src] {
+		if g := r.strGo(got.String()); g != want[src] {
 			t.Fatalf("round %d: %s = %s, want %s", i, src, g, want[src])
 		}
 	}
@@ -511,7 +511,7 @@ func TestJITBigIntTruth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), answers[src]; g != w {
+			if g, w := rt.strGo(got.String()), answers[src]; g != w {
 				t.Fatalf("JIT %v, round %d: %s = %s, want %s", rt == r, i, src, g, w)
 			}
 		}
@@ -619,7 +619,7 @@ func TestJITBigIntToString(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), answers[src]; g != w {
+			if g, w := rt.strGo(got.String()), answers[src]; g != w {
 				t.Fatalf("JIT %v, round %d: %s = %s, want %s", rt == r, i, src, g, w)
 			}
 		}
@@ -645,7 +645,7 @@ func TestJITBigIntToString(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if g, w := got.String().Go(), "1212455616:x0,x16,x0"; g != w {
+		if g, w := rt.strGo(got.String()), "1212455616:x0,x16,x0"; g != w {
 			t.Errorf("JIT %v: %s = %s, want %s", rt == r, src, g, w)
 		}
 	}

@@ -54,7 +54,7 @@ func TestJITCalleeArguments(t *testing.T) {
 	}
 	gcs := 0
 	gc := func(r *Runtime) {
-		r.global.setOwnRaw(r.atoms.intern("gc"), r.NewFunction("gc", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("gc"), r.NewFunction("gc", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			if gcs++; gcs%8 == 0 {
 				runtime.GC()
 			}
@@ -85,7 +85,7 @@ func TestJITCalleeArguments(t *testing.T) {
 		if werr != nil || gerr != nil {
 			t.Fatalf("round %d (%s): %v, interpreter's %v", i, src, gerr, werr)
 		}
-		if got, want := gv.String().Go(), wv.String().Go(); got != want {
+		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
 		}
 	}

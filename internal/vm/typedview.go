@@ -27,6 +27,7 @@ func (t *typedArrayData) cacheView(epoch uint64) {
 
 // cacheView is t.cacheView as of r's typedEpoch.
 func (r *Runtime) cacheView(t *typedArrayData) *typedArrayData {
+	t.rt = r
 	t.cacheView(r.typedEpoch)
 	return t
 }

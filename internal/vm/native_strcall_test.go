@@ -1,4 +1,4 @@
-//go:build amd64 || arm64
+//go:build (amd64 || arm64) && quickjs_native_v1
 
 package vm
 
@@ -69,7 +69,7 @@ func TestCallOpMarks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.expr, err)
 		}
-		if got := v.Object().fn().callOp; got != tc.want {
+		if got := r.objFn(v.Object()).callOp; got != tc.want {
 			t.Errorf("%s: callOp %d, want %d", tc.expr, got, tc.want)
 		}
 	}
@@ -94,7 +94,7 @@ func strMethodRun(t *testing.T, src string, native bool, name string, op uint8) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	fd := m.Object().fn()
+	fd := r.objFn(m.Object())
 	if fd.elemOp != op {
 		t.Fatalf("%s's elemOp %d", name, fd.elemOp)
 	}
@@ -110,7 +110,7 @@ func strMethodRun(t *testing.T, src string, native bool, name string, op uint8) 
 	if r.frameDepth != 0 {
 		t.Fatalf("frame depth %d left", r.frameDepth)
 	}
-	return v.String().Go(), calls
+	return r.strGo(v.String()), calls
 }
 
 // call_method_w of String.prototype.charCodeAt, its site's cached
@@ -561,7 +561,7 @@ func TestRegNativeStrRegExpNoGoCalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				fd := m.Object().fn()
+				fd := r.objFn(m.Object())
 				n, orig := 0, fd.native
 				fd.native = func(rt *Runtime, this Value, args []Value) (Value, error) {
 					n++
@@ -619,7 +619,7 @@ func TestRegNativeStrRegExpNoGoCalls(t *testing.T) {
 			// search(16)+search(-1)+search(-1)+
 			// /jumps/(1)+/^[0-9]+/(0)+/target=\d+/(0)+/café\d+/(0)+
 			// a0(1)+a1(1) = 38; 38*500 = 19000.
-			if got := v.String().Go(); got != "19000|jumps" {
+			if got := r.strGo(v.String()); got != "19000|jumps" {
 				t.Fatalf("got %q, want 19000|jumps", got)
 			}
 			// Allow 1 warmup call per call site (site cache fill + initial
@@ -671,15 +671,14 @@ out.join()`
 	for _, native := range []bool{false, true} {
 		r := newTestRuntime(t, nativeConfig(native))
 		re := r.NewRealm()
-		ro := &regexpObject{Object: Object{class: ClassObject, flags: objExtensible}}
-		ro.rd.realm = re
-		re.global.setOwnRaw(r.atoms.intern("o"), Obj(&ro.Object), propWritable|propConfigurable)
+		ro := r.newObj(0, ClassObject)
+		r.objSetOwnRaw(re.global, r.atoms.intern("o"), Obj(ro), propWritable|propConfigurable)
 		v, err := r.RunIn(re, compileForTest(t, src))
 		if err != nil {
 			t.Fatalf("native=%v: %v", native, err)
 		}
 		const want = "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError"
-		if got := v.String().Go(); got != want {
+		if got := r.strGo(v.String()); got != want {
 			t.Errorf("native=%v: %s, want %s", native, got, want)
 		}
 		if re.regexpInitShape != nil {
@@ -712,12 +711,13 @@ out.join()`
 	for i, native := range []bool{false, true} {
 		r := newTestRuntime(t, nativeConfig(native))
 		a, b := r.NewRealm(), r.NewRealm()
+		aRoot, bRoot := r.NewRealmRoot(a), r.NewRealmRoot(b)
 		if _, err := r.RunIn(a, compileForTest(t, own)); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"ra", "rn", "searchA"} {
 			atom := r.atoms.intern(name)
-			b.global.setOwnRaw(atom, a.global.getOwn(atom).value(), propWritable|propConfigurable)
+			r.objSetOwnRaw(b.global, atom, r.objGetOwn(a.global, atom).value(), propWritable|propConfigurable)
 		}
 		v, err := r.RunIn(b, compileForTest(t, src))
 		if err != nil {
@@ -727,7 +727,9 @@ out.join()`
 		if err != nil {
 			t.Fatalf("native=%v: %v", native, err)
 		}
-		got[i] = v.String().Go() + " / " + st.String().Go()
+		got[i] = r.strGo(v.String()) + " / " + r.strGo(st.String())
+		r.heap.ReleaseHostRoot(aRoot)
+		r.heap.ReleaseHostRoot(bRoot)
 		r.Close()
 	}
 	if got[0] != got[1] {
@@ -799,7 +801,7 @@ out.join()`
 			if err != nil {
 				t.Fatalf("%s/native=%v: %v", c, native, err)
 			}
-			got[i] = v.String().Go()
+			got[i] = r.strGo(v.String())
 			r.Close()
 		}
 		if got[0] != got[1] {

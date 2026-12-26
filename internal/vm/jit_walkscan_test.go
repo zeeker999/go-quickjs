@@ -5,7 +5,6 @@ package vm
 import (
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -78,8 +77,8 @@ func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 			}
 			x := jitTestLevel{fn: l.e.key.Value(), e: l.e, at: at, ctx: -1}
 			if ri, ok := r.jitStackIndex(l.region); ok && x.fn != nil && !x.fn.Generator && l.e.code != nil {
-				if core := ri + l.e.frameEnd() - 3; core >= 0 && core < len(r.stack) {
-					x.ctx = i + int(abi.LevelIndexOf(math.Float64bits(r.stack[core].num)))
+				if p := jitStackHeaderAt(r, ri, l.e.code.Frame(), abi.LevelDepth); p != nil {
+					x.ctx = i + int(abi.LevelIndexOf(*p))
 				}
 			}
 			out = append(out, x)

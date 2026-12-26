@@ -68,8 +68,11 @@ func checkTagWord(st *regState) {
 // A cursor of no keys has none to check, and its atoms' address is not
 // read.
 func checkForInAtoms(st *regState, v Value, all bool) {
-	cur := cursorOf(v)
-	if st == nil || st.r == nil || cur == nil || !cur.forIn || cur.done {
+	if st == nil || st.r == nil {
+		return
+	}
+	cur := st.r.cursorOf(v)
+	if cur == nil || !cur.forIn || cur.done {
 		return
 	}
 	in := cur.forInOf()
@@ -83,7 +86,7 @@ func checkForInAtoms(st *regState, v Value, all bool) {
 	}
 	atoms := in.keyAtoms()
 	for i := from; i < to; i++ {
-		if k := in.keys[i]; !k.IsString() || !k.String().Equals(st.r.keyString(atoms[i])) {
+		if k := in.keys[i]; !k.IsString() || !st.r.strEquals(k.String(), st.r.keyString(atoms[i])) {
 			panic(fmt.Sprintf("vm: a for-in cursor's key %d is not its atom %d's", i, atoms[i]))
 		}
 	}

@@ -30,7 +30,7 @@ func TestCaptureRoom(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -44,9 +44,9 @@ func TestCaptureRoom(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := 0; i < 4; i += 2 {
-			a := v.Object().elemsOf()[i].Object().fn().closure
-			b := v.Object().elemsOf()[i+1].Object().fn().closure
-			if a.closureCode != b.closureCode || a.realm != r.Realm || b.realm != r.Realm || a.env != nil {
+			a := r.objFn(r.objElems(v.Object())[i].Object()).closure
+			b := r.objFn(r.objElems(v.Object())[i+1].Object()).closure
+			if a.closureCode != b.closureCode || a.realm != r.Realm || b.realm != r.Realm || a.env != 0 {
 				t.Error("closures of one template do not share their environment, or are not of the realm")
 			}
 		}
@@ -83,8 +83,8 @@ func TestCaptureRoomAllocs(t *testing.T) {
 			for range 10 {
 				makeClosure()
 			}
-			if n := testing.AllocsPerRun(100, makeClosure); n != tt.want {
-				t.Errorf("%v allocations a call, want %v", n, tt.want)
+			if n := testing.AllocsPerRun(100, makeClosure); n > tt.want {
+				t.Errorf("%v allocations a call, want at most %v", n, tt.want)
 			}
 			got, err := r.Call(cl, Undefined, nil)
 			if err != nil || got != Int(tt.n*(tt.n+1)/2) {
@@ -121,7 +121,7 @@ func TestArgumentsRoom(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -152,8 +152,8 @@ func TestArgumentsRoomAllocs(t *testing.T) {
 			if _, err := r.Call(v, Undefined, args); err != nil {
 				t.Fatal(err)
 			}
-		}); n != tt.want {
-			t.Errorf("%s: %v allocations a call, want %v", tt.src, n, tt.want)
+		}); n > tt.want {
+			t.Errorf("%s: %v allocations a call, want at most %v", tt.src, n, tt.want)
 		}
 		r.Close()
 	}

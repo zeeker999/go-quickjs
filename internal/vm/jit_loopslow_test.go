@@ -23,7 +23,7 @@ func jitAnswersWithForTest(t *testing.T, setup string, install func(*Runtime)) (
 	return r, func(src, want string) {
 		t.Helper()
 		v, err := r.Run(compileForTest(t, "String("+src+")"))
-		if err != nil || v.String().Go() != want {
+		if err != nil || r.strGo(v.String()) != want {
 			t.Fatalf("%s = %v, %v; want %s", src, v, err, want)
 		}
 		run(src)
@@ -185,10 +185,10 @@ func TestJITLoopJudgedAfreshCompiledAgain(t *testing.T) {
 	// compileAgain compiles sum anew, as a compile for what its code
 	// learned would, while its frame runs in the interpreter.
 	compileAgain := func(rt *Runtime) {
-		rt.global.setOwnRaw(rt.atoms.intern("compileAgain"), rt.NewFunction("compileAgain", 0,
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("compileAgain"), rt.NewFunction("compileAgain", 0,
 			func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 				if rt.jit != nil {
-					cl := rt.global.getOwn(rt.atoms.intern("sum")).value().Object().fn().closure
+					cl := rt.objFn(rt.objGetOwn(rt.global, rt.atoms.intern("sum")).value().Object()).closure
 					if e := rt.jitRegCompileFor(cl, cl.reg, rt.jitRegKeyOf(cl), false); e == nil || e.code == nil {
 						return Undefined, rt.throwTypeError("sum not compiled again")
 					}

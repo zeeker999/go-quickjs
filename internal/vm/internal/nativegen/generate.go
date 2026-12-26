@@ -261,29 +261,10 @@ func (ar *arch) build(l *Layout, want func(*variant) bool) (*Output, error) {
 	return out, nil
 }
 
-// stencilsFrom makes ar's stencils (stencil.go) from layout l: none on an
-// architecture whose emitter has no stencil mode yet.
+// stencilsFrom makes ar's stencils (stencil.go) from layout l: none, since
+// the stencil baseline tier is being retired.
 func (ar *arch) stencilsFrom(l *Layout) ([]Stencil, error) {
-	if ar.goarch != "amd64" {
-		return nil, nil
-	}
-	genMu.Lock()
-	defer genMu.Unlock()
-	lay = &reader{l: l}
-	defer func() { lay = nil }()
-	loadConsts()
-	loadOffsets()
-	if err := lay.err(); err != nil {
-		return nil, err
-	}
-	set, err := stencilsAMD64()
-	if err != nil {
-		return nil, err
-	}
-	if err := lay.err(); err != nil {
-		return nil, err
-	}
-	return set, nil
+	return nil, nil
 }
 
 // in reports whether a build for goarch, on this host's GOOS, with the
@@ -305,6 +286,39 @@ func holds(expr, goarch, goos string, tags []string) bool {
 	return e.Eval(func(tag string) bool {
 		return tag == goarch || tag == goos || slices.Contains(tags, tag)
 	})
+}
+
+// GeneratePlainAndTyped generates plain, typed, and native_layoutcheck.go
+// for every architecture without requiring the quickjs_jit build tag.
+func GeneratePlainAndTyped() ([]File, error) {
+	layouts := map[string]*Layout{}
+	read := newReadSet()
+	defer func() { reading = nil }()
+	var files []File
+	for _, ar := range arches {
+		key := helperArch(ar.goarch)
+		l := layouts[key]
+		if l == nil {
+			var err error
+			if l, err = readLayout(ar.goarch, false, nil); err != nil {
+				return nil, err
+			}
+			layouts[key] = l
+		}
+		reading = read
+		out, err := ar.build(l, func(w *variant) bool { return w == plain || w.typedOps })
+		reading = nil
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, out.Files...)
+	}
+	f, err := layoutCheck(layoutCheckFile, "(amd64 || arm64) && !"+layoutTag, read)
+	if err != nil {
+		return nil, err
+	}
+	files = append(files, f)
+	return files, nil
 }
 
 // Generate makes every architecture's files, on any host that runs its

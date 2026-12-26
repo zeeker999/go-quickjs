@@ -72,7 +72,7 @@ func TestJITPooledArrowsWithoutCells(t *testing.T) {
 		// from it (jitRefillPool).
 		pools := 0
 		for _, l := range e.literals {
-			if l.tmpl.template() == nil {
+			if r.templateOf(l.tmpl) == nil {
 				continue
 			}
 			pools++
@@ -121,7 +121,7 @@ func TestJITPooledClosuresPlanned(t *testing.T) {
 	}
 	pools, checked := 0, 0
 	for _, l := range re.life.literals {
-		if l.tmpl.template() == nil {
+		if r.templateOf(l.tmpl) == nil {
 			continue
 		}
 		pools++
@@ -129,13 +129,13 @@ func TestJITPooledClosuresPlanned(t *testing.T) {
 			t.Errorf("the comparators were not taken from their pool: its size is %d", l.pool.Size)
 		}
 		for i := range int(l.pool.Count) {
-			o := (*Object)(l.pool.Objects[i])
+			o := Object(l.pool.Refs[i])
 			cb := r.regCallbackOf(Obj(o), Undefined)
 			if cb == nil {
-				t.Fatalf("pooled comparator %d is not called kept ready: %+v", i, o.fn())
+				t.Fatalf("pooled comparator %d is not called kept ready: %+v", i, r.objFn(o))
 			}
 			cb.end()
-			if fd := o.fn(); !fd.planned || fd.regCall == nil {
+			if fd := r.objFn(o); !fd.planned || fd.regCall == nil {
 				t.Fatalf("pooled comparator %d unplanned after its use: %+v", i, fd)
 			}
 			checked++

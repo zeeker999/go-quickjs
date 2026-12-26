@@ -283,7 +283,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	spillMoreCollect(r)
 	linearFirstCall(r, name, args(r), feed)
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	key := r.jitRegKeyOf(cl)
 	e := r.jit.regCache[key]
 	if e == nil || e.p == nil {
@@ -466,7 +466,7 @@ func TestJITCompileLinear(t *testing.T) {
 		{"blocks", linearBlocksSource, plain, false},
 		{"guards", linearGuardsSource, plain, false},
 		{"spill", func(name string, n int) string { return spillMoreHelpers + spillMoreSource(name, n, 150) }, func(r *Runtime) []Value {
-			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(NewString("pp")), Float(2)}
+			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(r.newString("pp")), Float(2)}
 		}, false},
 		{"loops", linearLoopsSource, plain, false},
 		{"deep", linearDeepSource(false), plain, false},
@@ -643,7 +643,7 @@ func TestJITCompileEstimateLinear(t *testing.T) {
 				t.Fatalf("not the default budget: %d", r.jitBudget())
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(sh.name))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			est := jitCompileBytes(cl.fn)
 			if o := old(cl.fn); o <= 8<<20 {
 				t.Fatalf("%d instructions of %d slots: the old estimate, %d, compiled it already", len(firstReg(cl.fn).rc.Code), firstReg(cl.fn).rc.NumRegs, o)

@@ -27,7 +27,7 @@ func bridgeRunForTest(t *testing.T, setup, caller, src string) (string, uint64) 
 	if err != nil {
 		return "throws " + err.Error(), r.jit.bridgeIns
 	}
-	return v.String().Go(), r.jit.bridgeIns
+	return r.strGo(v.String()), r.jit.bridgeIns
 }
 
 // TestBridgeEnters calls compiled functions from the interpreter's call
@@ -67,8 +67,8 @@ func TestBridgeEnters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want != v.String().Go() {
-		t.Fatalf("with the JIT %s, the interpreter %s", want, v.String().Go())
+	if want != r.strGo(v.String()) {
+		t.Fatalf("with the JIT %s, the interpreter %s", want, r.strGo(v.String()))
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
@@ -114,7 +114,7 @@ func TestBridgeThrowsAndDepth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := r.strGo(v.String())
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
 			t.Parallel()
@@ -132,7 +132,7 @@ func TestBridgeThrowsAndDepth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := v.String().Go(); got != want {
+			if got := r.strGo(v.String()); got != want {
 				t.Errorf("bridged %s, want %s", got, want)
 			}
 			if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
@@ -195,7 +195,7 @@ func TestBridgeFallsBack(t *testing.T) {
 			if c.name == "noContext" {
 				r.jit.ctxTop = 0
 			}
-			if err != nil || v.String().Go() != "0" {
+			if err != nil || r.strGo(v.String()) != "0" {
 				t.Fatalf("caller(1) = %v, %v", v, err)
 			}
 			ins2, noCtx2, _ := r.JITBridgeCounts()
@@ -257,7 +257,7 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 	starts, takes, work := e.life.starts, e.life.takes, runWork()
 	fcl := jitClosureOfForTest(t, r, "f")
 	spent := r.jitRegSpent(fcl.reg, e)
-	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(10*n*(n-1)) {
+	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || r.strGo(v.String()) != fmt.Sprint(10*n*(n-1)) {
 		t.Fatalf("caller(%d) = %v, %v", n, v, err)
 	}
 	ins2, _, _ := r.JITBridgeCounts()
@@ -333,7 +333,7 @@ func TestBridgeTakeCountsNoStart(t *testing.T) {
 	}
 	ins, _, _ := r.JITBridgeCounts()
 	starts, takes, goOns, w, spent := e.life.starts, e.life.takes, e.life.goOns, work(), r.jitRegSpent(fcl.reg, e)
-	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(8*n*(n-1)/2+2*n) {
+	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || r.strGo(v.String()) != fmt.Sprint(8*n*(n-1)/2+2*n) {
 		t.Fatalf("caller(%d) = %v, %v", n, v, err)
 	}
 	ins2, _, _ := r.JITBridgeCounts()
@@ -374,7 +374,7 @@ func TestBridgeRetryEntersAtOnce(t *testing.T) {
 	run := func(n int) uint64 {
 		t.Helper()
 		ins, _, _ := r.JITBridgeCounts()
-		if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(10*n*(n-1)) {
+		if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || r.strGo(v.String()) != fmt.Sprint(10*n*(n-1)) {
 			t.Fatalf("caller(%d) = %v, %v", n, v, err)
 		}
 		after, _, _ := r.JITBridgeCounts()

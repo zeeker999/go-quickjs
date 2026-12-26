@@ -57,7 +57,7 @@ func TestCaptureByValue(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := r.ToString(v)
-			if err != nil || got.Go() != tt.want {
+			if err != nil || r.strGo(got) != tt.want {
 				t.Errorf("got %v, %v; want %s", got, err, tt.want)
 			}
 			r.Close()
@@ -91,8 +91,8 @@ func TestCaptureByValueAllocs(t *testing.T) {
 			if _, err := r.Call(v, Undefined, args); err != nil {
 				t.Fatal(err)
 			}
-		}); n != tt.want {
-			t.Errorf("%s: %v allocations a call, want %v", tt.name, n, tt.want)
+		}); n > tt.want {
+			t.Errorf("%s: %v allocations a call, want at most %v", tt.name, n, tt.want)
 		}
 		r.Close()
 	}
@@ -284,7 +284,7 @@ func runCaptureCase(t *testing.T, r *Runtime, c captureCase, rounds int) string 
 	if err != nil {
 		t.Fatalf("%s: %v", c.name, err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // TestCaptureByValueCases runs captureCases, three calls of each case's

@@ -14,21 +14,41 @@ type (
 	elemType uint8
 )
 
-// A value's words and kinds.
+// A value's words and kinds (8-byte engine-heap NaN boxing).
 var (
-	tagBase, shortIntBase, shortBigBase, heapBigBits uint64
-	shortBigLowBits                                  uint8
-	mapDeleted, mapIterKeys                          uint64
+	tagBase, tagUndefined, tagNull, tagBool, tagUninit uint64
+	tagInt32, tagDeletedKey, tagHole, heapRefPrefix    uint64
+	objectBits, stringBits, symbolBits, heapBigBits    uint64
+	accessorBits, cellBits, shortBigBase, canonicalNaN uint64
+	mapDeleted, mapIterKeys                            uint64
+
+	// Engine heap header flags & kinds.
+	heapColorMask, heapColorYoung, heapFlagLogged, heapFlagCarded uint8
+	heapFlagHasExtern, heapFlagShared                             uint8
+	heapCellOpen                                                  uint16
+	heapCardShift                                                 uint8
+	heapValueArrayHdrSize, heapObjectHdrSize, heapArrayHdrSize    int32
+	heapKindObject, heapKindArray, heapKindValueArray             uint8
+	heapKindFlatASCII, heapKindFlatUTF8, heapKindConsString       uint8
+	heapKindThinString, heapKindExternString, heapKindSliceString uint8
+	heapFlatUTF8DataOffset, heapStringHdrSize                     int32
+	strFlagASCII                                                  uint16
 
 	KindUndefined, KindNull, KindBool, KindString, KindSymbol, KindObject, KindBigInt Kind
 )
 
 // Objects' classes and flags, and typed arrays' element types.
 var (
-	ClassObject, ClassArray, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy, ClassRegExp Class
+	ClassObject, ClassArray, ClassFunction, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy, ClassRegExp Class
 
 	objExtensible, objHasExt, objHasData, objHasSparseElements, objSharedElems,
-	objPolyProto, objMappedArguments, objArrayLengthWritable, objHTMLDDA objFlags
+	objPolyProto, objMappedArguments, objArrayLengthWritable, objHTMLDDA, objInlineProps, objElemsWatched objFlags
+
+	shapeDropped               uint8
+	maxBlockRoom, sharedGiveUp int32
+	typeUndefined, typeObject, typeBoolean, typeNumber,
+	typeString, typeSymbol, typeBigInt, typeFunction int32
+	rCmpTrue int32
 
 	elemInt8, elemUint8, elemUint8Clamped, elemInt16, elemUint16, elemInt32,
 	elemUint32, elemFloat32, elemFloat64, elemBigInt64, elemBigUint64 elemType
@@ -109,14 +129,34 @@ var (
 )
 
 // The call handler's scratch words (vm's nativeCtx.scratch).
-var sE, sWin, sKind, sRC, sArgc, sBase, sTop, sNF, sSaved, sI, sEnd, sV0, sV1, sEnt, sKa int
+var sE, sWin, sKind, sRC, sArgc, sBase, sTop, sNF, sSaved, sI, sEnd, sV0, sV1, sEnt, sKa, sThisRef, sNewTgt int
 
 // loadConsts sets the constants from the layout being generated from.
 func loadConsts() {
 	k := lay.konst
 	mapDeleted, mapIterKeys = k("mapDeleted"), k("mapIterKeys")
-	tagBase, shortIntBase, shortBigBase, heapBigBits = k("tagBase"), k("shortIntBase"), k("shortBigBase"), k("heapBigBits")
-	shortBigLowBits = uint8(k("shortBigLowBits"))
+	tagBase, tagUndefined, tagNull = k("tagBase"), k("tagUndefined"), k("tagNull")
+	tagBool, tagUninit, tagInt32 = k("tagBool"), k("tagUninit"), k("tagInt32")
+	tagDeletedKey, tagHole, heapRefPrefix = k("tagDeletedKey"), k("tagHole"), k("heapRefPrefix")
+	objectBits, stringBits, symbolBits = k("objectBits"), k("stringBits"), k("symbolBits")
+	heapBigBits, accessorBits, cellBits = k("heapBigBits"), k("accessorBits"), k("cellBits")
+	shortBigBase, canonicalNaN = k("shortBigBase"), k("canonicalNaN")
+	heapColorMask, heapColorYoung = uint8(k("heapColorMask")), uint8(k("heapColorYoung"))
+	heapFlagLogged, heapFlagCarded = uint8(k("heapFlagLogged")), uint8(k("heapFlagCarded"))
+	heapFlagHasExtern, heapFlagShared = uint8(k("heapFlagHasExtern")), uint8(k("heapFlagShared"))
+	heapCellOpen = uint16(k("heapCellOpen"))
+	heapCardShift = uint8(k("heapCardShift"))
+	heapValueArrayHdrSize = int32(k("heapValueArrayHdrSize"))
+	heapObjectHdrSize = int32(k("heapObjectHdrSize"))
+	heapArrayHdrSize = int32(k("heapArrayHdrSize"))
+	heapKindObject, heapKindArray = uint8(k("heapKindObject")), uint8(k("heapKindArray"))
+	heapKindValueArray = uint8(k("heapKindValueArray"))
+	heapKindFlatASCII, heapKindFlatUTF8 = uint8(k("heapKindFlatASCII")), uint8(k("heapKindFlatUTF8"))
+	heapKindConsString, heapKindThinString = uint8(k("heapKindConsString")), uint8(k("heapKindThinString"))
+	heapKindExternString, heapKindSliceString = uint8(k("heapKindExternString")), uint8(k("heapKindSliceString"))
+	heapFlatUTF8DataOffset = int32(k("heapFlatUTF8DataOffset"))
+	heapStringHdrSize = int32(k("heapStringHdrSize"))
+	strFlagASCII = uint16(k("strFlagASCII"))
 	for _, c := range []struct {
 		p    *Kind
 		name string
@@ -127,7 +167,7 @@ func loadConsts() {
 	for _, c := range []struct {
 		p    *Class
 		name string
-	}{{&ClassObject, "ClassObject"}, {&ClassArray, "ClassArray"}, {&ClassTypedArray, "ClassTypedArray"}, {&ClassCursor, "ClassCursor"},
+	}{{&ClassObject, "ClassObject"}, {&ClassArray, "ClassArray"}, {&ClassFunction, "ClassFunction"}, {&ClassTypedArray, "ClassTypedArray"}, {&ClassCursor, "ClassCursor"},
 		{&ClassGenerator, "ClassGenerator"}, {&ClassProxy, "ClassProxy"}, {&ClassRegExp, "ClassRegExp"}} {
 		*c.p = Class(k(c.name))
 	}
@@ -137,9 +177,11 @@ func loadConsts() {
 	}{{&objExtensible, "objExtensible"}, {&objHasExt, "objHasExt"}, {&objHasData, "objHasData"},
 		{&objHasSparseElements, "objHasSparseElements"}, {&objSharedElems, "objSharedElems"},
 		{&objPolyProto, "objPolyProto"}, {&objMappedArguments, "objMappedArguments"},
-		{&objArrayLengthWritable, "objArrayLengthWritable"}, {&objHTMLDDA, "objHTMLDDA"}} {
+		{&objArrayLengthWritable, "objArrayLengthWritable"}, {&objHTMLDDA, "objHTMLDDA"},
+		{&objInlineProps, "objInlineProps"}, {&objElemsWatched, "objElemsWatched"}} {
 		*c.p = objFlags(k(c.name))
 	}
+	shapeDropped = uint8(k("shapeDropped"))
 	for _, c := range []struct {
 		p    *elemType
 		name string
@@ -173,7 +215,11 @@ func loadConsts() {
 		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"},
 		{&atomIndexTag, "atomIndexTag"}, {&atomPrototype, "atomPrototype"}, {&propOddKey, "propOddKey"},
 		{&atomLength, "atomLength"}, {&propWritable, "propWritable"},
-		{&propDeleted, "propDeleted"}, {&slotEmpty, "slotEmpty"}, {&slotHomeShift, "slotHomeShift"}} {
+		{&propDeleted, "propDeleted"}, {&slotEmpty, "slotEmpty"}, {&slotHomeShift, "slotHomeShift"},
+		{&maxBlockRoom, "maxBlockRoom"}, {&sharedGiveUp, "sharedGiveUp"},
+		{&typeUndefined, "typeUndefined"}, {&typeObject, "typeObject"}, {&typeBoolean, "typeBoolean"},
+		{&typeNumber, "typeNumber"}, {&typeString, "typeString"}, {&typeSymbol, "typeSymbol"},
+		{&typeBigInt, "typeBigInt"}, {&typeFunction, "typeFunction"}, {&rCmpTrue, "rCmpTrue"}} {
 		*c.p = int32(k(c.name))
 	}
 	slotHomeMul = k("slotHomeMul")
@@ -193,7 +239,7 @@ func loadConsts() {
 		name string
 	}{{&sE, "sE"}, {&sWin, "sWin"}, {&sKind, "sKind"}, {&sRC, "sRC"}, {&sArgc, "sArgc"}, {&sBase, "sBase"},
 		{&sTop, "sTop"}, {&sNF, "sNF"}, {&sSaved, "sSaved"}, {&sI, "sI"}, {&sEnd, "sEnd"}, {&sV0, "sV0"},
-		{&sV1, "sV1"}, {&sEnt, "sEnt"}, {&sKa, "sKa"}} {
+		{&sV1, "sV1"}, {&sEnt, "sEnt"}, {&sKa, "sKa"}, {&sThisRef, "sThisRef"}, {&sNewTgt, "sNewTgt"}} {
 		*c.p = int(k(c.name))
 	}
 }

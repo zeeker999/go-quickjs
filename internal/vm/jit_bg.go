@@ -98,6 +98,10 @@ type jitRegJob struct {
 	// root, where not nil, is what the worker lowers p of (lowerRoot): a
 	// compile handed over with its program not lowered (jitRegHandOver).
 	root *jitRegRoot
+	// refs is the immutable list of engine-heap Values and RecordNumbers
+	// captured on the runtime goroutine before handover, read by GC while the
+	// worker compiles (TestHeapCompileJobRoots).
+	refs []Value
 	rf   *jitRegFeedback
 	snap *jitRegSnapshot
 	// links are the links rf's keep held as it was handed over, which,
@@ -234,6 +238,7 @@ func jitRegScratchBase(p *ir.Program) int {
 // workers.
 func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 	s := r.jit
+	j.collectRefs(r)
 	j.done = make(chan struct{})
 	s.regJobs = append(s.regJobs, j)
 	if j.osrAt != 0 {
@@ -485,6 +490,7 @@ func (j *jitRegJob) workRecovering() {
 	j.rf.fb.keep().linksOnly()
 	j.looped = jitRegShape(f, j.p, j.cl, j.c)
 	ssa.Optimize(f)
+	j.rf.fb.fillShapeIDs(f)
 	j.mc, j.err = mir.CompileWith(&j.w.MIR, f, j.enc, j.opts)
 	if j.err == nil && j.arena != nil {
 		// Placed here, apart from the code the runtime's goroutine runs
@@ -819,6 +825,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 				e.refusal = r.jitRefusalOf(j.cl.fn, err)
 			} else {
 				j.f = f
+				j.rf.fb.fillShapeIDs(f)
 				j.mc, j.err = mir.CompileWith(&j.w.MIR, f, j.enc, j.opts)
 			}
 		}

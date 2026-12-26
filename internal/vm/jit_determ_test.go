@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
@@ -22,7 +23,7 @@ import (
 // has an entry for a flat string of text.
 func keyAtomsHoldForTest(r *Runtime, text string) bool {
 	for i := range r.keyAtoms {
-		if s := r.keyAtoms[i].s; s != nil && s.left == nil && s.s == text {
+		if s := r.keyAtoms[i].s; s != 0 && r.heap.StringKind(heap.Ref(s)) != heap.KindConsString && r.strGo(s) == text {
 			return true
 		}
 	}
@@ -193,9 +194,9 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 			// Each receiver's set filled with entries of another shape, the
 			// prototype's, as the entries of other shapes and keys that
 			// share it fill it.
-			other := unsafe.Pointer(r.global.getOwn(r.atoms.intern("proto")).value().Object().shape)
-			arr := r.global.getOwn(r.atoms.intern("objs")).value()
-			var objs []*Object
+			other := unsafe.Pointer(r.objShape(r.objGetOwn(r.global, r.atoms.intern("proto")).value().Object()))
+			arr := r.objGetOwn(r.global, r.atoms.intern("objs")).value()
+			var objs []Object
 			for i := range 40 {
 				v, err := r.getValueProp(arr, Atom(atomIndexTag|uint32(i)))
 				if err != nil || !v.IsObject() {
@@ -216,7 +217,7 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 				r.jit.megaBack()
 				cache := r.jit.mega
 				for _, o := range objs {
-					set := cache[abi.MegaSet(o.shape.number(), uint32(atom)):][:abi.MegaWays]
+					set := cache[abi.MegaSet(r.objShape(o).number(), uint32(atom)):][:abi.MegaWays]
 					for w := range set {
 						set[w] = abi.MegaEntry{Shape: other, Key: uint32(atom)}
 					}

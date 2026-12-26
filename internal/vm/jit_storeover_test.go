@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"weak"
@@ -66,12 +65,12 @@ func TestJITNumberOverOtherElement(t *testing.T) {
 // function name have learned that a number went over what is none.
 func jitStoreOverCells(t *testing.T, r *Runtime, name string) (n int) {
 	t.Helper()
-	l := r.jit.lowered[weak.Make(globalObject(r, name).fn().closure.fn)]
+	l := r.jit.lowered[weak.Make(r.objFn(globalObject(r, name)).closure.fn)]
 	if l == nil {
 		t.Fatalf("%s has no lowering", name)
 	}
 	for _, c := range l.typedCells {
-		if math.Float64bits(c.num)&abi.TypedCellOver != 0 {
+		if uint64(*c)&abi.TypedCellOver != 0 {
 			n++
 		}
 	}

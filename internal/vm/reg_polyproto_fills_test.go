@@ -23,11 +23,11 @@ func TestPolyProtoMissesGiveUp(t *testing.T) {
 			r := newTestRuntime(t, nativeConfig(native))
 			defer r.Close()
 			v, err := r.Run(compileForTest(t, src))
-			if err != nil || v.String().Go() != "4950" {
+			if err != nil || r.strGo(v.String()) != "4950" {
 				t.Fatalf("= %v, %v", v, err)
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-			cl := fn.Object().fn().closure
+			cl := r.objFn(fn.Object()).closure
 			site := -1
 			for _, w := range cl.reg.rc.Code {
 				if w.Op() == bytecode.RGetProp || w.Op() == bytecode.RGetPropNext {

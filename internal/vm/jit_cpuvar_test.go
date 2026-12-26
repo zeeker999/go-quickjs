@@ -214,8 +214,8 @@ func linearElemListsSource(name string, n int) string {
 }
 
 // linearElemListsArgs are linearElemListsSource's arguments: x a string.
-func linearElemListsArgs(*Runtime) []Value {
-	return []Value{Float(3), Float(2), Str(NewString("abcdefgh"))}
+func linearElemListsArgs(r *Runtime) []Value {
+	return []Value{Float(3), Float(2), Str(r.newString("abcdefgh"))}
 }
 
 // linearLearnDeopts has r's function name learn each of its element reads
@@ -233,7 +233,7 @@ func linearLearnDeopts(r *Runtime, name string) {
 		return
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
 	for rpc, w := range cl.reg.rc.Code {
 		switch w.Op() {
@@ -254,9 +254,9 @@ func linearLearnElems(r *Runtime, name string) {
 		return
 	}
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	cl := fn.Object().fn().closure
+	cl := r.objFn(fn.Object()).closure
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
-	x := Str(NewString("abcdefgh"))
+	x := Str(r.newString("abcdefgh"))
 	for rpc, w := range cl.reg.rc.Code {
 		switch w.Op() {
 		case bytecode.RGetIndex, bytecode.RGetIndexPost, bytecode.RGetIndexI, bytecode.RGetIndexPre:
@@ -281,7 +281,7 @@ func TestJITFixedAddresses(t *testing.T) {
 			t.Errorf("GoStubs[%d]: %#x, not a fixed address", i, x)
 		}
 	}
-	if enc.BigLenMask != jitEncoding.BigLenMask || enc.Undefined != jitEncoding.Undefined || enc.Object != jitEncoding.Object || enc.String != jitEncoding.String {
-		t.Errorf("a word that is no address moved: %#x %#x %#x %#x", enc.BigLenMask, enc.Undefined, enc.Object, enc.String)
+	if enc.Undefined != jitEncoding.Undefined || enc.Object != jitEncoding.Object || enc.String != jitEncoding.String || enc.TagObject != jitEncoding.TagObject {
+		t.Errorf("a word that is no address moved: %#x %#x %#x %#x", enc.Undefined, enc.Object, enc.String, enc.TagObject)
 	}
 }

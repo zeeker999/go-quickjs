@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // replaceFlatTestSrc replaces with patterns global and not, sticky, folded,
@@ -91,7 +93,7 @@ func TestRegExpReplaceFlat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != replaceFlatTestWant {
+		if got := r.strGo(v.String()); got != replaceFlatTestWant {
 			t.Errorf("collector idle %v:\ngot  %s\nwant %s", idle, got, replaceFlatTestWant)
 		}
 	}
@@ -113,7 +115,11 @@ func TestRegExpReplaceFlatInterrupt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				s, tv := NewString(strings.Repeat("ab", 8)+strings.Repeat("c", 100)), NewString("x")
+				sc := r.heap.OpenHandleScope()
+				s := r.newString(strings.Repeat("ab", 8) + strings.Repeat("c", 100))
+				r.heap.PinValue(Str(s).HeapValue())
+				tv := r.newString("x")
+				r.heap.PinValue(Str(tv).HeapValue())
 				fl, ok := r.replaceDirect(rx)
 				if !ok {
 					t.Fatal("not a direct replace")
@@ -129,14 +135,19 @@ func TestRegExpReplaceFlatInterrupt(t *testing.T) {
 				if err != nil && !errors.Is(err, context.Canceled) {
 					t.Fatalf("%s at %d ticks: %v", re, ticks, err)
 				}
+				var vStr string
+				if v.IsString() {
+					vStr = r.strCopyGo(v.String())
+				}
 				st, err := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length + '/' + RegExp['$1']"))
 				if err != nil {
 					t.Fatal(err)
 				}
-				got[i] = st.String().Go()
+				got[i] = r.strCopyGo(st.String())
 				if v.IsString() {
-					got[i] += " " + v.String().Go()
+					got[i] += " " + vStr
 				}
+				r.heap.CloseHandleScope(sc)
 				r.Close()
 			}
 			if got[0] != got[1] {
@@ -170,19 +181,23 @@ func TestRegExpMatchAllASCII(t *testing.T) {
 				if ticks > 0 {
 					r.abort, r.interruptCounter = stopped, ticks
 				}
-				s := NewString(c.s)
+				sc := r.heap.OpenHandleScope()
+				s := r.newString(c.s)
+				r.heap.PinValue(Str(s).HeapValue())
 				var spans []int
 				if i == 0 {
 					spans, err = execMatchAllASCII[struct{}](r, rx, s, nil, false)
 				} else {
 					spans, err = r.execMatchAll(rx, s, false, nil, false, nil)
 				}
+				errStr := fmt.Sprint(err)
 				r.abort, r.stopped = nil, nil
 				st, serr := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length + '/' + RegExp['$1']"))
 				if serr != nil {
 					t.Fatal(serr)
 				}
-				got[i] = fmt.Sprint(spans, " ", err, " ", st.String().Go())
+				got[i] = fmt.Sprint(spans, " ", errStr, " ", r.strCopyGo(st.String()))
+				r.heap.CloseHandleScope(sc)
 				r.Close()
 			}
 			if got[0] != got[1] {
@@ -289,7 +304,7 @@ func regexpStopRun(t *testing.T, r *Runtime, src, warm, call string, k int, setJ
 	if serr != nil {
 		t.Fatal(serr)
 	}
-	return fmt.Sprint(err), v.String().Go()
+	return fmt.Sprint(err), r.strGo(v.String())
 }
 
 // regexpStopWant is the state a stop after k matches is to leave (want).
@@ -304,7 +319,7 @@ func regexpStopWant(t *testing.T, src string, k int) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // regexpStopSubjects are the subjects of the stop tests: ASCII, and UTF-16.
@@ -369,7 +384,7 @@ func TestRegExpDeadlineState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, st := range strings.Split(v.String().Go(), "\n") {
+			for _, st := range strings.Split(r.strGo(v.String()), "\n") {
 				ok[st] = true
 			}
 			r.Close()
@@ -391,8 +406,8 @@ func TestRegExpDeadlineState(t *testing.T) {
 			if serr != nil {
 				t.Fatal(serr)
 			}
-			if !errors.Is(err, context.DeadlineExceeded) || !ok[v.String().Go()] {
-				t.Errorf("%s/native=%v: %v, %s; want the deadline and a state of the steps'", c.name, native, err, v.String().Go())
+			if !errors.Is(err, context.DeadlineExceeded) || !ok[r.strGo(v.String())] {
+				t.Errorf("%s/native=%v: %v, %s; want the deadline and a state of the steps'", c.name, native, err, r.strGo(v.String()))
 			}
 			r.Close()
 		}
@@ -425,7 +440,7 @@ func TestReplaceAllDirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "axbx|TypeError|1a,2b|0|axb2|TypeError"; got != want {
+	if got, want := r.strGo(v.String()), "axbx|TypeError|1a,2b|0|axb2|TypeError"; got != want {
 		t.Fatalf("replaceAll: %s, want %s", got, want)
 	}
 }
@@ -515,7 +530,7 @@ func TestRegExpReplaceLiteral(t *testing.T) {
 	try { a.replace(re, "b".repeat(131072)); } catch (e) { error = e.name; }
 	error + "/" + re.lastIndex + "/" + RegExp.leftContext.length
 	`))
-	if err != nil || v.String().Go() != "RangeError/0/32767" {
+	if err != nil || r.strGo(v.String()) != "RangeError/0/32767" {
 		t.Fatalf("overflow: %v, %v", v, err)
 	}
 }
@@ -561,7 +576,7 @@ func TestRegExpReplaceClass(t *testing.T) {
 	try { a.replace(re, "b".repeat(131072)); } catch (e) { error = e.name; }
 	error + "/" + re.lastIndex + "/" + RegExp.leftContext.length
 	`))
-	if err != nil || v.String().Go() != "RangeError/0/32767" {
+	if err != nil || r.strGo(v.String()) != "RangeError/0/32767" {
 		t.Fatalf("class replace: %v, %v", v, err)
 	}
 }
@@ -588,18 +603,18 @@ func testFixedInterrupt(t *testing.T, match bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := NewString(strings.Repeat("xab", 16384))
+			s := r.newString(strings.Repeat("xab", 16384))
 			if pattern == "/東京/g" {
-				s = NewString(strings.Repeat("😀東京", 16384))
+				s = r.newString(strings.Repeat("😀東京", 16384))
 			}
 			fl, _ := r.replaceDirect(rx)
 			r.abort, r.interruptCounter = stopped, tick+1 // the exec frame ticks first
 			if match {
 				_, err = r.regExpSymbolMatch(rx, []Value{Str(s)})
-			} else if !s.ascii {
-				_, err = replaceLong[struct{}](r, rx, s, NewString("y"), nil, false, false)
+			} else if !r.strASCII(s) {
+				_, err = replaceLong[struct{}](r, rx, s, r.newString("y"), nil, false, false)
 			} else {
-				_, err = replaceFlat[struct{}](r, rx, s, NewString("y"), fl)
+				_, err = replaceFlat[struct{}](r, rx, s, r.newString("y"), fl)
 			}
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("tick %d: %v", tick, err)
@@ -616,8 +631,8 @@ func testFixedInterrupt(t *testing.T, match bool) {
 			if pattern == "/[bc]/g" {
 				want = fmt.Sprintf("%d/b/%d", 3*tick, 3*tick-1)
 			}
-			if v.String().Go() != want {
-				t.Fatalf("tick %d: got %q, want %s", tick, v.String().Go(), want)
+			if r.strGo(v.String()) != want {
+				t.Fatalf("tick %d: got %q, want %s", tick, r.strGo(v.String()), want)
 			}
 			r.Close()
 		}
@@ -636,23 +651,23 @@ func TestRegExpReplaceLiteralWide(t *testing.T) {
 	}
 	fl, _ := r.replaceDirect(rx)
 	for _, text := range []string{strings.Repeat("界", 32768), strings.Repeat("😀ab", 16384), strings.Repeat("界", 32768) + "a"} {
-		s := NewString(text)
-		got, err := r.regExpReplace(rx, []Value{Str(s), Str(NewString("!"))}, fl, true)
-		if err != nil || got.String().Go() != strings.ReplaceAll(text, "ab", "!") || s.units16() != nil {
-			t.Fatalf("replace of %d units: %v, cached units %v", s.Len(), err, s.units16() != nil)
+		s := r.newString(text)
+		got, err := r.regExpReplace(rx, []Value{Str(s), Str(r.newString("!"))}, fl, true)
+		if err != nil || r.strGo(got.String()) != strings.ReplaceAll(text, "ab", "!") || r.heap.CachedUnits16View(heap.Ref(s)) != nil {
+			t.Fatalf("replace of %d units: %v, cached units %v", r.strLen(s), err, r.heap.CachedUnits16View(heap.Ref(s)) != nil)
 		}
 	}
 	stopped := make(chan struct{})
 	close(stopped)
 	r.abort, r.interruptCounter = stopped, 10
-	s := NewString(strings.Repeat("😀ab", 16384))
+	s := r.newString(strings.Repeat("😀ab", 16384))
 	_, err = r.regExpReplace(rx, []Value{Str(s), Str(emptyString)}, fl, true)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	r.abort, r.stopped = nil, nil
 	v, err := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length"))
-	if err != nil || v.String().Go() != "36/ab/34" {
+	if err != nil || r.strGo(v.String()) != "36/ab/34" {
 		t.Fatalf("interrupted: %v, %v", v, err)
 	}
 }
@@ -678,12 +693,12 @@ func TestRegExpMatchFixed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := NewString(tc.text)
+		s := r.newString(tc.text)
 		v, err := r.regExpSymbolMatch(rx, []Value{Str(s)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rx.Object().vals()[0] != Int(0) {
+		if r.objVals(rx.Object())[0] != Int(0) {
 			t.Fatal("lastIndex was not reset")
 		}
 		if tc.want == "" {
@@ -692,24 +707,25 @@ func TestRegExpMatchFixed(t *testing.T) {
 			}
 			continue
 		}
-		elems := v.Object().elemsOf()
+		elems := r.objElems(v.Object())
 		want := tc.want
-		seen := map[string]*String{}
+		seen := map[string]String{}
 		var got strings.Builder
 		for _, elem := range elems {
 			piece := elem.String()
-			text := piece.Go()
-			if prev := seen[text]; prev != nil && prev != piece {
+			text := r.strGo(piece)
+			if prev := seen[text]; prev != 0 && prev != piece {
 				t.Fatalf("%s: repeated %q was copied", tc.pattern, text)
 			}
 			seen[text] = piece
 			got.WriteString(text)
 		}
-		if got.String() != want || s.units16() != nil {
-			t.Fatalf("%s: got %d bytes, want %d, cached UTF-16 %v", tc.pattern, got.Len(), len(want), s.units16() != nil)
+		if got.String() != want || r.heap.CachedUnits16View(heap.Ref(s)) != nil {
+			t.Fatalf("%s: got %d bytes, want %d, cached UTF-16 %v", tc.pattern, got.Len(), len(want), r.heap.CachedUnits16View(heap.Ref(s)) != nil)
 		}
+		wantLast := r.strGo(elems[len(elems)-1].String())
 		last, err := r.Run(compileForTest(t, "RegExp.lastMatch"))
-		if err != nil || last.String().Go() != elems[len(elems)-1].String().Go() {
+		if err != nil || r.strGo(last.String()) != wantLast {
 			t.Fatalf("%s: last match %v, %v", tc.pattern, last, err)
 		}
 	}
@@ -752,7 +768,7 @@ func TestRegExpReplaceBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "RangeError/0/a/65535" {
+	if got := r.strGo(v.String()); got != "RangeError/0/a/65535" {
 		t.Fatal(got)
 	}
 }
@@ -776,7 +792,7 @@ func TestRegExpGlobalMatchCuts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "true/true/true/true/true" {
+	if got := r.strGo(v.String()); got != "true/true/true/true/true" {
 		t.Fatal(got)
 	}
 }
@@ -826,7 +842,7 @@ func TestRegExpReplaceCaptureOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != "RangeError/0/b/65536" {
+	if got := r.strGo(v.String()); got != "RangeError/0/b/65536" {
 		t.Fatal(got)
 	}
 }

@@ -160,7 +160,7 @@ func TestBridgeTailKeptArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := v.String().Go()
+	want := ref.strGo(v.String())
 	if !strings.Contains(want, "method2/sloppy@40 1/2,x0,0,undefined,0;") {
 		t.Fatalf("the interpreter's answers: %.300s", want)
 	}
@@ -198,7 +198,7 @@ func TestBridgeTailKeptArguments(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return v.String().Go()
+				return r.strGo(v.String())
 			}
 			if _, err := r.Run(compileForTest(t, bridgeArgsSetup)); err != nil {
 				t.Fatal(err)

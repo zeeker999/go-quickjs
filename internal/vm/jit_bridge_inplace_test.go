@@ -52,7 +52,7 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				}
 				fv, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 				gv, _ := r.GetProp(Obj(r.Global()), r.Intern("g"))
-				fcl, gcl := fv.Object().fn().closure, gv.Object().fn().closure
+				fcl, gcl := r.objFn(fv.Object()).closure, r.objFn(gv.Object()).closure
 				if fcl.reg == nil {
 					r.regOf(fcl)
 				}

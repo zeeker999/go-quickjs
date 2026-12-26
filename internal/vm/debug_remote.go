@@ -113,11 +113,11 @@ func (r *Runtime) DebugCompile(src string) error {
 // DebugGlobalLexicalNames are the names the runtime's scripts declared at
 // their top level with let, const or class.
 func (r *Runtime) DebugGlobalLexicalNames() []string {
-	if r.globalLex == nil {
+	if r.globalLex == 0 {
 		return nil
 	}
 	var names []string
-	for _, k := range r.globalLex.ownKeys(false, r.atoms) {
+	for _, k := range r.objOwnKeys(r.globalLex, false, r.atoms) {
 		names = append(names, r.atoms.name(k))
 	}
 	return names
@@ -256,7 +256,7 @@ func (df *DebugFrame) SetVariable(name string, v Value) error {
 		case b.FromLocal && p != nil:
 			*p = v
 		case !b.FromLocal && int(b.Index) < len(f.cl.upvalues):
-			*f.cl.upvalues[b.Index].slot = v
+			df.r.storeUpval(f.cl.upvalues[b.Index], v)
 		default:
 			continue
 		}
@@ -318,7 +318,7 @@ func (r *Runtime) DebugDescribe(v Value) DebugValue {
 	case v.IsNumber():
 		d := DebugValue{Type: "number"}
 		if s, err := r.toString(v); err == nil {
-			d.Description = s.Go()
+			d.Description = r.strGo(s)
 		}
 		x := v.Number()
 		switch {
@@ -329,19 +329,19 @@ func (r *Runtime) DebugDescribe(v Value) DebugValue {
 		}
 		return d
 	case v.IsString():
-		return DebugValue{Type: "string", Description: v.String().Go()}
+		return DebugValue{Type: "string", Description: r.strGo(v.String())}
 	case v.IsSymbol():
-		return DebugValue{Type: "symbol", Description: v.Symbol().String()}
+		return DebugValue{Type: "symbol", Description: r.symbolString(v.Symbol())}
 	case v.IsBigInt():
-		s := v.BigInt().String() + "n"
+		s := r.bigIntText(r.valueBigInt(v), 10) + "n"
 		return DebugValue{Type: "bigint", Description: s, Unserializable: s}
 	}
 	o := v.Object()
 	d := DebugValue{Type: "object", ClassName: r.className(o)}
 	d.Description = d.ClassName
-	switch o.class {
+	switch r.objClass(o) {
 	case ClassFunction:
-		d.Type, d.ClassName, d.Description = "function", "Function", functionText(o)
+		d.Type, d.ClassName, d.Description = "function", "Function", r.functionText(o)
 	case ClassArray:
 		d.Subtype = "array"
 		d.Description = d.ClassName + "(" + strconv.FormatInt(r.debugLength(o), 10) + ")"
@@ -355,8 +355,8 @@ func (r *Runtime) DebugDescribe(v Value) DebugValue {
 		d.Subtype = "regexp"
 		d.Description = r.describeCall(r.proto.regexp, "toString", o, d.ClassName)
 	case ClassMap, ClassSet:
-		d.Subtype = map[Class]string{ClassMap: "map", ClassSet: "set"}[o.class]
-		proto := map[Class]*Object{ClassMap: r.proto.mapProto, ClassSet: r.proto.setProto}[o.class]
+		d.Subtype = map[Class]string{ClassMap: "map", ClassSet: "set"}[r.objClass(o)]
+		proto := map[Class]Object{ClassMap: r.proto.mapProto, ClassSet: r.proto.setProto}[r.objClass(o)]
 		d.Description = d.ClassName + "(" + r.describeGetter(proto, "size", o, "?") + ")"
 	case ClassWeakMap:
 		d.Subtype = "weakmap"
@@ -384,19 +384,19 @@ func (r *Runtime) DebugDescribe(v Value) DebugValue {
 // className is the name of an object's constructor, as a debugger calls its
 // class: what its prototype's constructor property holds, read without
 // running a getter.
-func (r *Runtime) className(o *Object) string {
-	if o.class == ClassProxy {
+func (r *Runtime) className(o Object) string {
+	if r.objClass(o) == ClassProxy {
 		return "Proxy"
 	}
-	for p := o; p != nil; p = p.proto() {
-		if proxyOf(p) != nil {
+	for p := o; p != 0; p = r.objProto(p) {
+		if r.proxyOf(p) != nil {
 			break
 		}
 		pd, err := r.currentDescriptor(p, r.atoms.intern("constructor"))
 		if err != nil || pd == nil || pd.isAccessor() || !pd.value.IsObject() {
 			continue
 		}
-		if fd := pd.value.Object().fn(); fd != nil {
+		if fd := r.objFn(pd.value.Object()); fd != nil {
 			if name := fd.nameOr(""); name != "" {
 				return name
 			}
@@ -407,7 +407,7 @@ func (r *Runtime) className(o *Object) string {
 
 // debugLength is an array's or a typed array's length, as its own property
 // or its prototype's getter says it.
-func (r *Runtime) debugLength(o *Object) int64 {
+func (r *Runtime) debugLength(o Object) int64 {
 	l, err := r.quietGet(o, "length")
 	if err != nil || !l.IsNumber() {
 		return 0
@@ -417,17 +417,17 @@ func (r *Runtime) debugLength(o *Object) int64 {
 
 // describeVia is a property of an object as a string -- an error's stack --
 // or else what a debugger calls it otherwise.
-func (r *Runtime) describeVia(o *Object, name, otherwise string) string {
+func (r *Runtime) describeVia(o Object, name, otherwise string) string {
 	s, err := r.quietGet(o, name)
 	if err != nil || !s.IsString() {
 		return otherwise
 	}
-	return s.String().Go()
+	return r.strGo(s.String())
 }
 
 // quietGet reads a property as a debugger does, with nothing a getter runs
 // stopping.
-func (r *Runtime) quietGet(o *Object, name string) (Value, error) {
+func (r *Runtime) quietGet(o Object, name string) (Value, error) {
 	if d := r.debug; d != nil {
 		paused := d.paused
 		d.paused = true
@@ -438,8 +438,8 @@ func (r *Runtime) quietGet(o *Object, name string) (Value, error) {
 
 // describeCall is what a built-in method of an intrinsic prototype makes
 // of an object, which a script cannot have replaced.
-func (r *Runtime) describeCall(proto *Object, method string, o *Object, otherwise string) string {
-	if proto == nil {
+func (r *Runtime) describeCall(proto Object, method string, o Object, otherwise string) string {
+	if proto == 0 {
 		return otherwise
 	}
 	pd, err := r.currentDescriptor(proto, r.atoms.intern(method))
@@ -450,17 +450,17 @@ func (r *Runtime) describeCall(proto *Object, method string, o *Object, otherwis
 	if err != nil || !s.IsString() {
 		return otherwise
 	}
-	return s.String().Go()
+	return r.strGo(s.String())
 }
 
 // describeGetter is what a built-in getter of an intrinsic prototype says
 // of an object.
-func (r *Runtime) describeGetter(proto *Object, name string, o *Object, otherwise string) string {
-	if proto == nil {
+func (r *Runtime) describeGetter(proto Object, name string, o Object, otherwise string) string {
+	if proto == 0 {
 		return otherwise
 	}
 	pd, err := r.currentDescriptor(proto, r.atoms.intern(name))
-	if err != nil || pd == nil || pd.getter == nil {
+	if err != nil || pd == nil || pd.getter == 0 {
 		return otherwise
 	}
 	v, err := r.DebugCall(Obj(pd.getter), Obj(o), nil)
@@ -471,7 +471,7 @@ func (r *Runtime) describeGetter(proto *Object, name string, o *Object, otherwis
 	if err != nil {
 		return otherwise
 	}
-	return s.Go()
+	return r.strGo(s)
 }
 
 // DebugProperty is an object's own property as a debugger lists it.
@@ -479,11 +479,11 @@ type DebugProperty struct {
 	Name string
 	// Symbol is the property's key where it is a symbol, and Name then its
 	// description, as Symbol.prototype.toString writes it.
-	Symbol *Symbol
+	Symbol Symbol
 	// Value is a data property's; Getter and Setter an accessor's, either
 	// nil.
 	Value          Value
-	Getter, Setter *Object
+	Getter, Setter Object
 	Accessor       bool
 	Writable       bool
 	Enumerable     bool
@@ -501,14 +501,14 @@ type DebugInternal struct {
 // DebugProperties lists an object's own properties and its internal slots,
 // running none of a script's code: a proxy's traps are not asked, and an
 // accessor is listed rather than called.
-func (r *Runtime) DebugProperties(o *Object) ([]DebugProperty, []DebugInternal) {
+func (r *Runtime) DebugProperties(o Object) ([]DebugProperty, []DebugInternal) {
 	var internal []DebugInternal
-	if p := proxyOf(o); p != nil {
+	if p := r.proxyOf(o); p != nil {
 		target, handler := Null, Null
-		if p.target != nil {
+		if p.target != 0 {
 			target = Obj(p.target)
 		}
-		if p.handler != nil {
+		if p.handler != 0 {
 			handler = Obj(p.handler)
 		}
 		return nil, []DebugInternal{{"[[Handler]]", handler}, {"[[Target]]", target}}
@@ -526,7 +526,7 @@ func (r *Runtime) DebugProperties(o *Object) ([]DebugProperty, []DebugInternal) 
 		}
 		if r.atoms.IsSymbol(k) {
 			dp.Symbol = r.atoms.symbol(k)
-			dp.Name = dp.Symbol.String()
+			dp.Name = r.symbolString(dp.Symbol)
 		} else {
 			dp.Name = r.atoms.name(k)
 		}
@@ -537,22 +537,26 @@ func (r *Runtime) DebugProperties(o *Object) ([]DebugProperty, []DebugInternal) 
 		}
 		props = append(props, dp)
 	}
-	if pd, ok := o.dataOf().(*promiseData); ok {
+	if pd, ok := r.objData(o).(*promiseData); ok {
 		state := map[promiseState]string{promisePending: "pending", promiseFulfilled: "fulfilled", promiseRejected: "rejected"}[pd.state]
-		internal = append(internal, DebugInternal{"[[PromiseState]]", Str(NewString(state))})
+		internal = append(internal, DebugInternal{"[[PromiseState]]", Str(r.newString(state))})
 		if pd.state != promisePending {
 			internal = append(internal, DebugInternal{"[[PromiseResult]]", pd.value})
 		}
 	}
-	switch o.class {
+	switch r.objClass(o) {
 	case ClassBooleanWrapper, ClassNumberWrapper, ClassStringWrapper, ClassSymbolWrapper, ClassBigIntWrapper:
-		if v, ok := o.dataOf().(Value); ok {
+		if b, ok := r.objData(o).(*bigIntBox); ok {
+			internal = append(internal, DebugInternal{"[[PrimitiveValue]]", b.v})
+		} else if sb, ok := r.objData(o).(*stringBox); ok {
+			internal = append(internal, DebugInternal{"[[PrimitiveValue]]", Str(sb.s)})
+		} else if v, ok := r.objData(o).(Value); ok {
 			internal = append(internal, DebugInternal{"[[PrimitiveValue]]", v})
 		}
 	}
 	proto := Null
-	if o.proto() != nil {
-		proto = Obj(o.proto())
+	if r.objProto(o) != 0 {
+		proto = Obj(r.objProto(o))
 	}
 	internal = append(internal, DebugInternal{"[[Prototype]]", proto})
 	return props, internal

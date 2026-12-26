@@ -21,7 +21,7 @@ func (r *Runtime) call(fn Value, this Value, args []Value) (Value, error) {
 
 // callObject invokes a function object, dispatching to a native
 // implementation, a bound function or compiled bytecode.
-func (r *Runtime) callObject(o *Object, this Value, args []Value, newTarget Value) (Value, error) {
+func (r *Runtime) callObject(o Object, this Value, args []Value, newTarget Value) (Value, error) {
 	// Calls are counted as well as instructions, because a program can run for
 	// a long time without either finishing a frame's instruction budget or
 	// leaving one loop: deep recursion, or a loop whose every iteration calls
@@ -30,13 +30,13 @@ func (r *Runtime) callObject(o *Object, this Value, args []Value, newTarget Valu
 	if err := r.tick(); err != nil {
 		return Undefined, err
 	}
-	if p := proxyOf(o); p != nil {
+	if p := r.proxyOf(o); p != nil {
 		if !newTarget.IsUndefined() {
 			return r.proxyConstruct(p, args, newTarget)
 		}
 		return r.proxyCall(p, this, args)
 	}
-	fd := o.fn()
+	fd := r.objFn(o)
 	if fd == nil {
 		return Undefined, r.throwTypeError("value is not a function")
 	}
@@ -72,19 +72,18 @@ func (r *Runtime) callObject(o *Object, this Value, args []Value, newTarget Valu
 		if err := r.nativeFrame(o, fd, this, args, newTarget); err != nil {
 			return Undefined, err
 		}
+		r.heap.EnterNoGC()
 		// A built-in runs in its own realm, whoever calls it.
+		var v Value
+		var err error
 		if re := fd.realm; re != nil && re != r.Realm {
-			prev := r.Realm
-			r.Realm = re
-			v, err := fd.native(r, this, args)
-			r.Realm = prev
-			r.frameDepth--
-			if r.meter != nil && err == nil {
-				err = r.chargeResult(v)
-			}
-			return v, err
+			prev := r.pushRealm(re)
+			v, err = fd.native(r, this, args)
+			r.popRealm(prev)
+		} else {
+			v, err = fd.native(r, this, args)
 		}
-		v, err := fd.native(r, this, args)
+		r.heap.LeaveNoGC()
 		r.frameDepth--
 		if r.meter != nil && err == nil {
 			err = r.chargeResult(v)
@@ -99,10 +98,9 @@ func (r *Runtime) callObject(o *Object, this Value, args []Value, newTarget Valu
 	var v Value
 	var err error
 	if re := fd.closure.realm; re != r.Realm {
-		prev := r.Realm
-		r.Realm = re
+		prev := r.pushRealm(re)
 		v, err = r.callClosure(o, fd, this, args, newTarget)
-		r.Realm = prev
+		r.popRealm(prev)
 	} else {
 		v, err = r.callClosure(o, fd, this, args, newTarget)
 	}
@@ -114,7 +112,7 @@ func (r *Runtime) callObject(o *Object, this Value, args []Value, newTarget Valu
 
 // nativeFrame pushes the frame a built-in runs in, so that stack traces
 // include it; the caller pops it when the built-in returns.
-func (r *Runtime) nativeFrame(o *Object, fd *funcData, this Value, args []Value, newTarget Value) error {
+func (r *Runtime) nativeFrame(o Object, fd *funcData, this Value, args []Value, newTarget Value) error {
 	if r.frameDepth >= r.maxFrames {
 		return r.throwRangeError("maximum call stack size exceeded")
 	}
@@ -134,6 +132,13 @@ func (r *Runtime) nativeFrame(o *Object, fd *funcData, this Value, args []Value,
 	f.newTarget = newTarget
 	f.callee = o
 	f.args = args
+	if f.thisRef != nil {
+		f.thisRef = nil
+	}
+	if f.withScopes != nil {
+		f.withScopes = nil
+	}
+	f.evalVars = 0
 	if len(f.handlers) != 0 {
 		f.handlers = f.handlers[:0]
 	}
@@ -146,11 +151,11 @@ func (r *Runtime) nativeFrame(o *Object, fd *funcData, this Value, args []Value,
 // pushNativeFrame is what callObject does for the built-in o up to running
 // it: the call is counted, and its frame pushed. It is for running what a
 // built-in of this realm does directly, as the built-in would.
-func (r *Runtime) pushNativeFrame(o *Object, this Value, args []Value, newTarget Value) error {
+func (r *Runtime) pushNativeFrame(o Object, this Value, args []Value, newTarget Value) error {
 	if err := r.tick(); err != nil {
 		return err
 	}
-	return r.nativeFrame(o, o.fn(), this, args, newTarget)
+	return r.nativeFrame(o, r.objFn(o), this, args, newTarget)
 }
 
 // callDirect is call for the engine's own calls of what is most often a
@@ -182,7 +187,7 @@ func (r *Runtime) pushNativeFrame(o *Object, this Value, args []Value, newTarget
 func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 	if callee.IsObject() {
 		o := callee.Object()
-		fd := o.fn()
+		fd := r.objFn(o)
 		// A function regPlan has given its register code is called on
 		// it, without what the rest asks of a call.
 		if fd != nil && fd.regCall != nil && fd.closure.realm == r.Realm {
@@ -196,7 +201,7 @@ func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 			// and Math.min(a, b), given two, cannot throw or call anything,
 			// so no frame is made to show in a stack trace: the function is
 			// applied here.
-			if v, ok := mathCall(fd.mathOp, args); ok {
+			if v, ok := r.mathCall(fd.mathOp, args); ok {
 				return v, nil
 			}
 		}
@@ -244,7 +249,10 @@ func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 				// A native leaf, its own function called without a frame
 				// where its check passes (leafChecks).
 				if r.meter == nil && leafChecks[op](r, this, args) {
-					if v, err := fd.native(r, this, args); err == nil {
+					r.heap.EnterNoGC()
+					v, err := fd.native(r, this, args)
+					r.heap.LeaveNoGC()
+					if err == nil {
 						return v, nil
 					}
 				}
@@ -262,7 +270,9 @@ func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 			if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
 				return Undefined, err
 			}
+			r.heap.EnterNoGC()
 			v, err := fd.native(r, this, args)
+			r.heap.LeaveNoGC()
 			r.frameDepth--
 			if r.meter != nil && err == nil {
 				err = r.chargeResult(v)
@@ -278,7 +288,7 @@ func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 // called with x and the rest the way the loop calls a function, rather than
 // through call's own and then call's call of f. A class uses it to run its
 // parent's constructor on the object it is building.
-func (r *Runtime) callThrough(call *Object, f Value, args []Value) (Value, error) {
+func (r *Runtime) callThrough(call Object, f Value, args []Value) (Value, error) {
 	this, rest := Undefined, args
 	if len(args) > 0 {
 		this, rest = args[0], args[1:]
@@ -320,7 +330,7 @@ func (r *Runtime) applyCall(target, this Value, args []Value) (Value, error) {
 // elements change at it; a debugger takes the ordinary argument list --
 // and the call made by callSpreadArgs. Its instantiation, as
 // callSharedArgs', lays it out apart from the hot code.
-func callDenseArgs[_ any](r *Runtime, target, this Value, o *Object, elems []Value) (Value, error) {
+func callDenseArgs[_ any](r *Runtime, target, this Value, o Object, elems []Value) (Value, error) {
 	n := len(elems)
 	// Without a debugger or meter the poll cannot change the
 	// elements. Count the remaining reads after it as tick does.
@@ -345,10 +355,10 @@ func callDenseArgs[_ any](r *Runtime, target, this Value, o *Object, elems []Val
 // Shared literal storage already is a snapshot: writing the array detaches
 // it. A compiled callee binds its arguments into its own frame. A native
 // callee can write its argument slice, so it must still receive a copy.
-func (r *Runtime) callSpreadArgs(target, this Value, source *Object, elems []Value) (Value, error) {
-	if source.flags&objSharedElems != 0 && target.IsObject() {
+func (r *Runtime) callSpreadArgs(target, this Value, source Object, elems []Value) (Value, error) {
+	if r.objFlags(source)&objSharedElems != 0 && target.IsObject() {
 		o := target.Object()
-		if fd := o.fn(); fd != nil && fd.closure != nil && !fd.bound && fd.native == nil {
+		if fd := r.objFn(o); fd != nil && fd.closure != nil && !fd.bound && fd.native == nil {
 			return callSharedArgs[struct{}](r, o, this, elems)
 		}
 	}
@@ -373,7 +383,7 @@ func (r *Runtime) callCopiedArgs(target, this Value, elems []Value) (Value, erro
 }
 
 // callClosure calls a compiled function, in the realm it belongs to.
-func (r *Runtime) callClosure(o *Object, fd *funcData, this Value, args []Value, newTarget Value) (Value, error) {
+func (r *Runtime) callClosure(o Object, fd *funcData, this Value, args []Value, newTarget Value) (Value, error) {
 	// An arrow ignores the this and new.target it was called with.
 	if fd.arrow {
 		this = fd.extra.lexThis
@@ -406,12 +416,12 @@ func (r *Runtime) callClosure(o *Object, fd *funcData, this Value, args []Value,
 			// an async function never throw synchronously.
 			if fn.Async && !fn.Generator {
 				p := r.newPromise()
-				r.rejectPromise(p, thrownValue(err))
+				r.rejectPromise(p, r.thrownValue(err))
 				return Obj(p), nil
 			}
 			return Undefined, err
 		}
-		g := genOf(gen)
+		g := r.genOf(gen)
 		switch {
 		case fn.Generator:
 			// An async generator is still a generator: it returns an object
@@ -454,7 +464,7 @@ func (r *Runtime) describe(v Value) string {
 	case KindNull:
 		return "null"
 	case KindString:
-		return "\"" + v.String().Go() + "\""
+		return "\"" + r.strGo(v.String()) + "\""
 	case KindNumber:
 		return jsnum.FormatFloat(v.Number())
 	case KindBool:
@@ -473,10 +483,10 @@ func (r *Runtime) describe(v Value) string {
 // one level of the Go stack however long it is. A callee this cannot be done
 // for -- a native function, a proxy, a generator -- is called the ordinary
 // way, which ends the chain.
-func (r *Runtime) run(cl *closure, this Value, args []Value, newTarget Value, callee *Object) (Value, error) {
+func (r *Runtime) run(cl *closure, this Value, args []Value, newTarget Value, callee Object) (Value, error) {
 	var fd *funcData
-	if callee != nil {
-		fd = callee.fn()
+	if callee != 0 {
+		fd = r.objFn(callee)
 	}
 	if cl.fn.Reg != nil {
 		if v, err, ok := r.regRunFD(cl, this, args, newTarget, callee, fd); ok {
@@ -490,7 +500,7 @@ func (r *Runtime) run(cl *closure, this Value, args []Value, newTarget Value, ca
 // elements as its arguments, which binding them copies: through callDirect,
 // which runs a leaf without a frame, below the frame limit and without a
 // meter, and through callObject otherwise.
-func callSharedArgs[_ any](r *Runtime, o *Object, this Value, elems []Value) (Value, error) {
+func callSharedArgs[_ any](r *Runtime, o Object, this Value, elems []Value) (Value, error) {
 	if r.frameDepth < r.maxFrames && r.meter == nil {
 		return r.callDirect(Obj(o), this, elems)
 	}

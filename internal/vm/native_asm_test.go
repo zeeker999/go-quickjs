@@ -27,12 +27,12 @@ func asmRun(t *testing.T, src, call string, native, typed bool, mod, export stri
 	}
 	ran := false
 	if m, _ := r.GetProp(Obj(r.Global()), r.Intern(mod)); m.IsObject() {
-		if f, _ := r.GetProp(m, r.Intern(export)); f.IsObject() && f.Object().fn() != nil {
-			cl := f.Object().fn().closure
+		if f, _ := r.GetProp(m, r.Intern(export)); f.IsObject() && r.objFn(f.Object()) != nil {
+			cl := r.objFn(f.Object()).closure
 			ran = cl.regTyped != nil && cl.regTyped.typedExt().asmCl == cl
 		}
 	}
-	return strings.ReplaceAll(v.String().Go(), "\r\n", "\n"), ran
+	return strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"), ran
 }
 
 // TestAsmEdges runs testdata/asm_edges.js -- asm.js modules over the edges

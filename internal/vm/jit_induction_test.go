@@ -99,7 +99,7 @@ func TestJITInductionSteps(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		return v.String().Go()
+		return rt.strGo(v.String())
 	}
 	for _, rt := range []*Runtime{ref, r} {
 		if _, err := rt.Run(compileForTest(t, inductionSetup)); err != nil {

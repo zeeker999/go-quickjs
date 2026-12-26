@@ -311,7 +311,7 @@ func TestJITBigLeaf(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if g, w := got.String().Go(), bigLeafWant[src]; g != w {
+			if g, w := rt.strGo(got.String()), bigLeafWant[src]; g != w {
 				t.Fatalf("JIT %v, round %d: %s = %s, want %s", rt == r, i, src, g, w)
 			}
 		}
@@ -333,7 +333,7 @@ func TestJITBigLeaf(t *testing.T) {
 	// loop's header goes on: QJS_JIT_STRESS's budget leaves at every few
 	// back edges, and the turns that meet strings run there.
 	for name, want := range map[string]bool{"strmix": true, "huge": false, "squares": false} {
-		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 		e := r.jit.regCache[r.jitRegKeyOf(cl)]
 		if e == nil || e.code == nil {
 			t.Fatalf("%s has no code", name)
@@ -353,10 +353,8 @@ func TestJITBigLeaf(t *testing.T) {
 	}
 }
 
-// The leaf's result made in the block of the value it is stored over,
-// where no block of its room was given back (jitLeafOwn): only a value the
-// local holds alone (bigSoleBit), no operand of the call; for any other,
-// in a new block, the value left untouched.
+// The leaf's result is made on the engine heap without mutating the value
+// it is stored over or any of its operands.
 func TestJITBigLeafOwn(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -365,7 +363,6 @@ func TestJITBigLeafOwn(t *testing.T) {
 	r := newTestRuntime(t, Config{JIT: true})
 	// The runtime's JIT state, which the leaves' calls of Go take.
 	r.jitState()
-	r.bigFree = new(bigFreeList)
 	run := func(src string) Value {
 		v, err := r.Run(compileForTest(t, src))
 		if err != nil {
@@ -373,8 +370,7 @@ func TestJITBigLeafOwn(t *testing.T) {
 		}
 		return v
 	}
-	// a + b, of four words and three: a result of four words, in room for
-	// five.
+	// a + b, of four words and three: a result of four words.
 	a, b := run("(1n << 200n) + 12345n"), run("(1n << 190n) + 7n")
 	st := onHeap(abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(ir.Add)<<abi.GoOpIndexShift | uint64(ssa.ReleaseOld)<<abi.GoOpKindShift})
 	call := func(old Value) (Value, bool) {
@@ -383,63 +379,34 @@ func TestJITBigLeafOwn(t *testing.T) {
 		var frame [1]Value
 		ctx := &abi.Context{Host: unsafe.Pointer(r), GoResume: 1, Stack: unsafe.Pointer(&frame[0])}
 		ctx.GoState = uintptr(unsafe.Pointer(st))
-		*(*Value)(unsafe.Pointer(&ctx.GoArgs[0])) = a
-		*(*Value)(unsafe.Pointer(&ctx.GoArgs[1])) = b
-		*(*Value)(unsafe.Pointer(&ctx.GoArgs[2])) = old
+		ctx.GoArgs[0] = abi.GoArg{Num: uint64(a)}
+		ctx.GoArgs[1] = abi.GoArg{Num: uint64(b)}
+		ctx.GoArgs[2] = abi.GoArg{Num: uint64(old)}
 		made := jitBigLeaf(ctx) != 0
 		v := frame[0]
 		runtime.KeepAlive(st)
 		return v, made
 	}
-	want := bigString(run("(1n << 200n) + 12345n + (1n << 190n) + 7n"), 10).Go()
-	// The value before: of room for five, its digits 3 * 2^230.
-	old := heapBig(newBigWords(5, false))
-	copy((*BigInt)(old.ref).words(), []uint{0, 0, 0, 3 << 38, 0})
-	(*BigInt)(old.ref).hdr = 4 | 5<<bigCapShift
-	before := bigString(old, 10).Go()
-	if v, made := call(old); !made || v.ref == old.ref || bigString(v, 10).Go() != want {
-		t.Errorf("of a value the local does not hold alone: made %v, in its block %v", made, v.ref == old.ref)
+	want := r.bigValText(run("(1n << 200n) + 12345n + (1n << 190n) + 7n"), 10)
+	// The value before: its digits 3 * 2^230.
+	old := r.bigOf(false, []uint{0, 0, 0, 3 << 38})
+	before := r.bigValText(old, 10)
+	if v, made := call(old); !made || v == old || r.bigValText(v, 10) != want {
+		t.Errorf("of a value before: made %v, same %v", made, v == old)
 	}
-	if got := bigString(old, 10).Go(); got != before {
+	if got := r.bigValText(old, 10); got != before {
 		t.Errorf("the value before is %s, was %s", got, before)
 	}
-	// The left operand, held alone: not its own result's block.
-	(*BigInt)(a.ref).hdr |= bigSoleBit
-	if v, made := call(a); !made || v.ref == a.ref || bigString(v, 10).Go() != want {
-		t.Errorf("of its operand: made %v, in its block %v", made, v.ref == a.ref)
+	// The left operand: never overwritten in place.
+	if v, made := call(a); !made || v == a || r.bigValText(v, 10) != want {
+		t.Errorf("of its operand: made %v, same %v", made, v == a)
 	}
-	(*BigInt)(a.ref).hdr &^= bigSoleBit
-	r.bigFree = new(bigFreeList)
-	(*BigInt)(old.ref).hdr |= bigSoleBit
-	v, made := call(old)
-	switch {
-	case !made:
-		t.Fatalf("not made in the block of the value the local holds alone")
-	case v.ref != old.ref:
-		t.Errorf("made elsewhere")
-	case bigString(v, 10).Go() != want:
-		t.Errorf("%s, want %s", bigString(v, 10).Go(), want)
-	}
-	// A value held alone of too little room for the sum: not its block.
-	r.bigFree = new(bigFreeList)
-	small := heapBig(newBigWords(4, false))
-	(*BigInt)(small.ref).hdr |= bigSoleBit
-	if v, made := call(small); !made || v.ref == small.ref || bigString(v, 10).Go() != want {
-		t.Errorf("of a value of too little room: made %v, in its block %v", made, v.ref == small.ref)
-	}
-	// A difference that shrinks to a value held in its own: never made in
-	// the block of the value before, which it would give back twice.
-	r.bigFree = new(bigFreeList)
+	// A difference that shrinks to a short BigInt.
 	sub := &abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(ir.Sub)<<abi.GoOpIndexShift | uint64(ssa.ReleaseOld)<<abi.GoOpKindShift}
 	st, b = sub, run("(1n << 200n) + 12340n")
-	old = heapBig(newBigWords(5, false))
-	(*BigInt)(old.ref).hdr = 1 | 5<<bigCapShift | bigSoleBit
-	v, made = call(old)
-	if !made || bigString(v, 10).Go() != "5" {
-		t.Fatalf("the difference: made %v, %s", made, bigString(v, 10).Go())
-	}
-	if n := r.bigFree.n[5-bigBlockFrom]; n != 2 || r.bigFree.b[5-bigBlockFrom][0] == r.bigFree.b[5-bigBlockFrom][1] {
-		t.Errorf("blocks of room five given back: %d, the same twice %v", n, n == 2 && r.bigFree.b[5-bigBlockFrom][0] == r.bigFree.b[5-bigBlockFrom][1])
+	v, made := call(old)
+	if !made || r.bigValText(v, 10) != "5" {
+		t.Fatalf("the difference: made %v, %s", made, r.bigValText(v, 10))
 	}
 }
 

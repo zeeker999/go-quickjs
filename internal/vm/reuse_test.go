@@ -46,7 +46,7 @@ func TestReusedClosureAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "90 6 2,3,4 0,1,10,11,20,21"; got != want {
+	if got, want := r.strGo(v.String()), "90 6 2,3,4 0,1,10,11,20,21"; got != want {
 		t.Fatalf("= %q, want %q", got, want)
 	}
 	if _, err := r.Run(compileForTest(t, `

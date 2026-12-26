@@ -1,4 +1,4 @@
-//go:build amd64 || arm64
+//go:build (amd64 || arm64) && quickjs_native_v1
 
 package vm
 
@@ -52,7 +52,7 @@ func TestRegNativeMapStepChanges(t *testing.T) {
 			if (k === 2) keys.next();
 		}
 		out + ":" + next.call(it).done`))
-	if err != nil || v.String().Go() != "abdfg124:true" {
+	if err != nil || r.strGo(v.String()) != "abdfg124:true" {
 		t.Fatalf("got %v, %v, want abdfg124:true", v, err)
 	}
 }

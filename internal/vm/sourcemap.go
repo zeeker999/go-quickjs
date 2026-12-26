@@ -85,7 +85,7 @@ func (r *Runtime) writeMappedCallSite(b *strings.Builder, fr, next *stackFrame) 
 		return false
 	}
 	name := r.originalName(m, fr, next)
-	fnName := fr.functionName()
+	fnName := fr.functionName(r)
 	typeName := ""
 	if !fr.construct() && !r.isToplevel(fr) {
 		typeName = r.typeName(fr)

@@ -1,6 +1,9 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // Using declarations: the steps of an await using scope's disposal
 // (usingStep).
@@ -13,10 +16,38 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // the first resource together. Once disposal ends, drop the first
 // resource too, even where the stack grew out of that room.
 type usingScope struct {
-	extObject
+	self  Object
 	cap   disposeCapability
 	first [1]disposableResource
 	step  *disposeWalk
+}
+
+// TracePayload traces all engine-heap references held by a using scope.
+func (s *usingScope) TracePayload(v *heap.Visitor) {
+	if s == nil {
+		return
+	}
+	if s.self != 0 {
+		v.VisitRef(heap.Ref(s.self))
+	}
+	for _, res := range s.cap.stack {
+		v.VisitValue(res.value.HeapValue())
+		v.VisitValue(res.method.HeapValue())
+	}
+	v.VisitValue(s.first[0].value.HeapValue())
+	v.VisitValue(s.first[0].method.HeapValue())
+	if w := s.step; w != nil {
+		for _, res := range w.walk {
+			v.VisitValue(res.value.HeapValue())
+			v.VisitValue(res.method.HeapValue())
+		}
+		if t, ok := w.completion.(*Thrown); ok {
+			t.TracePayload(v)
+		}
+		if t, ok := w.leaving.(*Thrown); ok {
+			t.TracePayload(v)
+		}
+	}
 }
 
 // disposeWalk lives between the awaits of an await using scope alone.
@@ -49,7 +80,7 @@ var (
 func init() {
 
 	usingStep = func(r *Runtime, cp, a, b Value, mode uint32) (Value, bool, error) {
-		scope := cp.Object().dataOf().(*usingScope)
+		scope := r.objData(cp.Object()).(*usingScope)
 		c := scope.step
 		switch {
 		case mode&bytecode.DisposeStart != 0:

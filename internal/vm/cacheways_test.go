@@ -102,9 +102,9 @@ function batch(picks, n) { var out = []; for (var r = 0; r < n; r++) for (var i 
 	made := 0
 	for five == nil && made < 4800 {
 		run(more(made))
-		elems := r.global.getOwn(r.atoms.intern("made")).value().Object().elemsOf()
+		elems := r.objElems(r.objGetOwn(r.global, r.atoms.intern("made")).value().Object())
 		for i := made; i < len(elems) && five == nil; i++ {
-			set := deepSetOf(elems[i].Object().shape, x)
+			set := deepSetOf(r.objShape(elems[i].Object()), x)
 			if sets[set] = append(sets[set], i); len(sets[set]) == deepWays+1 {
 				five = sets[set]
 			}
@@ -117,7 +117,7 @@ function batch(picks, n) { var out = []; for (var r = 0; r < n; r++) for (var i 
 	// adds makes the additions of x to objects of picks' layouts, n
 	// rounds of them, and returns how many were not found.
 	adds := func(picks []int, n int) (misses int) {
-		out := run(`batch(` + jsInts(picks) + `, ` + fmt.Sprint(n) + `)`).Object().elemsOf()
+		out := r.objElems(run(`batch(` + jsInts(picks) + `, ` + fmt.Sprint(n) + `)`).Object())
 		r.turnCachesBack()
 		for i, v := range out {
 			o := v.Object()
@@ -125,7 +125,7 @@ function batch(picks, n) { var out = []; for (var r = 0; r < n; r++) for (var i 
 				continue
 			}
 			misses++
-			before := o.shape
+			before := r.objShape(o)
 			if _, err := r.setProp(o, x, Float(float64(i)), Obj(o), false); err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +227,7 @@ func deepOverfull(t *testing.T, r *Runtime) []int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ic := fn.Object().fn().closure.closureCode.ic
+	ic := r.objFn(fn.Object()).closure.closureCode.ic
 	siteMakes := func(before *shape, key Atom) bool {
 		for i := range ic {
 			c := &ic[i]
@@ -250,7 +250,7 @@ func deepOverfull(t *testing.T, r *Runtime) []int {
 			t.Fatal(err)
 		}
 		// Its shape after z, y, x and the one it was made with.
-		s := v.Object().shape
+		s := r.objShape(v.Object())
 		for i := 0; i < 3; i++ {
 			if s == nil || s.parent == nil {
 				t.Fatalf("class %d: an object of fewer than three additions", j)
@@ -309,11 +309,11 @@ for (var i = 0; i < ctors.length; i++) { var o = new ctors[i](); o.y = i; objs.p
 function rds(picks, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; i < picks.length; i++) s += rd(objs[picks[i]]); return s }`)); err != nil {
 		t.Fatal(err)
 	}
-	objs := r.global.getOwn(r.atoms.intern("objs")).value().Object().elemsOf()
+	objs := r.objElems(r.objGetOwn(r.global, r.atoms.intern("objs")).value().Object())
 	sets := map[uintptr][]int{}
 	var five []int
 	for i, v := range objs {
-		set := megaSet(v.Object().shape)
+		set := megaSet(r.objShape(v.Object()))
 		if sets[set] = append(sets[set], i); len(sets[set]) == megaWays+1 {
 			five = sets[set]
 			break
@@ -322,7 +322,7 @@ function rds(picks, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; 
 	if five == nil {
 		t.Fatal("no five layouts share a set")
 	}
-	rd := r.global.getOwn(r.atoms.intern("rd")).value().Object().fn().closure
+	rd := r.objFn(r.objGetOwn(r.global, r.atoms.intern("rd")).value().Object()).closure
 	var m *megaOwn
 	for i := range rd.ic {
 		if p := rd.ic[i].poly; p != nil && p.mega != nil {
@@ -345,7 +345,7 @@ function rds(picks, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; 
 			t.Fatal(err)
 		}
 	}
-	ways := (*[megaWays]megaEntry)(m[megaSet(objs[five[0]].Object().shape):])
+	ways := (*[megaWays]megaEntry)(m[megaSet(r.objShape(objs[five[0]].Object())):])
 	run(`rds(` + picks(five[:megaWays]) + `, 2)`)
 	// Read one at a time, so that an entry made again shows in the order
 	// of the set, which four made again in turn would bring back.
@@ -363,18 +363,18 @@ function rds(picks, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; 
 	for _, i := range five[:megaWays] {
 		found := false
 		for _, e := range ways {
-			found = found || e.shape == objs[i].Object().shape
+			found = found || e.shape == r.objShape(objs[i].Object())
 		}
 		if !found {
 			t.Errorf("objs[%d]'s layout has no entry", i)
 		}
 	}
 	run(`rds([` + fmt.Sprint(five[megaWays]) + `], 1)`)
-	if ways[0].shape != objs[five[megaWays]].Object().shape {
+	if ways[0].shape != r.objShape(objs[five[megaWays]].Object()) {
 		t.Error("a fifth layout is not the newest of its set")
 	}
 	for _, e := range ways {
-		if e.shape == objs[five[0]].Object().shape {
+		if e.shape == r.objShape(objs[five[0]].Object()) {
 			t.Error("the oldest layout is still in its set")
 		}
 	}
@@ -413,20 +413,23 @@ for (var r = 0; r < 3; r++) for (var k = 0; k < 100; k++) new classes[k](r);
 function fresh(k) { return new classes[k](0) }`)); err != nil {
 		t.Fatal(err)
 	}
-	objs := make([]*Object, 100)
+	objs := make([]Object, 100)
 	first := map[uint64]int{}
 	pair := [2]int{-1, -1}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
 	for k := range objs {
 		v, err := r.Run(compileForTest(t, fmt.Sprintf("fresh(%d)", k)))
 		if err != nil {
 			t.Fatal(err)
 		}
+		r.heap.PinValue(v.HeapValue())
 		objs[k] = v.Object()
-		if objs[k].flags&objPolyProto != 0 {
+		if r.objFlags(objs[k])&objPolyProto != 0 {
 			t.Fatalf("classes[%d]'s object keeps its prototype in its table", k)
 		}
-		slot := objs[k].shape.number() % fwdWays
-		if j, ok := first[slot]; ok && pair[0] < 0 && objs[j].shape != objs[k].shape {
+		slot := r.objShape(objs[k]).number() % fwdWays
+		if j, ok := first[slot]; ok && pair[0] < 0 && r.objShape(objs[j]) != r.objShape(objs[k]) {
 			pair = [2]int{j, k}
 		}
 		first[slot] = k
@@ -438,7 +441,7 @@ function fresh(k) { return new classes[k](0) }`)); err != nil {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl := v.Object().fn().closure
+	cl := r.objFn(v.Object()).closure
 	c := cl.reg
 	site := int(c.fwdSites & 0xffff)
 	key := cl.names[c.siteName[site]]

@@ -49,9 +49,11 @@ import (
 // keeps the bindings it resolved, so a host that means to replace one should do
 // it before running the code that imports it.
 func (r *Runtime) SetModule(name string, exports map[string]any) error {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return ErrClosed
 	}
+	defer g.Exit()
 	names := make([]string, 0, len(exports))
 	for k := range exports {
 		names = append(names, k)
@@ -62,20 +64,24 @@ func (r *Runtime) SetModule(name string, exports map[string]any) error {
 	for _, k := range names {
 		v, err := r.encode(exports[k])
 		if err != nil {
+			g.Complete()
 			return err
 		}
 		out = append(out, vm.NativeExport{Name: k, Value: v})
 	}
 	r.rt.DefineNativeModule(name, out)
+	g.Complete()
 	return nil
 }
 
 // SetModuleValues is SetModule for exports that are already JavaScript values,
 // which is what a host assembling them with NewObject and friends has.
 func (r *Runtime) SetModuleValues(name string, exports map[string]Value) error {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return ErrClosed
 	}
+	defer g.Exit()
 	names := make([]string, 0, len(exports))
 	for k := range exports {
 		names = append(names, k)
@@ -86,11 +92,13 @@ func (r *Runtime) SetModuleValues(name string, exports map[string]Value) error {
 	for _, k := range names {
 		v := exports[k]
 		if v.foreign(r.rt) {
+			g.Complete()
 			return ErrForeignValue
 		}
 		out = append(out, vm.NativeExport{Name: k, Value: v.v})
 	}
 	r.rt.DefineNativeModule(name, out)
+	g.Complete()
 	return nil
 }
 
@@ -154,23 +162,32 @@ func (r *Runtime) RequireModule(specifier, referrer string) (v Value, err error)
 		return Value{}, ErrClosed
 	}
 	defer r.guard(&err)
-	_, leave := r.enter(context.Background())
-	defer leave()
+	g, ok := r.enterHost(true)
+	if !ok {
+		return Value{}, ErrClosed
+	}
+	defer g.Exit()
+	_, ctxL := r.enter(context.Background())
+	defer ctxL.leave()
 	rt := r.rt
 	m, err := rt.RequireModule(specifier, referrer)
 	if r.closed {
 		// The module closed the Runtime, which stopped it.
 		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
 	ns, err := rt.ModuleNamespace(m)
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
-	return Value{v: vmObj(ns), rt: rt}, nil
+	g.Complete()
+	return wrapValue(rt, vmObj(ns)), nil
 }
 
 // CheckSyntax parses and compiles source without running it, reporting the
@@ -201,10 +218,14 @@ func (r *Runtime) CheckModuleSyntax(src string) error {
 
 // NewObject returns a new empty object.
 func (r *Runtime) NewObject() Value {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}
 	}
-	return Value{v: vmObj(r.rt.NewPlainObject()), rt: r.rt}
+	defer g.Exit()
+	v := wrapValue(r.rt, vmObj(r.rt.NewPlainObject()))
+	g.Complete()
+	return v
 }
 
 // NewHTMLDDA returns an object with Annex B's [[IsHTMLDDA]] slot, as the web's
@@ -217,43 +238,54 @@ func (r *Runtime) NewObject() Value {
 // function, which is converted as Set converts one and called when the object
 // is. Members are added afterwards as on any other object.
 func (r *Runtime) NewHTMLDDA(call any) (Value, error) {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}, ErrClosed
 	}
+	defer g.Exit()
 	if call == nil {
 		o := r.rt.NewPlainObject()
-		o.MarkHTMLDDA()
-		return Value{v: vmObj(o), rt: r.rt}, nil
+		r.rt.MarkHTMLDDA(o)
+		g.Complete()
+		return wrapValue(r.rt, vmObj(o)), nil
 	}
 	// Only a Go function makes a new object; a Value would be one a script
 	// may already have seen, whose typeof must not change under it.
 	fv := reflect.ValueOf(call)
 	if fv.Kind() != reflect.Func || fv.IsNil() {
+		g.Complete()
 		return Value{}, fmt.Errorf("quickjs: NewHTMLDDA needs a Go function, not %T", call)
 	}
 	v, err := wrapGoFunc(r.rt, fv)
 	if err != nil {
+		g.Complete()
 		return Value{}, err
 	}
-	v.Object().MarkHTMLDDA()
-	return Value{v: v, rt: r.rt}, nil
+	r.rt.MarkHTMLDDA(v.Object())
+	g.Complete()
+	return wrapValue(r.rt, v), nil
 }
 
 // NewArray returns a new array holding the given values, each converted as Set
 // converts one.
 func (r *Runtime) NewArray(items ...any) (Value, error) {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}, ErrClosed
 	}
+	defer g.Exit()
 	vals := make([]vm.Value, len(items))
 	for i, it := range items {
 		v, err := r.encode(it)
 		if err != nil {
+			g.Complete()
 			return Value{}, err
 		}
 		vals[i] = v
 	}
-	return Value{v: vmObj(r.rt.NewArrayOf(vals)), rt: r.rt}, nil
+	res := wrapValue(r.rt, vmObj(r.rt.NewArrayOf(vals)))
+	g.Complete()
+	return res, nil
 }
 
 // NewBytes returns a Uint8Array holding a copy of b.
@@ -262,10 +294,14 @@ func (r *Runtime) NewArray(items ...any) (Value, error) {
 // response. An ordinary Go byte slice converts to an array of numbers, which is
 // the right answer for a small one and the wrong one for a megabyte.
 func (r *Runtime) NewBytes(b []byte) Value {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}
 	}
-	return Value{v: r.rt.NewUint8ArrayOf(b), rt: r.rt}
+	defer g.Exit()
+	v := wrapValue(r.rt, r.rt.NewUint8ArrayOf(b))
+	g.Complete()
+	return v
 }
 
 // Bytes returns the bytes behind a typed array, a DataView or an ArrayBuffer,
@@ -277,10 +313,14 @@ func (r *Runtime) NewBytes(b []byte) Value {
 // script is promised never change, must not be written, and those of a
 // resizable one are only its bytes until the script next resizes it.
 func (v Value) Bytes() ([]byte, bool) {
-	if v.rt == nil || v.closed() {
+	g, _, ok := v.enterHost(false)
+	if !ok {
 		return nil, false
 	}
-	return v.rt.Bytes(v.v)
+	defer g.Exit()
+	b, has := v.rt.Bytes(v.v)
+	g.Complete()
+	return b, has
 }
 
 // Promise is a promise a host settles, which is how a host operation that
@@ -303,10 +343,14 @@ type Promise struct {
 
 // NewPromise returns a pending promise for the host to settle.
 func (r *Runtime) NewPromise() *Promise {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return &Promise{rt: r}
 	}
-	return &Promise{rt: r, p: r.rt.NewHostPromise()}
+	defer g.Exit()
+	p := &Promise{rt: r, p: r.rt.NewHostPromise()}
+	g.Complete()
+	return p
 }
 
 // Value is the promise itself, which is what the host hands to script.
@@ -314,33 +358,47 @@ func (p *Promise) Value() Value {
 	if p.p == nil || p.rt.closed {
 		return Value{}
 	}
-	return Value{v: p.p.Value(), rt: p.rt.rt}
+	return wrapValue(p.rt.rt, p.p.Value())
 }
 
 // Resolve settles the promise with a value, converted as Set converts one. A
 // promise resolved with another promise follows it.
 func (p *Promise) Resolve(v any) error {
-	if p.p == nil || p.rt.closed {
+	if p.p == nil {
 		return ErrClosed
 	}
+	g, ok := p.rt.enterHost(false)
+	if !ok {
+		return ErrClosed
+	}
+	defer g.Exit()
 	val, err := p.rt.encode(v)
 	if err != nil {
+		g.Complete()
 		return err
 	}
 	p.p.Resolve(val)
+	g.Complete()
 	return nil
 }
 
 // Reject settles the promise with a reason, converted as Set converts one.
 func (p *Promise) Reject(v any) error {
-	if p.p == nil || p.rt.closed {
+	if p.p == nil {
 		return ErrClosed
 	}
+	g, ok := p.rt.enterHost(false)
+	if !ok {
+		return ErrClosed
+	}
+	defer g.Exit()
 	val, err := p.rt.encode(v)
 	if err != nil {
+		g.Complete()
 		return err
 	}
 	p.p.Reject(val)
+	g.Complete()
 	return nil
 }
 
@@ -352,15 +410,22 @@ func (p *Promise) Reject(v any) error {
 //
 //	p.RejectError(rt.ThrowRangeError("port %d is out of range", port))
 func (p *Promise) RejectError(err error) {
-	if p.p == nil || p.rt.closed {
+	if p.p == nil {
 		return
 	}
+	g, ok := p.rt.enterHost(false)
+	if !ok {
+		return
+	}
+	defer g.Exit()
 	var thrown *vm.Thrown
 	if errors.As(thrownGoError(p.rt.rt, err), &thrown) {
 		p.p.Reject(thrown.Value)
+		g.Complete()
 		return
 	}
 	p.p.RejectError(err)
+	g.Complete()
 }
 
 // RunJobs runs the queued microtasks until none remain.
@@ -373,6 +438,11 @@ func (r *Runtime) RunJobs() (err error) {
 		return ErrClosed
 	}
 	defer r.guard(&err)
+	g, ok := r.enterHost(true)
+	if !ok {
+		return ErrClosed
+	}
+	defer g.Exit()
 	// The engine is held here: a job that closes the Runtime lets go of it.
 	rt := r.rt
 	// An interrupt the last call ended with is that call's.
@@ -382,8 +452,10 @@ func (r *Runtime) RunJobs() (err error) {
 		// A job closed the Runtime, which stopped the rest; the stack the
 		// jobs ran on is free now.
 		rt.ReleaseClosed()
+		g.Complete()
 		return ErrClosed
 	}
+	g.Complete()
 	return r.wrapError(err)
 }
 
@@ -438,7 +510,7 @@ func (r *Runtime) OnUnhandledPromiseRejection(fn func(reason, promise Value)) {
 	}
 	rt := r.rt
 	r.rt.OnUnhandledRejection(func(reason, promise vm.Value) {
-		fn(Value{v: reason, rt: rt}, Value{v: promise, rt: rt})
+		fn(wrapValue(rt, reason), wrapValue(rt, promise))
 	})
 }
 
@@ -487,8 +559,8 @@ func (r *Runtime) OnImportMeta(fn func(specifier string, meta Value)) {
 		return
 	}
 	rt := r.rt
-	r.rt.OnImportMeta(func(specifier string, meta *vm.Object) {
-		fn(specifier, Value{v: vmObj(meta), rt: rt})
+	r.rt.OnImportMeta(func(specifier string, meta vm.Object) {
+		fn(specifier, wrapValue(rt, vmObj(meta)))
 	})
 }
 
@@ -505,16 +577,20 @@ func (r *Runtime) Throw(v Value) error {
 	if v.foreign(r.rt) {
 		return ErrForeignValue
 	}
-	return r.rt.ThrowValue(v.v)
+	return rootThrown(r.rt, r.rt.ThrowValue(v.v))
 }
 
 // NewError builds an error object of one of the standard kinds: "Error",
 // "TypeError", "RangeError" and the rest. An unknown name gives a plain Error.
 func (r *Runtime) NewError(kind, message string) Value {
-	if r.closed {
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}
 	}
-	return Value{v: r.rt.NewError(kind, message), rt: r.rt}
+	defer g.Exit()
+	v := wrapValue(r.rt, r.rt.NewError(kind, message))
+	g.Complete()
+	return v
 }
 
 // ThrowError returns an error that throws a new Error when returned from a Go
@@ -541,7 +617,7 @@ func (r *Runtime) ThrowError(format string, args ...any) error {
 	if r.closed {
 		return ErrClosed
 	}
-	return r.rt.ThrowPlainError(format, args...)
+	return rootThrown(r.rt, r.rt.ThrowPlainError(format, args...))
 }
 
 // ThrowTypeError returns an error that throws a new TypeError: the value is
@@ -550,7 +626,7 @@ func (r *Runtime) ThrowTypeError(format string, args ...any) error {
 	if r.closed {
 		return ErrClosed
 	}
-	return r.rt.ThrowTypeError(format, args...)
+	return rootThrown(r.rt, r.rt.ThrowTypeError(format, args...))
 }
 
 // ThrowRangeError returns an error that throws a new RangeError: a number is
@@ -559,7 +635,7 @@ func (r *Runtime) ThrowRangeError(format string, args ...any) error {
 	if r.closed {
 		return ErrClosed
 	}
-	return r.rt.ThrowRangeError(format, args...)
+	return rootThrown(r.rt, r.rt.ThrowRangeError(format, args...))
 }
 
 // ThrowReferenceError returns an error that throws a new ReferenceError: a
@@ -568,7 +644,7 @@ func (r *Runtime) ThrowReferenceError(format string, args ...any) error {
 	if r.closed {
 		return ErrClosed
 	}
-	return r.rt.ThrowReferenceError(format, args...)
+	return rootThrown(r.rt, r.rt.ThrowReferenceError(format, args...))
 }
 
 // ThrowSyntaxError returns an error that throws a new SyntaxError: source the
@@ -577,7 +653,7 @@ func (r *Runtime) ThrowSyntaxError(format string, args ...any) error {
 	if r.closed {
 		return ErrClosed
 	}
-	return r.rt.ThrowSyntaxError(format, args...)
+	return rootThrown(r.rt, r.rt.ThrowSyntaxError(format, args...))
 }
 
 // ThrowEvalError returns an error that throws a new EvalError, which the
@@ -586,7 +662,7 @@ func (r *Runtime) ThrowEvalError(format string, args ...any) error {
 	if r.closed {
 		return ErrClosed
 	}
-	return r.rt.ThrowEvalError(format, args...)
+	return rootThrown(r.rt, r.rt.ThrowEvalError(format, args...))
 }
 
 // ThrowURIError returns an error that throws a new URIError: a URI the
@@ -595,7 +671,7 @@ func (r *Runtime) ThrowURIError(format string, args ...any) error {
 	if r.closed {
 		return ErrClosed
 	}
-	return r.rt.ThrowURIError(format, args...)
+	return rootThrown(r.rt, r.rt.ThrowURIError(format, args...))
 }
 
 // SetCanBlock controls whether JavaScript may suspend the runtime in

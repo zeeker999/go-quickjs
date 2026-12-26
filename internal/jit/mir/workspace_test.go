@@ -33,7 +33,7 @@ func TestWorkspaceARM64GoFails(t *testing.T) {
 	w.init()
 	var backing *a64GoFail
 	for range 2 {
-		code, err := compileARM64(&w, f, abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}, Settings())
+		code, err := compileARM64(&w, f, abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}, Settings())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func TestWorkspaceBytesCountsEveryArena(t *testing.T) {
 	ssa.Optimize(f)
 	var w Workspace
 	w.init()
-	if _, err := compileARM64(&w, f, abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}, Settings()); err != nil {
+	if _, err := compileARM64(&w, f, abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1}, Settings()); err != nil {
 		t.Fatal(err)
 	}
 	// The arenas grown, the scratch tables are as they were.

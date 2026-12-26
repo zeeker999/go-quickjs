@@ -66,10 +66,10 @@ func TestChainStoreFollowsTheCell(t *testing.T) {
 		r.Close()
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
-	cl := r.global.getOwn(r.atoms.intern("add")).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern("add")).value().Object()).closure
 	for _, w := range cl.fn.RegCompiled().Code {
 		if w.Op() != bytecode.RSetProp {
 			continue

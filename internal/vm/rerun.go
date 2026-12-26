@@ -110,12 +110,15 @@ type programFn struct {
 // after every function and closure of the package, and with what the package
 // that instantiates it is, which is the one that exports Program.
 func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
+	if r.frameDepth == 0 && r.noGC == 0 {
+		r.PollGoGC()
+	}
 	cl := r.prepare(fn)
 	p := seedLiterals[struct{}](r, cl)
 	if r.frameDepth == 0 {
 		r.turnStarts()
 	}
-	v, err := r.run(cl, r.globalThis, nil, Undefined, nil)
+	v, err := r.run(cl, r.globalThis, nil, Undefined, 0)
 	r.endTurn()
 	if !p.listed {
 		p = relistSites[struct{}](r, p, cl)
@@ -124,7 +127,7 @@ func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
 		// What the run's {} sites learned, the turn's end having read
 		// their samples, for the next run.
 		var at, fn int
-		keepRooms[struct{}](p, cl, &at, &fn)
+		keepRooms[struct{}](r, p, cl, &at, &fn)
 	}
 	return v, err
 }
@@ -166,7 +169,7 @@ func relistSites[_ any](r *Runtime, p *programSites, cl *closure) *programSites 
 			n.rooms = make([]siteRoom, len(n.at))
 		}
 	})
-	ps := sideOf[struct{}](r.proto.object.ownLayout()).programs
+	ps := sideOf[struct{}](r.ownLayout(r.proto.object)).programs
 	ps.byCode[weak.Make(cl.fn)] = n
 	return n
 }
@@ -190,7 +193,7 @@ func eachSite[_ any](p *programSites, fn *bytecode.Function, at, idx *int, visit
 // seedLiterals starts the caches of cl, a program just prepared, with the
 // roots the realm keeps for it, and is what it keeps.
 func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
-	side := sideOf[struct{}](r.proto.object.ownLayout())
+	side := sideOf[struct{}](r.ownLayout(r.proto.object))
 	ps := side.programs
 	if ps == nil {
 		ps = &programTable{at: 32}
@@ -220,7 +223,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 // in the current realm.
 func newProgramSites[_ any](r *Runtime, cl *closure) *programSites {
 	t := r.shapes
-	r.proto.object.flags |= objProtoMet
+	r.objAddFlags(r.proto.object, objProtoMet)
 	p := &programSites{}
 	listSites[struct{}](p, cl.fn, 0)
 	p.roots = make([]*shape, len(p.at))
@@ -335,7 +338,7 @@ func seedSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 		*at++
 	}
 	for range f.inner {
-		seedSites[struct{}](r, p, cl.consts[p.fns[*fn].constant].template(), at, fn)
+		seedSites[struct{}](r, p, r.templateOf(cl.consts[p.fns[*fn].constant]), at, fn)
 	}
 }
 
@@ -344,7 +347,7 @@ func seedSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 // the functions it makes: what they learned, for the next run
 // (programSites' rooms). cl is nil for a function whose maker has not run in
 // this run, which p lists where another runtime sharing the program ran it.
-func keepRooms[_ any](p *programSites, cl *closure, at, fn *int) {
+func keepRooms[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 	f := p.fns[*fn]
 	*fn++
 	for range f.sites {
@@ -358,8 +361,8 @@ func keepRooms[_ any](p *programSites, cl *closure, at, fn *int) {
 	for range f.inner {
 		var made *closure
 		if k := int(p.fns[*fn].constant); cl != nil && k < len(cl.consts) {
-			made = cl.consts[k].template()
+			made = r.templateOf(cl.consts[k])
 		}
-		keepRooms[struct{}](p, made, at, fn)
+		keepRooms[struct{}](r, p, made, at, fn)
 	}
 }

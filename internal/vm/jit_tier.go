@@ -1266,6 +1266,11 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 	return true
 }
 
+// noteICSwept advances cc's jitLearned counter when a GC sweep clears
+// dead shape or holder entries from cc's inline caches, so a subsequent
+// jitFeedbackMark sees that cache state moved.
+func (cc *closureCode) noteICSwept() { cc.jitLearned++ }
+
 // jitICChanged counts a learning of a cache of cl's function (jitLearned)
 // -- a fill that learned a shape, a holder or that the site gives up,
 // which regFilled saw r count, learns since the fill's caller read it --
@@ -1743,7 +1748,7 @@ func (r *Runtime) jitRegSeenFeedback(cl *closure, c *regCode) {
 // rc whose closure's caches are ic and names names -- the live ones, or a
 // snapshot's copy of them -- the additions along chains deeper than a
 // cache holds made by deep as jitDeepAddFrom does.
-func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, names []Atom, deep func(from, next *shape, proto *Object, key Atom) (jitDeepAdd, bool)) {
+func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, names []Atom, deep func(from, next *shape, proto Object, key Atom) (jitDeepAdd, bool)) {
 	if len(ic) == 0 {
 		return
 	}
@@ -2171,7 +2176,7 @@ func (r *Runtime) jitRegHostSeen(f *frame, c *regCode, wb, rpc int) jitRegWrite 
 		x := jitRegWrite{op: op, write: true}
 		if op.recv.IsObject() {
 			x.o = op.recv.Object()
-			x.before = x.o.shape
+			x.before = r.objShape(x.o)
 		} else if !op.recv.IsNullish() && !r.jitStress.primLeave {
 			// A write of a primitive's property -- a number's, a
 			// string's, a boolean's -- which the code compiled again
@@ -2217,8 +2222,9 @@ func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rp
 		return
 	}
 	ob := o.Object()
-	i := ob.findOwn(regPrivateKey(f, k))
-	if i < 0 || ob.shape == nil || i >= ob.shape.n || int(i) >= int(ob.valn) || ob.shape.keys[i].isAccessor() || ob.vals()[i].IsNumber() {
+	i := r.objFindOwn(ob, regPrivateKey(f, k))
+	sh := r.objShape(ob)
+	if i < 0 || sh == nil || i >= sh.n || int(i) >= int(r.objValn(ob)) || sh.keys[i].isAccessor() || r.objValAt(ob, int(i)).IsNumber() {
 		return
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
@@ -2235,7 +2241,7 @@ func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rp
 type jitRegWrite struct {
 	op     jitPropOp
 	write  bool
-	o      *Object
+	o      Object
 	before *shape
 	// elem says an element's access learned what the code is to be
 	// compiled again for (jitRegElemSeen).
@@ -2555,7 +2561,7 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		// calls.
 		r.jitRegRetrySlow(e)
 	}
-	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || jitArgumentsAliased(e, f) {
+	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || r.jitArgumentsAliased(e, f) {
 		return target
 	}
 	r.jitLoopShared = shared

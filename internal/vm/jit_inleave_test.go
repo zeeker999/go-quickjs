@@ -179,7 +179,7 @@ func inLeaveAnswer(t *testing.T, r *Runtime, src string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return v.String().Go()
+	return r.strGo(v.String())
 }
 
 // A global binding's read depends on nothing: each compares the bindings'
@@ -234,8 +234,8 @@ func TestJITInGlobalsChanged(t *testing.T) {
 					}
 					// Another script's top level, whose lexical declarations
 					// are the realm's.
-					r.global.setOwnRaw(r.atoms.intern("script"), r.NewFunction("script", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
-						return r.Run(compileForTest(t, args[0].String().Go()))
+					r.objSetOwnRaw(r.global, r.atoms.intern("script"), r.NewFunction("script", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+						return r.Run(compileForTest(t, r.strGo(args[0].String())))
 					}), propDefault)
 					got := inLeaveAnswer(t, r, src)
 					if want == "" {
@@ -283,7 +283,7 @@ func TestJITInLeavesRetiredCode(t *testing.T) {
 					r.SetJITBackground(false)
 				}
 				shed := 0
-				r.global.setOwnRaw(r.atoms.intern("shed"), r.NewFunction("shed", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("shed"), r.NewFunction("shed", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 					if s := r.jit; s != nil {
 						was := r.jitMemoryLimit
 						r.jitMemoryLimit = 1
@@ -297,7 +297,7 @@ func TestJITInLeavesRetiredCode(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := v.String().Go(); i == 0 {
+				if got := r.strGo(v.String()); i == 0 {
 					want = got
 				} else if got != want {
 					t.Errorf("compiled:\n%s\nthe interpreter:\n%s", got, want)

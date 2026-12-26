@@ -5,6 +5,7 @@ package vm
 import (
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -26,48 +27,51 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 		return false
 	}
 	obj := o.Object()
-	if obj.class == ClassArray && k.IsNumber() {
-		return store && jitStoreElem(obj, k.num, v) || jitStoreSparse(obj, k.num, v, store)
+	cls := r.objClass(obj)
+	if cls == ClassArray && k.IsNumber() {
+		return store && r.jitStoreElem(obj, k.Number(), v) || r.jitStoreSparse(obj, k.Number(), v, store)
 	}
-	if obj.class == ClassArray || obj.class == ClassTypedArray {
-		return store && k.IsNumber() && jitStoreElem(obj, k.num, v)
+	if cls == ClassArray || cls == ClassTypedArray {
+		return store && k.IsNumber() && r.jitStoreElem(obj, k.Number(), v)
 	}
-	if obj.class != ClassObject || !k.IsNumber() && !k.IsString() && !k.IsSymbol() {
+	if cls != ClassObject || !k.IsNumber() && !k.IsString() && !k.IsSymbol() {
 		return false
 	}
 	key, err := r.toPropertyKey(k)
 	if err != nil {
 		return false
 	}
-	var slot *Value
+	slotIdx := int32(-1)
+	var recRef heap.Ref
 	if key.IsIndex() {
-		if obj.flags&objElemsWatched != 0 {
+		if r.objFlags(obj)&objElemsWatched != 0 {
 			// An index of a prototype the no-elements protector watches,
 			// which has none: the store would break it under the code that
 			// called (jitStoreElem). The interpreter's, at the code's exit.
 			return false
 		}
-		if i := key.Index(); uint(i) < uint(len(obj.elemsOf())) && !isHole(obj.elemsOf()[i]) {
+		if i := key.Index(); uint(i) < uint(len(r.objElems(obj))) && !isHole(r.objElems(obj)[i]) {
 			if store {
-				obj.extOf().elems[i] = v
+				r.objOwnElems(obj)
+				r.storeElem(obj, i, v)
 			}
 			return true
 		}
-		if obj.hasRecord() {
+		if r.objHasRecord(obj) {
 			// A plain index of its record (ordelems.go), whose place is
 			// found once: an index the record has not is added there
 			// (jitStoreProp).
-			slot = obj.recordSlot()
+			recRef, slotIdx = r.recordRefOf(obj)
 			if store {
-				if obj.recSetAt(slot, key.Index(), v) {
+				if recRef != heap.RefNull && r.recSetRef(recRef, key.Index(), v) {
 					return true
 				}
-			} else if obj.recHas(key.Index()) {
+			} else if r.recHas(obj, key.Index()) {
 				return true
 			}
 		}
 	}
-	return r.jitStoreProp(obj, key, v, store, true, slot)
+	return r.jitStoreProp(obj, key, v, store, true, slotIdx, recRef)
 }
 
 // jitStoreProp is obj.key = v, obj an ordinary object (ClassObject) whose
@@ -79,12 +83,14 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 // makes the object a dictionary past the soft limit (shapeAdded), as
 // setIndexed's does; a named one's, set_prop's, takes the shared
 // transition. It reports false for any other, which it leaves as it was.
-// slot is the place of obj's record where the caller found it, nil where
-// it did not look: nothing before the addition changes obj's table, so the
-// place is the record's still.
-func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool, slot *Value) bool {
+// slotIdx/recRef is the place of obj's record where the caller found it,
+// -1/0 where it did not look: nothing before the addition changes obj's
+// table, so the place is the record's still.
+func (r *Runtime) jitStoreProp(obj Object, key Atom, v Value, store, keyed bool, slotIdx int32, recRef heap.Ref) bool {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit | propWritable
-	if s := obj.shape; (obj.flags&(objElemsWatched|objGlobalBindings) != 0 || s != nil && s.side != nil && s.side.info != nil) && jitWriteBreaks(obj, key) {
+	s := r.objShape(obj)
+	flags := r.objFlags(obj)
+	if (flags&(objElemsWatched|objGlobalBindings) != 0 || s != nil && s.side != nil && s.side.info != nil) && r.jitWriteBreaks(obj, key) {
 		// A write of a prototype that breaks code -- an addition, which
 		// invalidates the cells of the chains through it, or gives the
 		// no-elements protector's prototypes an index -- which may be the
@@ -94,41 +100,42 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 		return false
 	}
 	i := int32(-1)
-	if !key.IsIndex() || tableMayHaveIndex(obj) {
+	if !key.IsIndex() || r.tableMayHaveIndex(obj) {
 		// An index is looked for in a table that may have one.
-		i = obj.findOwn(key)
+		i = r.objFindOwn(obj, key)
 	}
 	if i >= 0 {
-		if obj.shape.keys[i].flags&plain != propWritable {
+		if s.keys[i].flags&plain != propWritable {
 			return false
 		}
 		if store {
-			obj.written(i, v)
-			obj.vals()[i] = v
+			r.written(obj, i, v)
+			r.storeProp(obj, i, v)
 			if !keyed {
 				r.jit.megaFill(obj, key)
 			}
 		}
 		return true
 	}
-	if obj.flags&objExtensible == 0 {
+	if flags&objExtensible == 0 {
 		return false
 	}
-	for p := obj.proto(); p != nil; p = p.proto() {
-		if p.class != ClassObject && p.class != ClassArray {
+	for p := r.objProto(obj); p != 0; p = r.objProto(p) {
+		pcls := r.objClass(p)
+		if pcls != ClassObject && pcls != ClassArray {
 			return false
 		}
 		if key.IsIndex() {
-			if len(p.elemsOf()) != 0 || !p.noIndexKeys() {
+			if len(r.objElems(p)) != 0 || !r.objNoIndexKeys(p) {
 				return false
 			}
 			continue
 		}
-		if p.class == ClassArray && key == atomLength {
+		if pcls == ClassArray && key == atomLength {
 			return false
 		}
-		if i := p.findOwn(key); i >= 0 {
-			if p.shape.keys[i].flags&plain != propWritable {
+		if i := r.objFindOwn(p, key); i >= 0 {
+			if r.objShape(p).keys[i].flags&plain != propWritable {
 				return false
 			}
 			// An inherited writable data property, which the new one
@@ -139,13 +146,13 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 	if !store {
 		return true
 	}
-	if slot == nil && (obj.valn == obj.valc || obj.flags&objInlineProps == 0) {
+	if recRef == heap.RefNull && (r.objValn(obj) == r.objValc(obj) || flags&objInlineProps == 0) {
 		// A record there is takes an index with no change of layout.
 		edge := shapeEdge{key, propDefault}
-		if key.IsIndex() && recordable(obj) {
+		if key.IsIndex() && r.recordable(obj) {
 			edge = recordEdge
 		}
-		if (edge != recordEdge || !obj.hasRecord()) && jitAddApart(obj, edge) {
+		if (edge != recordEdge || !r.objHasRecord(obj)) && r.jitAddApart(obj, edge) {
 			// An addition that takes obj's values out of it at a layout code
 			// relies on, which may be the code that asks: Go's call with a
 			// frame makes it, as above.
@@ -156,26 +163,26 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 	// dense storage it has, or a property, its keyed store past the soft
 	// limit making it a dictionary (shapeAdded), as setIndexed's does --
 	// appended, the object having been found not to have it.
-	if key.IsIndex() && len(obj.elemsOf()) > 0 && uint(key.Index()) <= uint(len(obj.elemsOf())) && obj.setElem(key.Index(), v) {
+	if key.IsIndex() && len(r.objElems(obj)) > 0 && uint(key.Index()) <= uint(len(r.objElems(obj))) && r.objSetElem(obj, key.Index(), v) {
 		return true
 	}
-	if key.IsIndex() && recordable(obj) {
+	if key.IsIndex() && r.recordable(obj) {
 		// Its record's, which has none (jitKeyedWrite).
-		if slot == nil {
-			slot = obj.recordSlotOf()
+		if recRef == heap.RefNull && r.objHasRecord(obj) {
+			recRef, slotIdx = r.recordRefOf(obj)
 		}
-		obj.recordAdd(slot, key.Index(), v)
+		r.recordAdd(obj, slotIdx, recRef, key.Index(), v)
 		return true
 	}
 	if t := r.shapes; t != nil && !key.IsIndex() && keyed {
 		was := t.keyed
 		t.keyed = obj
-		obj.appendProp(Property{key: key, flags: propDefault, value: v})
+		r.objAppendProp(obj, Property{key: key, flags: propDefault, value: v})
 		t.keyed = was
 		return true
 	}
-	from := obj.shape
-	obj.appendProp(Property{key: key, flags: propDefault, value: v})
+	from := r.objShape(obj)
+	r.objAppendProp(obj, Property{key: key, flags: propDefault, value: v})
 	if !keyed {
 		// Natively next time, by the megamorphic cache's entry.
 		r.jitMegaFillAdd(obj, from, key)
@@ -205,25 +212,25 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 // an object code depends on (jitBreaksCode), or an object's values leaving
 // it at a layout code relies on (jitApartBreaks), as jitAddApart answers.
 func (r *Runtime) jitGoAddProp(ctx *abi.Context) bool {
-	o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-	if o == nil || o.class != ClassObject || o.flags&objExtensible == 0 || o == r.global {
+	o := jitGoObjArg(ctx, 0)
+	if o == 0 || r.objClass(o) != ClassObject || r.objFlags(o)&objExtensible == 0 || o == r.global {
 		return false
 	}
-	s, edge := o.shape, shapeEdge{Atom(uint32(ctx.GoOp >> abi.GoOpIndexShift)), propDefault}
+	s, edge := r.objShape(o), shapeEdge{Atom(uint32(ctx.GoOp >> abi.GoOpIndexShift)), propDefault}
 	if s == nil || s.unique || s.loose || edge.key.IsIndex() {
 		return false
 	}
 	next := s.peek(edge)
-	if next == nil || uintptr(unsafe.Pointer(next)) != uintptr(ctx.GoArgs[2].Num) || s.marks&shapeDropped != 0 || jitBreaksCode(o) || jitApartBreaks(next) {
+	if next == nil || uintptr(unsafe.Pointer(next)) != uintptr(ctx.GoArgs[2].Num) || s.marks&shapeDropped != 0 || r.jitBreaksCode(o) || jitApartBreaks(next) {
 		return false
 	}
 	if verifyShapes {
 		r.verifyStoreCache(&propCache{shape: s, next: next}, o, edge.key)
-		if o.findOwn(edge.key) >= 0 {
+		if r.objFindOwn(o, edge.key) >= 0 {
 			panic("native code adds " + r.atoms.name(edge.key) + " to an object that has it")
 		}
 	}
-	o.appendTransition(jitGoArg(ctx, 1), next)
+	r.appendTransition(o, jitGoArg(ctx, 1), next)
 	return true
 }
 
@@ -238,7 +245,7 @@ func (r *Runtime) jitGoAddProp(ctx *abi.Context) bool {
 // fall.
 func (r *Runtime) jitKeyFill(ctx *abi.Context) bool {
 	is := false
-	if s := *(**String)(unsafe.Pointer(&ctx.GoArgs[0].Ref)); s != nil {
+	if s := jitGoStrArg(ctx, 0); s != 0 {
 		if p, err := r.toPropertyName(Str(s)); err == nil && p.hasAtom {
 			if ctx.GoOp>>abi.GoOpIndexShift&ssa.KeyIsAny != 0 {
 				is = !p.atom.IsIndex()

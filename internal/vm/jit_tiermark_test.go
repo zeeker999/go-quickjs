@@ -102,8 +102,8 @@ func jitNativeRunsForTest(r *Runtime, name string) uint64 {
 func jitRunTemplateForTest(t *testing.T, r *Runtime, name string) *closure {
 	t.Helper()
 	v, err := r.GetProp(Obj(r.Global()), r.Intern(name))
-	if err != nil || !v.IsObject() || v.Object().fn() == nil || v.Object().fn().closure == nil {
+	if err != nil || !v.IsObject() || r.objFn(v.Object()) == nil || r.objFn(v.Object()).closure == nil {
 		t.Fatalf("no function %s: %v", name, err)
 	}
-	return v.Object().fn().closure
+	return r.objFn(v.Object()).closure
 }

@@ -164,7 +164,7 @@ func testJITSlowLoopGoesBackNative(t *testing.T, call string) {
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	osrs, work, serial := r.jit.osrs, each.ssaStats.work, each.ssaSerial
-	if v, err := r.Run(compileForTest(t, `''+long(dbl)`)); err != nil || v.String().Go() != "12735920" {
+	if v, err := r.Run(compileForTest(t, `''+long(dbl)`)); err != nil || r.strGo(v.String()) != "12735920" {
 		t.Fatalf("long(dbl) = %v, %v; want 12735920", v, err)
 	}
 	if r.jit.osrs == osrs && each.ssaSerial == serial {

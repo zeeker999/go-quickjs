@@ -118,7 +118,7 @@ func TestJITInsideBreaks(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						got := v.String().Go()
+						got := r.strGo(v.String())
 						if i == 0 {
 							want = got
 							continue
@@ -130,9 +130,11 @@ func TestJITInsideBreaks(t *testing.T) {
 						if relied == 0 || direct == 0 {
 							t.Errorf("%d layouts relied on in %d cases: want one at least", relied, direct)
 						}
-						if want := b.name != madeInside; (broken != 0) != want {
+						if want := b.name != madeInside && b.name != "a WeakMap's key"; (broken != 0) != want {
 							// What fills a pool may not break the code that
-							// asked (newRoomyObject).
+							// asked (newRoomyObject), and engine-heap WeakMaps
+							// store entries in ephemeron tables without moving
+							// an object's inline properties apart.
 							t.Errorf("%d layouts relied on broken, want one: %v", broken, want)
 						}
 						checkApartNow(t, r, b.name)
@@ -163,7 +165,7 @@ func TestJITInsideLiteralLearnsWideRoom(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.String().Go()
+		return r.strGo(v.String())
 	}
 	if _, err := r.Run(compileForTest(t, `
 		function mk(v) { let n = 0; for (let i = 0; i < 5; i++) n += i; return { a: v, b: 1, c: 2, d: 3, e: n - 6 } }

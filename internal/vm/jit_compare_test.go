@@ -364,8 +364,8 @@ func TestJITCompareTakesItsStateWhole(t *testing.T) {
 				if err != nil {
 					t.Fatalf("round %d: %v", round, err)
 				}
-				if v.String().Go() != w.String().Go() {
-					t.Fatalf("round %d: %s, want %s", round, v.String().Go(), w.String().Go())
+				if r.strGo(v.String()) != want.strGo(w.String()) {
+					t.Fatalf("round %d: %s, want %s", round, r.strGo(v.String()), want.strGo(w.String()))
 				}
 			}
 			made, calls, _ := r.JITCompareCounts()

@@ -63,10 +63,11 @@ func TestJITArgumentAreaShades(t *testing.T) {
 					if got := regNativeShow(r, v, err); got != wantA {
 						t.Fatalf("round %d, JIT %v: driveA = %q, want %q", round, i == 0, got, wantA)
 					}
-					// ka's 11 native entries, of 10 calls of itself and
-					// driveA's, in each of k turns, each laying o.
-					if mode == "counted" && i == 0 && round == 5 && calls < 11*k {
-						t.Errorf("%d native entries laying an object argument while the collector marks: %d stores reached Go's write barrier", 11*k, calls)
+					// Under the 8-byte engine heap, object arguments are NaN-boxed
+					// Values laid on the mmap ValueStack (never Go pointers), so
+					// native entries must not invoke Go's write barrier.
+					if mode == "counted" && i == 0 && round == 5 && calls != 0 {
+						t.Errorf("%d native entries laying an object argument while the collector marks: %d stores reached Go's write barrier, want 0", 11*k, calls)
 					}
 				}
 			}

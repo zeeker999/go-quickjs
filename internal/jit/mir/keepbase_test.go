@@ -49,7 +49,7 @@ var keepRule = frameRule{what: "a keep cell's displacement", sources: []string{"
 // the arithmetic that borrows DX, from its saved Stack (spillBase); in
 // clearSpillRefs, from the operands' first the context names, which an
 // entry loads into that register after.
-var spillRule = frameRule{what: "a spill slot's displacement", sources: []string{"spillDisp", "spillRefDisp"},
+var spillRule = frameRule{what: "a spill slot's displacement", sources: []string{"spillDisp"},
 	base: func(e ast.Expr) bool {
 		return isKvr(e) || isCall(e, "spillBase") || isIdent(e, "regStack") || isIdent(e, "a64Stack")
 	},

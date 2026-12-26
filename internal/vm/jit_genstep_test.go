@@ -13,7 +13,7 @@ import (
 // compiled: its link's count of native calls in, which only its generator
 // entry counts (mir's genEntry).
 func jitGenInForTest(r *Runtime, name string) uint64 {
-	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+	cl := r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure
 	if r.jit == nil {
 		return 0
 	}
@@ -39,13 +39,13 @@ func TestJITGenStepCallsNoGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 8 {
-		if v, err := r.Run(compileForTest(t, "''+sum(100)")); err != nil || v.String().Go() != "4950" {
+		if v, err := r.Run(compileForTest(t, "''+sum(100)")); err != nil || r.strGo(v.String()) != "4950" {
 			t.Fatalf("sum(100) = %v, %v", v, err)
 		}
 	}
 	in := jitGenInForTest(r, "count")
 	v, calls := jitCountGoCalls(t, r, "''+sum(10000)")
-	if v.String().Go() != "49995000" {
+	if r.strGo(v.String()) != "49995000" {
 		t.Fatalf("sum(10000) = %v", v)
 	}
 	if calls > 10000/200 {
@@ -93,7 +93,7 @@ func TestJITGenDestructureResumesNatively(t *testing.T) {
 			jitNativeForTest(t, r, "unpack")
 			in := jitGenInForTest(r, "four")
 			v, calls := jitCountGoCalls(t, r, "''+unpack(2000)")
-			if got := v.String().Go(); got != "10003000" {
+			if got := r.strGo(v.String()); got != "10003000" {
 				t.Fatalf("unpack(2000) = %s, want 10003000", got)
 			}
 			if n := jitGenInForTest(r, "four") - in; n < 4*2000 {
@@ -154,7 +154,7 @@ func TestJITGenDestructureCloses(t *testing.T) {
 			e := jitRegLifeForTest(r, "plain")
 			hosts, in := e.ssaStats.hosts, jitGenInForTest(r, "three")
 			v, calls := jitCountGoCalls(t, r, "''+plain(2000)")
-			if got := v.String().Go(); got != "6001000" {
+			if got := r.strGo(v.String()); got != "6001000" {
 				t.Fatalf("plain(2000) = %s, want 6001000", got)
 			}
 			if n := e.ssaStats.hosts - hosts; n > 2000/100 {
@@ -181,7 +181,7 @@ func TestJITGenStepCollects(t *testing.T) {
 	runtime.GC()
 	defer holdCollectorNow(t)()
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.global.setOwnRaw(r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
+	r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
 		func(rt *Runtime, this Value, args []Value) (Value, error) {
 			runtime.GC()
 			return Undefined, nil
@@ -202,7 +202,7 @@ func TestJITGenStepCollects(t *testing.T) {
 	want := "1225:k6k13k20k27k34k41k48"
 	for range 6 {
 		v, err := r.Run(compileForTest(t, "''+f(50)"))
-		if err != nil || v.String().Go() != want {
+		if err != nil || r.strGo(v.String()) != want {
 			t.Fatalf("f(50) = %v, %v; want %s", v, err, want)
 		}
 	}
@@ -261,14 +261,14 @@ func TestJITGenYieldSavesWhileMarking(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 8 {
-				if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || v.String().Go() != "48510" {
+				if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || r.strGo(v.String()) != "48510" {
 					t.Fatalf("f(100) = %v, %v", v, err)
 				}
 			}
 			in := jitGenInForTest(r, "g")
 			// Node v26.10.0's.
 			v, calls := jitCountGoCalls(t, r, "''+f(10000)")
-			if v.String().Go() != "499850010" {
+			if r.strGo(v.String()) != "499850010" {
 				t.Fatalf("f(10000) = %v", v)
 			}
 			if calls > 10000/50 {
@@ -319,13 +319,13 @@ func TestJITGenYieldRecordsWhileMarking(t *testing.T) {
 					t.Fatal(err)
 				}
 				for range 8 {
-					if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || v.String().Go() != c.small {
+					if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || r.strGo(v.String()) != c.small {
 						t.Fatalf("f(100) = %v, %v; want %s", v, err, c.small)
 					}
 				}
 				in, records := jitGenInForTest(r, "g"), r.jit.ssaRecords
 				v, n := jitCountGoCalls(t, r, "''+f(10000)")
-				if v.String().Go() != c.large {
+				if r.strGo(v.String()) != c.large {
 					t.Fatalf("f(10000) = %v; want %s", v, c.large)
 				}
 				calls[marking] = n

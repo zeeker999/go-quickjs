@@ -137,7 +137,7 @@ func TestAsmJITCallResults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.ReplaceAll(v.String().Go(), "\r\n", "\n"); got != want {
+			if got := strings.ReplaceAll(r.strGo(v.String()), "\r\n", "\n"); got != want {
 				t.Errorf("native code differs from Node:\n%s", firstDiff(got, want))
 			}
 			for name, how := range asmJITNative(r, "retModule", []string{"viaI", "viaD", "viaF", "viaT", "viaImp"}) {

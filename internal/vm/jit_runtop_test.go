@@ -59,7 +59,7 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 				t.Fatalf("no call of Go made from k's records before the change")
 			}
 			kv, _ := r.GetProp(Obj(r.Global()), r.Intern("k"))
-			cl := kv.Object().fn().closure
+			cl := r.objFn(kv.Object()).closure
 			if cl == nil || cl.reg == nil || cl.reg.rc == nil {
 				t.Fatalf("k has no register code")
 			}

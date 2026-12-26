@@ -139,5 +139,5 @@ func TestJITCountsOutliveCode(t *testing.T) {
 // jitFnForTest is the function of the global name.
 func jitFnForTest(t *testing.T, r *Runtime, name string) *bytecode.Function {
 	t.Helper()
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure.fn
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure.fn
 }

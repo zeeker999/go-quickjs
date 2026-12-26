@@ -52,7 +52,7 @@ func (r *Runtime) initPromiseTry() {
 			if err != nil {
 				return Undefined, err
 			}
-			if _, err := rt.call(cap.reject, Undefined, []Value{thrownValue(callErr)}); err != nil {
+			if _, err := rt.call(cap.reject, Undefined, []Value{rt.thrownValue(callErr)}); err != nil {
 				return Undefined, err
 			}
 			return Obj(cap.promise), nil
@@ -77,7 +77,7 @@ func (r *Runtime) initErrorIsError() {
 	}
 	r.defMethod(ctor, "isError", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		v := arg(args, 0)
-		return Bool(v.IsObject() && v.Object().class == ClassError), nil
+		return Bool(v.IsObject() && rt.objClass(v.Object()) == ClassError), nil
 	})
 }
 
@@ -101,7 +101,7 @@ func (r *Runtime) initRegExpEscape() {
 			// silently produce a pattern the caller did not write.
 			return Undefined, rt.throwTypeError("RegExp.escape requires a string")
 		}
-		return Str(NewString(escapeRegExp(v.String().Go()))), nil
+		return Str(rt.newString(escapeRegExp(rt.strGo(v.String())))), nil
 	})
 }
 
@@ -270,12 +270,12 @@ func (r *Runtime) initMathSumPrecise() {
 }
 
 // globalFunc looks up a global that should be a constructor.
-func (r *Runtime) globalFunc(name string) (*Object, bool) { return r.globalObj(name) }
+func (r *Runtime) globalFunc(name string) (Object, bool) { return r.globalObj(name) }
 
-func (r *Runtime) globalObj(name string) (*Object, bool) {
-	p := r.global.getOwn(r.atoms.intern(name))
+func (r *Runtime) globalObj(name string) (Object, bool) {
+	p := r.objGetOwn(r.global, r.atoms.intern(name))
 	if !p.ok() || !p.value().IsObject() {
-		return nil, false
+		return 0, false
 	}
 	return p.value().Object(), true
 }

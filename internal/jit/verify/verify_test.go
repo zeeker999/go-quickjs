@@ -28,6 +28,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
@@ -38,6 +39,40 @@ import (
 // Every compile checks its register allocation (mir.CheckAllocations) and
 // its budget registers' ways (mir.CheckBudgets).
 func init() { mir.CheckAllocations, mir.CheckBudgets = true, true }
+
+// verifyEnc returns an 8-byte engine-heap abi.Encoding suitable for offline
+// MIR verification tests.
+func verifyEnc() abi.Encoding {
+	return abi.Encoding{
+		ValueSize:     8,
+		NumOffset:     0,
+		TagBase:       heap.TagBase,
+		TagObject:     heap.TagObject,
+		TagString:     heap.TagString,
+		TagSymbol:     heap.TagSymbol,
+		TagHeapBigInt: heap.TagHeapBigInt,
+		TagAccessor:   heap.TagAccessor,
+		TagCell:       heap.TagCell,
+		ShortBigBase:  heap.ShortBigIntBase,
+		Undefined:     uint64(heap.Undefined),
+		Null:          uint64(heap.Null),
+		True:          uint64(heap.True),
+		False:         uint64(heap.False),
+		Uninitialized: uint64(heap.Uninitialized),
+		Hole:          uint64(heap.Hole),
+		CanonicalNaN:  0x7FF8000000000000,
+		Object:        heap.TagObject,
+		String:        heap.TagString,
+		Symbol:        heap.TagSymbol,
+		Accessor:      heap.TagAccessor,
+		Mega:          true,
+		UndefinedCell: 0x60000,
+		// Never run: an address for the stores to jump to while the
+		// collector marks.
+		StoreRef:     0x70000,
+		WriteBarrier: 0x71000,
+	}
+}
 
 var (
 	x86Reserved  = regexp.MustCompile(`\b(RSP|ESP|SP|SPL|RBP|EBP|BP|BPL|R14|R14L|R14W|R14B|R14D)\b`)
@@ -615,13 +650,8 @@ func (h hases) HasCache() uintptr {
 // The backend's code (internal/jit/mir) keeps the rules, for every function
 // its random and JavaScript corpora compile.
 func TestMirEmitted(t *testing.T) {
-	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
-		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
-		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Mega: true, UndefinedCell: 0x60000,
-		// Never run: an address for the stores to jump to while the
-		// collector marks.
-		StoreRef: 0x70000}
+	enc := verifyEnc()
+	enc.WriteBarrier = 0
 	cells := map[ssa.Op]int{}
 	primProps := map[ssa.Primitive]int{}
 	// hasCalls counts the in operators Go answers from native code, with

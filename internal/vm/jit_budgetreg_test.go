@@ -226,7 +226,7 @@ func jitBudgetCounts(t *testing.T, memory bool, budget uint16, marking, probe bo
 	on = true
 	v := run("String(" + tc.run + ")")
 	on = false
-	return e.ssaStats.work - before, loop, reads, r.backEdges, v.String().Go(), regs
+	return e.ssaStats.work - before, loop, reads, r.backEdges, r.strGo(v.String()), regs
 }
 
 // A loop that calls no function counts its back-edge budget in a register

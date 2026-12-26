@@ -72,7 +72,7 @@ func regNativeShow(r *Runtime, v Value, err error) string {
 		if err != nil {
 			return "not shown: " + err.Error()
 		}
-		return s.Go()
+		return r.strGo(s)
 	}
 	var th *Thrown
 	if errors.As(err, &th) {

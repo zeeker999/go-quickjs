@@ -196,6 +196,10 @@ func jitC2Counts(t *testing.T, noC2, marking bool, script string) (reads []int, 
 			}
 		}
 	})
+	// Normalize engine-heap pool state after warmup: a Go GC during warmup
+	// can trigger PollGoGC/CollectMajor in one of the two runtimes and drain
+	// closure pools at a different phase, shifting pool-refill Go calls.
+	r.heap.CollectMajor()
 	r.backEdges = jitC2Count(0)
 	on = true
 	run(script)
@@ -205,7 +209,7 @@ func jitC2Counts(t *testing.T, noC2, marking bool, script string) (reads []int, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reads, end, o.String().Go(), loops
+	return reads, end, r.strGo(o.String()), loops
 }
 
 // A loop that polls by its induction variable (mir's C2) counts in memory

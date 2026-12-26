@@ -16,10 +16,11 @@ import (
 // closures it inlines, the objects, layouts and cells it reads, the links
 // it calls through, its pools.
 func TestJITBadSnapshotAsksAnew(t *testing.T) {
-	t.Parallel()
+	// Serial: holds the collector off (holdCollector).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	holdCollector(t)
 	c := jitGatherStopCases[1]
 	keepOf := func(t *testing.T, background bool) string {
 		t.Helper()

@@ -10,12 +10,12 @@ import (
 
 // sharedElemsForTest reports whether v is an array whose elements an array
 // literal's arrays share, and their storage.
-func sharedElemsForTest(v Value) (bool, unsafe.Pointer) {
-	if !v.IsObject() || v.Object().class != ClassArray {
+func sharedElemsForTest(r *Runtime, v Value) (bool, unsafe.Pointer) {
+	if !v.IsObject() || r.objClass(v.Object()) != ClassArray {
 		return false, nil
 	}
 	o := v.Object()
-	return o.flags&objSharedElems != 0, unsafe.Pointer(unsafe.SliceData(o.elemsOf()))
+	return r.objFlags(o)&objSharedElems != 0, unsafe.Pointer(unsafe.SliceData(r.objElems(o)))
 }
 
 // TestSharedArrayLiteral pins that register code makes the arrays of a
@@ -39,18 +39,18 @@ func TestSharedArrayLiteral(t *testing.T) {
 		}
 		return e
 	}
-	s1, p1 := sharedElemsForTest(get(0))
-	s2, p2 := sharedElemsForTest(get(1))
+	s1, p1 := sharedElemsForTest(r, get(0))
+	s2, p2 := sharedElemsForTest(r, get(1))
 	if !s1 || !s2 || p1 != p2 {
 		t.Errorf("literal arrays shared %v %v, one storage %v", s1, s2, p1 == p2)
 	}
-	if s, _ := sharedElemsForTest(get(2)); s {
+	if s, _ := sharedElemsForTest(r, get(2)); s {
 		t.Errorf("a literal of a variable shares its elements")
 	}
-	if s, _ := sharedElemsForTest(get(3)); s {
+	if s, _ := sharedElemsForTest(r, get(3)); s {
 		t.Errorf("an empty literal shares its elements")
 	}
-	if got := get(4).String().Go(); got != `[1,2.5,"x",true,null,null,"",-3]` {
+	if got := r.strGo(get(4).String()); got != `[1,2.5,"x",true,null,null,"",-3]` {
 		t.Errorf("got %s", got)
 	}
 	r.Close()
@@ -187,7 +187,7 @@ func TestSharedArrayLiteralWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s, _ := sharedElemsForTest(v); !s {
+			if s, _ := sharedElemsForTest(r, v); !s {
 				t.Fatalf("the array written is not shared: %v", s)
 			}
 			v, err = r.Run(compileForTest(t, `
@@ -203,7 +203,7 @@ func TestSharedArrayLiteralWrites(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", w, err)
 			}
-			got := v.String().Go()
+			got := r.strGo(v.String())
 			r.Close()
 			const pristine = `[1,2.5,"x",true,null,null,"z"] | [1,2.5,"x",true,null,null,"z"]`
 			if len(got) < len(pristine) || got[len(got)-len(pristine):] != pristine {
@@ -226,12 +226,12 @@ func TestSharedArrayLiteralOtherRealm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.global.setOwnRaw(r.atoms.intern("otherMethod"), f, propDefault)
+		r.objSetOwnRaw(r.global, r.atoms.intern("otherMethod"), f, propDefault)
 		a, err := r.Run(compileForTest(t, `var lit = function () { return [1, 2, 3]; }; var a = lit(); a`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s, _ := sharedElemsForTest(a); !s {
+		if s, _ := sharedElemsForTest(r, a); !s {
 			t.Fatal("the literal's array is not shared")
 		}
 		// Called by this realm's code, where the method is not one of its
@@ -240,7 +240,7 @@ func TestSharedArrayLiteralOtherRealm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := v.String().Go(); got != `[1,2,3]` {
+		if got := r.strGo(v.String()); got != `[1,2,3]` {
 			t.Errorf("another realm's %s wrote the literal's elements: %s", method, got)
 		}
 	}
@@ -273,14 +273,14 @@ func TestSharedArrayLiteralGivesUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, _ := sharedElemsForTest(last); s {
+	if s, _ := sharedElemsForTest(r, last); s {
 		t.Error("a literal written each time still shares its elements")
 	}
 	first, err := r.getIndexed(v, Int(2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, _ := sharedElemsForTest(first); !s {
+	if s, _ := sharedElemsForTest(r, first); !s {
 		t.Error("a literal's first array, never written, does not share its elements")
 	}
 }
@@ -302,7 +302,7 @@ func TestSharedArrayLiteralMetered(t *testing.T) {
 		a = b = c = null`)); err != nil {
 		t.Fatal(err)
 	}
-	if s, _ := sharedElemsForTest(r.runOrFatalForTest(t, `lit()`)); !s {
+	if s, _ := sharedElemsForTest(r, r.runOrFatalForTest(t, `lit()`)); !s {
 		t.Fatal("the literal's arrays are not shared")
 	}
 	var w [4]int64
@@ -364,7 +364,7 @@ func TestSharedArrayLiteralConstants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String().Go(); got != want {
+	if got := r.strGo(v.String()); got != want {
 		t.Errorf("\n got %s\nwant %s", got, want)
 	}
 	v, err = r.Run(compileForTest(t, sites))
@@ -376,7 +376,7 @@ func TestSharedArrayLiteralConstants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s, _ := sharedElemsForTest(e); s != shared {
+		if s, _ := sharedElemsForTest(r, e); s != shared {
 			t.Errorf("site %d shared %v, want %v", i, s, shared)
 		}
 	}
@@ -419,14 +419,14 @@ func TestSharedArrayLiteralRuntimes(t *testing.T) {
 			r := newTestRuntime(t, Config{})
 			defer r.Close()
 			tag := "r" + strconv.Itoa(g) + "-"
-			r.global.setOwnRaw(r.atoms.intern("tag"), Str(NewString(tag)), propDefault)
+			r.objSetOwnRaw(r.global, r.atoms.intern("tag"), Str(r.newString(tag)), propDefault)
 			for range 3 {
 				v, err := r.Run(fn)
 				if err != nil {
 					errs <- err.Error()
 					return
 				}
-				if got := v.String().Go(); got != want(tag) {
+				if got := r.strGo(v.String()); got != want(tag) {
 					errs <- tag + ": " + got
 					return
 				}

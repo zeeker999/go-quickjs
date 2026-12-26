@@ -403,9 +403,10 @@ var gcYieldModes = [3]vm.GCYieldMode{vm.GCYieldOff, vm.GCYieldAuto, vm.GCYieldOn
 // with Go's default collector settings. Size a host for that, or bound the
 // process as a whole with GOMEMLIMIT (runtime/debug.SetMemoryLimit).
 //
-// It is an estimate, within 15% of Go's live heap for each kind of value a
-// script can hold: what a host holds for the script, and what Go closures
-// inside the engine capture, is not counted. A string cut from another shares
+// It is an estimate, within 15% of the live heap for each kind of value a
+// script can hold: what a host still holds through public Values counts against
+// the limit until released or collected by Go, while what Go closures inside
+// the engine capture is not counted. A string cut from another shares
 // its bytes only while it is at least half of them, so that it holds at most
 // twice what it is counted at; a shorter one is copied. A runtime with a limit
 // is a little slower to allocate.
@@ -614,6 +615,9 @@ func New(opts ...Option) *Runtime {
 	}
 	r.rt.Host = r
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	if r.rt.InitErr() != nil {
+		return r
+	}
 	if !c.noCodeGeneration {
 		r.installCodeGeneration()
 	}
@@ -673,6 +677,26 @@ func (r *Runtime) Close() error {
 	}
 	r.rt = nil
 	return nil
+}
+
+// GC runs a major garbage collection on the runtime's JavaScript heap,
+// reclaiming unreachable JavaScript objects, strings, BigInts, shapes, and
+// released host handles. It does not invoke Go's runtime.GC. If called inside
+// a non-collecting section (such as a Go callback invoked from JavaScript),
+// collection is deferred to the next safepoint. Calling GC on a nil or closed
+// runtime is a no-op. Like every Runtime method, GC must be called on the
+// runtime's goroutine.
+func (r *Runtime) GC() {
+	if r == nil || r.closed || r.rt == nil {
+		return
+	}
+	g, ok := r.enterHost(true)
+	if !ok {
+		return
+	}
+	defer g.Exit()
+	r.rt.GC()
+	g.Complete()
 }
 
 // OnClose has fn run when the runtime is closed, which is where a host
@@ -802,12 +826,22 @@ func (r *Runtime) EvalFileContext(ctx context.Context, name, src string) (Value,
 	return r.evalIn(ctx, nil, name, src)
 }
 
+func (r *Runtime) closedOrInitErr() error {
+	if r == nil || r.closed || r.rt == nil {
+		return ErrClosed
+	}
+	if err := r.rt.InitErr(); err != nil {
+		return err
+	}
+	return nil
+}
+
 // evalInternal evaluates a script of this module's own -- the standard
 // library's, qjs's -- compiled as though the runtime had no debugger, so
 // that one neither lists it nor stops in it.
 func (r *Runtime) evalInternal(name, src string) (result Value, err error) {
-	if r.closed {
-		return Value{}, ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
 	}
 	defer r.guard(&err)
 	fn, err := compileScript(src, name, 0, 0, false, r.nodeQuirks, false)
@@ -819,8 +853,9 @@ func (r *Runtime) evalInternal(name, src string) (result Value, err error) {
 
 func init() {
 	hostaccess.VM = func(rt any) *vm.Runtime { return rt.(*Runtime).rt }
-	hostaccess.Wrap = func(rt any, v vm.Value) any { return Value{v: v, rt: rt.(*Runtime).rt} }
+	hostaccess.Wrap = func(rt any, v vm.Value) any { return wrapValue(rt.(*Runtime).rt, v) }
 	hostaccess.Unwrap = func(v any) vm.Value { return v.(Value).v }
+	hostaccess.ValueVM = func(v any) *vm.Runtime { return v.(Value).rt }
 	hostaccess.EvalInternal = func(rt any, name, src string) (any, error) {
 		return rt.(*Runtime).evalInternal(name, src)
 	}
@@ -829,8 +864,8 @@ func init() {
 // evalIn runs a script in a realm, or in the runtime's own when re is nil, and
 // then the jobs it queued.
 func (r *Runtime) evalIn(ctx context.Context, re *vm.Realm, name, src string) (result Value, err error) {
-	if r.closed {
-		return Value{}, ErrClosed
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
 	}
 	defer r.guard(&err)
 	fn, err := r.compile(src, name)
@@ -848,10 +883,20 @@ func (r *Runtime) runIn(ctx context.Context, re *vm.Realm, fn *bytecodeFunc) (re
 
 // runCode is runIn for fn, as a program a host may run again, if program.
 func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, program bool) (result Value, err error) {
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
+	}
+	g, ok := r.enterHost(true)
+	if !ok {
+		return Value{}, ErrClosed
+	}
+	defer g.Exit()
+
 	rt := r.rt
+	rt.PollGoGC()
 	outer := rt.Context()
-	nested, leave := r.enter(ctx)
-	defer leave()
+	nested, ctxL := r.enter(ctx)
+	defer ctxL.leave()
 
 	var v vm.Value
 	switch {
@@ -871,22 +916,38 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 		if !nested {
 			rt.ReleaseClosed()
 		}
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
 		endNested(rt, nested, ctx, outer)
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
+	// Pin v across DrainJobs (which may collect) until wrapValue installs its HostRoot.
+	sc := rt.Heap().OpenHandleScope()
+	rt.Heap().PinValue(v.HeapValue())
 	// Promise reactions are queued rather than run synchronously, so the queue
 	// is drained before returning; otherwise a then callback registered by the
 	// script would never run. From inside a running script it is left for
 	// that script's turn to drain, as its own reactions are.
 	if !nested {
-		if err := r.rt.DrainJobs(); err != nil {
+		if err := rt.DrainJobs(); err != nil {
+			if !r.closed && !rt.HeapClosed() {
+				rt.Heap().CloseHandleScope(sc)
+			}
+			g.Complete()
 			return Value{}, r.wrapError(err)
 		}
 	}
-	return Value{v: v, rt: r.rt}, nil
+	if r.closed || rt.HeapClosed() {
+		g.Complete()
+		return Value{}, ErrClosed
+	}
+	out := wrapValue(rt, v)
+	rt.Heap().CloseHandleScope(sc)
+	g.Complete()
+	return out, nil
 }
 
 // endNested ends the stop of a call made from inside a running script --
@@ -901,6 +962,31 @@ func endNested(rt *vm.Runtime, nested bool, ctx, outer context.Context) {
 	}
 }
 
+// ctxLeave restores a Runtime's execution context and async context without
+// allocating an escaping closure holding a raw vm.Value.
+type ctxLeave struct {
+	r         *Runtime
+	rt        *vm.Runtime
+	nested    bool
+	prev      context.Context
+	prevAsync vm.Value
+	cancel    func()
+}
+
+func (l ctxLeave) leave() {
+	if l.nested {
+		if l.cancel != nil {
+			l.cancel()
+		}
+		l.rt.SetContext(l.prev)
+		l.r.watchStop()
+		return
+	}
+	l.rt.SetContext(l.prev)
+	l.r.watchStop()
+	l.rt.SetAsyncContext(l.prevAsync)
+}
+
 // enter sets the context a call runs under, and returns whether the call is
 // made from inside a running script and what restores things after it.
 //
@@ -908,7 +994,7 @@ func endNested(rt *vm.Runtime, nested bool, ctx, outer context.Context) {
 // of that script: it runs under the script's context as well as its own, so
 // the script's deadline still bounds it, and the script's is what is in
 // force again after it.
-func (r *Runtime) enter(ctx context.Context) (nested bool, leave func()) {
+func (r *Runtime) enter(ctx context.Context) (nested bool, leave ctxLeave) {
 	// The engine is held here rather than read again on the way out: a Go
 	// function the script called may have closed the Runtime, which lets go
 	// of it.
@@ -920,14 +1006,11 @@ func (r *Runtime) enter(ctx context.Context) (nested bool, leave func()) {
 		prev, prevAsync := rt.Context(), rt.AsyncContext()
 		rt.SetContext(ctx)
 		r.watchStop()
-		return false, func() {
-			rt.SetContext(prev)
-			r.watchStop()
-			rt.SetAsyncContext(prevAsync)
-		}
+		return false, ctxLeave{r: r, rt: rt, prev: prev, prevAsync: prevAsync}
 	}
 	outer := rt.Context()
-	run, cancel := ctx, func() {}
+	var run context.Context = ctx
+	var cancel func()
 	switch {
 	case outer == nil:
 	case ctx == nil || ctx.Done() == nil:
@@ -937,16 +1020,12 @@ func (r *Runtime) enter(ctx context.Context) (nested bool, leave func()) {
 		c, cancel = context.WithCancel(ctx)
 		stop := context.AfterFunc(outer, cancel)
 		run = c
-		prev := cancel
-		cancel = func() { stop(); prev() }
+		prevCancel := cancel
+		cancel = func() { stop(); prevCancel() }
 	}
 	rt.SetContext(run)
 	r.watchStop()
-	return true, func() {
-		cancel()
-		rt.SetContext(outer)
-		r.watchStop()
-	}
+	return true, ctxLeave{r: r, rt: rt, nested: true, prev: outer, cancel: cancel}
 }
 
 // compile parses and compiles source text.
@@ -984,19 +1063,32 @@ func (r *Runtime) Global() Value {
 	if r.closed {
 		return Value{}
 	}
-	return Value{v: vmObj(r.rt.Global()), rt: r.rt}
+	return wrapValue(r.rt, vmObj(r.rt.Global()))
 }
 
 // Get reads a global by name.
 func (r *Runtime) Get(name string) (Value, error) {
-	if r.closed {
+	if err := r.closedOrInitErr(); err != nil {
+		return Value{}, err
+	}
+	g, ok := r.enterHost(false)
+	if !ok {
 		return Value{}, ErrClosed
 	}
-	v, err := r.rt.GetProp(vmObj(r.rt.Global()), r.rt.Intern(name))
+	defer g.Exit()
+	rt := r.rt
+	v, err := rt.GetProp(vmObj(rt.Global()), rt.Intern(name))
+	if r.closed {
+		rt.ReleaseClosed()
+		g.Complete()
+		return Value{}, ErrClosed
+	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
-	return Value{v: v, rt: r.rt}, nil
+	g.Complete()
+	return wrapValue(rt, v), nil
 }
 
 // Set defines a global.
@@ -1004,14 +1096,28 @@ func (r *Runtime) Get(name string) (Value, error) {
 // The value is converted with the same rules as Encode, so an ordinary Go
 // function, map, slice or struct can be handed to script directly.
 func (r *Runtime) Set(name string, v any) error {
-	if r.closed {
-		return ErrClosed
-	}
-	val, err := r.encode(v)
-	if err != nil {
+	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
-	return r.wrapError(r.rt.DefineProp(r.rt.Global(), r.rt.Intern(name), val))
+	g, ok := r.enterHost(false)
+	if !ok {
+		return ErrClosed
+	}
+	defer g.Exit()
+	rt := r.rt
+	val, err := r.encode(v)
+	if err != nil {
+		g.Complete()
+		return err
+	}
+	err = rt.DefineProp(rt.Global(), rt.Intern(name), val)
+	if r.closed {
+		rt.ReleaseClosed()
+		g.Complete()
+		return ErrClosed
+	}
+	g.Complete()
+	return r.wrapError(err)
 }
 
 // DetachArrayBuffer releases an ArrayBuffer's storage, as transferring it to
@@ -1021,13 +1127,21 @@ func (r *Runtime) Set(name string, v any) error {
 // transfer safe: the previous owner cannot keep reading through a view it made
 // earlier. A host implementing structured cloning needs exactly this.
 func (r *Runtime) DetachArrayBuffer(v Value) error {
-	if r.closed {
+	if err := r.closedOrInitErr(); err != nil {
+		return err
+	}
+	g, ok := r.enterHost(false)
+	if !ok {
 		return ErrClosed
 	}
+	defer g.Exit()
 	if v.foreign(r.rt) {
+		g.Complete()
 		return ErrForeignValue
 	}
-	return r.wrapError(r.rt.DetachArrayBuffer(v.v))
+	err := r.wrapError(r.rt.DetachArrayBuffer(v.v))
+	g.Complete()
+	return err
 }
 
 // AbstractModuleSource returns %AbstractModuleSource%, the abstract
@@ -1039,7 +1153,7 @@ func (r *Runtime) AbstractModuleSource() Value {
 	if r.closed {
 		return Value{}
 	}
-	return Value{v: vmObj(r.rt.AbstractModuleSource()), rt: r.rt}
+	return wrapValue(r.rt, vmObj(r.rt.AbstractModuleSource()))
 }
 
 // wrapError converts an engine error into the public form.
@@ -1293,15 +1407,17 @@ func (r *Runtime) EvalModule(specifier, source string) (Value, error) {
 // A module can loop forever just as a script can, so a host running untrusted
 // modules needs the same bound EvalContext gives it.
 func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source string) (v Value, err error) {
-	if r.closed {
-		return Value{}, ErrClosed
-	}
-	if r.rt == nil {
+	if r.closed || r.rt == nil {
 		return Value{}, ErrClosed
 	}
 	defer r.guard(&err)
-	_, leave := r.enter(ctx)
-	defer leave()
+	g, ok := r.enterHost(true)
+	if !ok {
+		return Value{}, ErrClosed
+	}
+	defer g.Exit()
+	_, ctxL := r.enter(ctx)
+	defer ctxL.leave()
 
 	// The compiler callback is needed even without a loader, so that the entry
 	// point itself can be compiled.
@@ -1313,19 +1429,23 @@ func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source strin
 	// which lets go of it.
 	rt := r.rt
 	if rt.HasModule(specifier) {
+		g.Complete()
 		return Value{}, fmt.Errorf("%w: %q", ErrModuleExists, specifier)
 	}
 	mod, err := r.compileAndRegisterModule(specifier, source)
 	if err != nil {
+		g.Complete()
 		return Value{}, err
 	}
 	err = rt.Link(mod)
 	if r.closed {
 		// A loader closed the Runtime, which halted the linking.
 		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
 	// Evaluation hands back a promise for the graph. The jobs are drained
@@ -1339,29 +1459,36 @@ func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source strin
 		// The module closed the Runtime, which stopped it; the stack it ran
 		// on is free now.
 		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
-	release := rt.HoldModuleResult(done)
+	hold := rt.HoldModuleResult(done)
 	err = rt.DrainJobs()
-	release()
+	hold.Release()
 	if r.closed {
 		rt.ReleaseClosed()
+		g.Complete()
 		return Value{}, ErrClosed
 	}
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
 	if err := r.rt.ModuleResult(done); err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
 	ns, err := r.rt.ModuleNamespace(mod)
 	if err != nil {
+		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
-	return Value{v: vmObj(ns), rt: r.rt}, nil
+	g.Complete()
+	return wrapValue(r.rt, vmObj(ns)), nil
 }
 
 // WithoutCodeGeneration disables eval and the Function constructor.

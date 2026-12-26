@@ -64,7 +64,7 @@ func TestJITChainCellsEveryTurn(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s: %v", code, err)
 					}
-					return v.String().Go()
+					return r.strGo(v.String())
 				}
 				ref := newTestRuntime(t, Config{}.withNative(false))
 				show(ref, src+"''")

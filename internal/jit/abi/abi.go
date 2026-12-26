@@ -102,7 +102,9 @@ const MaxSlot = 1 << VirtualHomeShift
 // jitRegMaterialize), as V8's deoptimizer materializes an object escape
 // analysis removed.
 const (
-	VirtualBase      = 0xFFF9000000000000
+	// VirtualBase matches heap.VirtualWordPrefix (0xFFFA << 48), disjoint from
+	// heap.TagBase (0xFFF8) and heap.HeapRefPrefix (0xFFF9).
+	VirtualBase      = 0xFFFA000000000000
 	VirtualHomeShift = 16
 	VirtualFields    = 1
 	// VirtualArray marks a VirtualWord whose unmade object is a dense Array
@@ -166,6 +168,16 @@ const (
 	RecordDirect = 1 << 61
 	// RecordVirtual marks a direct record whose Word is a VirtualWord.
 	RecordVirtual = 1 << 60
+	// RecordArgAddr marks a record whose Arg holds a host address rather than a
+	// frame slot number (replacing the < MaxSlot heuristic that collides with
+	// compressed heap Refs below 64 Ki).
+	RecordArgAddr = 1 << 59
+	// RecordBigI64 marks a record whose Word is a signed int64 BigInt to box
+	// into a 50-bit ShortBigInt or 1-limb HeapBigInt when Go applies the record.
+	RecordBigI64 = 1 << 58
+	// RecordBigU64 marks a record whose Word is an unsigned uint64 BigInt to box
+	// into a 50-bit ShortBigInt or 1-limb HeapBigInt when Go applies the record.
+	RecordBigU64 = 1 << 57
 )
 
 // Operands is what an arithmetic, comparison or bitwise site of register
@@ -419,7 +431,7 @@ type MegaEntry struct {
 	// The room to 32 bytes, before Next: a last field of none would have
 	// been given room past it.
 	_    [32 - 3*unsafe.Sizeof(uintptr(0)) - 8]byte
-	Next unsafe.Pointer
+	Next uintptr
 }
 
 // MegaChain records the shapes from the receiver's first prototype
@@ -646,10 +658,12 @@ type Context struct {
 	// GlobalLex is the object those bindings are, when Global is the
 	// realm's global scope, and nil otherwise. Go sets all three before
 	// every entry; native code only reads them.
-	Global, LexNames, GlobalLex unsafe.Pointer
+	Global    uintptr
+	LexNames  unsafe.Pointer
+	GlobalLex uintptr
 	// StringMethods is the realm's String.prototype, where a string's
 	// methods are read (ssa.OpStringProp). Go sets it before every entry.
-	StringMethods unsafe.Pointer
+	StringMethods uintptr
 	// CharCodeAt is String.prototype.charCodeAt, the intrinsic, when Go has
 	// found it still there before an entry of a function that reads it, and
 	// otherwise nothing (a nil pointer word).
@@ -665,7 +679,7 @@ type Context struct {
 	// intrinsic there: native code reads the method where it is now, its
 	// shape checked, and compares it with CharCodeAt, so that a method
 	// replaced meanwhile -- by a call native code made -- is found.
-	StringProto                   unsafe.Pointer
+	StringProto                   uintptr
 	StringShape, CharCodeAtOffset uint64
 	// This is the receiver, laid out as a VM value, which Go sets before
 	// every entry of a function that reads it; uninitialized in a derived
@@ -983,6 +997,24 @@ type Context struct {
 	// for them.
 	LevelAt uintptr
 	In      uintptr
+	// Engine-heap fields (Stage 10C):
+	// CageBase is Runtime.heap.Base() (addr = CageBase + uint64(ref)<<3).
+	// AllocCursor and AllocLimit bound the active Immix block bump cursor;
+	// AllocSampling disables folded allocation while heap sampling is active.
+	// RememberObj, ElemBarrier, and AllocSlow are non-collecting StickyImmix
+	// trampolines; ExternSlots and ShapeTable point to the runtime's slice
+	// headers; FrameMap points to the active SafepointMap across Go calls.
+	CageBase       uintptr
+	AllocCursor    uintptr
+	AllocLimit     uintptr
+	AllocSampling  uint64
+	RememberObj    uintptr
+	ElemBarrier    uintptr
+	AllocSlow      uintptr
+	ExternSlots    uintptr
+	ShapeTable     uintptr
+	FrameMap       uintptr
+	LevelCellsKeep unsafe.Pointer
 }
 
 // Ins is the InWords c's In names.
@@ -1171,7 +1203,7 @@ func C2DueAt(base int32, m int) int32 {
 // and Go's (jit.KeepHeader) write and Go reads.
 func KeptDisp(w LevelWord) int32 {
 	base := int32(unsafe.Offsetof(InWords{}.Kept))
-	if w.Ref() {
+	if w.GoRef() {
 		return base + int32(unsafe.Offsetof(HeaderKept{}.Refs)) + int32(w)*8
 	}
 	return base + int32(unsafe.Offsetof(HeaderKept{}.Nums)) + int32(w)*8
@@ -1347,6 +1379,9 @@ type GoCallState struct {
 	// built-in, and GoFixedTail where the call is in tail position. 0
 	// until then. The VM's alone, which native code does not read.
 	Fixed uint8
+	// Safepoint describes live engine-heap references in saved registers and
+	// raw-Ref spill slots while this call of Go is active (Context.FrameMap).
+	Safepoint SafepointMap
 }
 
 // GoCallState's Fixed bits.
@@ -1445,9 +1480,9 @@ const (
 	GoRefKeep
 )
 
-// CalleePair, the low bit of a word of CallState's Callees, says the rest
-// is the index of a pair of them, one bit up; no function's address has it.
-const CalleePair = 1
+// CalleePair, the high bit of a word of CallState's Callees, says the rest
+// is the index of a pair of them; no 32-bit engine-heap Object Ref has it.
+const CalleePair = ^(^uintptr(0) >> 1)
 
 // CallState is a native call's state as data, as V8's deoptimization data
 // describes a call's frame where a safepoint table says what is where: the
@@ -1499,6 +1534,7 @@ type CallState struct {
 	// (ExitDescriptor's Inlines); the callee runs in the context next to
 	// the caller's, its depth past them.
 	InlineN  uint16
+	RecRefs  uint16 // number of ref call records written at [RecordsBase, RecordsBase+RecRefs)
 	InlineAt uint32
 	// Cont is the offset in the code of where the call returns to, its
 	// continuation, and Lazy of its lazy prefix, the jump to the code's
@@ -1507,6 +1543,9 @@ type CallState struct {
 	// finds the call's state (jit's SSACode.CallAt). Last, so that no
 	// offset native code reads moves.
 	Cont, Lazy uint32
+	// Safepoint describes live raw-Ref spill slots while this native call is
+	// suspended on the stack.
+	Safepoint SafepointMap
 }
 
 // Inlines are the inlined frames the call is made from (InlineN).
@@ -1540,11 +1579,10 @@ type CallRecord struct {
 // SnapFloat marks a float register among ExitFrame's Snapshot.
 const SnapFloat = 0x80
 
-// SnapshotWord is the word of register r -- a float register's where
-// float -- that a call of Go of the code saved past the frame's end of the
-// level whose operands' first is stack (ExitFrame's Snapshot), as Go reads
-// and writes it while the call runs (a poll's Rehome, a call's operands):
-// nil where the code saves no such register.
+// SnapshotWord is the word of register r -- a float register's where float --
+// that a call of Go of the code saved past the frame's end of the level whose
+// operands' first is stack (ExitFrame's Snapshot): nil where the code saves no
+// such register.
 func SnapshotWord(stack unsafe.Pointer, f *ExitFrame, r int, float bool) *uint64 {
 	want := uint8(r)
 	if float {
@@ -1558,10 +1596,14 @@ func SnapshotWord(stack unsafe.Pointer, f *ExitFrame, r int, float bool) *uint64
 	return nil
 }
 
-// CallRecordAt is the frame's slot a native call wrote record rec's words
-// to (CallRecord's At), for the level whose operands' first is stack.
-func CallRecordAt(stack unsafe.Pointer, rec *CallRecord) *Slot {
-	return (*Slot)(unsafe.Add(stack, int(rec.At)*int(unsafe.Sizeof(Slot{}))))
+// SnapshotRead reads the 64-bit word of register r from the register snapshot
+// past the frame's end (SnapshotWord).
+func SnapshotRead(stack unsafe.Pointer, f *ExitFrame, r int, float bool) (uint64, bool) {
+	p := SnapshotWord(stack, f, r, float)
+	if p == nil {
+		return 0, false
+	}
+	return *p, true
 }
 
 // ExitDescriptor is an exit's frame state as data (an ExitTable exit): the
@@ -1585,6 +1627,7 @@ type ExitDescriptor struct {
 	// a description is 40 bytes, where a list of its own had made it 64,
 	// and each exit inside a callee had made its list.
 	InlineN  uint16
+	RecRefs  uint16 // number of ref call records written at [RecordsBase, RecordsBase+RecRefs)
 	InlineAt uint32
 }
 
@@ -1655,6 +1698,19 @@ type ExitFrame struct {
 	// operands' first, past its spill slots (mir's keepDisp): keep cell k
 	// is KeepAt(KeepBase+k).
 	KeepBase int32
+	// LiveValuesEnd, ValuesEnd, RecordsBase, RecRefs, and HeaderBase partition
+	// pastStack for precise GC stack tracing of active JIT levels:
+	// [0, LiveValuesEnd) holds StackSize/Loops slots; [LiveValuesEnd, ValuesEnd)
+	// holds dead exit-only HomesEnd/InlineCallsEnd slots; [ValuesEnd, SpillBase)
+	// holds RegHomes; [SpillBase, KeepBase) holds Spills (filtered by
+	// SafepointMap); [KeepBase, RecordsBase) holds Keeps; [RecordsBase, HeaderBase)
+	// holds call records (first RecRefs are ref records, rest are numbers); and
+	// [HeaderBase, SnapAt) holds the level header and frame record.
+	LiveValuesEnd int32
+	ValuesEnd     int32
+	RecordsBase   int32
+	RecRefs       int32
+	HeaderBase    int32
 	// SnapAt and Snapshot are the register snapshot the code's calls of Go
 	// that save every register push past the frame's end while Go runs
 	// (mir's savingCall): its first slot, past the operands' first, and the
@@ -1832,28 +1888,27 @@ func HeaderWord(stack unsafe.Pointer, f *ExitFrame, w LevelWord) *uint64 {
 	if slot < 0 || stack == nil {
 		return nil
 	}
-	off := uintptr(f.Enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(f.Enc.RefOffset)
-	}
-	return (*uint64)(unsafe.Add(stack, uintptr(slot)*uintptr(f.Enc.ValueSize)+off))
+	return (*uint64)(unsafe.Add(stack, uintptr(slot)*uintptr(f.Enc.ValueSize)))
 }
 
 // CoreAt is the address of the core word w (LevelClosure or LevelDepth) of
 // the level whose frame ends at end -- the stack's top while it runs on
-// top, its native callee's window while one runs: the slot below the
-// frame's last two, which its native calls' frame records take.
+// top, its native callee's window while one runs: two 8-byte slots below the
+// frame's last four (32-byte frame record): LevelDepth at -48, LevelClosure
+// at -40.
 func CoreAt(end unsafe.Pointer, enc *Encoding, w LevelWord) *uint64 {
-	off := uintptr(enc.NumOffset)
-	if w.Ref() {
-		off = uintptr(enc.RefOffset)
+	off := -48
+	if w == LevelClosure {
+		off = -40
 	}
-	return (*uint64)(unsafe.Add(end, -3*int(enc.ValueSize)+int(off)))
+	return (*uint64)(unsafe.Add(end, off))
 }
 
-// CoreDisp is the displacement of the core slot from the frame's end: the
-// slot below the frame record's two.
-func CoreDisp(enc *Encoding) int32 { return -3 * enc.ValueSize }
+// CoreDisp is the displacement of the core slot from the frame's end: 48
+// bytes (4-slot 32-byte frame record plus 2-slot 16-byte core).
+func CoreDisp(enc *Encoding) int32 {
+	return -48
+}
 
 // ExitSlot is a slot an exit writes: its value's number word, from Value;
 // and its pointer word -- from Shadow, the source the value's reference
@@ -1941,16 +1996,6 @@ func (l ExitLoc) IsBig() (big, unsigned bool) {
 		return true, true
 	}
 	return false, false
-}
-
-// BigWords are the words of the BigInt bits are, an int64's, or a
-// uint64's if unsigned, held in its value as enc says.
-func (enc *Encoding) BigWords(bits uint64, unsigned bool) (num, ref uint64) {
-	low := bits & (1<<enc.ShortBigLowBits - 1)
-	if unsigned && bits>>63 != 0 {
-		return enc.ShortBigWideTag | low, enc.ShortBigWideHigh + bits>>enc.ShortBigLowBits
-	}
-	return enc.ShortBigTag | low, enc.ShortBigHigh + bits>>enc.ShortBigLowBits
 }
 
 // ExitLoc's kinds.
@@ -2235,6 +2280,11 @@ type ObjectPool struct {
 	// prototype before it was filled for the last, the site's however
 	// many of its calls the code makes (the VM's jitCreateForm).
 	Retargets uint64
+	// Refs and ProtoRef hold engine-heap object Refs (uint32) when the pool
+	// serves JS objects under the 8-byte engine-heap ABI, avoiding storing
+	// compressed Refs in unsafe.Pointer fields.
+	Refs     [PoolCapacity]uint32
+	ProtoRef uint32
 }
 
 // IterReleased is the offset of a cursor's released byte from its
@@ -2332,49 +2382,72 @@ const (
 	ExitJoinLeft
 )
 
-// Encoding is how the VM represents a value in memory: a number word (a
-// float64, or a NaN-boxed tag) and a pointer word.
+// Encoding is how the VM represents a value in memory: an 8-byte NaN-boxed
+// word (a float64, a tag, a 50-bit ShortBigInt, or a 0xFFF9 heap reference).
 type Encoding struct {
 	// Nothing compares encodings: without the field, the compiler made the
 	// type an equality function, laid out among the code before the layout
 	// lock's anchor XJ, which every field added had grown or moved.
 	_ [0]func()
-	// ValueSize is the bytes per slot; NumOffset and RefOffset locate the
-	// number and pointer words in a slot.
-	ValueSize, NumOffset, RefOffset int32
+	// ValueSize is the bytes per slot (8); NumOffset is 0.
+	ValueSize, NumOffset int32
+	// Engine-heap tag & header constants.
+	HeapRefPrefix     uint64
+	TagBase           uint64
+	TagObject         uint64
+	TagString         uint64
+	TagSymbol         uint64
+	TagHeapBigInt     uint64
+	TagAccessor       uint64
+	TagCell           uint64
+	ShortBigBase      uint64
+	HeaderKind        int32
+	HeaderFlags       int32
+	HeaderAux16       int32
+	HeaderAux32       int32
+	ObjVals           int32
+	ObjValn           int32
+	ObjInlineCap      int32
+	ArrElems          int32
+	ArrLen            int32
+	ArrArrayLen       int32
+	VAAllocCap        int32
+	VAInitLen         int32
+	ValueArrayHdrSize int32
+	CellValue         int32
+	StrLength         int32
+	StrByteLen        int32
+	StringHdrSize     int32
+	KindFlatASCII     uint8
+	KindRecordWord    uint8
+	RecordWordMask    int32
+	RecordWordHdrSize int32
+	SymAtom           int32
+	FuncExtern        int32
+	ExternSlotSize    int32
+	ExternSlotData    int32
+	ExternSlotInUse   int32
+	ShapeRecordID     int32
+	FlagLogged        uint8
+	FlagCarded        uint8
+	FlagHasExtern     uint8
+	CardShift         uint8
+	MaxImmixObjSize   uint32
+	MaxBlockPayload   uint32
 	// Number words: a word whose top 13 bits are not all set is a number.
 	// These are the words for the primitives that are not numbers.
-	Undefined, Null, True, False, Uninitialized uint64
+	Undefined, Null, True, False, Uninitialized, Hole uint64
 	// CanonicalNaN is the one NaN a number word may hold.
 	CanonicalNaN uint64
 	// UndefinedCell is the address of a value that is undefined, which
 	// nothing writes: the cell of an element a read finds absent, where
 	// nothing up the chain has it (ssa.GoElemCell, GoStringAbsent).
 	UndefinedCell uint64
-	// Object is every object's number word: its pointer word tells objects
-	// apart.
+	// Object is the NaN-boxed tag base for engine-heap objects (TagObject).
 	Object uint64
-	// A BigInt in the int64 range is held in the value itself: the low
-	// ShortBigLowBits bits of its two's complement in the number word, the
-	// rest of which is ShortBigTag, and the high bits as the pointer word's
-	// distance from ShortBigHigh, an address outside Go's heap, which the
-	// collector passes over. Every such BigInt is held so, and no other.
-	ShortBigTag     uint64
-	ShortBigLowBits uint8
-	ShortBigHigh    uint64
-	// A BigInt above -2^64 and below 2^64 outside the int64 range is held
-	// so too, its number word's tag ShortBigWideTag, ShortBigTag less
-	// 1<<ShortBigLowBits, and the high bits of its 65 of two's
-	// complement the pointer word's distance from ShortBigWideHigh. Below
-	// ShortBigWideTag, the number word HeapBigTag is one's on the heap, whose
-	// pointer word is its block: a header word, the sign its top bit and its
-	// length the low bits BigLenMask has, and the digits' words after it,
-	// least significant first, from BigDigits on.
-	ShortBigWideTag  uint64
-	ShortBigWideHigh uint64
-	HeapBigTag       uint64
-	BigLenMask       uint64
-	BigDigits        int32
+	// BigDigits is the byte offset of a HeapBigInt's limb array past its
+	// HeapBigIntHeader.
+	BigDigits int32
 
 	// What native code reads of an object, at these offsets from the
 	// pointer a slot holds (internal/jit/README.md, "Reading the heap in
@@ -2528,14 +2601,15 @@ type Encoding struct {
 	// MapEntryValue, the entry's number at MapEntrySeq; a key whose number
 	// word is MapDeleted is a deleted entry's. The uint32 at MapGen counts
 	// the collection's compactions. Native code writes the place alone.
-	IterIter, IterNext                              int32
-	MapIterData                                     uint64
-	MapIterMap, MapIterKind, MapIterDone            int32
-	MapIterAt, MapIterGen, MapIterLast              int32
-	MapEntries, MapGen, MapEntrySize, MapEntryValue int32
-	MapEntrySeq                                     int32
-	MapKeys, MapValues                              uint8
-	MapDeleted                                      uint64
+	IterIter, IterNext                   int32
+	MapIterData                          uint64
+	MapIterMap, MapIterKind, MapIterDone int32
+	MapIterAt, MapIterGen, MapIterLast   int32
+	MapEntries, MapEntriesLen, MapSeqs   int32
+	MapGen, MapEntrySize, MapEntryValue  int32
+	MapEntrySeq                          int32
+	MapKeys, MapValues                   uint8
+	MapDeleted                           uint64
 	// A for...of over a generator has the generator object at IterIter,
 	// an object of class ClassGenerator whose VM generator is GenObject
 	// bytes past it, in its allocation (0 where native code resumes

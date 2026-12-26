@@ -58,7 +58,7 @@ type jsonParser struct {
 	// doc is the document, in a runtime with a memory limit, and nil
 	// otherwise: its strings then go by the rule of kept, and none shares
 	// an allocation with another (jsonKept).
-	doc *String
+	doc String
 
 	// indices collects, as scratch does, the index keys of the objects
 	// being parsed and their values, which go to each one's record of its
@@ -121,7 +121,7 @@ func (r *Runtime) jsonCaches() *jsonState {
 }
 
 // parseJSON parses the whole of src.
-func (r *Runtime) parseJSON(src string, records bool, doc *String) (Value, *jsonRecord, error) {
+func (r *Runtime) parseJSON(src string, records bool, doc String) (Value, *jsonRecord, error) {
 	st := r.jsonCaches()
 	p := jsonParser{rt: r, src: src, st: st, records: records, scratch: st.values, strRoom: len(src), doc: doc}
 	// No script runs while the text is parsed, so the levels the parser may
@@ -130,7 +130,7 @@ func (r *Runtime) parseJSON(src string, records bool, doc *String) (Value, *json
 	p.room = (maxGoRecursion - r.nesting) * jsonLevelsPerNest
 	st.values = nil
 	if !records {
-		if root := rootFor(ClassObject, r.proto.object); root != nil && !root.unique && !root.loose && root.tree != nil {
+		if root := r.rootFor(ClassObject, r.proto.object); root != nil && !root.unique && !root.loose && root.tree != nil {
 			p.root = root
 			if r.Realm.jsonHints == nil {
 				r.Realm.jsonHints = new(jsonHints)

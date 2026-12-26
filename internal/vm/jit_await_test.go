@@ -79,7 +79,7 @@ func jitAwaitRun(t *testing.T, r *Runtime, rounds int) string {
 			t.Fatal(err)
 		}
 		v, _ := r.GetProp(Obj(r.Global()), r.Intern("res"))
-		got = v.String().Go()
+		got = r.strGo(v.String())
 	}
 	return got
 }

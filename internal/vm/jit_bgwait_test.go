@@ -5,7 +5,6 @@ package vm
 import (
 	"math"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -32,7 +31,7 @@ func TestJITBackgroundInstallWaitsForNativeCalls(t *testing.T) {
 	ctx := s.ssaCtxs[0]
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("sum"))
 	top, live, called, code := s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code
-	s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code = 1, abi.LiveCall, uintptr(unsafe.Pointer(fn.Object())), 0
+	s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code = 1, abi.LiveCall, uintptr(fn.Object()), 0
 	reoptimized := s.reoptimized
 	r.jitDrain()
 	if !j.waiting || len(s.regJobs) != 1 || s.regPendingJobs[e.key] != j || s.jobsFull() || s.bgDiscarded != 0 || jitRegOfForTest(r, cl) != e {

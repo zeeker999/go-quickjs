@@ -89,10 +89,6 @@ type core struct {
 	localPhi []bool
 	// spills counts the spill slots the allocation took (Code's Spills).
 	spills int
-	// entryClear marks each spill slot (0 <= s < spills) whose pointer word
-	// clearSpillRefs clears at each entry rather than at each spillStore
-	// (computeEntryClear); nil clears every spill slot at entry.
-	entryClear []bool
 	// keeps counts the keep cells the code uses (colorKeeps), the frame's
 	// from keepBase on.
 	keeps int
@@ -219,6 +215,19 @@ type core struct {
 	// ivs are allocate's intervals, by value ID: of a value with a
 	// location, its own (computeEntryClear's walk of the spilled values).
 	ivs []interval
+	// vpos and bstart are allocate's linear-scan positions by value ID and
+	// block ID; safePos and safeAtBlock record the active emission position
+	// for building SafepointMap masks on GoCallState and CallState.
+	vpos        []int
+	bstart      []int
+	safePos     int
+	safeAtBlock bool
+	// refIvs is a start-sorted implicit interval tree of live-tracked
+	// engine-heap reference intervals (Tagged and raw-Ref Ptr) with
+	// non-lazy locations, built lazily on first safepoint query so
+	// safepointAtMode scales linearly with live values rather than total values.
+	refIvs      []refIv
+	refIvsBuilt bool
 	// spillAt is 1 plus spillBase, once the registers' homes are laid
 	// (layRegHomes), or 0.
 	spillAt int
@@ -1030,9 +1039,20 @@ const (
 type saved struct {
 	reg, slot int
 	float     bool
+	wide      bool // raw 64-bit Int64/Uint64 split across [slot, slot+1]
+	rawRef    bool // raw 32-bit engine-heap Ref saved in slot
+	tagged    bool // tagged 64-bit engine-heap Value saved in slot
 	frame     int
 	id        int
 	cold      bool
+}
+
+// isWideInt reports whether v holds a raw 64-bit integer (unboxed BigInt)
+// whose arbitrary 64-bit bit pattern could decode as an engine-heap Ref if
+// stored raw in a single ValueStack slot; spilled/saved wide ints therefore
+// occupy two consecutive zero-extended 32-bit half slots.
+func isWideInt(v *ssa.Value) bool {
+	return v != nil && (v.Type == ssa.Int64 || v.Type == ssa.Uint64)
 }
 
 // openSave is a live-in-register interval tracked across calls in PhaseSaves,
@@ -1042,7 +1062,7 @@ type openSave struct {
 	id    int32
 	frame int32 // >= 0 if candidate frameResident slot, else -1
 	reg   int16
-	flags uint16 // bit 0: float, bit 1: OpPhi
+	flags uint16 // bit 0: float, bit 1: OpPhi, bit 2: wide 64-bit int
 }
 
 // frameResidentSlot returns the frame slot o if x is a frame-resident load
@@ -1317,8 +1337,8 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, regs reg
 		// Laid once the keep cells are (layHeader).
 		c.header[i] = -1
 	}
-	if enc.ValueSize != 16 {
-		// Slots and elements are found by shifting an index by four.
+	if enc.ValueSize != 8 {
+		// Engine-heap slots and elements are 8-byte NaN-boxed words (shift by 3).
 		return nil, fmt.Errorf("%w: %d-byte values", ErrUnsupported, enc.ValueSize)
 	}
 	if enc.StoreRef == 0 {
@@ -1820,6 +1840,15 @@ func (c *core) insideDep(shape uintptr) bool {
 	}
 	c.insideShape(shape)
 	return true
+}
+
+// constShapeID returns the compile-time RecordShape ID for a pinned shape
+// pointer, or 0 if MIR must load shape.recordID at runtime.
+func (c *core) constShapeID(shape uintptr) uint32 {
+	if c.f.ShapeIDs != nil {
+		return c.f.ShapeIDs[shape]
+	}
+	return 0
 }
 
 // insideAdd is insideDep for an addition to an object of From's.
@@ -3351,6 +3380,8 @@ func (c *core) allocate() error {
 	rec := c.useRecs(nv)
 	iv := c.intervalList(nv)
 	c.ivs = iv
+	c.vpos, c.bstart = pos, start
+	c.refIvs, c.refIvsBuilt = nil, false
 	count, most := 0, 0
 	inOrder := c.bools(nb)
 	wantHome := c.f.ParamsHome && c.f.Kinds == nil && !c.f.GenEntry && c.f.Params > 2
@@ -4337,6 +4368,30 @@ func (c *core) allocate() error {
 	}
 	spills = c.colorSpills(spills, sc.spilled, rec, xuses, live, start, end, count)
 	c.coalesceLocalPhis(sc, live, end, xuses)
+	// Raw 64-bit integers (Int64/Uint64) cannot sit raw in a single ValueStack
+	// slot because arbitrary 64-bit bit patterns can decode as 0xFFF9 heap
+	// Refs; remap each spilled Int64/Uint64 color to a dedicated pair of
+	// consecutive zero-extended 32-bit half slots [slot, slot+1].
+	var wideMap []int32
+	for _, it := range sc.spilled[0] {
+		if !isWideInt(it.v) {
+			continue
+		}
+		l := &c.locs[it.v.ID]
+		if l.spill < 0 {
+			continue
+		}
+		if wideMap == nil {
+			wideMap = make([]int32, spills)
+		}
+		mapped := wideMap[l.spill]
+		if mapped == 0 {
+			mapped = int32(spills) + 1
+			wideMap[l.spill] = mapped
+			spills += 2
+		}
+		l.spill = int(mapped) - 1
+	}
 	c.lap(PhaseScan)
 	scanSpills := spills
 
@@ -4350,6 +4405,8 @@ func (c *core) allocate() error {
 	var home []int32
 	var freeBuf [16]int
 	free := freeBuf[:0]
+	var freeWideBuf [4]int
+	freeWide := freeWideBuf[:0]
 	var openBuf [32]openSave
 	open := openBuf[:0]
 	nf := c.f.NumValues()
@@ -4398,7 +4455,11 @@ func (c *core) allocate() error {
 					}
 					kept++
 				} else if s := home[oi.id]; s != 0 {
-					free = append(free, int(s)-1)
+					if oi.flags&4 != 0 {
+						freeWide = append(freeWide, int(s)-1)
+					} else {
+						free = append(free, int(s)-1)
+					}
 					home[oi.id] = 0
 				}
 			}
@@ -4422,6 +4483,9 @@ func (c *core) allocate() error {
 						if it.v.Op == ssa.OpPhi {
 							fl |= 2
 						}
+						if isWideInt(it.v) {
+							fl |= 4
+						}
 						open = append(open, openSave{
 							end:   int32(it.end),
 							id:    int32(id),
@@ -4442,16 +4506,33 @@ func (c *core) allocate() error {
 				if sc.inHoleAt(int(oi.id), int(last)) {
 					continue
 				}
+				wide := oi.flags&4 != 0
 				s := int(home[oi.id]) - 1
 				if s < 0 {
-					if len(free) != 0 {
-						s, free = free[len(free)-1], free[:len(free)-1]
+					if wide {
+						if len(freeWide) != 0 {
+							s, freeWide = freeWide[len(freeWide)-1], freeWide[:len(freeWide)-1]
+						} else {
+							s, spills = spills, spills+2
+						}
 					} else {
-						s, spills = spills, spills+1
+						if len(free) != 0 {
+							s, free = free[len(free)-1], free[:len(free)-1]
+						} else {
+							s, spills = spills, spills+1
+						}
 					}
 					home[oi.id] = int32(s) + 1
 				}
-				sv := saved{reg: int(oi.reg), slot: s, float: oi.flags&1 != 0, id: int(oi.id)}
+				sv := saved{
+					reg:    int(oi.reg),
+					slot:   s,
+					float:  oi.flags&1 != 0,
+					wide:   wide,
+					rawRef: isRawHeapRef(iv[oi.id].v),
+					tagged: iv[oi.id].v != nil && iv[oi.id].v.Type == ssa.Tagged,
+					id:     int(oi.id),
+				}
 				if canFrameRes && oi.frame >= 0 {
 					o := int(oi.frame)
 					if st := v.State; o < st.Len() {
@@ -5350,7 +5431,16 @@ func exitKind(aux int) uint64 {
 // calls, at least two, their frame records' (recordAt), or past them the
 // two kept apart (recordRoomOf). The frames of its native callees start
 // there.
-func (c *core) pastStack() int { return c.recordBase() + 2 }
+// frameRecordSlots is how many 8-byte Value slots a 32-byte native frame
+// record occupies (4 slots).
+func (c *core) frameRecordSlots() int { return 4 }
+
+// pastStack is how many slots the frame takes from its operands' first --
+// the operands' register, regStack -- on: its operands, or more, to the
+// end of its loops' slots (ssa.Func's LoopsEnd), its homes and its inlined
+// frames native calls are made from, and the frame record slots at the
+// end. The frames of its native callees start there.
+func (c *core) pastStack() int { return c.recordBase() + c.frameRecordSlots() }
 
 // recordBase is where a native call's frame record lies, in slots past the
 // frame's operands' first: the frame's last two, past the header, whose
@@ -5381,14 +5471,13 @@ func (c *core) recordsBase() int { return c.keepBase() + c.keeps }
 func (c *core) headerBase() int { return c.recordsBase() + c.recRefs + c.recNums }
 
 // layHeader lays the level's header past the native calls' records
-// (decideRecords), which lie past the keep cells, in slots of a
-// number word and a pointer word each, only those the code uses: Open and
-// Upvalues; CellsKept and Cells, for code whose captured locals are in
-// cells; CallTarget and CallCallee, each a slot, for code that calls a
-// function of script (noteHeaderOp); AwaitJob, for an async function's code; and last, its
-// core, Loop and Closure, the slot every window above the level finds at
-// the same place below it (abi.CoreDisp). The pointer words of the slots
-// that hold none are cleared at each entry (clearSpillRefs).
+// (decideRecords), which lie past the keep cells, one 8-byte slot per word,
+// only those the code uses: Open and Upvalues; CellsKept and Cells, for code
+// whose captured locals are in cells; CallTarget and CallCallee, each a slot,
+// for code that calls a function of script (noteHeaderOp); AwaitJob, for an
+// async function's code; and last, its core, Depth and Closure, the two
+// 8-byte slots every window above the level finds at the same place below it
+// (abi.CoreDisp = -48).
 func (c *core) layHeader() {
 	for i := range c.header {
 		c.header[i] = -1
@@ -5398,8 +5487,8 @@ func (c *core) layHeader() {
 	lay := func(ws ...abi.LevelWord) {
 		for _, w := range ws {
 			c.header[w] = int32(slot)
+			slot++
 		}
-		slot++
 	}
 	lay(abi.LevelOpen, abi.LevelUpvalues)
 	if c.f.Cells {
@@ -5415,8 +5504,8 @@ func (c *core) layHeader() {
 		lay(abi.LevelAwaitJob)
 	}
 	if c.f.This {
-		lay(abi.LevelThisNum, abi.LevelThis)
-		lay(abi.LevelInstanceNum, abi.LevelInstance)
+		lay(abi.LevelThisNum)
+		lay(abi.LevelInstanceNum)
 		lay(abi.LevelNewTarget, abi.LevelFunction)
 	} else if c.f.NewTarget {
 		// The new.target its construction gave it, which Go reads for
@@ -5454,10 +5543,10 @@ type derivedWord struct {
 // frame, wrote them for it (each backend's derivedEntry): a derived
 // constructor's, and those of code with calls of itself in tail position.
 // The code takes those its header lays.
-func (c *core) derivedWords() [8]derivedWord {
-	return [8]derivedWord{
-		{abi.OffThis + c.enc.NumOffset, abi.LevelThisNum}, {abi.OffThis + c.enc.RefOffset, abi.LevelThis},
-		{abi.OffInstance + c.enc.NumOffset, abi.LevelInstanceNum}, {abi.OffInstance + c.enc.RefOffset, abi.LevelInstance},
+func (c *core) derivedWords() [6]derivedWord {
+	return [6]derivedWord{
+		{abi.OffThis + c.enc.NumOffset, abi.LevelThisNum},
+		{abi.OffInstance + c.enc.NumOffset, abi.LevelInstanceNum},
 		{abi.OffNewTarget, abi.LevelNewTarget}, {abi.OffFunction, abi.LevelFunction},
 		{abi.OffTailFrame, abi.LevelTailFrame}, {abi.OffFrameThis, abi.LevelFrameThis},
 	}
@@ -5500,52 +5589,14 @@ func (c *core) noteHeaderOp(v *ssa.Value) {
 var ErrLayout = errors.New("mir: a word the frame's layout did not lay")
 
 // hvo is the displacement of the level's header word w from the
-// operands' register (each backend's kvr): its slot's number word, or its
-// pointer word (abi.LevelWord's Ref). A word the code keeps none of
+// operands' register (each backend's kvr). A word the code keeps none of
 // (layHeader) is a bug of its emitter.
 func (c *core) hvo(w abi.LevelWord) int32 {
 	slot := c.header[w]
 	if slot < 0 {
 		panic(fmt.Errorf("%w: the level's header word %d", ErrLayout, w))
 	}
-	off := c.enc.NumOffset
-	if w.Ref() {
-		off = c.enc.RefOffset
-	}
-	return slot*c.enc.ValueSize + off
-}
-
-// headerReflessInto is the header's slots whose pointer words hold
-// nothing -- those layHeader lays no pointer word in (abi.LevelWord's
-// Ref) -- which the entries clear (clearSpillRefs), in the slots' order,
-// written in buf: no pointer word is left there of what the VM's stack
-// held before, for the collector to keep alive. Nil where there are none.
-func (c *core) headerReflessInto(buf *[abi.NumLevelWords]int32) []int32 {
-	if c.headerSlots == 0 {
-		return nil
-	}
-	base := c.headerBase()
-	var laid, refs [abi.NumLevelWords]bool
-	for w, s := range c.header {
-		if s < 0 {
-			continue
-		}
-		laid[int(s)-base] = true
-		if abi.LevelWord(w).Ref() {
-			refs[int(s)-base] = true
-		}
-	}
-	n := 0
-	for i := range c.headerSlots {
-		if laid[i] && !refs[i] {
-			buf[n] = int32(base + i)
-			n++
-		}
-	}
-	if n == 0 {
-		return nil
-	}
-	return buf[:n]
+	return slot * c.enc.ValueSize
 }
 
 // snapshotDisp is the displacement, from the operands' register (kvr), of
@@ -5583,6 +5634,9 @@ func (c *core) snapshotRegs() []uint8 {
 	return out
 }
 
+// valueShift is log2(ValueSize): 3 for 8-byte engine-heap Values.
+func (c *core) valueShift() uint8 { return 3 }
+
 // snapshotWordDisp is the displacement, from the operands' register, of
 // register r's word in the snapshot (abi.SnapshotWord).
 func (c *core) snapshotWordDisp(r int, float bool) int32 {
@@ -5599,14 +5653,15 @@ func (c *core) snapshotWordDisp(r int, float bool) int32 {
 }
 
 // snapshotSlots is how many slots past the frame's end the code's calls of
-// Go that save every register take while Go runs (savingCall): a slot of
-// each allocatable register the code uses and the link word; 0 for code
-// that makes no such call.
+// Go that save every register take while Go runs (savingCall): one slot per
+// allocatable register the code uses and the link word; 0 for code that
+// makes no such call.
 func (c *core) snapshotSlots(used bool) int {
 	if !used {
 		return 0
 	}
-	return len(c.usedRegs(c.gprs, false)) + len(c.usedRegs(c.fprs, true)) + 1
+	n := len(c.usedRegs(c.gprs, false)) + len(c.usedRegs(c.fprs, true))
+	return n + 1
 }
 
 // keepBase is where the frame's keep cells begin, in slots past its
@@ -5845,6 +5900,18 @@ func (c *core) regHome(slot int) (int, bool) {
 		return int(c.regHomes[slot]), true
 	}
 	return 0, false
+}
+
+// liveValuesEnd is the subset of valuesEnd that native code may hold live JS
+// values in while running (operand stack slots and loop slots). Slots in
+// [liveValuesEnd, valuesEnd) belong exclusively to HomesEnd and InlineCallsEnd
+// and are written only when materializing an exit.
+func (c *core) liveValuesEnd() int {
+	n := c.f.StackSize
+	if c.f.Loops {
+		n = max(n, c.f.LoopsEnd-c.f.Locals)
+	}
+	return n
 }
 
 // valuesEnd is how many slots the code's values take past the frame's
@@ -6899,169 +6966,6 @@ func (c *core) spillDisp(slot int) int32 {
 // reader table. A larger frame sizes the table to its actual slots.
 const spillRoom = 256
 
-// spillRefRun is how many spill slots' pointer words an entry clears one
-// store each (clearSpillRefs); past it, a loop does, its code the same
-// size whatever the count.
-const spillRefRun = 8
-
-// spillRefDisp is spillDisp's slot's pointer word, which the code clears
-// either at each of its entries (clearSpillRefs, for entryClear slots) or
-// when a spill store writes the slot (spillStore, spillStoreSD/F, and
-// number-only callRecords): the slot is the VM stack's, which a frame before
-// may have left a reference in, and Go reads a slot of the stack as a value
-// (the VM's memory meter) whose pointer word must be the number word's --
-// none, a spill slot holding a word alone.
-func (c *core) spillRefDisp(slot int) int32 {
-	return int32(c.spillBase()+slot)*c.enc.ValueSize + c.enc.RefOffset
-}
-
-// spillEntryClear reports whether spill slot's pointer word is cleared at
-// each entry (clearSpillRefs) rather than at each store of the slot.
-func (c *core) spillEntryClear(slot int) bool {
-	if slot >= c.spills {
-		// A record's, past the spill slots (decideRecords): cleared where
-		// a number-only record is stored.
-		return false
-	}
-	if c.entryClear == nil {
-		return true
-	}
-	return c.entryClear[slot]
-}
-
-// entryClearCount returns how many spill slots clearSpillRefs clears at entry.
-func (c *core) entryClearCount() int {
-	if c.entryClear == nil {
-		return c.spills
-	}
-	n := 0
-	for _, b := range c.entryClear {
-		if b {
-			n++
-		}
-	}
-	return n
-}
-
-// spillPairOK reports whether spill slot's number and pointer words can be
-// written together by an arm64 STP instruction at spillDisp(slot).
-func (c *core) spillPairOK(slot int) bool {
-	if c.enc.NumOffset != 0 || c.enc.RefOffset != 8 {
-		return false
-	}
-	d := int32(c.spillBase()+slot) * c.enc.ValueSize
-	return d >= -512 && d <= 504 && d&7 == 0
-}
-
-// computeEntryClear decides which spill slots clearSpillRefs clears at each
-// entry instead of clearing the slot's pointer word at each store. Any spill
-// slot written inside a loop is cleared at entry so loops take no extra
-// stores; where entryMulti is true (or for float spills on arm64), a slot
-// written in the entry block and again elsewhere is also cleared once at
-// entry. Unused slots, ref-record slots (which write their own pointer
-// words), and non-loop branch/call-save slots are never cleared at entry.
-func (c *core) computeEntryClear(entryMulti bool) {
-	n := c.spills
-	if n == 0 {
-		c.entryClear = nil
-		return
-	}
-	f := c.f
-	nLoops := 0
-	for _, b := range f.Blocks {
-		if b.LoopHeader {
-			nLoops++
-		}
-	}
-	if nLoops > 64 {
-		c.entryClear = nil
-		return
-	}
-	var masks []uint64
-	if nLoops > 0 {
-		masks = c.loopMasks()
-	}
-	// Per-slot flags:
-	//   1: written inside a loop
-	//   2: written in the entry block (b0)
-	//   4: written in more than one place
-	//   8: written at least once
-	//  16: written as a float
-	var flagBuf [64]int32
-	var flags []int32
-	if n <= len(flagBuf) {
-		flags = flagBuf[:n]
-	} else {
-		flags = c.int32s(n)
-	}
-	b0 := c.entryAt(0)
-	note := func(slot int, b *ssa.Block, flt bool) {
-		if slot < 0 || slot >= n {
-			return
-		}
-		fl := flags[slot]
-		if fl&8 != 0 {
-			fl |= 4
-		}
-		fl |= 8
-		if masks != nil && masks[b.ID] != 0 {
-			fl |= 1
-		}
-		if b == b0 {
-			fl |= 2
-		}
-		if flt {
-			fl |= 16
-		}
-		flags[slot] = fl
-	}
-	// The values in a spill slot, found by their locations, by ID, not
-	// by a walk of every value, which reads each (loc's: a split value's
-	// is its register); then the saves, which only the values that save
-	// across them have (savers): what each writes is
-	// noted, in no order of blocks, which note's flags have none of.
-	nf := min(f.NumValues(), len(c.locs), len(c.ivs))
-	for id, has := range c.hasLoc[:nf] {
-		if !has {
-			continue
-		}
-		l := c.locs[id]
-		if l.spill < 0 || l.reg >= 0 && !c.exitView {
-			continue
-		}
-		v := c.ivs[id].v
-		if v == nil || c.isLazy(v) {
-			continue
-		}
-		b, flt := v.Block, isFloat(v)
-		if v.Op == ssa.OpPhi {
-			for _, p := range b.Preds {
-				note(l.spill, p, flt)
-			}
-		} else {
-			note(l.spill, b, flt)
-		}
-	}
-	for _, v := range c.savers {
-		b := v.Block
-		for _, sv := range c.savesOf(v) {
-			if sv.frame == 0 {
-				note(sv.slot, b, sv.float)
-			}
-		}
-	}
-	ec := c.bools(n)
-	for i := range n {
-		fl := flags[i]
-		if fl&1 != 0 {
-			ec[i] = true
-		} else if (entryMulti || fl&16 != 0) && fl&2 != 0 && fl&4 != 0 {
-			ec[i] = true
-		}
-	}
-	c.entryClear = ec
-}
-
 // spillBase is where the frame's spill slots begin, in slots past its
 // operands' first: past its values and its registers' homes -- laid with
 // the homes (layRegHomes), where the code's every spill slot's address
@@ -7700,15 +7604,6 @@ func (c *core) exitNode(nd *ssa.SlotNode, h, base int) *exitNodeInfo {
 		if e.Value.Kind == abi.ExitConst {
 			e.Value.N = c.exitWord(c.exitConstWord(v))
 		}
-		if big, _ := e.Value.IsBig(); big {
-			// Its pointer word is made of it too.
-		} else if v.Shadow != nil {
-			if e.Shadow, ok = c.exitSource(v.Shadow); !ok {
-				return c.exitNodeUndo(x, slots, words, at)
-			}
-		} else if o, has := c.origin.Of(v); has && o >= 0 {
-			e.Origin, e.Load = int32(o), v.Op == ssa.OpLoadSlot
-		}
 		if len(f.Slots) >= len(c.exitHead) {
 			c.exitRehash(max(64, 2*len(c.exitHead)))
 		}
@@ -7804,6 +7699,8 @@ func (c *core) exitLayout() *abi.ExitFrame {
 		c.exitLaid = true
 		f.FrameLocals, f.ThisSlot, f.Locals = int32(c.f.FrameLocals), int32(c.f.ThisSlot), int32(c.f.Locals)
 		f.CallRegs, f.Scratch, f.SpillBase, f.KeepBase = int32(c.callRegs()), int32(c.f.Scratch), int32(c.spillBase()), int32(c.keepBase())
+		f.LiveValuesEnd, f.ValuesEnd = int32(c.liveValuesEnd()), int32(c.valuesEnd())
+		f.RecordsBase, f.RecRefs, f.HeaderBase = int32(c.recordsBase()), int32(c.recRefs), int32(c.headerBase())
 		f.RegHomes, f.Header, f.Enc, f.Kinds = c.regHomes, c.header, c.encoding(), c.f.Kinds
 		f.SnapAt, f.Snapshot = int32(c.pastStack()), exact(c.snapshotRegs())
 	}
@@ -8025,7 +7922,7 @@ func (c *core) windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool
 	for i, t := range sites {
 		switch {
 		case t.Parent != 0:
-			out[i] = uintptr(at)<<1 | abi.CalleePair
+			out[i] = uintptr(at) | abi.CalleePair
 			out[at], out[at+1] = t.Callee, t.Parent
 			at += 2
 		case t.ByCode == 0:
@@ -8088,7 +7985,7 @@ func (c *core) shapeOf(v *ssa.Value) callShape {
 		return sh
 	}
 	sh.gen = sh.generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
-		!site.Literal && (!site.Forward || site.Window != 0) && c.enc.ValueSize == 16 && c.enc.HintSlotSize == 32
+		!site.Literal && (!site.Forward || site.Window != 0) && c.enc.ValueSize == 8 && c.enc.HintSlotSize == 32
 	sh.direct, sh.ops = len(sites) == 1 && !sh.gen && !site.ArrowThis && !site.FrameArgs && !site.Forward && (site.ThisSlot < 0 || site.Method || site.Pool != 0 || site.Super || site.PlainThis), sh.calleeSlot
 	if site.Method {
 		sh.ops--
@@ -8161,6 +8058,7 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 		panic(fmt.Sprintf("mir: a call's state of %d records", hi-lo))
 	}
 	st.Records = cs.records[lo:hi:hi]
+	st.RecRefs = uint16(rg.refs)
 	if s.Inline != nil {
 		// Made from an inlined frame: the frames it is in, which Go makes
 		// in the contexts between its caller's and its callee's, the
@@ -8170,6 +8068,15 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 		c.exitInlineLast = -1
 	}
 	c.calls = append(c.calls, st)
+	st.Safepoint = c.safepointForSaves(v)
+	for i := range st.Records {
+		switch st.Records[i].Num.Kind {
+		case abi.ExitSpill:
+			st.Safepoint.SetSpillLive(int(st.Records[i].Num.N))
+		case abi.ExitObjectSpill:
+			st.Safepoint.SetRawSpill(int(st.Records[i].Num.N))
+		}
+	}
 	c.exitView = was
 	return st, cs.out[rg.wlo:rg.whi:rg.whi]
 }
@@ -8226,7 +8133,7 @@ func (c *core) decideRecords() {
 			}
 		}
 		cs.records = append(append(cs.records, cs.refRecs...), cs.restRecs...)
-		rg.hi, rg.whi = int32(len(cs.records)), int32(len(cs.out))
+		rg.hi, rg.whi, rg.refs = int32(len(cs.records)), int32(len(cs.out)), int32(refs)
 		cs.ranges = append(cs.ranges, rg)
 		c.recRefs, c.recNums = max(c.recRefs, refs), max(c.recNums, nums)
 	}
@@ -8256,8 +8163,8 @@ func (c *core) decideRecords() {
 // in records from lo to hi; those the call writes itself, in out from wlo
 // to whi.
 type recRange struct {
-	v                *ssa.Value
-	lo, hi, wlo, whi int32
+	v                      *ssa.Value
+	lo, hi, wlo, whi, refs int32
 }
 
 // decidedRecords is where native call v's records decided by
@@ -8328,47 +8235,19 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 		}
 		rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: x, at: -1}
 		if bigKept(x) != nil {
-			r.num, r.ref, r.big, rec.Ref = true, true, true, true
-			refs, refRecs = append(refs, r), append(refRecs, rec)
+			r.num, r.big = true, true
+			rest, restRecs = append(rest, r), append(restRecs, rec)
 			continue
 		}
 		full := operands >= 0 && i >= operands && i < own
 		if full {
 			r.num = true
-			r.ref = true
+		} else if l, ok := c.callWord(x, saves, callKeep); ok {
+			rec.Num = l
 		} else {
-			if l, ok := c.callWord(x, saves, callKeep); ok {
-				rec.Num = l
-			} else {
-				r.num = true
-			}
-			if x.Shadow != nil {
-				if sh, ok := c.callShadow(x.Shadow, callKeep, saves); ok {
-					rec.Shadow = sh
-				} else {
-					r.ref = true
-				}
-			} else if o, static := c.origin.Of(x); static && o >= 0 {
-				if c.stableSlot(o) {
-					rec.Origin, rec.Load = int32(o), x.Op == ssa.OpLoadSlot
-				} else {
-					r.ref = true
-				}
-			}
-		}
-		rec.Ref = r.ref
-		if r.ref {
-			// The record's slot is one of the VM's stack, which the memory
-			// meter reads as a value while the callee runs (spillRefDisp):
-			// a pointer word is written with its number word, though the
-			// description finds the number word elsewhere, or the meter
-			// would follow the pointer by the kind of whatever the slot
-			// held before.
 			r.num = true
-			refs, refRecs = append(refs, r), append(refRecs, rec)
-		} else {
-			rest, restRecs = append(rest, r), append(restRecs, rec)
 		}
+		rest, restRecs = append(rest, r), append(restRecs, rec)
 	}
 	cs.refs, cs.rest, cs.refRecs, cs.restRecs = refs, rest, refRecs, restRecs
 	c.exitView = was
@@ -8513,33 +8392,316 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 	default:
 		return a, false
 	}
-	a.Number = x.Shadow != nil || c.origin.At(x) >= 0
-	o, static := c.origin.Of(x)
-	switch {
-	case x.Shadow != nil:
-		src, ok := c.exitSource(x.Shadow)
-		switch {
-		case !ok:
-			return a, false
-		case src.Kind == abi.ExitReg:
-			a.Ref, a.From = abi.GoRefSource, abi.FrameOffset(c.snapshotWordDisp(int(src.N), false))
-		case src.Kind == abi.ExitSpill:
-			a.Ref, a.From = abi.GoRefSource, abi.FrameOffset(c.spillDisp(int(src.N)))
-		case src.Kind == abi.ExitSlotAddr:
-			a.Ref = abi.GoRefSlotSource
-			a.Base, a.From = c.slotPlace(int(src.N))
-		case src.Kind == abi.ExitKeepAddr:
-			a.Ref, a.From = abi.GoRefKeep, src.N
-		case src.Kind == abi.ExitConst && src.N < 0:
-			// No source: no pointer word.
-		default:
-			return a, false
-		}
-	case static && o >= 0:
-		a.Ref, a.Load = abi.GoRefOrigin, x.Op == ssa.OpLoadSlot
-		a.Base, a.From = c.slotPlace(o)
-	}
 	return a, true
+}
+
+// isRawHeapRef reports whether v (of type ssa.Ptr) holds a raw 32-bit
+// engine-heap Ref rather than a typed-array backing base/length pointer.
+func isRawHeapRef(v *ssa.Value) bool {
+	return isRawHeapRefDepth(v, 8)
+}
+
+func isRawHeapRefDepth(v *ssa.Value, depth int) bool {
+	if v == nil || v.Type != ssa.Ptr || depth <= 0 {
+		return false
+	}
+	switch v.Op {
+	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf, ssa.OpKeepRef:
+		return true
+	case ssa.OpPhi:
+		for _, a := range v.Args {
+			if a != nil && a != v {
+				return isRawHeapRefDepth(a, depth-1)
+			}
+		}
+	}
+	return false
+}
+
+// safeDom reports whether block a dominates block b, computing and caching
+// the dominator DFS intervals on first use.
+func (c *core) safeDom(a, b *ssa.Block) bool {
+	if a == nil || b == nil {
+		return true
+	}
+	if a == b {
+		return true
+	}
+	if c.domPre == nil {
+		c.domPre, c.domPost = c.domOrder()
+	}
+	if a.ID >= len(c.domPre) || b.ID >= len(c.domPre) {
+		return true
+	}
+	return c.domPre[a.ID] <= c.domPre[b.ID] && c.domPost[b.ID] <= c.domPost[a.ID]
+}
+
+// blockAtPos returns the SSA block containing linear-scan position p, or nil.
+func (c *core) blockAtPos(p int) *ssa.Block {
+	if p < 0 || len(c.order) == 0 || len(c.bstart) == 0 {
+		return nil
+	}
+	lo, hi := 0, len(c.order)-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		b := c.order[mid]
+		if b.ID < len(c.bstart) && c.bstart[b.ID] <= p {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return c.order[lo]
+}
+
+// safepointAt builds the SafepointMap of live engine-heap references (tagged
+// Values and raw 32-bit Refs) in registers and spill slots at linear-scan
+// position p. When atBlock is true (block entry / back-edge poll), values
+// starting at p (phis) are included; otherwise only values defined strictly
+// before p and live through p are included.
+func (c *core) safepointAt(p int, atBlock bool) abi.SafepointMap {
+	return c.safepointAtMode(p, atBlock, false)
+}
+
+// refIv is an entry in core.refIvs's start-sorted implicit interval tree.
+// Kept pointer-free (storing v.ID instead of *ssa.Value) so it lives in the
+// workspace arena with zero Go heap allocation during warm compiles.
+type refIv struct {
+	id     int32
+	start  int32
+	end    int32
+	subMax int32
+	spill  int32
+	reg    int16
+	isRaw  bool
+}
+
+// buildRefTree fills subMax for the implicit binary search tree over a[lo:hi].
+func buildRefTree(a []refIv, lo, hi int) int32 {
+	if lo >= hi {
+		return -1
+	}
+	mid := lo + (hi-lo)/2
+	m := a[mid].end
+	if l := buildRefTree(a, lo, mid); l > m {
+		m = l
+	}
+	if r := buildRefTree(a, mid+1, hi); r > m {
+		m = r
+	}
+	a[mid].subMax = m
+	return m
+}
+
+// queryRefTree calls fn for every entry in a[lo:hi] with start <= maxStart and
+// end >= minEnd.
+func queryRefTree(a []refIv, lo, hi int, maxStart, minEnd int32, fn func(*refIv)) {
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if a[mid].subMax < minEnd {
+			return
+		}
+		if a[mid].start <= maxStart {
+			if a[mid].end >= minEnd {
+				fn(&a[mid])
+			}
+			queryRefTree(a, lo, mid, maxStart, minEnd, fn)
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+}
+
+// buildRefIvs collects all non-lazy engine-heap reference intervals into c.refIvs
+// as a start-sorted implicit interval tree allocated from the workspace arena.
+func (c *core) buildRefIvs() {
+	c.refIvsBuilt = true
+	n := 0
+	for _, iv := range c.ivs {
+		x := iv.v
+		if x == nil {
+			continue
+		}
+		if x.Type != ssa.Tagged && (x.Type != ssa.Ptr || !isRawHeapRef(x)) {
+			continue
+		}
+		if x.ID >= len(c.locs) || !c.hasLoc[x.ID] || c.isLazy(x) {
+			continue
+		}
+		l := c.locs[x.ID]
+		if (l.reg < 0 || l.reg >= 32) && l.spill < 0 {
+			continue
+		}
+		n++
+	}
+	if n == 0 {
+		return
+	}
+	out := c.refIvSlice(n)[:0]
+	for _, iv := range c.ivs {
+		x := iv.v
+		if x == nil {
+			continue
+		}
+		var isRaw bool
+		switch x.Type {
+		case ssa.Tagged:
+		case ssa.Ptr:
+			if !isRawHeapRef(x) {
+				continue
+			}
+			isRaw = true
+		default:
+			continue
+		}
+		if x.ID >= len(c.locs) || !c.hasLoc[x.ID] || c.isLazy(x) {
+			// homeSpills marks some spilled values (e.g. entry pointer guards
+			// and parameter loads) lazy after allocation without clearing
+			// l.spill; they never store to l.spill so the slot holds stale data.
+			continue
+		}
+		l := c.locs[x.ID]
+		if (l.reg < 0 || l.reg >= 32) && l.spill < 0 {
+			continue
+		}
+		out = append(out, refIv{
+			id:    int32(x.ID),
+			start: int32(iv.start),
+			end:   int32(iv.end),
+			reg:   int16(l.reg),
+			spill: int32(l.spill),
+			isRaw: isRaw,
+		})
+	}
+	slices.SortFunc(out, func(a, b refIv) int {
+		if a.start != b.start {
+			return int(a.start - b.start)
+		}
+		return int(a.end - b.end)
+	})
+	buildRefTree(out, 0, len(out))
+	c.refIvs = out
+}
+
+func (c *core) safepointAtMode(p int, atBlock, across bool) abi.SafepointMap {
+	m := abi.SafepointMap{SpillBase: int32(c.spillBase())}
+	if p < 0 {
+		return m
+	}
+	if !c.refIvsBuilt {
+		c.buildRefIvs()
+	}
+	if len(c.refIvs) == 0 {
+		return m
+	}
+	cur := c.blockAtPos(p)
+	maxStart, minEnd := int32(p-1), int32(p)
+	if across {
+		minEnd = int32(p + 1)
+	} else if atBlock {
+		maxStart = int32(p)
+	}
+	queryRefTree(c.refIvs, 0, len(c.refIvs), maxStart, minEnd, func(ri *refIv) {
+		x := c.ivs[ri.id].v
+		if cur != nil && x.Block != nil && !c.safeDom(x.Block, cur) {
+			return
+		}
+		if across {
+			if c.scanSt.inHoleAt(x.ID, p) {
+				return
+			}
+		} else if rs := c.scanSt.rangesOf(x.ID); rs != nil {
+			live := false
+			for _, r := range rs {
+				if int(r.from) <= p && p <= int(r.to) {
+					live = true
+					break
+				}
+				if int(r.from) > p {
+					break
+				}
+			}
+			if !live {
+				return
+			}
+		}
+		if ri.reg >= 0 && ri.reg < 32 {
+			bit := uint32(1) << uint(ri.reg)
+			m.RegMask |= bit
+			if ri.isRaw {
+				m.RawRefMask |= bit
+			}
+		}
+		if ri.spill >= 0 {
+			if ri.isRaw {
+				m.SetRawSpill(int(ri.spill))
+			} else {
+				m.SetSpillLive(int(ri.spill))
+			}
+		}
+	})
+	return m
+}
+
+// clearRawSpill clears slot from m's raw-Ref spill bitset when savesOf(v)
+// overwrites that spill slot with a non-raw-Ref register value across a call.
+func clearRawSpill(m *abi.SafepointMap, slot int) {
+	if slot < 0 {
+		return
+	}
+	if slot < 64 {
+		m.RawSpillMask &^= 1 << uint(slot)
+		return
+	}
+	w := (slot - 64) / 64
+	if w < len(m.RawSpillWords) {
+		m.RawSpillWords[w] &^= 1 << uint((slot-64)%64)
+	}
+}
+
+// safepointForSaves builds the SafepointMap for a call (native call or
+// goCallingLive) that spills live GPRs to savesOf(v) slots rather than
+// pushing a full register snapshot.
+func (c *core) safepointForSaves(v *ssa.Value) abi.SafepointMap {
+	p := c.safePos
+	if v != nil && v.ID < len(c.vpos) && c.vpos[v.ID] >= 0 {
+		p = c.vpos[v.ID]
+	}
+	m := c.safepointAtMode(p, false, true)
+	// Registers live across v were spilled to their save slots (not kept in
+	// a register snapshot), so clear RegMask and record any raw-Ref save slots.
+	m.RegMask = 0
+	m.RawRefMask = 0
+	if v != nil {
+		for _, sv := range c.savesOf(v) {
+			if sv.frame != 0 || sv.slot < 0 {
+				continue
+			}
+			if sv.float || sv.wide {
+				clearRawSpill(&m, sv.slot)
+				if sv.wide {
+					clearRawSpill(&m, sv.slot+1)
+				}
+				continue
+			}
+			if sv.id >= 0 && sv.id < len(c.ivs) {
+				if x := c.ivs[sv.id].v; x != nil && x.Block != nil && v.Block != nil && !c.safeDom(x.Block, v.Block) {
+					clearRawSpill(&m, sv.slot)
+					continue
+				}
+			}
+			if sv.rawRef {
+				m.SetRawSpill(sv.slot)
+			} else {
+				clearRawSpill(&m, sv.slot)
+				if sv.tagged {
+					m.SetSpillLive(sv.slot)
+				}
+			}
+		}
+	}
+	return m
 }
 
 // slotPlace is where slot i is, as abi.GoCallArg's Base and From say it.
@@ -8831,9 +8993,11 @@ func (c *core) exitValAt(x *ssa.Value, reg, spill uint8) (abi.ExitLoc, bool) {
 // spill slot, or what it is made from (materialize).
 func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 	switch v.Op {
-	case ssa.OpConst, ssa.OpBoxObject:
+	case ssa.OpConst:
 		// Its word is the description's (exitDescriptor).
 		return abi.ExitLoc{Kind: abi.ExitConst}, true
+	case ssa.OpBoxObject:
+		return c.exitValAt(v.Args[0], abi.ExitObjectReg, abi.ExitObjectSpill)
 	case ssa.OpBoxF64:
 		if x := i32Boxed(v); x != nil {
 			// The number of an int32: from the int32, where a loop
@@ -9236,10 +9400,10 @@ func (c *core) goStub(st *abi.GoCallState) uint64 {
 // lengthWrites reports whether a call of Go, site, of argc operands, is a
 // property's write of length (abi.Encoding's LengthKey), which native code
 // makes itself where it shortens an array (lengthWrite), the call Go's
-// otherwise: the receiver and the value, the values 16 bytes.
+// otherwise: the receiver and the value, the values 8 bytes.
 func lengthWrites(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
 	return site.Go == ssa.GoCall && site.Accessor == ssa.AccessorSet && enc.LengthKey != 0 && site.Key == enc.LengthKey &&
-		argc == 2 && enc.ValueSize == 16 && enc.WriteBarrier != 0
+		argc == 2 && enc.ValueSize == 8
 }
 
 // numberParts is which operand, k, of a call of Go, site, of argc
@@ -9252,7 +9416,7 @@ func lengthWrites(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
 // encoding that does not say where the runtime keeps its numbers'
 // strings.
 func numberParts(site *ssa.CallSite, argc int, enc abi.Encoding) (k int, replace, ok bool) {
-	if site.Numbers == 0 || site.Big || argc > abi.MaxGoArgs || enc.ValueSize != 16 || enc.WriteBarrier == 0 || enc.CallGo == 0 ||
+	if site.Numbers == 0 || site.Big || argc > abi.MaxGoArgs || enc.ValueSize != 8 || enc.CallGo == 0 ||
 		enc.HostIntStrings == 0 || enc.HostNumberStrings == 0 || enc.HostNumberPool == 0 || enc.NumberBlockBytes == 0 {
 		return 0, false, false
 	}
@@ -9293,7 +9457,7 @@ func numberParts(site *ssa.CallSite, argc int, enc abi.Encoding) (k int, replace
 // sum or an append whose site met a string, neither of its operands a
 // string's constant. A BigInt's site is Go's.
 func numbersAdd(site *ssa.CallSite, args []*ssa.Value, enc abi.Encoding) bool {
-	if site.Go != ssa.GoAdd && site.Go != ssa.GoAppend || site.Big || len(args) != 2 || enc.ValueSize != 16 || enc.WriteBarrier == 0 || enc.CallGo == 0 {
+	if site.Go != ssa.GoAdd && site.Go != ssa.GoAppend || site.Big || len(args) != 2 || enc.ValueSize != 8 || enc.WriteBarrier == 0 || enc.CallGo == 0 {
 		return false
 	}
 	for _, x := range args {
@@ -9310,8 +9474,8 @@ func numbersAdd(site *ssa.CallSite, args []*ssa.Value, enc abi.Encoding) bool {
 // stringAddCall): where the encoding says where the runtime keeps its
 // blank strings.
 func stringAdds(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
-	return site.Go == ssa.GoAdd && !site.Owned && !site.Big && argc == 2 && site.Numbers == 3 && enc.ValueSize == 16 &&
-		enc.WriteBarrier != 0 && enc.CallGo != 0 && enc.HostNumberPool != 0 && enc.NumberBlockBytes != 0 && enc.StringEndsHigh != 0
+	return site.Go == ssa.GoAdd && !site.Owned && !site.Big && argc == 2 && site.Numbers == 3 && enc.ValueSize == 8 &&
+		enc.CallGo != 0 && enc.HostNumberPool != 0 && enc.NumberBlockBytes != 0 && enc.StringHdrSize != 0
 }
 
 // constString is the string of x where x is a string's constant: a load of
@@ -9365,7 +9529,7 @@ func numberSlots(in, out int32) uint64 {
 // encoding says where the VM keeps a layout's keys, the realm's chains and
 // the runtime's last cursor.
 func forInStarts(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
-	return site.ForIn && argc == 1 && enc.ValueSize == 16 && enc.WriteBarrier != 0 && enc.IterState != 0 && enc.ForInState != 0 &&
+	return site.ForIn && argc == 1 && enc.ValueSize == 8 && enc.WriteBarrier != 0 && enc.IterState != 0 && enc.ForInState != 0 &&
 		enc.HostForInLast != 0 && enc.SideForIn != 0
 }
 
@@ -9465,11 +9629,11 @@ func b2i(b bool) int {
 
 // genNexts reports whether v, a method call Go would make, of no argument
 // or one, calls a generator's next natively (ssa.CallSite's Gens on a
-// call, genNext): of 16-byte values, the encoding knowing a generator's
+// call, genNext): of 8-byte values, the encoding knowing a generator's
 // layout, an object's properties and the collector's flag, the call its
 // result objects' pool.
 func genNexts(v *ssa.Value, enc abi.Encoding) bool {
-	if enc.GenObject == 0 || enc.ValueSize != 16 || enc.WriteBarrier == 0 || enc.ObjectProps == 0 || len(v.Calls()) != 1 {
+	if enc.GenClosure == 0 || enc.ValueSize != 8 || enc.WriteBarrier == 0 || enc.ObjectProps == 0 || len(v.Calls()) != 1 {
 		return false
 	}
 	site := v.Calls()[0]
@@ -9479,10 +9643,10 @@ func genNexts(v *ssa.Value, enc abi.Encoding) bool {
 
 // genForOfs reports whether v, a for...of's cursor's making Go would make
 // (ssa.CallSite's ForOf), takes a generator's room's cursor natively
-// (ssa.CallSite's GenIter, genForOf): of 16-byte values, the encoding
+// (ssa.CallSite's GenIter, genForOf): of 8-byte values, the encoding
 // knowing a generator's room, an object's layout and the collector's flag.
 func genForOfs(v *ssa.Value, enc abi.Encoding) bool {
-	if enc.GenObject == 0 || enc.GenRoomCursor == 0 || enc.IterState == 0 || enc.ValueSize != 16 || enc.WriteBarrier == 0 ||
+	if enc.GenClosure == 0 || enc.GenRoomCursor == 0 || enc.IterState == 0 || enc.ValueSize != 8 || enc.WriteBarrier == 0 ||
 		enc.ObjectProps == 0 || enc.ObjectShape == 0 || len(v.Calls()) != 1 {
 		return false
 	}
@@ -9492,11 +9656,10 @@ func genForOfs(v *ssa.Value, enc abi.Encoding) bool {
 
 // createMakes reports whether v, a leaf's call (ssa.GoLeaf) of
 // Object.create of a receiver and one argument, makes its object natively
-// from its pool (ssa.CallSite's Pool, createMake): of 16-byte values, the
-// encoding knowing the collector's flag and the VM's routine for leaves,
-// which makes any other.
+// from its pool (ssa.CallSite's Pool, createMake): of 8-byte values, the
+// encoding knowing the VM's routine for leaves, which makes any other.
 func createMakes(v *ssa.Value, enc abi.Encoding) bool {
-	if len(v.Calls()) != 1 || enc.ValueSize != 16 || enc.WriteBarrier == 0 {
+	if len(v.Calls()) != 1 || enc.ValueSize != 8 {
 		return false
 	}
 	site := v.Calls()[0]
@@ -9504,11 +9667,11 @@ func createMakes(v *ssa.Value, enc abi.Encoding) bool {
 }
 
 // genMakes reports whether v, a call Go would make, makes a generator
-// natively (ssa.CallSite's GenMake, genMake): of 16-byte values, the
+// natively (ssa.CallSite's GenMake, genMake): of 8-byte values, the
 // encoding knowing a generator's layout, an object's properties and the
 // collector's flag, the call its generators' pool.
 func genMakes(v *ssa.Value, enc abi.Encoding) bool {
-	if enc.GenObject == 0 || enc.ValueSize != 16 || enc.WriteBarrier == 0 || enc.ObjectProps == 0 || enc.ShapeKeys == 0 || len(v.Calls()) != 1 {
+	if enc.GenClosure == 0 || enc.ValueSize != 8 || enc.WriteBarrier == 0 || enc.ObjectProps == 0 || enc.ShapeKeys == 0 || len(v.Calls()) != 1 {
 		return false
 	}
 	site := v.Calls()[0]
@@ -9527,7 +9690,7 @@ func genMakeArgs(v *ssa.Value, enc abi.Encoding, put func(x *ssa.Value, off int3
 	site := v.Calls()[0]
 	at := 0
 	if site.Method {
-		put(v.Args[0], enc.GenObject+enc.GenThis, false)
+		put(v.Args[0], enc.GenThis, false)
 		if site.GenThisAt != 0 {
 			// A register generator's register 1 too (CallSite's GenThisAt).
 			put(v.Args[0], int32(site.GenThisAt-1)*int32(enc.ValueSize), true)
@@ -9540,10 +9703,10 @@ func genMakeArgs(v *ssa.Value, enc abi.Encoding, put func(x *ssa.Value, off int3
 }
 
 // stepGens reports whether v, a loop's step (ssa.CallSite's Step), resumes
-// generators natively (CallSite's Gens): of 16-byte values, the encoding
+// generators natively (CallSite's Gens): of 8-byte values, the encoding
 // knowing a generator's layout and the collector's flag.
 func stepGens(v *ssa.Value, enc abi.Encoding) bool {
-	if enc.GenObject == 0 || enc.ValueSize != 16 || enc.WriteBarrier == 0 || len(v.Calls()) != 1 {
+	if enc.GenClosure == 0 || enc.ValueSize != 8 || enc.WriteBarrier == 0 || len(v.Calls()) != 1 {
 		return false
 	}
 	site := v.Calls()[0]
@@ -9632,4 +9795,16 @@ func u32DivMagic(d uint32) (m uint64, sh uint8, ok bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// heapNoRef reports whether x is guaranteed never to carry an engine-heap Ref
+// (so storing x into an object or array needs no StickyImmix write barrier).
+func (c *core) heapNoRef(x *ssa.Value) bool {
+	if x.Shadow == nil && c.origin.At(x) < 0 {
+		return true
+	}
+	if x.Op == ssa.OpConst && x.Const.Bits>>48 != uint64(c.enc.HeapRefPrefix) {
+		return true
+	}
+	return false
 }

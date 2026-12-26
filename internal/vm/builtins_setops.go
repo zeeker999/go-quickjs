@@ -18,7 +18,7 @@ import "math"
 
 // setRecord is the set-like contract an argument must satisfy.
 type setRecord struct {
-	obj  *Object
+	obj  Object
 	size float64
 	has  Value
 	keys Value
@@ -53,14 +53,14 @@ func (r *Runtime) getSetRecord(v Value) (*setRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !isCallable(has) {
+	if !r.isCallable(has) {
 		return nil, r.throwTypeError("a set-like object must have a callable has method")
 	}
 	keys, err := r.getValueProp(v, r.atoms.intern("keys"))
 	if err != nil {
 		return nil, err
 	}
-	if !isCallable(keys) {
+	if !r.isCallable(keys) {
 		return nil, r.throwTypeError("a set-like object must have a callable keys method")
 	}
 	return &setRecord{obj: o, size: size, has: has, keys: keys}, nil
@@ -72,7 +72,7 @@ func (r *Runtime) probe(rec *setRecord, v Value) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return got.Truthy(), nil
+	return r.Truthy(got), nil
 }
 
 // keysCursor walks a set-like object's keys.
@@ -99,7 +99,7 @@ func (r *Runtime) openKeys(rec *setRecord) (*keysCursor, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !isCallable(next) {
+	if !r.isCallable(next) {
 		return nil, r.throwTypeError("the keys iterator must have a next method")
 	}
 	return &keysCursor{iter: iter, next: next}, nil
@@ -118,7 +118,7 @@ func (c *keysCursor) step(r *Runtime) (Value, bool, error) {
 	if err != nil {
 		return Undefined, false, err
 	}
-	if done.Truthy() {
+	if r.Truthy(done) {
 		return Undefined, true, nil
 	}
 	v, err := r.getValueProp(res, atomValue)
@@ -172,27 +172,35 @@ func normalizeZero(v Value) Value {
 // mutates the receiver, and the specification fixes the members at the start.
 func liveEntries(m *jsMap) []Value {
 	out := make([]Value, 0, m.size)
-	for i := range m.entries {
-		if !m.entries[i].deleted() {
-			out = append(out, m.entries[i].key)
+	for i := 0; i < m.entriesLen; i++ {
+		if !m.entryDeleted(i) {
+			out = append(out, m.entryKey(i))
 		}
 	}
 	return out
 }
 
 // newSetFrom builds a Set holding the given values, skipping duplicates.
-func (r *Runtime) newSetFrom(vals []Value) *Object {
-	m := newJSMap()
+func (r *Runtime) newSetFrom(vals []Value) Object {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	for _, v := range vals {
+		if v.IsHeapRef() {
+			r.heap.PinValue(v.HeapValue())
+		}
+	}
+	o := r.newObj(r.proto.setProto, ClassSet)
+	r.heap.PinValue(Obj(o).HeapValue())
+	m := newJSMap(r)
+	r.objSetData(o, m)
 	for _, v := range vals {
 		v = canonicalKey(v)
 		m.set(r, v, v)
 	}
-	o := newObject(r.proto.setProto, ClassSet)
-	o.setData(m)
 	return o
 }
 
-func (r *Runtime) initSetOps(p *Object) {
+func (r *Runtime) initSetOps(p Object) {
 	r.defMethod(p, "union", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, rec, err := rt.setPair(this, args, "Set.prototype.union")
 		if err != nil {
@@ -226,7 +234,7 @@ func (r *Runtime) initSetOps(p *Object) {
 			// not reached, and what it adds is.
 			var c mapCursor
 			for i := m.next(&c); i >= 0; i = m.next(&c) {
-				v := m.entries[i].key
+				v := m.entryKey(i)
 				in, err := rt.probe(rec, v)
 				if err != nil {
 					return Undefined, err
@@ -286,7 +294,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		rm := result.dataOf().(*jsMap)
+		rm := rt.objData(result).(*jsMap)
 		for _, v := range keys {
 			rm.delete(v)
 		}
@@ -306,7 +314,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		// key is in the receiver is asked of it as it is then, which the
 		// iterator may have changed.
 		result := rt.newSetFrom(liveEntries(m))
-		rm := result.dataOf().(*jsMap)
+		rm := rt.objData(result).(*jsMap)
 		for {
 			v, done, err := cur.step(rt)
 			if err != nil {
@@ -339,7 +347,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		// the argument's has method may remove a member before it is reached.
 		var c mapCursor
 		for i := m.next(&c); i >= 0; i = m.next(&c) {
-			in, err := rt.probe(rec, m.entries[i].key)
+			in, err := rt.probe(rec, m.entryKey(i))
 			if err != nil {
 				return Undefined, err
 			}
@@ -389,7 +397,7 @@ func (r *Runtime) initSetOps(p *Object) {
 		if float64(m.size) <= rec.size {
 			var c mapCursor
 			for i := m.next(&c); i >= 0; i = m.next(&c) {
-				in, err := rt.probe(rec, m.entries[i].key)
+				in, err := rt.probe(rec, m.entryKey(i))
 				if err != nil {
 					return Undefined, err
 				}

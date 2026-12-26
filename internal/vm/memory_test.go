@@ -21,12 +21,10 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a hundred megabytes of values")
 	}
-	live := func() int64 {
-		// What an earlier test left to cleanups and finalizers is freed
-		// only once they have run, which at one P may be after both
-		// collections: an earlier test's objects then went during a
-		// case, whose heap grew by less than it made (5.35 MB of
-		// objects, counted at 14.67, after TestJITSameWorkWhileMarking).
+	live := func(r *Runtime) int64 {
+		// Collect Runtime.heap first so dead engine-heap objects and their
+		// Go-side Extern payloads are released before measuring both heaps.
+		r.heap.CollectMajor()
 		for range 2 {
 			runtime.GC()
 			waitCleanups()
@@ -34,7 +32,8 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 		runtime.GC()
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		return int64(ms.HeapAlloc)
+		st := r.heap.MemoryStats()
+		return int64(ms.HeapAlloc) + int64(st.LastMajorLiveBytes)
 	}
 	for _, c := range []struct{ name, build string }{
 		{"objects", `for (let i = 0; i < 1e5; i++) keep.push({i, a: [1, 2, 3]})`},
@@ -61,11 +60,11 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, `var keep = []`)); err != nil {
 			t.Fatal(err)
 		}
-		h0, e0 := live(), r.meter.walk(r)
+		h0, e0 := live(r), r.meter.walk(r)
 		if _, err := r.Run(compileForTest(t, c.build)); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		h1, e1 := live(), r.meter.walk(r)
+		h1, e1 := live(r), r.meter.walk(r)
 		held, counted := h1-h0, e1-e0
 		if ratio := float64(counted) / float64(held); ratio < 0.85 || ratio > 1.15 {
 			t.Errorf("%s: %.2f MB held, %.2f MB counted (%.2f)", c.name, float64(held)/1e6, float64(counted)/1e6, ratio)
@@ -102,12 +101,12 @@ func TestMemoryMeterRecordApart(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := v.Object()
-		if !o.hasRecord() {
+		if !r.objHasRecord(o) {
 			t.Fatalf("%s: no record", src)
 		}
-		b, vals, ok := o.recWordOf()
-		if !ok || o.recBlock != 0 || b != 3 {
-			t.Fatalf("%s: a record of one word with room apart expected: word %v, block %d, keys %#x", src, ok, o.recBlock, b)
+		b, vals, ok := r.recWordOf(o)
+		if !ok || b != 3 {
+			t.Fatalf("%s: a record of one word expected: word %v, keys %#x", src, ok, b)
 		}
 		if got, want := after-before, int64(cap(vals))*valueSize; got < want {
 			t.Errorf("%s: the record counted at %d bytes, want at least its room's %d", src, got, want)
@@ -144,12 +143,30 @@ function tree(d) {
 	}
 	r.ClearStop()
 	for i, v := range r.stack[r.stackTop:high] {
-		if v != (Value{}) {
+		if v != Undefined && v != 0 {
 			t.Fatalf("slot %d of %d past the top holds %v after ClearStop", r.stackTop+i, high, v)
 		}
 	}
 	if r.stackHigh != r.stackTop {
 		t.Errorf("stackHigh %d, top %d after ClearStop", r.stackHigh, r.stackTop)
+	}
+}
+
+// TestMemoryMeterStableAcrossMajorGC verifies that running a major engine-heap
+// collection does not inflate the memory meter's walk by counting atomTable's
+// GC bookkeeping slices (marks and free) as script memory.
+func TestMemoryMeterStableAcrossMajorGC(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{MemoryLimit: 1 << 40})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `var o = { alpha: 1, beta: 2 };`)); err != nil {
+		t.Fatal(err)
+	}
+	before := r.meter.walk(r)
+	r.heap.CollectMajor()
+	after := r.meter.walk(r)
+	if after > before {
+		t.Fatalf("CollectMajor inflated memory meter: before=%d after=%d (+%d bytes)", before, after, after-before)
 	}
 }
 

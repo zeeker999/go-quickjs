@@ -188,7 +188,7 @@ func TestJITSpreadOperations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return r, v.String().Go()
+		return r, r.strGo(v.String())
 	}
 	_, want := run(Config{}, jitStressConfig{})
 	if !strings.Contains(want, "caught TypeError") {
@@ -253,7 +253,7 @@ func TestJITSpreadFrameless(t *testing.T) {
 	run := func(src, want string) *jitEntry {
 		t.Helper()
 		for range 3 {
-			if v, err := r.Run(compileForTest(t, "''+"+src)); err != nil || v.String().Go() != want {
+			if v, err := r.Run(compileForTest(t, "''+"+src)); err != nil || r.strGo(v.String()) != want {
 				t.Fatalf("%s = %v, %v; want %s", src, v, err, want)
 			}
 		}
@@ -323,7 +323,7 @@ func TestJITPrototypeLayoutsUntilMegamorphic(t *testing.T) {
 	var guards []uint64
 	var last uint64
 	for range 10 {
-		if v, err := r.Run(compileForTest(t, `''+protos(1000, {})`)); err != nil || v.String().Go() != "499500" {
+		if v, err := r.Run(compileForTest(t, `''+protos(1000, {})`)); err != nil || r.strGo(v.String()) != "499500" {
 			t.Fatalf("protos(1000, {}) = %v, %v; want 499500", v, err)
 		}
 		e := jitRegLifeForTest(r, "protos")
@@ -401,8 +401,8 @@ func TestJITSpreadNative(t *testing.T) {
 			r.Run(compileForTest(t, src))
 		}
 		v, calls := jitCountGoCalls(t, r, "''+"+src)
-		if v.String().Go() != w {
-			t.Fatalf("%s = %s, want %s", src, v.String().Go(), w)
+		if r.strGo(v.String()) != w {
+			t.Fatalf("%s = %s, want %s", src, r.strGo(v.String()), w)
 		}
 		if calls > 200 {
 			t.Errorf("%s: %d calls of Go", src, calls)
@@ -450,8 +450,8 @@ func TestJITSpreadNative(t *testing.T) {
 				r.Run(compileForTest(t, src))
 			}
 			v, calls := jitCountGoCalls(t, r, "''+"+src)
-			if v.String().Go() != w {
-				t.Fatalf("marking: %s = %s, want %s", src, v.String().Go(), w)
+			if r.strGo(v.String()) != w {
+				t.Fatalf("marking: %s = %s, want %s", src, r.strGo(v.String()), w)
 			}
 			if calls > 200 {
 				t.Errorf("marking: %s: %d calls of Go", src, calls)
@@ -471,8 +471,8 @@ func TestJITSpreadNative(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if v.String().Go() != w {
-					t.Fatalf("collecting: %s = %s, want %s", src, v.String().Go(), w)
+				if r.strGo(v.String()) != w {
+					t.Fatalf("collecting: %s = %s, want %s", src, r.strGo(v.String()), w)
 				}
 			}
 		}
@@ -528,7 +528,7 @@ func TestJITDenseSpreadCall(t *testing.T) {
 		fail = true;
 		try { run(2) } catch (e) { total += e instanceof TypeError }
 		total + ":" + calls`))
-	if err != nil || v.String().Go() != "20001:2001" {
+	if err != nil || r.strGo(v.String()) != "20001:2001" {
 		t.Fatalf("spread call: %v, %v", v, err)
 	}
 	for name, n := range r.jit.regGoOpsByName() {
@@ -547,7 +547,7 @@ func TestJITArrayIteratorCacheChangesRealm(t *testing.T) {
 	first, second := r.Realm, r.NewRealm()
 	for _, realm := range []*Realm{first, second, first} {
 		r.Realm = realm
-		if !r.jitArrayIterates() || r.jit.arrayIter.proto != realm.proto.array {
+		if !r.jitArrayIterates() || r.jit.arrayIter.proto != uintptr(realm.proto.array) {
 			t.Fatal("intrinsic array iterator cache belongs to a different realm")
 		}
 	}

@@ -1,4 +1,4 @@
-//go:build amd64 || arm64
+//go:build (amd64 || arm64) && quickjs_native_v1
 
 package vm
 
@@ -474,7 +474,7 @@ func TestRegNativeInitCache(t *testing.T) {
 
 // initCacheOf is the initializer cache of the global function name.
 func initCacheOf(r *Runtime, name string) *initCache {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure.ctorInit
+	return r.objFn(r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()).closure.ctorInit
 }
 
 // The cache's state: none before the constructor has register code; filled
@@ -498,7 +498,7 @@ func TestRegNativeInitCacheState(t *testing.T) {
 			if !v.IsString() {
 				return ""
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		run(`function P(a, b, c) { this.a = a; this.b = b; this.a = c }
 function make(C, n) { var s = 0; for (var i = 0; i < n; i++) { var o = new C(i, 1, 2); s += o.a + o.b } return s }`)
@@ -514,8 +514,8 @@ function make(C, n) { var s = 0; for (var i = 0; i < n; i++) { var o = new C(i, 
 			t.Fatalf("marking %v: %d frames", marking, n)
 		}
 		o := run(`var o = new P(1, 2, 3); Object.keys(o).join()`)
-		obj := r.global.getOwn(r.atoms.intern("o")).value().Object()
-		if o != "a,b" || c.fills != 1 || c.to != obj.shape || c.from == nil || c.from.n != 0 || c.slots[0] != 0 || c.slots[1] != 1 || c.slots[2] != 0 || c.plain != 3 {
+		obj := r.objGetOwn(r.global, r.atoms.intern("o")).value().Object()
+		if o != "a,b" || c.fills != 1 || c.to != r.objShape(obj) || c.from == nil || c.from.n != 0 || c.slots[0] != 0 || c.slots[1] != 1 || c.slots[2] != 0 || c.plain != 3 {
 			t.Fatalf("marking %v: after constructions: keys %s, %+v", marking, o, c)
 		}
 		if got := run(`
@@ -592,8 +592,8 @@ String(s)`)
 			switch {
 			case err != nil:
 				errs[g] = err.Error()
-			case v.String().Go() != "2006250":
-				errs[g] = v.String().Go()
+			case r.strGo(v.String()) != "2006250":
+				errs[g] = r.strGo(v.String())
 			default:
 				c := initCacheOf(r, "P")
 				if c == nil || c.fills != 2 || c.to == nil || c.to.tree != r.shapes {
@@ -760,8 +760,8 @@ try { new KForward(1) } catch (e) {}`
 		t.Fatal(err)
 	}
 	plan := func(name string) string {
-		v := r.global.getOwn(r.atoms.intern(name)).value()
-		rc := v.Object().fn().closure.reg.rc
+		v := r.objGetOwn(r.global, r.atoms.intern(name)).value()
+		rc := r.objFn(v.Object()).closure.reg.rc
 		s := fmt.Sprint(len(rc.Stores) > 0)
 		for _, st := range rc.Stores {
 			s += fmt.Sprintf(" %d:%v", st.Param, st.Zero)

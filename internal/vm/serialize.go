@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // Structured serialization, as HTML defines it for postMessage and
 // structuredClone.
 //
@@ -63,22 +65,22 @@ func (r *Runtime) SetCloneBrand(v Value, b CloneBrand) bool {
 		return false
 	}
 	o := v.Object()
-	if o.class != ClassObject || o.dataOf() != nil {
+	if r.objClass(o) != ClassObject || r.objData(o) != nil {
 		return false
 	}
 	// The brand is a private property, as a WeakMap's entries are: an
 	// ordinary object made without side fields has nowhere else for it,
 	// and no script sees one.
-	o.setOwnRaw(atomCloneBrand, Int(int(b)), propPrivate)
+	r.objSetOwnRaw(o, atomCloneBrand, Int(int(b)), propPrivate)
 	return true
 }
 
 // cloneBrand is the brand SetCloneBrand gave o, if it gave one.
-func (o *Object) cloneBrand() (CloneBrand, bool) {
-	if o.valn == 0 {
+func (r *Runtime) cloneBrand(o Object) (CloneBrand, bool) {
+	if r.objValn(o) == 0 {
 		return 0, false
 	}
-	if p := o.getOwn(atomCloneBrand); p.ok() {
+	if p := r.objGetOwn(o, atomCloneBrand); p.ok() {
 		return CloneBrand(p.value().Number()), true
 	}
 	return 0, false
@@ -131,9 +133,10 @@ type snode struct {
 	num  float64
 	str  string
 	flag string
-	// big is a BigInt's, which is never changed, and holds no pointer:
-	// what every runtime it is sent to may share.
-	big *BigInt
+	// bigNeg and bigWords hold a serialized BigInt's sign and 64-bit magnitude
+	// limbs, completely independent of any runtime's engine heap.
+	bigNeg   bool
+	bigWords []uint64
 	// props are an object's or an array's enumerable string-keyed
 	// properties, and length an array's length.
 	props  []sprop
@@ -174,7 +177,7 @@ type serializer struct {
 	r      *Runtime
 	codec  *Codec
 	out    *Serialized
-	memory map[*Object]int
+	memory map[Object]int
 	depth  int
 }
 
@@ -186,14 +189,14 @@ const maxCloneDepth = 10000
 // bytes move, and it is detached; a host object is the codec's to transfer.
 // A value that cannot be serialized is a *DataCloneError.
 func (r *Runtime) Serialize(v Value, transfer []Value, codec *Codec) (*Serialized, error) {
-	s := &serializer{r: r, codec: codec, out: &Serialized{}, memory: map[*Object]int{}}
-	var buffers []*Object
+	s := &serializer{r: r, codec: codec, out: &Serialized{}, memory: map[Object]int{}}
+	var buffers []Object
 	for _, t := range transfer {
 		if !t.IsObject() {
 			return nil, &DataCloneError{"Found invalid value in transferList."}
 		}
 		o := t.Object()
-		if b, ok := o.dataOf().(*arrayBufferData); ok && o.class == ClassArrayBuffer && !b.shared {
+		if b, ok := r.objData(o).(*arrayBufferData); ok && r.objClass(o) == ClassArrayBuffer && !b.shared {
 			if _, dup := s.memory[o]; dup {
 				return nil, &DataCloneError{"Transfer list contains duplicate ArrayBuffer"}
 			}
@@ -224,7 +227,7 @@ func (r *Runtime) Serialize(v Value, transfer []Value, codec *Codec) (*Serialize
 	// Only once everything is serialized are the buffers taken: a failure
 	// leaves them where they were.
 	for _, o := range buffers {
-		b := o.dataOf().(*arrayBufferData)
+		b := r.objData(o).(*arrayBufferData)
 		n := &s.out.nodes[s.memory[o]]
 		n.bytes, n.resizable, n.max = b.bytes, b.resizable, b.maxByteLength
 		b.bytes, b.detached = nil, true
@@ -241,13 +244,14 @@ func (s *serializer) add(n snode) int {
 func (s *serializer) value(v Value) (int, error) {
 	switch v.Kind() {
 	case KindUndefined, KindNull, KindBool, KindNumber:
-		return s.add(snode{prim: v.Kind(), num: v.num, str: boolString(v)}), nil
+		return s.add(snode{prim: v.Kind(), num: v.Number(), str: boolString(v)}), nil
 	case KindString:
-		return s.add(snode{prim: KindString, str: v.String().Go()}), nil
+		return s.add(snode{prim: KindString, str: s.r.strGo(v.String())}), nil
 	case KindBigInt:
-		return s.add(snode{prim: KindBigInt, big: v.BigInt()}), nil
+		neg, words := s.r.cloneBigIntParts(v)
+		return s.add(snode{prim: KindBigInt, bigNeg: neg, bigWords: words}), nil
 	case KindSymbol:
-		return 0, &DataCloneError{v.Symbol().String() + " could not be cloned."}
+		return 0, &DataCloneError{s.r.symbolString(v.Symbol()) + " could not be cloned."}
 	}
 	o := v.Object()
 	if i, ok := s.memory[o]; ok {
@@ -259,31 +263,31 @@ func (s *serializer) value(v Value) (int, error) {
 	s.depth++
 	defer func() { s.depth-- }()
 
-	if p := proxyOf(o); p != nil {
-		if p.target != nil && p.target.class == ClassArray {
+	if p := s.r.proxyOf(o); p != nil {
+		if p.target != 0 && s.r.objClass(p.target) == ClassArray {
 			return 0, &DataCloneError{"[object Array] could not be cloned."}
 		}
 		// A proxy of a function is named by the function, as V8 names it.
-		for t := p.target; t != nil; {
-			if tp := proxyOf(t); tp != nil {
+		for t := p.target; t != 0; {
+			if tp := s.r.proxyOf(t); tp != nil {
 				t = tp.target
 				continue
 			}
-			if t.IsCallable() {
-				return 0, &DataCloneError{functionText(t) + " could not be cloned."}
+			if s.r.objIsCallable(t) {
+				return 0, &DataCloneError{s.r.functionText(t) + " could not be cloned."}
 			}
 			// Any other is named by the object it stands for.
 			return 0, &DataCloneError{hostDescribeTarget(s.r, t) + " could not be cloned."}
 		}
 		return 0, &DataCloneError{"#<Object> could not be cloned."}
 	}
-	if o.IsCallable() {
-		return 0, &DataCloneError{functionText(o) + " could not be cloned."}
+	if s.r.objIsCallable(o) {
+		return 0, &DataCloneError{s.r.functionText(o) + " could not be cloned."}
 	}
 	// A host object is branded with how it clones, which its prototype --
 	// that a script may change -- cannot say.
-	brand, branded := o.cloneBrand()
-	if branded && o.class == ClassObject {
+	brand, branded := s.r.cloneBrand(o)
+	if branded && s.r.objClass(o) == ClassObject {
 		switch brand {
 		case CloneUnsupported:
 			return 0, &DataCloneError{"Cannot clone object of unsupported type."}
@@ -298,7 +302,7 @@ func (s *serializer) value(v Value) (int, error) {
 	}
 	// A host package's object that says how it clones is cloned so, and one
 	// that says it cannot be is refused, before the host's codec is asked.
-	if hc, ok := o.dataOf().(HostCloneable); ok && o.class == ClassObject {
+	if hc, ok := s.r.objData(o).(HostCloneable); ok && s.r.objClass(o) == ClassObject {
 		token, ok := hc.CloneToken()
 		if !ok {
 			return 0, s.uncloneable(o)
@@ -308,7 +312,7 @@ func (s *serializer) value(v Value) (int, error) {
 		return i, nil
 	}
 	if s.codec != nil && s.codec.Serialize != nil && (branded ||
-		o.class == ClassError || o.class == ClassObject && o.proto() != s.r.proto.object && o.proto() != nil) {
+		s.r.objClass(o) == ClassError || s.r.objClass(o) == ClassObject && s.r.objProto(o) != s.r.proto.object && s.r.objProto(o) != 0) {
 		token, ok, err := s.codec.Serialize(v)
 		if err != nil {
 			return 0, err
@@ -319,7 +323,7 @@ func (s *serializer) value(v Value) (int, error) {
 			return i, nil
 		}
 	}
-	if branded && o.class == ClassObject {
+	if branded && s.r.objClass(o) == ClassObject {
 		// A host object its host did not serialize has nothing else to it.
 		return 0, &DataCloneError{"Cannot clone object of unsupported type."}
 	}
@@ -327,37 +331,37 @@ func (s *serializer) value(v Value) (int, error) {
 	i := s.add(snode{})
 	s.memory[o] = i
 	n := snode{}
-	switch o.class {
+	switch s.r.objClass(o) {
 	case ClassBooleanWrapper, ClassNumberWrapper, ClassStringWrapper, ClassBigIntWrapper:
-		prim := primitiveOf(o)
+		prim := s.r.primitiveOf(o)
 		n.kind = map[Class]snodeKind{
 			ClassBooleanWrapper: snBooleanObject, ClassNumberWrapper: snNumberObject,
 			ClassStringWrapper: snStringObject, ClassBigIntWrapper: snBigIntObject,
-		}[o.class]
-		n.prim, n.num, n.str = prim.Kind(), prim.num, boolString(prim)
+		}[s.r.objClass(o)]
+		n.prim, n.num, n.str = prim.Kind(), prim.Number(), boolString(prim)
 		switch prim.Kind() {
 		case KindString:
-			n.str = prim.String().Go()
+			n.str = s.r.strGo(prim.String())
 		case KindBigInt:
-			n.big = prim.BigInt()
+			n.bigNeg, n.bigWords = s.r.cloneBigIntParts(prim)
 		}
 	case ClassSymbolWrapper:
 		return 0, &DataCloneError{"[object Symbol] could not be cloned."}
 	case ClassDate:
 		n.kind = snDate
-		d := inlineDate(o)
+		d := s.r.inlineDate(o)
 		if d == nil {
 			return 0, s.uncloneable(o)
 		}
 		n.num = d.Value()
 	case ClassRegExp:
-		d, ok := o.dataOf().(*regexpData)
+		d, ok := s.r.objData(o).(*regexpData)
 		if !ok {
 			return 0, s.uncloneable(o)
 		}
 		n.kind, n.str, n.flag = snRegExp, d.re.Source(), d.re.Flags().String()
 	case ClassArrayBuffer:
-		b, ok := o.dataOf().(*arrayBufferData)
+		b, ok := s.r.objData(o).(*arrayBufferData)
 		if !ok {
 			return 0, s.uncloneable(o)
 		}
@@ -376,8 +380,8 @@ func (s *serializer) value(v Value) (int, error) {
 		n.bytes = append([]byte(nil), b.bytes...)
 		n.resizable, n.max = b.resizable, b.maxByteLength
 	case ClassTypedArray, ClassDataView:
-		var buf *Object
-		switch d := o.dataOf().(type) {
+		var buf Object
+		switch d := s.r.objData(o).(type) {
 		case *typedArrayData:
 			buf, n.elem, n.offset, n.count, n.tracking = d.buffer, d.kind, d.byteOffset, d.fixedLength, d.tracking
 		case *dataViewData:
@@ -385,12 +389,12 @@ func (s *serializer) value(v Value) (int, error) {
 		default:
 			return 0, s.uncloneable(o)
 		}
-		if b, ok := buf.dataOf().(*arrayBufferData); ok && b.detached {
+		if b, ok := s.r.objData(buf).(*arrayBufferData); ok && b.detached {
 			return 0, &DataCloneError{"An ArrayBuffer is detached and could not be cloned."}
 		}
 		// A view its buffer has shrunk out from under is refused, as V8
 		// refuses it, rather than cloned out of bounds.
-		switch d := o.dataOf().(type) {
+		switch d := s.r.objData(o).(type) {
 		case *typedArrayData:
 			if d.outOfBounds() {
 				return 0, s.uncloneable(o)
@@ -407,20 +411,20 @@ func (s *serializer) value(v Value) (int, error) {
 		}
 		n.buffer = bi
 	case ClassMap, ClassSet:
-		m, ok := o.dataOf().(*jsMap)
+		m, ok := s.r.objData(o).(*jsMap)
 		if !ok {
 			return 0, s.uncloneable(o)
 		}
 		// The entries are copied first: serializing one may run a getter
 		// that changes the collection.
 		var entries []mapEntry
-		for _, e := range m.entries {
-			if !e.deleted() {
-				entries = append(entries, e)
+		for i := 0; i < m.entriesLen; i++ {
+			if !m.entryDeleted(i) {
+				entries = append(entries, mapEntry{key: m.entryKey(i), value: m.entryVal(i)})
 			}
 		}
 		n.kind = snMap
-		if o.class == ClassSet {
+		if s.r.objClass(o) == ClassSet {
 			n.kind = snSet
 		}
 		for _, e := range entries {
@@ -429,7 +433,7 @@ func (s *serializer) value(v Value) (int, error) {
 				return 0, err
 			}
 			n.items = append(n.items, k)
-			if o.class == ClassMap {
+			if s.r.objClass(o) == ClassMap {
 				val, err := s.value(e.value)
 				if err != nil {
 					return 0, err
@@ -457,7 +461,7 @@ func (s *serializer) value(v Value) (int, error) {
 		}
 	case ClassObject, ClassMathObject, ClassJSONObject:
 		// Math and JSON are ordinary objects, as far as a clone can tell.
-		if o.class == ClassObject && o.dataOf() != nil && !branded {
+		if s.r.objClass(o) == ClassObject && s.r.objData(o) != nil && !branded {
 			return 0, s.uncloneable(o)
 		}
 		n.kind = snObject
@@ -474,7 +478,7 @@ func (s *serializer) value(v Value) (int, error) {
 
 // uncloneable is the DataCloneError for an object with internal slots
 // nothing knows how to serialize, named as V8 names it.
-func (s *serializer) uncloneable(o *Object) error {
+func (s *serializer) uncloneable(o Object) error {
 	return &DataCloneError{s.r.describeReceiver(o) + " could not be cloned."}
 }
 
@@ -482,13 +486,13 @@ func (s *serializer) uncloneable(o *Object) error {
 // its constructor, "#<Promise>", when it would be converted to a string by
 // Object.prototype.toString, and otherwise as that would, "[object
 // Generator]" -- in both cases reading data properties only.
-func (r *Runtime) describeReceiver(o *Object) string {
+func (r *Runtime) describeReceiver(o Object) string {
 	data := func(key Atom) Value {
-		for p := o; p != nil; p = p.proto() {
-			if proxyOf(p) != nil {
+		for p := o; p != 0; p = r.objProto(p) {
+			if r.proxyOf(p) != nil {
 				return Undefined
 			}
-			if d := p.getOwnVisible(key); d.ok() {
+			if d := r.objGetOwnVisible(p, key); d.ok() {
 				if d.isAccessor() {
 					return Undefined
 				}
@@ -501,7 +505,7 @@ func (r *Runtime) describeReceiver(o *Object) string {
 		// The constructor's own name, as it was made, whatever its name
 		// property now says.
 		if c := data(atomConstructor); c.IsObject() {
-			if fd := c.Object().fn(); fd != nil && fd.name != "" {
+			if fd := r.objFn(c.Object()); fd != nil && fd.name != "" {
 				return "#<" + fd.name + ">"
 			}
 		}
@@ -511,14 +515,14 @@ func (r *Runtime) describeReceiver(o *Object) string {
 		tag = "Object"
 	}
 	if t := data(r.atoms.internSymbol(r.wellKnown.toStringTag)); t.IsString() {
-		tag = t.String().Go()
+		tag = r.strGo(t.String())
 	}
 	return "[object " + tag + "]"
 }
 
 // properties serializes an object's own enumerable string-keyed properties,
 // each read as a script would read it.
-func (s *serializer) properties(o *Object) ([]sprop, error) {
+func (s *serializer) properties(o Object) ([]sprop, error) {
 	keys, err := s.r.ownKeysOf(o, false)
 	if err != nil {
 		return nil, err
@@ -565,7 +569,7 @@ var clonedErrorKinds = map[string]errorKind{
 
 // errorNode serializes an error: its kind as its name says, and its message,
 // stack and cause.
-func (s *serializer) errorNode(o *Object, n *snode) error {
+func (s *serializer) errorNode(o Object, n *snode) error {
 	n.kind = snError
 	this := Obj(o)
 	name, err := s.r.getProp(o, atomName, this)
@@ -573,24 +577,24 @@ func (s *serializer) errorNode(o *Object, n *snode) error {
 		return err
 	}
 	if name.IsString() {
-		n.errKind = clonedErrorKinds[name.String().Go()]
+		n.errKind = clonedErrorKinds[s.r.strGo(name.String())]
 	}
-	if p := o.getOwn(atomMessage); p.ok() && !p.isAccessor() {
+	if p := s.r.objGetOwn(o, atomMessage); p.ok() && !p.isAccessor() {
 		msg, err := s.r.toString(p.value())
 		if err != nil {
 			return err
 		}
-		n.hasMessage, n.str = true, msg.Go()
+		n.hasMessage, n.str = true, s.r.strGo(msg)
 	}
 	stack, err := s.r.getProp(o, atomStack, this)
 	if err != nil {
 		return err
 	}
 	if stack.IsString() {
-		n.hasStack, n.stack = true, stack.String().Go()
+		n.hasStack, n.stack = true, s.r.strGo(stack.String())
 	}
 	causeKey := s.r.atoms.intern("cause")
-	if p := o.getOwn(causeKey); p.ok() && !p.isAccessor() {
+	if p := s.r.objGetOwn(o, causeKey); p.ok() && !p.isAccessor() {
 		ci, err := s.value(p.value())
 		if err != nil {
 			return err
@@ -632,7 +636,7 @@ func (d *deserializer) value(i int) (Value, error) {
 	}
 	n := &d.in.nodes[i]
 	r := d.r
-	var o *Object
+	var o Object
 	switch n.kind {
 	case snPrimitive:
 		v := primitiveValue(r, n)
@@ -653,12 +657,12 @@ func (d *deserializer) value(i int) (Value, error) {
 		}
 		o = v.Object()
 	case snArrayBuffer:
-		o = newObject(r.arrayBufferProto, ClassArrayBuffer)
+		o = d.r.newObj(r.arrayBufferProto, ClassArrayBuffer)
 		bytes := n.bytes
 		if bytes == nil {
 			bytes = []byte{}
 		}
-		o.setData(&arrayBufferData{bytes: bytes, resizable: n.resizable, maxByteLength: n.max})
+		d.r.objSetData(o, &arrayBufferData{bytes: bytes, resizable: n.resizable, maxByteLength: n.max})
 		// Moved bytes belong to this buffer now, and nothing else.
 		n.bytes = nil
 	case snSharedArrayBuffer:
@@ -693,30 +697,30 @@ func (d *deserializer) value(i int) (Value, error) {
 		}
 		buf := bv.Object()
 		if n.dataView {
-			o = newObject(r.intrinsicNamed("DataView"), ClassDataView)
-			o.setData(&dataViewData{buffer: buf, byteOffset: n.offset, byteLength: n.count, tracking: n.tracking})
+			o = d.r.newObj(r.intrinsicNamed("DataView"), ClassDataView)
+			d.r.objSetData(o, &dataViewData{rt: d.r, buffer: buf, byteOffset: n.offset, byteLength: n.count, tracking: n.tracking})
 		} else {
-			o = newObject(r.typedArrayProtos[n.elem], ClassTypedArray)
-			o.setData(r.cacheView(&typedArrayData{buffer: buf, kind: n.elem, byteOffset: n.offset, fixedLength: n.count, tracking: n.tracking}))
+			o = d.r.newObj(r.typedArrayProtos[n.elem], ClassTypedArray)
+			d.r.objSetData(o, r.cacheView(&typedArrayData{buffer: buf, kind: n.elem, byteOffset: n.offset, fixedLength: n.count, tracking: n.tracking}))
 		}
 	case snError:
-		o = newErrorObject(r.proto.nativeErrors[n.errKind])
+		o = d.r.newErrorObject(r.proto.nativeErrors[n.errKind])
 		if n.hasStack {
-			o.setOwnRaw(atomStack, Str(NewString(n.stack)), propWritable|propConfigurable)
+			d.r.objSetOwnRaw(o, atomStack, Str(d.r.newString(n.stack)), propWritable|propConfigurable)
 		}
 		if n.hasMessage {
-			o.setOwnRaw(atomMessage, Str(NewString(r.ownText(n.str))), propWritable|propConfigurable)
+			d.r.objSetOwnRaw(o, atomMessage, Str(d.r.newString(r.ownText(n.str))), propWritable|propConfigurable)
 		}
 	case snMap:
-		o = newObject(r.proto.mapProto, ClassMap)
-		o.setData(newJSMap())
+		o = d.r.newObj(r.proto.mapProto, ClassMap)
+		d.r.objSetData(o, newJSMap(d.r))
 	case snSet:
-		o = newObject(r.proto.setProto, ClassSet)
-		o.setData(newJSMap())
+		o = d.r.newObj(r.proto.setProto, ClassSet)
+		d.r.objSetData(o, newJSMap(d.r))
 	case snArray:
 		o = r.newArrayOfLength(0)
 	default:
-		o = newObject(r.proto.object, ClassObject)
+		o = d.r.newObj(r.proto.object, ClassObject)
 	}
 	d.made[i], d.done[i] = Obj(o), true
 
@@ -729,10 +733,10 @@ func (d *deserializer) value(i int) (Value, error) {
 			if err != nil {
 				return Undefined, err
 			}
-			o.setOwnRaw(r.atoms.intern("cause"), c, propWritable|propConfigurable)
+			d.r.objSetOwnRaw(o, r.atoms.intern("cause"), c, propWritable|propConfigurable)
 		}
 	case snMap, snSet:
-		m := o.dataOf().(*jsMap)
+		m := d.r.objData(o).(*jsMap)
 		step := 1
 		if n.kind == snMap {
 			step = 2
@@ -781,33 +785,61 @@ func primitiveValue(r *Runtime, n *snode) Value {
 	case KindNumber:
 		return Float(n.num)
 	case KindString:
-		return Str(NewString(r.ownText(n.str)))
+		return Str(r.newString(r.ownText(n.str)))
 	case KindBigInt:
-		return Big(n.big)
+		return r.restoreBigIntParts(n.bigNeg, n.bigWords)
 	}
 	return Undefined
 }
 
+func (r *Runtime) cloneBigIntParts(v Value) (bool, []uint64) {
+	if v.isShortBig() {
+		neg, mag := v.shortBigParts()
+		if mag == 0 {
+			return false, nil
+		}
+		return neg, []uint64{mag}
+	}
+	neg, src := r.heap.HeapBigIntParts(heap.Ref(v.heapBigInt()))
+	out := make([]uint64, len(src))
+	copy(out, src)
+	return neg, out
+}
+
+func (r *Runtime) restoreBigIntParts(neg bool, words []uint64) Value {
+	if len(words) == 0 {
+		return shortBigConst(0)
+	}
+	if len(words) == 1 {
+		return r.shortBigMag(neg, words[0])
+	}
+	ref, err := r.heap.AllocHeapBigInt(neg, words)
+	if err != nil {
+		panic(err)
+	}
+	return heapBig(BigInt(ref))
+}
+
 // primitiveOf is the primitive a wrapper object holds.
-func primitiveOf(o *Object) Value {
-	switch d := o.dataOf().(type) {
-	case *String:
-		return Str(d)
+func (r *Runtime) primitiveOf(o Object) Value {
+	switch d := r.objData(o).(type) {
+	case *stringBox:
+		return Str(d.s)
 	case float64:
 		return Float(d)
 	case bool:
 		return Bool(d)
-	case *Symbol:
-		return Sym(d)
-	case *BigInt:
-		return Big(d)
+	case *symbolBox:
+		return Sym(d.sym)
+	case *bigIntBox:
+		return d.v
 	}
 	return Undefined
 }
 
 // functionText is what Function.prototype.toString says of a function.
-func functionText(o *Object) string {
-	fd := o.fn()
+func (r *Runtime) functionText(o Object) string {
+	fd := r.objFn(o)
 	switch {
 	case fd == nil:
 		return "function () { [native code] }"
@@ -818,11 +850,11 @@ func functionText(o *Object) string {
 }
 
 // intrinsicNamed is the current realm's intrinsic prototype of a name.
-func (r *Runtime) intrinsicNamed(name string) *Object {
+func (r *Runtime) intrinsicNamed(name string) Object {
 	for _, in := range r.names {
 		if in.name == name {
 			return in.proto
 		}
 	}
-	return nil
+	return 0
 }

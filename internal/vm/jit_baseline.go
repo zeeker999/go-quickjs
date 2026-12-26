@@ -575,11 +575,11 @@ func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 				}
 				fix = append(fix, blFixup{at, pcBit | (pc + 1)})
 			case blHoleA16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.A())*16)
+				binary.LittleEndian.PutUint32(in(at), uint32(w.A())*8)
 			case blHoleB16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.B())*16)
+				binary.LittleEndian.PutUint32(in(at), uint32(w.B())*8)
 			case blHoleC16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.C())*16)
+				binary.LittleEndian.PutUint32(in(at), uint32(w.C())*8)
 			case blHoleSB:
 				binary.LittleEndian.PutUint32(in(at), uint32(int32(int16(w.B()))))
 			case blHoleSC:
@@ -735,7 +735,7 @@ func (s *jitState) blOnStack(b *jitBaseline) bool {
 	hi := lo + uint64(b.bytes)
 	n := min(max(r.stackHigh, r.stackTop)+bytecode.RFrameRecRegs+1, len(r.stack))
 	for i := range n {
-		if w := math.Float64bits(r.stack[i].num); w >= lo && w < hi {
+		if w := uint64(r.stack[i]); w >= lo && w < hi {
 			return true
 		}
 	}
