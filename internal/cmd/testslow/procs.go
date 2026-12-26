@@ -114,9 +114,28 @@ type batch struct {
 // expression is the -run that picks b's tests.
 func (b batch) expression() string { return "^(" + strings.Join(b.names, "|") + ")$" }
 
+// share is what a process has of the machine.
+type share struct {
+	parallel int    // its parallel tests at once
+	cpus     int    // its GOMAXPROCS, where the environment has none
+	memory   uint64 // its memory limit, GOMEMLIMIT; 0 for none
+}
+
+// env is the variables that tell a process s.
+func (s share) env() []string {
+	var e []string
+	if os.Getenv("GOMAXPROCS") == "" {
+		e = append(e, fmt.Sprintf("GOMAXPROCS=%d", s.cpus))
+	}
+	if s.memory != 0 {
+		e = append(e, fmt.Sprintf("GOMEMLIMIT=%d", s.memory))
+	}
+	return e
+}
+
 // repeat is the command line that runs t again as run ran it: the go test
 // command with the environment's variables that change how the tests run.
-func (b *binary) repeat(t batch, parallel int, limit uint64) string {
+func (b *binary) repeat(t batch, s share) string {
 	var line []string
 	for _, e := range os.Environ() {
 		for _, p := range []string{"QJS_", "QUICKJS_", "WASM_", "GODEBUG=", "GOGC=", "GOMAXPROCS=", "GOARCH=", "CGO_ENABLED="} {
@@ -125,9 +144,7 @@ func (b *binary) repeat(t batch, parallel int, limit uint64) string {
 			}
 		}
 	}
-	if limit != 0 {
-		line = append(line, fmt.Sprintf("GOMEMLIMIT=%d", limit))
-	}
+	line = append(line, s.env()...)
 	line = append(append(append(line, b.g.goCmd...), "test"), b.g.build...)
 	if len(b.g.exec) != 0 {
 		line = append(line, "-exec="+strings.Join(b.g.exec, " "))
@@ -136,7 +153,7 @@ func (b *binary) repeat(t batch, parallel int, limit uint64) string {
 		line = append(line, "-"+strings.TrimPrefix(f, "-test."))
 	}
 	if !b.g.parallel {
-		line = append(line, fmt.Sprintf("-parallel=%d", parallel))
+		line = append(line, fmt.Sprintf("-parallel=%d", s.parallel))
 	}
 	line = append(line, "-run="+t.expression(), b.g.pkg)
 	for i, a := range line {
@@ -369,19 +386,17 @@ func (u *usage) add(ps *os.ProcessState) {
 	}
 }
 
-// run runs t in a process of its own with parallel of its tests at once and
+// run runs t in a process of its own, which has s of the machine, and
 // writes its tests' events to w, an event a write; what the process prints
 // outside its tests comes after them, but for the word that all passed. It
 // gives the process's exit code.
-func (b *binary) run(t batch, parallel int, limit uint64, w io.Writer) (ps *os.ProcessState, err error) {
+func (b *binary) run(t batch, s share, w io.Writer) (ps *os.ProcessState, err error) {
 	args := append([]string{"-test.v=test2json", "-test.paniconexit0"}, b.g.test...)
 	if !b.g.parallel {
-		args = append(args, fmt.Sprintf("-test.parallel=%d", parallel))
+		args = append(args, fmt.Sprintf("-test.parallel=%d", s.parallel))
 	}
 	cmd := b.command(append(args, "-test.run="+t.expression())...)
-	if limit != 0 {
-		cmd.Env = append(os.Environ(), fmt.Sprintf("GOMEMLIMIT=%d", limit))
-	}
+	cmd.Env = append(os.Environ(), s.env()...)
 	conv := exec.Command(b.test2json, "-t", "-p", b.pkg)
 	r, pw, err := os.Pipe()
 	if err != nil {
@@ -449,9 +464,9 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 		defer mu.Unlock()
 		return w.Write(p)
 	})
-	do := func(t batch, parallel int) {
-		limit := b.limit(t.kind, procs)
-		ps, e := b.run(t, parallel, limit, locked)
+	do := func(t batch, s share) {
+		s.memory = b.limit(t.kind, procs)
+		ps, e := b.run(t, s, locked)
 		mu.Lock()
 		defer mu.Unlock()
 		err = errors.Join(err, e)
@@ -471,13 +486,15 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 		}
 		if ps.ExitCode() != 0 {
 			code = 1
-			fmt.Fprintf(w, "a process of %d tests: %s; to repeat it:\n\t%s\n", len(t.names), ps, b.repeat(t, parallel, limit))
+			fmt.Fprintf(w, "a process of %d tests: %s; to repeat it:\n\t%s\n", len(t.names), ps, b.repeat(t, s))
 		}
 	}
 	// Two of a process's parallel tests at once: runtimes on goroutines of
 	// their own are what they are parallel for, and the processes beside it
-	// have the CPUs.
-	parallel := max(2, runtime.NumCPU()/procs)
+	// have the CPUs. GOMAXPROCS is as many: a collection stops and wakes as
+	// many threads, which with every CPU taken wait for each other, and the
+	// tests that force thousands took ten times as long at one a CPU.
+	n := max(2, runtime.NumCPU()/procs)
 	var wg sync.WaitGroup
 	for range procs {
 		wg.Add(1)
@@ -488,7 +505,7 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 				if !ok {
 					return
 				}
-				do(t, parallel)
+				do(t, share{parallel: n, cpus: n})
 				q.ended(t)
 				if b.stopped.Load() {
 					q.end()
@@ -498,7 +515,7 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 	}
 	wg.Wait()
 	if len(last.names) != 0 && !b.stopped.Load() {
-		do(last, 1)
+		do(last, share{parallel: 1, cpus: runtime.NumCPU()})
 	}
 	return code, u, err
 }
