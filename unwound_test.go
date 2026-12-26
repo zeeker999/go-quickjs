@@ -345,3 +345,72 @@ func TestPanicGoesOnWithItsValue(t *testing.T) {
 		}
 	}
 }
+
+// TestPanickedErrorKeepsItsText checks the text of a script's exception a Go
+// function panics with, its call's *Error, once the panic has closed the
+// runtime, which runs nothing to make it, and after Close: the error's name
+// and message, its own or its class's, and its stack, in a host's recover
+// and in ErrInternal's text; and that nothing of the script's runs for one
+// whose name or message is a getter, or that is no error object.
+func TestPanickedErrorKeepsItsText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ throw, want string }{
+		{`new TypeError("mine")`, "TypeError: mine"},
+		{`new Error`, "Error"},
+		{`new (class Mine extends RangeError { constructor() { super("sub"); this.name = "Mine" } })`, "Mine: sub"},
+		{`Object.assign(new Error("m"), { name: "" })`, "m"},
+		{`Object.assign(new Error("m"), { name: 7 })`, "7: m"},
+		{`Object.assign(new Error("m"), { toString() { ran(); return "script's" } })`, "Error: m"},
+		{`Object.defineProperty(new Error, "message", { get() { ran(); return "got" } })`, "<object>"},
+		{`Object.assign(new Error, { message: { toString() { ran(); return "made" } } })`, "<object>"},
+		{`({ toString() { ran(); return "an object's" } })`, "<object>"},
+		{`"a string"`, "a string"},
+	} {
+		t.Run(tc.throw, func(t *testing.T) {
+			t.Parallel()
+			rt := quickjs.New()
+			t.Cleanup(func() { rt.Close() })
+			armed, runs := false, 0
+			rt.Set("ran", func() {
+				if armed {
+					runs++
+				}
+			})
+			rt.Set("boom", func(r *quickjs.Runtime) {
+				_, err := r.Eval(`throw ` + tc.throw)
+				armed = true
+				panic(err)
+			})
+			fn, err := rt.Eval(`(function () { boom() })`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, ok := recoverCall(fn).(*quickjs.Error)
+			if !ok {
+				t.Fatalf("recovered %#v; want the *Error", p)
+			}
+			for _, when := range []string{"recovered", "closed"} {
+				if got := p.Error(); got != tc.want {
+					t.Errorf("%s: %q; want %q", when, got, tc.want)
+				}
+				if strings.HasPrefix(tc.throw, "new TypeError") && !strings.HasPrefix(p.Stack(), tc.want) && !strings.Contains(p.Stack(), " at ") {
+					t.Errorf("%s: stack %q", when, p.Stack())
+				}
+				rt.Close()
+			}
+			if runs != 0 {
+				t.Errorf("the text ran %d functions of the script's", runs)
+			}
+		})
+	}
+	// ErrInternal's text, made after the runtime was closed.
+	rt := quickjs.New()
+	defer rt.Close()
+	rt.Set("boom", func(r *quickjs.Runtime) {
+		_, err := r.Eval(`throw new TypeError("mine")`)
+		panic(err)
+	})
+	if _, err := rt.Eval(`boom()`); !errors.Is(err, quickjs.ErrInternal) || !strings.Contains(err.Error(), "internal error: TypeError: mine\n") {
+		t.Errorf("Eval: %v; want ErrInternal naming the exception", err)
+	}
+}

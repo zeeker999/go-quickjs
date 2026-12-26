@@ -102,6 +102,46 @@ func (r *Runtime) hostBigInt(v Value) (*BigInt, error) {
 	return r.toBigIntOperand(v)
 }
 
+// StoppedErrorText is the text of an error object v, as
+// Error.prototype.toString has it, for a runtime that was stopped or
+// unwound, which runs no function of a script's or of its own to make it:
+// of v's name and message where they are data properties, v's or its
+// chain's. It reports false where they are not, for any other value, and in
+// a runtime that runs, whose script may say what the text is.
+func (r *Runtime) StoppedErrorText(v Value) (string, bool) {
+	if r.stopped == nil && r.unwound == nil || !v.IsObject() || v.Object().class != ClassError {
+		return "", false
+	}
+	text := func(key Atom, missing string) (string, bool) {
+		p, how := r.plainProp(v.Object(), key)
+		if how != propPlain || p.IsObject() {
+			return "", false
+		}
+		if p.IsUndefined() {
+			return missing, true
+		}
+		s, err := r.ToString(p)
+		if err != nil {
+			return "", false
+		}
+		return s.Go(), true
+	}
+	name, ok := text(atomName, "Error")
+	if !ok {
+		return "", false
+	}
+	message, ok := text(atomMessage, "")
+	switch {
+	case !ok:
+		return "", false
+	case name == "":
+		return message, true
+	case message == "":
+		return name, true
+	}
+	return name + ": " + message, true
+}
+
 // unwoundCheck panics, as Go code that script called returns, where r was
 // unwound meanwhile or its frames are not as they were when it was called
 // (depth): a call into r under the code ended abnormally, and the script

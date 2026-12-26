@@ -424,7 +424,17 @@ func wrapThrown(rt *vm.Runtime, err error) error {
 	return err
 }
 
+// Error is the thrown value as a string, as Value's String has it. Of an
+// error object it is the error's name and message also once a panic has
+// broken the runtime (ErrInternal) or its context has stopped it, where
+// they are data properties: a Go function may panic with the *Error of a
+// call it made, and a host report it.
 func (e *Error) Error() string {
+	if rt := e.value.rt; rt != nil {
+		if s, ok := rt.StoppedErrorText(e.value.v); ok {
+			return s
+		}
+	}
 	return e.value.String()
 }
 
