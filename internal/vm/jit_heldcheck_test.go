@@ -63,9 +63,11 @@ func init() {
 				if e.code == nil || e.key.gone() { // which nothing runs any more
 					continue
 				}
-				if _, seen := jitHeldSeen.LoadOrStore(weak.Make(e), true); seen {
+				at := weak.Make(e)
+				if _, seen := jitHeldSeen.LoadOrStore(at, true); seen {
 					continue
 				}
+				runtime.AddCleanup(e, func(at weak.Pointer[jitRegEntry]) { jitHeldSeen.Delete(at) }, at)
 				if bad := jitUnheld(r, e); len(bad) != 0 {
 					name := "a function"
 					if fn := e.key.Value(); fn != nil {
@@ -81,7 +83,11 @@ func init() {
 // jitNumberWords are the constants the compiler told are numbers.
 var jitNumberWords sync.Map
 
-// jitHeldSeen are the codes the check has passed.
+// jitHeldSeen are the codes the check has passed, by their entry's weak
+// pointer, each until the entry is gone (a cleanup of the entry takes its
+// key out), so that it holds the codes alive alone: a key kept for every
+// code the package's tests compile would be marked by every collection
+// after it.
 var jitHeldSeen sync.Map
 
 // jitConstants has the constants of each code placed, by its jit.SSACode's
