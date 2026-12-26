@@ -64,8 +64,12 @@ type event struct {
 	Output  string
 }
 
+// unended is the action of a test that began and has no end: its process
+// ended in it, or beside it.
+const unended = "not ended"
+
 // result is a top-level test's end: its package, name, seconds and how it
-// ended (pass, fail or skip).
+// ended (pass, fail or skip, or unended).
 type result struct {
 	pkg, test, action string
 	elapsed           float64
@@ -212,7 +216,8 @@ func run(cmd *exec.Cmd, want []string, r report, stdout io.Writer) (int, error) 
 // relay copies the tests' output in r to w, as go test without -json
 // prints it -- verbose, as go test -v does: every test's; else a test's
 // only where it fails or never ends, a panic's or a timeout's, each kept
-// apart until then -- and returns how each top-level test ended. With each,
+// apart until then -- and returns how each top-level test ended, of one that
+// did not, unended. With each,
 // a top-level test that passes or is skipped is a line too, as one that fails
 // is, and what is written is not kept back for more.
 func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
@@ -265,9 +270,18 @@ func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
 			}
 		}
 	}
+	ended := map[[2]string]bool{}
+	for _, r := range results {
+		ended[[2]string{r.pkg, r.test}] = true
+	}
 	for _, k := range order {
 		if b := held[k]; b != nil {
 			bw.WriteString(b.String())
+			k[1], _, _ = strings.Cut(k[1], "/")
+			if !ended[k] {
+				ended[k] = true
+				results = append(results, result{pkg: k[0], test: k[1], action: unended})
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {

@@ -93,46 +93,34 @@ func TestPlanAndQueue(t *testing.T) {
 	}
 }
 
-// The processes run each of a package's tests once between them, whole and
-// in shards, those of -run alone where the command has one; a test that fails
-// or ends its process fails the run and is said, with what it printed, and
-// the tests that did not run for it.
-func TestProcsRunEveryTestOnce(t *testing.T) {
-	t.Parallel()
+// procsModule writes a module of one package, p, in a directory of its own:
+// 47 tests, of which TestBad does what bad says. It gives the go test command
+// that runs it.
+func procsModule(t *testing.T, bad string) []string {
+	t.Helper()
 	dir := t.TempDir()
-	write := func(name, s string) string {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	write("go.mod", "module p\n\ngo 1.25\n")
 	src := `package p
 
 import (
 	"flag"
-	"fmt"
 	"os"
 	"testing"
+	"time"
 )
+
+var _ = os.Args
+var _ = time.Now
 
 func TestLong(t *testing.T)   { t.Run("sub", func(t *testing.T) { t.Parallel() }) }
 func TestLonger(t *testing.T) { t.Skip() }
 func TestClock(t *testing.T)  {}
 func TestShort(t *testing.T) {
-	if !testing.Short() || os.Getenv("P") != "" || flag.Lookup("test.parallel").Value.String() != "3" {
+	if !testing.Short() || flag.Lookup("test.parallel").Value.String() != "3" {
 		t.Error("the flags")
 	}
 }
 func TestBad(t *testing.T) {
-	if s := os.Getenv("TESTSLOW_BAD"); s == "fail" {
-		t.Error("oops")
-	} else if s == "exit" {
-		fmt.Println("gone")
-		os.Exit(7)
-	}
+	` + bad + `
 }
 func TestBadToo(t *testing.T) {}
 func FuzzSeeds(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
@@ -140,32 +128,48 @@ func FuzzSeeds(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
 	for i := range 40 {
 		src += fmt.Sprintf("func Test%d(t *testing.T) { t.Parallel() }\n", i)
 	}
-	write("p_test.go", src)
-	times := write("times.txt", "TestLonger 9\nTestLong 5 big\nTestClock 3 alone\nTestGone 1\n")
-	cmd := func(more ...string) []string {
-		return append([]string{"go", "-C", dir, "test", "-json", "-short", "-parallel", "3", "-count=1", "."}, more...)
-	}
-	each := func(args []string, shards ...string) (ran map[string]int, out string, errs []string) {
-		t.Helper()
-		ran = map[string]int{}
-		var all strings.Builder
-		for _, which := range shards {
-			sum := filepath.Join(t.TempDir(), "summary.md")
-			code, err := runTests(args, 3, procsOptions{which: which, times: times, memory: 1 << 32}, report{n: 10, title: "p", each: true, path: sum}, &all, new(atomic.Bool))
-			if code != 0 || err != nil {
-				errs = append(errs, fmt.Sprintf("%d %v", code, err))
-			}
-			if b, err := os.ReadFile(sum); err != nil || !strings.Contains(string(b), "3 processes at once took ") {
-				t.Errorf("summary %q, %v", b, err)
-			}
+	for name, s := range map[string]string{"go.mod": "module p\n\ngo 1.25\n", "p_test.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		for _, m := range regexp.MustCompile(`(?m)^--- (?:PASS|SKIP|FAIL): (\S+)`).FindAllStringSubmatch(all.String(), -1) {
-			ran[m[1]]++
-		}
-		return ran, all.String(), errs
 	}
+	return []string{"go", "-C", dir, "test", "-json", "-short", "-parallel", "3", "-count=1", "-timeout", "10s", "."}
+}
+
+// procsRun is runTests of args in three processes, a run a shard of shards:
+// how often each test ended, what the runs wrote and how they failed.
+func procsRun(t *testing.T, args []string, shards ...string) (ran map[string]int, out string, errs []string) {
+	t.Helper()
+	dir := t.TempDir()
+	times := filepath.Join(dir, "times.txt")
+	if err := os.WriteFile(times, []byte("TestLonger 9\nTestLong 5 big\nTestClock 3 alone\nTestGone 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ran = map[string]int{}
+	var all strings.Builder
+	for i, which := range shards {
+		sum := filepath.Join(dir, fmt.Sprint("summary", i))
+		code, err := runTests(args, 3, procsOptions{which: which, times: times, memory: 1 << 32}, report{n: 10, title: "p", each: true, path: sum}, &all, new(atomic.Bool))
+		if code != 0 || err != nil {
+			errs = append(errs, fmt.Sprintf("%d %v", code, err))
+		}
+		if b, err := os.ReadFile(sum); err != nil || !strings.Contains(string(b), "3 processes at once took ") {
+			t.Errorf("summary %q, %v", b, err)
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?m)^--- (?:PASS|SKIP|FAIL): (\S+)`).FindAllStringSubmatch(all.String(), -1) {
+		ran[m[1]]++
+	}
+	return ran, all.String(), errs
+}
+
+// The processes run each of a package's tests once between them, whole and
+// in shards, and those of -run alone where the command has one.
+func TestProcsRunEveryTestOnce(t *testing.T) {
+	t.Parallel()
+	args := procsModule(t, "")
 	for _, shards := range [][]string{{""}, {"1/2", "2/2"}} {
-		ran, out, errs := each(cmd(), shards...)
+		ran, out, errs := procsRun(t, args, shards...)
 		if len(ran) != 47 || len(errs) != 0 || strings.Contains(out, "PASS\n") || strings.Count(out, "\nok  \tp\t") != len(shards) {
 			t.Errorf("%d tests ran, %v:\n%s", len(ran), errs, out)
 		}
@@ -175,25 +179,48 @@ func FuzzSeeds(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
 			}
 		}
 	}
-	if ran, _, errs := each(cmd("-run", "Long|Clock", "-skip", "Longer"), ""); len(ran) != 2 || ran["TestLong"] != 1 || ran["TestClock"] != 1 || len(errs) != 0 {
+	args = append(args, "-run", "Long|Clock", "-skip", "Longer")
+	if ran, _, errs := procsRun(t, args, ""); len(ran) != 2 || ran["TestLong"] != 1 || ran["TestClock"] != 1 || len(errs) != 0 {
 		t.Errorf("-run: %v, %v", ran, errs)
 	}
-	if _, err := os.Stat("/usr/bin/env"); err != nil {
-		return
-	}
-	for how, want := range map[string][2]string{
-		"fail": {"    p_test.go:23: oops\n--- FAIL: TestBad ", "[1 <nil>]"},
-		"exit": {"gone\n", "[1 "},
+}
+
+// A test that fails, panics, hangs past the timeout, ends its process or has
+// it killed, as a system out of memory does, fails the run. What it printed
+// is there, its name, and the command that repeats its process; every test
+// outside its process has run.
+func TestProcsFail(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, bad string
+		prints    string
+		ends      bool
+	}{
+		{"fails", `t.Error("oops")`, "p_test.go:22: oops\n--- FAIL: TestBad ", true},
+		{"panics", `panic("oops")`, "panic: oops", false},
+		{"hangs", `time.Sleep(time.Hour)`, "panic: test timed out after 10s", false},
+		{"exits", `println("oops"); os.Exit(7)`, "oops\n", false},
+		{"killed", `println("oops"); p, _ := os.FindProcess(os.Getpid()); p.Kill(); select {}`, "oops\n", false},
 	} {
-		args := cmd()
-		args = append(args, "-exec", "env TESTSLOW_BAD="+how)
-		_, out, errs := each(args, "")
-		if !strings.Contains(out, want[0]) || !strings.HasPrefix(fmt.Sprint(errs), want[1]) || !strings.Contains(out, "\nFAIL\tp\t") || !regexp.MustCompile(`(?m); to repeat it:\n\t.*GOMEMLIMIT=1073741824 go -C .* test -exec='env TESTSLOW_BAD=`).MatchString(out) {
-			t.Errorf("%s: %v\n%s", how, errs, out)
-		}
-		if how == "exit" && !strings.Contains(fmt.Sprint(errs), "TestBad") {
-			t.Errorf("the tests that did not run: %v", errs)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ran, out, errs := procsRun(t, procsModule(t, c.bad), "")
+			if !strings.Contains(out, c.prints) || !strings.Contains(out, "\nFAIL\tp\t") {
+				t.Errorf("output:\n%s", out)
+			}
+			if !regexp.MustCompile(`; to repeat it:\n\t.*GOMEMLIMIT=1073741824 go -C .* test -short -parallel=3 -count=1 -timeout=10s -run='\^\(.*\bTestBad\b.*\)\$' \.\n`).MatchString(out) {
+				t.Errorf("no command to repeat it:\n%s", out)
+			}
+			if len(errs) != 1 || !strings.HasPrefix(errs[0], "1 ") {
+				t.Fatalf("the run's failure: %q", errs)
+			}
+			if named := regexp.MustCompile(`began and did not end: .*\bTestBad\b`).MatchString(errs[0]); named == c.ends && !(c.ends && ran["TestBad"] == 1) {
+				t.Errorf("TestBad is not named: %q", errs)
+			}
+			if len(ran) < 40 || ran["TestLong"] != 1 || ran["TestClock"] != 1 {
+				t.Errorf("only %d tests ran: %v", len(ran), ran)
+			}
+		})
 	}
 }
 

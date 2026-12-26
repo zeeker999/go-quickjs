@@ -323,20 +323,27 @@ func dealt(w io.Writer, names []string, times []timed, k, n int, timesPath strin
 }
 
 // notRun is an error naming the tests of want that results, how each test
-// that ran ended, has not.
+// that ran ended, has no end of: those that began first.
 func notRun(want []string, results []result) error {
-	ran := map[string]bool{}
+	how := map[string]string{}
 	for _, r := range results {
-		ran[r.test] = true
+		how[r.test] = r.action
 	}
-	var missing []string
+	var begun, missing []string
 	for _, name := range want {
-		if !ran[name] {
+		switch how[name] {
+		case unended:
+			begun = append(begun, name)
+		case "":
 			missing = append(missing, name)
 		}
 	}
-	if len(missing) == 0 {
-		return nil
+	var errs []error
+	if len(begun) != 0 {
+		errs = append(errs, fmt.Errorf("%d of the %d tests to run began and did not end: %s", len(begun), len(want), strings.Join(begun, " ")))
 	}
-	return fmt.Errorf("%d of the %d tests to run did not: %s", len(missing), len(want), strings.Join(missing, " "))
+	if len(missing) != 0 {
+		errs = append(errs, fmt.Errorf("%d of the %d tests to run did not: %s", len(missing), len(want), strings.Join(missing, " ")))
+	}
+	return errors.Join(errs...)
 }
