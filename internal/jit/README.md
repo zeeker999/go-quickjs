@@ -3532,9 +3532,9 @@ saving the number's load. That cache and `keyAtoms`, the key strings' atoms,
 whose sets strings' addresses pick too, still leave runs apart: the in
 operator's misses that go to Go differ by a few from run to run (Web Tooling's
 babel fills its cache 245 to 251 times), and with them a function's entries and
-the levels Go takes over. `jitPlainSet` also hashes addresses, the leaves', a
-filter whose false positives `jitGoCallPlain` refuses, which changes nothing a
-run computes. `TestCachesHashShapesByNumber` holds the places of the entries in
+the levels Go takes over. `jitPlainSet` also hashes references, the leaves' and
+Math's functions', a filter whose false positives `jitGoCallPlain` refuses,
+which changes nothing a run computes. `TestCachesHashShapesByNumber` holds the places of the entries in
 each cache that hashes numbers equal across processes whose heaps differ. The
 megamorphic cache (`abi.MegaSet`) hashes the number a shape has in the heap's
 table of shapes, which the probe has from the receiver's header: a shape's
@@ -6120,6 +6120,17 @@ applies G without a frame (the VM's `jitPlainCall`, `jitViaLeafSeen`,
 `jitLearned`'s `viaLeaves`), at the code's own level, its first G only;
 one that also called a function of the script's natively -- through
 `call` too, learned at its exits -- stays the general way.
+
+**Math's functions, called by Go.** A call the code does not make itself --
+its site learned another function, as one of `(k or Math.max)(a, b, c)`
+does -- of one of the realm's Math functions, told by the function called
+whatever its name, Go makes without a frame where every argument is a
+number (`jitPlainMath`, `mathOfNumbers`): a conversion could run code, and
+goes the way with a frame. The first at each call of the code's goes that
+way too, which fills the site's cache, from which the code compiled again
+learns the function. A spread call of one, `Math.max(...a)`, Go makes so
+where a's elements are numbers and iterating it runs nothing
+(`jitSpreadMath`).
 
 **On the register frame.** A call Go makes for native code -- a call's site
 that has no native target, a construction, a getter or setter not inlined --
