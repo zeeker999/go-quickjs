@@ -1,9 +1,11 @@
 # The tests of internal/vm that take most of its run under the JIT's stress, by
-# which internal/cmd/testslow's -shard splits that run in CI:
-# each that takes 2 seconds or more of a run on 4 CPUs, a parallel test's
-# seconds a quarter of what it and its subtests take, since four run at once.
-# A test that is not here is in a shard all the same, by its name. The times
-# need no upkeep but where the shards' jobs no longer take about as long.
+# which internal/cmd/testslow shares that run out in CI, between jobs (-shard)
+# and between a job's processes (-procs): each that takes 2 seconds or more,
+# and those of a kind, the third word (testslow's documentation): "big", of
+# gigabytes; "alone", which reads time against a deadline or sets GOMAXPROCS;
+# "source", of the source and the toolchain. A test that is not here runs all
+# the same. The times need no upkeep but where the shards' jobs no longer
+# take about as long.
 TestJITGeneratorRecursionDepth 36.4
 TestJITCompileLinear 35.9 big
 TestJITLazyAnswersOfCalls 26.1

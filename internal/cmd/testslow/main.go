@@ -36,6 +36,26 @@
 // test of the shard ran. A name in -times that is no test of the build is said
 // and left out; TestTimesAreTests fails for one that is no test of any. With
 // -plan it says what each shard has, and runs nothing.
+//
+// With -procs N it builds the package's test binary once and runs its tests,
+// or the shard's, in N processes at once, -1 for one a CPU:
+//
+//	go run ./internal/cmd/testslow -procs -1 -times .github/vm-stress-times.txt -- go test -json -tags quickjs_jit ./internal/vm
+//
+// What a serial test must have to itself is most often the process's -- the
+// collector's percent, a hook, a count -- so that tests serial for that run
+// beside each other so, and each process holds a part of what the tests leave
+// on the heap, which each of its collections marks. A test of the times' file
+// has a process of its own, begun the longest first; the others are shared
+// out in small lots as processes end. The file's third word is a test's kind:
+// "big", one of gigabytes, no two of which run at once; "alone", one that
+// reads time against a deadline or sets GOMAXPROCS, which run one after
+// another once every other test has ended (TestClockTestsRunAlone fails for
+// one internal/vm has and the file does not); "source", one of the source and
+// the toolchain, which -switched leaves out. -memory gives the processes a
+// memory limit each, their shares of so many GB. The run fails unless every
+// test the binary lists, and -run and -skip pick, has ended; a process that
+// fails is followed by the command that repeats it.
 package main
 
 import (
