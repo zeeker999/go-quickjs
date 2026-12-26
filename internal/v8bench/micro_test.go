@@ -744,3 +744,18 @@ func TestMathOrFunctionMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+// TestArraySpreadHolesMicrobenchmark checks the result of the test of a
+// spread of holes, Node's.
+func TestArraySpreadHolesMicrobenchmark(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	v, err := rt.Eval(`array_spread_holes(3) + ':' + global_res + ':' + Object.keys(global_res).length`)
+	if err != nil || v.String() != "3:2,1,,3,4,,6,7,8:9" {
+		t.Fatalf("got %v, %v", v, err)
+	}
+}

@@ -7918,3 +7918,13 @@ function math_number_or_string(n)
     global_res = Math.round(s);
     return n;
 }
+
+/* array_spread's array with holes among its elements */
+function array_spread_holes(n)
+{
+    var ref = [1, , 3, 4, , 6, 7, 8], j, a;
+    for (j = 0; j < n; j++)
+        a = [j, ...ref];
+    global_res = a;
+    return n;
+}
