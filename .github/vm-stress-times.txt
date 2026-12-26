@@ -5,19 +5,19 @@
 # A test that is not here is in a shard all the same, by its name. The times
 # need no upkeep but where the shards' jobs no longer take about as long.
 TestJITGeneratorRecursionDepth 36.4
-TestJITCompileLinear 35.9
+TestJITCompileLinear 35.9 big
 TestJITLazyAnswersOfCalls 26.1
 TestJITPushKeepsElementsRead 24.5
 TestJITConversionsBreakCode 18.6
 TestJITFrameRoomAtLoopStart 17.7
-TestRegNativeGenerated 17.6
-TestStrAppendRandom 15.5
+TestRegNativeGenerated 17.6 source
+TestStrAppendRandom 15.5 big
 TestJITCallsKeepOperands 14.9
-TestJITBreakingUses 14.0
+TestJITBreakingUses 14
 TestJITGivenClosuresAllocate 13.2
-TestJITArgumentsOutRandom 13.0
+TestJITArgumentsOutRandom 13
 TestJITIdleBurstsCompile 11.5
-TestJITSameWorkWhileMarking 10.8
+TestJITSameWorkWhileMarking 10.8 big
 TestJITAnswerUnderAView 10.6
 TestJITRehomeAtPolls 10.3
 TestJITBreakingFirstCalls 9.4
@@ -25,33 +25,34 @@ TestJITArrowThisAllocate 9.1
 TestJITRegStressAgrees 9.1
 TestJITEscapeRandom 8.9
 TestEdgeClockFallsByEdgesRun 8.6
-TestIntendedInlining 8.2
+TestIntendedInlining 8.2 source
 TestJITRegRealmsWithinTheBudgetClocked 8.1
-TestBaselineRoutinesGenerated 8.0
-TestRegLoopIsSmall 7.6
+TestBaselineRoutinesGenerated 8 source
+TestRegLoopIsSmall 7.6 source
 TestStringCutsUnderALimit 6.9
 TestJITSuperRetry 6.8
-TestJITDifferentialRandom 6.6
+TestJITDifferentialRandom 6.6 alone
 TestJITParkedPoolsOfInlinedCallees 6.6
 TestJITStrAppend 6.3
 TestJITLiteralsUpvalueAddsPushes 6.1
 TestJITTailGiveKeepsOperands 6.1
-TestJITLongCode 5.7
+TestJITLongCode 5.7 big
 TestJITSSAGoCalls 5.6
 TestBridgeStackClosureHeld 5.3
 TestJITSpillMore 5.2
-TestJITLongCodeCompilesARM64 4.6
-TestStringRoutinesGenerated 4.6
-TestTypedArrayFromEndlessIterable 4.5
-TestRegExpRoutinesGenerated 4.4
+TestHotCodeIsPlain 5 source
+TestJITLongCodeCompilesARM64 4.6 big
+TestStringRoutinesGenerated 4.6 source
+TestTypedArrayFromEndlessIterable 4.5 big
+TestRegExpRoutinesGenerated 4.4 source
 TestJITMixedConstructors 4.3
 TestAsmJITInlinedExits 4.2
 TestBaselineDifferential 4.2
 TestJITOperators 4.1
 TestSharedArrayLiteralMetered 4.1
-TestJITCapturedBindingsFoundAgain 4.0
-TestJITKeptArgumentsKinds 4.0
-TestJITViewArgumentsUnderCollection 4.0
+TestJITCapturedBindingsFoundAgain 4
+TestJITKeptArgumentsKinds 4
+TestJITViewArgumentsUnderCollection 4
 TestJITLoweringsOnlyInRoom 3.8
 TestArrayRoomRandom 3.7
 TestJITSpillMoreCompiles 3.5
@@ -62,10 +63,11 @@ TestJITPrototypeElementUnderNumberLoop 3.2
 TestJITShapeReruns 3.2
 TestJITLoopCallbackOwnName 3.1
 TestJITMeterCountsNativeValues 3.1
-TestJITCallStateLiveInSets 3.0
-TestJITCompileWork 3.0
+TestBigIntStringLimit 3 big
+TestJITCallStateLiveInSets 3
+TestJITCompileWork 3
 TestJITCompareNumbersAfterOtherKinds 2.9
-TestJITDifferentialCallbacksRandom 2.9
+TestJITDifferentialCallbacksRandom 2.9 alone
 TestProgramRerunsMakingUpKeys 2.9
 TestJITArrowGetterAgrees 2.8
 TestJITFinallyScope 2.8
@@ -77,10 +79,37 @@ TestStringCutLoopStaysLinear 2.6
 TestNumberFormattingMatchesExactDigits 2.5
 TestJITShownFrameClosures 2.3
 TestBridgeTailKeptArguments 2.2
-TestGCYieldAutoBacksOff 2.2
+TestGCYieldAutoBacksOff 2.2 alone
 TestJITOperatorSweep 2.2
 TestJITCompareKeepsOperands 2.1
-TestJITDifferentialKeptRandom 2.1
+TestJITDifferentialKeptRandom 2.1 alone
 TestJITProtoElementsMidLoop 2.1
 TestShapeAfterReruns 2.1
 TestShapeTreeNeverFull 2.1
+TestGCYieldEndsUnderBackToBackCollections 1.5 alone
+TestCompilerApart 1 source
+TestRegTypedLoopIsSmall 1 source
+TestStrAppend 1 big
+TestBridgeStackInterrupted 0.2 alone
+TestGCYieldAutoBackoffCarries 0.2 alone
+TestGCYieldAutoCleanVerdictResets 0.2 alone
+TestGCYieldAutoCoarseClock 0.2 alone
+TestGCYieldAutoWaits 0.2 alone
+TestGCYieldAutoWaitsThePhaseOut 0.2 alone
+TestGCYieldExplicitIgnoresBackoff 0.2 alone
+TestGCYieldNotAtTwoP 0.2 alone
+TestGCYieldOff 0.2 alone
+TestGCYieldOnlyWhileMarking 0.2 alone
+TestGCYieldReadsGOMAXPROCS 0.2 alone
+TestGCYieldWaitsWhileMarking 0.2 alone
+TestGCYieldWithJIT 0.2 alone
+TestGCYieldWithTheCollector 0.2 alone
+TestJITClosedArena 0.2 alone
+TestJITPoolObjectsTreeFull 0.2 alone
+TestJITRunWatchSaysWhere 0.2 alone
+TestJITRunWithinSaysWhy 0.2 alone
+TestProgramRerunsLetGo 0.2 alone
+TestShapeBudgetRealms 0.2 alone
+TestShapeSweepPause 0.2 alone
+TestSnapshotGenerated 0.2 source
+TestLayoutLock 0.1 source

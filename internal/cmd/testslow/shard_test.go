@@ -21,7 +21,7 @@ func TestPlanShards(t *testing.T) {
 	for i := range len(lastName) {
 		names = append(names, "TestEnds"+lastName[i:i+1])
 	}
-	times := []timed{{"TestSlow", 3}, {"TestSlowest", 9}, {"TestGone", 100}, {"TestSlower", 5}, {"TestSlow2", 3}}
+	times := []timed{{"TestSlow", 3, ""}, {"TestSlowest", 9, ""}, {"TestGone", 100, ""}, {"TestSlower", 5, ""}, {"TestSlow2", 3, ""}}
 	for n := 1; n <= 9; n++ {
 		shards, gone := planShards(names, times, n)
 		in, err := split(names, shards)
@@ -121,7 +121,7 @@ func TestTimesAreTests(t *testing.T) {
 func TestReadTimes(t *testing.T) {
 	t.Parallel()
 	got, err := readTimes(strings.NewReader("# a comment\r\n\r\nTestA 2.5\r\nFuzzB 1\n"))
-	if err != nil || !slices.Equal(got, []timed{{"TestA", 2.5}, {"FuzzB", 1}}) {
+	if err != nil || !slices.Equal(got, []timed{{"TestA", 2.5, ""}, {"FuzzB", 1, ""}}) {
 		t.Errorf("%v, %v", got, err)
 	}
 	for in, want := range map[string]string{
@@ -195,14 +195,14 @@ func FuzzSeeds(f *testing.F)    { f.Add(1); f.Fuzz(func(t *testing.T, i int) {})
 		}
 		sum := filepath.Join(t.TempDir(), "summary.md")
 		var out strings.Builder
-		if code, err := run(exec.Command(cmd[0], cmd[1:]...), want, 10, "p", false, true, &out, sum); code != 0 || err != nil {
+		if code, err := run(exec.Command(cmd[0], cmd[1:]...), want, report{n: 10, title: "p", each: true, path: sum}, &out); code != 0 || err != nil {
 			t.Errorf("shard %d: exit %d, %v\n%s", k, code, err, &out)
 		}
 		for _, m := range regexp.MustCompile(`(?m)^--- (?:PASS|SKIP): (\S+)`).FindAllStringSubmatch(out.String(), -1) {
 			ran[m[1]]++
 		}
-		_, err = run(exec.Command(cmd[0], cmd[1:]...), append(want, "TestLeftOut"), 10, "p", false, true, io.Discard, sum)
-		if want := fmt.Sprintf("1 of the shard's %d tests did not run: TestLeftOut", len(want)+1); fmt.Sprint(err) != want {
+		_, err = run(exec.Command(cmd[0], cmd[1:]...), append(want, "TestLeftOut"), report{n: 10, title: "p", each: true, path: sum}, io.Discard)
+		if want := fmt.Sprintf("1 of the %d tests to run did not: TestLeftOut", len(want)+1); fmt.Sprint(err) != want {
 			t.Errorf("shard %d without a test of its: %v, want %s", k, err, want)
 		}
 	}

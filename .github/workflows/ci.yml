@@ -162,7 +162,9 @@ jobs:
           CGO_ENABLED: "0"
           QUICKJS_REQUIRE_JIT: "1"
           QJS_JIT_STRESS: threshold,budget=3,deopt=7,background=3
-        run: go run ./internal/cmd/testslow -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm .
+        run: |
+          go run ./internal/cmd/testslow -procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm
+          go test -tags quickjs_jit -count=1 -timeout 25m .
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
@@ -404,17 +406,23 @@ jobs:
           # process group to interrupt.
           set -m -o pipefail
           testslow="$RUNNER_TEMP/testslow"
+          memory=${{ runner.os == 'macOS' && 6 || 14 }}
           go build -o "$testslow" ./internal/cmd/testslow
           execution() {
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
               go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native &&
-              "$testslow" -each -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native'
+              go test -tags quickjs_jit -count=1 -timeout=10m . -run 'JIT|Native' &&
+              "$testslow" -each -procs -1 -memory "$memory" -times .github/vm-stress-times.txt -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=25m ./internal/vm -run 'JIT|Native'
           }
           cross_checks() {
-            "$testslow" -each -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+            local run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
+            go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" &&
+              "$testslow" -each -procs -1 -memory "$memory" -times .github/vm-stress-times.txt -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=25m ./internal/vm -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           checkptr() {
-            "$testslow" -each -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=${{ matrix.os == 'macos-15' && '50m' || '40m' }} ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+            local run='JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart'
+            go test -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=10m ./internal/jit/... ./internal/regexp . -run "$run" &&
+              "$testslow" -each -procs -1 -memory "$memory" -times .github/vm-stress-times.txt -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=25m ./internal/vm -run "$run" -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           case "$LANES" in
             execution) native=execution lifetimes= ;;
@@ -555,7 +563,7 @@ jobs:
           stress="QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7"
           vm=()
           if [ "$RUNNER_OS" = macOS ]; then
-            vm=("the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm")
+            vm=("the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -procs -1 -memory 6 -times .github/vm-stress-times.txt -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm")
           fi
           bash .github/lanes.sh ${vm[@]+"${vm[@]}"} \
             "test262 under stress, then the spec scripts" "
@@ -638,7 +646,7 @@ jobs:
           QJS_TEST_BROKENCHECKS: "1"
         run: |
           if [ "$RUNNER_OS" = Linux ]; then export QJS_TEST_WORDCHECKS=1; fi
-          go run ./internal/cmd/testslow -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm
+          go run ./internal/cmd/testslow -procs -1 -memory 14 -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm
 
   # Code the runners' CPUs would not choose, on runners that would: the
   # JIT's jumps padded off 32-byte boundaries as on Intel cores with the
@@ -713,7 +721,7 @@ jobs:
       - name: Test the VM's short tests, a shard of them
         if: ${{ matrix.shard }}
         shell: bash
-        run: go run ./internal/cmd/testslow -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "short tests, ${{ matrix.variant }}, the VM's ${{ matrix.shard }}" -- go test -json -exec "env GODEBUG=${{ matrix.godebug }}" -tags quickjs_jit -short -count=1 -timeout 25m ./internal/vm
+        run: go run ./internal/cmd/testslow -procs -1 -memory 14 -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "short tests, ${{ matrix.variant }}, the VM's ${{ matrix.shard }}" -- go test -json -exec "env GODEBUG=${{ matrix.godebug }}" -tags quickjs_jit -short -count=1 -timeout 25m ./internal/vm
 
       - name: Test the other packages' short tests
         if: ${{ matrix.others }}

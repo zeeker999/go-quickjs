@@ -22,10 +22,12 @@ type shard struct {
 	seconds   float64 // what the tests of the times' file in it take
 }
 
-// timed is a test of the times' file: how many seconds of a run's it takes.
+// timed is a test of the times' file: how many seconds of a run's it takes,
+// and its kind -- big, alone or source -- where the file has one.
 type timed struct {
 	name    string
 	seconds float64
+	kind    string
 }
 
 // lastName is every character but a test's name's last can be, of the
@@ -142,8 +144,22 @@ func split(names []string, shards []shard) ([][]string, error) {
 	return in, errors.Join(errs...)
 }
 
-// readTimes reads a times' file: a test's name and its seconds a line, but
-// for empty lines and those that begin with #.
+// readTimesFile is readTimes of the file path.
+func readTimesFile(path string) ([]timed, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	times, err := readTimes(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return times, nil
+}
+
+// readTimes reads a times' file: a test's name, its seconds and, of one that
+// has one, its kind a line, but for empty lines and those that begin with #.
 func readTimes(r io.Reader) ([]timed, error) {
 	var times []timed
 	seen := map[string]bool{}
@@ -152,6 +168,13 @@ func readTimes(r io.Reader) ([]timed, error) {
 		f := strings.Fields(sc.Text())
 		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
 			continue
+		}
+		kind := ""
+		if len(f) == 3 {
+			if kind = f[2]; kind != big && kind != alone && kind != source {
+				return nil, fmt.Errorf("line %d: %q is no kind of test", line, kind)
+			}
+			f = f[:2]
 		}
 		if len(f) != 2 {
 			return nil, fmt.Errorf("line %d: %q is not a test's name and its seconds", line, sc.Text())
@@ -167,7 +190,7 @@ func readTimes(r io.Reader) ([]timed, error) {
 			return nil, fmt.Errorf("line %d: %s is there twice", line, f[0])
 		}
 		seen[f[0]] = true
-		times = append(times, timed{f[0], s})
+		times = append(times, timed{f[0], s, kind})
 	}
 	return times, sc.Err()
 }
@@ -236,13 +259,9 @@ func listTests(args []string) ([]string, error) {
 // "k/n", the times in the file timesPath, and the tests they pick. It says
 // on w what every shard has.
 func pickShard(w io.Writer, args []string, which, timesPath string) (cmd, want []string, err error) {
-	k, n := 0, 0
-	if a, b, ok := strings.Cut(which, "/"); ok {
-		k, _ = strconv.Atoi(a)
-		n, _ = strconv.Atoi(b)
-	}
-	if k < 1 || k > n || n > 9 {
-		return nil, nil, fmt.Errorf("-shard %q is not one as 1/2", which)
+	k, n, err := parseShard(which)
+	if err != nil {
+		return nil, nil, err
 	}
 	list, err := listCommand(args)
 	if err != nil {
@@ -250,23 +269,45 @@ func pickShard(w io.Writer, args []string, which, timesPath string) (cmd, want [
 	}
 	var times []timed
 	if timesPath != "" {
-		f, err := os.Open(timesPath)
-		if err != nil {
+		if times, err = readTimesFile(timesPath); err != nil {
 			return nil, nil, err
-		}
-		defer f.Close()
-		if times, err = readTimes(f); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", timesPath, err)
 		}
 	}
 	names, err := listTests(list)
 	if err != nil {
 		return nil, nil, err
 	}
+	s, want, err := dealt(w, names, times, k, n, timesPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.Index(args, "-json")
+	cmd = append(slices.Clone(args[:i+1]), "-run="+s.run)
+	if s.skip != "" {
+		cmd = append(cmd, "-skip="+s.skip)
+	}
+	return append(cmd, args[i+1:]...), want, nil
+}
+
+// parseShard is the k and n of "k/n".
+func parseShard(which string) (k, n int, err error) {
+	if a, b, ok := strings.Cut(which, "/"); ok {
+		k, _ = strconv.Atoi(a)
+		n, _ = strconv.Atoi(b)
+	}
+	if k < 1 || k > n || n > 9 {
+		return 0, 0, fmt.Errorf("-shard %q is not one as 1/2", which)
+	}
+	return k, n, nil
+}
+
+// dealt is the k-th of n shards of names, by the times of the file timesPath,
+// and the tests in it. It says on w what every shard has.
+func dealt(w io.Writer, names []string, times []timed, k, n int, timesPath string) (shard, []string, error) {
 	shards, gone := planShards(names, times, n)
 	in, err := split(names, shards)
 	if err != nil {
-		return nil, nil, err
+		return shard{}, nil, err
 	}
 	for i, s := range shards {
 		at := ""
@@ -278,13 +319,7 @@ func pickShard(w io.Writer, args []string, which, timesPath string) (cmd, want [
 	for _, name := range gone {
 		fmt.Fprintf(w, "%s has a time in %s and is no test of this build: left out\n", name, timesPath)
 	}
-	s := shards[k-1]
-	i := slices.Index(args, "-json")
-	cmd = append(slices.Clone(args[:i+1]), "-run="+s.run)
-	if s.skip != "" {
-		cmd = append(cmd, "-skip="+s.skip)
-	}
-	return append(cmd, args[i+1:]...), in[k-1], nil
+	return shards[k-1], in[k-1], nil
 }
 
 // notRun is an error naming the tests of want that results, how each test
@@ -303,5 +338,5 @@ func notRun(want []string, results []result) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%d of the shard's %d tests did not run: %s", len(missing), len(want), strings.Join(missing, " "))
+	return fmt.Errorf("%d of the %d tests to run did not: %s", len(missing), len(want), strings.Join(missing, " "))
 }

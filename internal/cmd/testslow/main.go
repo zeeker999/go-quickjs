@@ -48,8 +48,11 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // event is a test2json event, the fields testslow reads.
@@ -76,8 +79,11 @@ func main() {
 	which := flag.String("shard", "", "run one part of the package's tests alone: 1/2 the first of two")
 	times := flag.String("times", "", "with -shard, a file of the longest tests and their seconds")
 	plan := flag.Bool("plan", false, "with -shard, say what each shard has and run nothing")
+	procs := flag.Int("procs", 0, "run the package's tests in this many processes at once, their binary built once; -1 for one a CPU")
+	switched := flag.Bool("switched", false, "with -procs, leave out the tests of the source alone (the times' file's source), which no switch of the run changes")
+	memory := flag.Float64("memory", 0, "with -procs, the GB of memory the processes share: a memory limit for each, half of it a big test's")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-times FILE] [-plan]] -- go test -json ...")
+		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-switched] [-memory GB]] [-times FILE] -- go test -json ...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -87,8 +93,26 @@ func main() {
 	}
 	// Caught, not ignored, which the command would inherit: the interrupt is
 	// the command's to end at, and its output's end testslow's.
-	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	var stopped atomic.Bool
+	go func() {
+		<-interrupts
+		stopped.Store(true)
+	}()
 	args := flag.Args()
+	r := report{n: *n, title: *title, verbose: *verbose, each: *each, path: os.Getenv("GITHUB_STEP_SUMMARY")}
+	if *procs != 0 {
+		if *procs < 0 {
+			*procs = runtime.NumCPU()
+		}
+		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, switched: *switched, memory: uint64(*memory * (1 << 30))}, r, os.Stdout, &stopped)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "testslow:", err)
+			code = max(code, 1)
+		}
+		os.Exit(code)
+	}
 	var want []string
 	if *which != "" {
 		var err error
@@ -100,7 +124,7 @@ func main() {
 	if *plan {
 		return
 	}
-	code, err := run(exec.Command(args[0], args[1:]...), want, *n, *title, *verbose, *each, os.Stdout, os.Getenv("GITHUB_STEP_SUMMARY"))
+	code, err := run(exec.Command(args[0], args[1:]...), want, r, os.Stdout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testslow:", err)
 		os.Exit(1)
@@ -108,12 +132,49 @@ func main() {
 	os.Exit(code)
 }
 
-// run runs cmd, its output relayed to stdout (relay's verbose and each) and
-// its n slowest tests and peak memory summarised under title, in the file
-// summaryPath, appended to, or on the standard error where it is "". It
-// returns the command's exit code, and an error where that is 0 and a test of
-// want did not run.
-func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, stdout io.Writer, summaryPath string) (int, error) {
+// report is what testslow says of a run: how the tests' output is relayed
+// (relay's verbose and each), and the summary of its n slowest tests under
+// title, in the file path, appended to, or on the standard error where it is
+// "".
+type report struct {
+	n             int
+	title         string
+	verbose, each bool
+	path          string
+
+	// What the run took: its processes at once, 0 where the go command ran
+	// them, its time and the CPU's.
+	procs     int
+	wall, cpu time.Duration
+}
+
+// write writes the summary of results, whose largest process took peak
+// bytes, or none is known where it is negative.
+func (r report) write(results []result, peak int64) error {
+	var w io.Writer = os.Stderr
+	if r.path != "" {
+		f, err := os.OpenFile(r.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w = f
+	}
+	if err := summary(w, r.title, slowest(results, r.n), peak); err != nil {
+		return err
+	}
+	if r.procs == 0 {
+		return nil
+	}
+	_, err := fmt.Fprintf(w, "%d processes at once took %.0f s, and %.0f s of CPU: %.1f of %d CPUs busy\n\n",
+		r.procs, r.wall.Seconds(), r.cpu.Seconds(), r.cpu.Seconds()/max(r.wall.Seconds(), 0.001), runtime.NumCPU())
+	return err
+}
+
+// run runs cmd, its output relayed to stdout and its summary written as r
+// says. It returns the command's exit code, and an error where that is 0 and
+// a test of want did not run.
+func run(cmd *exec.Cmd, want []string, r report, stdout io.Writer) (int, error) {
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -122,7 +183,7 @@ func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, 
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
-	results, rerr := relay(out, stdout, verbose, each)
+	results, rerr := relay(out, stdout, r.verbose, r.each)
 	if rerr != nil {
 		io.Copy(stdout, out)
 	}
@@ -139,16 +200,7 @@ func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, 
 	if !ok {
 		peak = -1
 	}
-	var w io.Writer = os.Stderr
-	if summaryPath != "" {
-		f, err := os.OpenFile(summaryPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			return 0, err
-		}
-		defer f.Close()
-		w = f
-	}
-	if err := summary(w, title, slowest(results, n), peak); err != nil {
+	if err := r.write(results, peak); err != nil {
 		return 0, err
 	}
 	if rerr == nil && code == 0 {
