@@ -278,6 +278,7 @@ type binary struct {
 	test2json string
 	stopped   *atomic.Bool // the command is interrupted
 	memory    uint64       // what the processes share, 0 where nothing says
+	each      bool         // -each: a line for what each test of its own process took
 }
 
 // limit is the memory limit, GOMEMLIMIT, of a process of kind beside
@@ -457,6 +458,13 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 			return
 		}
 		u.add(ps)
+		if b.each && len(t.names) == 1 {
+			peak := ""
+			if m, ok := peakRSS(ps); ok {
+				peak = fmt.Sprintf(", %d MB", m>>20)
+			}
+			fmt.Fprintf(w, "%s: %.1f s of CPU%s\n", t.names[0], (ps.UserTime() + ps.SystemTime()).Seconds(), peak)
+		}
 		if ps.ExitCode() != 0 {
 			code = 1
 			fmt.Fprintf(w, "a process of %d tests: %s; to repeat it:\n\t%s\n", len(t.names), ps, b.repeat(t, parallel, limit))
@@ -527,7 +535,7 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	if err != nil {
 		return 0, err
 	}
-	b.memory = o.memory
+	b.memory, b.each = o.memory, r.each
 	names, err := b.list()
 	if err != nil {
 		return 0, err
