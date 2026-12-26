@@ -453,3 +453,82 @@ func TestHeapDeepRopeFlatten(t *testing.T) {
 		t.Fatal("FlattenAndView returned ConsString ref instead of flat ref")
 	}
 }
+
+// TestHeapSliceStringSharesParentUnits16AndPinsAcrossGC verifies that
+// KindSliceString shares its parent's cached Units16 slice at UnitOffset
+// without re-decoding the parent, and that AllocSliceString pins the flattened
+// parent across copy allocation when GC triggers on every allocation.
+func TestHeapSliceStringSharesParentUnits16AndPinsAcrossGC(t *testing.T) {
+	t.Parallel()
+
+	h, err := New(Config{
+		Stress:     true,
+		Poison:     true,
+		VerifyHeap: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer h.Close()
+
+	// Build a long non-ASCII flat string and slice it into a KindSliceString.
+	var sb []byte
+	for i := 0; i < 12; i++ {
+		sb = append(sb, "αβγδεζηθ"...)
+	}
+	sc := h.OpenHandleScope()
+	defer h.CloseHandleScope(sc)
+
+	parent, err := h.AllocFlatUTF8String(sb, uint32(12*8), 0)
+	if err != nil {
+		t.Fatalf("AllocFlatUTF8String: %v", err)
+	}
+	h.PinRef(parent)
+
+	sliceRef, err := h.AllocSliceString(parent, 8, 80, 4, 40, 0)
+	if err != nil {
+		t.Fatalf("AllocSliceString(utf8): %v", err)
+	}
+	h.PinRef(sliceRef)
+	if h.Header(sliceRef).Kind != KindSliceString {
+		t.Fatalf("sliceRef kind = %v, want KindSliceString", h.Header(sliceRef).Kind)
+	}
+
+	units, err := h.Units16View(sliceRef)
+	if err != nil {
+		t.Fatalf("Units16View(slice): %v", err)
+	}
+	parentUnits := h.CachedUnits16View(parent)
+	if len(parentUnits) != 12*8 {
+		t.Fatalf("parent CachedUnits16View len = %d, want %d", len(parentUnits), 12*8)
+	}
+	if len(units) != 40 || &units[0] != &parentUnits[4] {
+		t.Fatalf("slice Units16 does not share parent backing at UnitOffset 4")
+	}
+
+	// Build a ConsString rope and take a short slice (< SliceMinBytes) under
+	// Stress+Poison so AllocSliceString flattens the rope and then allocates
+	// a short flat copy while GC fires between the two allocations.
+	left, err := h.AllocFlatASCIIString("abcdefghijklmnopqrstuvwxyz012345")
+	if err != nil {
+		t.Fatalf("AllocFlatASCIIString(left): %v", err)
+	}
+	h.PinRef(left)
+	right, err := h.AllocFlatASCIIString("ABCDEFGHIJKLMNOPQRSTUVWXYZ678901")
+	if err != nil {
+		t.Fatalf("AllocFlatASCIIString(right): %v", err)
+	}
+	h.PinRef(right)
+	rope, err := h.ConcatStrings(left, right)
+	if err != nil {
+		t.Fatalf("ConcatStrings: %v", err)
+	}
+	h.PinRef(rope)
+	shortSlice, err := h.AllocSliceString(rope, 28, 8, 28, 8, StrFlagASCII)
+	if err != nil {
+		t.Fatalf("AllocSliceString(short rope): %v", err)
+	}
+	if got := h.CopyGo(shortSlice); got != "2345ABCD" {
+		t.Fatalf("short rope slice = %q, want %q", got, "2345ABCD")
+	}
+}

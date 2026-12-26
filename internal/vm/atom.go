@@ -156,6 +156,10 @@ type atomTable struct {
 	// marks tracks atoms visited during the current major GC (parallel to entries).
 	marks   []uint32
 	markGen uint32
+	// allocGen increments on every allocSlot (new or recycled from free), so
+	// negative keyAtoms entries are invalidated even when a recycled slot is
+	// assigned without growing len(entries).
+	allocGen uint32
 }
 
 // atomBase is the names a built realm interns, with the static atoms first
@@ -236,6 +240,7 @@ func (t *atomTable) dynamicBase() Atom {
 
 // allocSlot allocates or reuses an entry in t.entries and returns its Atom ID.
 func (t *atomTable) allocSlot(e atomEntry) Atom {
+	t.allocGen++
 	base := t.baseLen()
 	if n := len(t.free); n > 0 {
 		idx := t.free[n-1]
@@ -365,6 +370,12 @@ func (t *atomTable) entry(a Atom) atomEntry {
 		return t.entries[int(a)-len(b.entries)]
 	}
 	return t.entries[a]
+}
+
+// version returns a monotonic counter incremented on every atom allocation
+// (new or recycled from free), used to validate negative keyAtoms entries.
+func (t *atomTable) version() Atom {
+	return Atom(t.allocGen)
 }
 
 // next is the atom the table's next entry will be.

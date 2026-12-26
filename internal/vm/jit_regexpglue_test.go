@@ -606,9 +606,9 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 			"0123456789ABCDEFGHIJKLMNOPQRSTUV"[:n]))
 	}
 
-	// Exactly full and one byte into the next class, including the
-	// transition from the largest pool to a single allocation.
-	for _, room := range []int{jitRxStrRoom0, jitRxStrRoom1, jitRxStrRoom2, jitRxStrRoom3, jitRxStrRoom4, jitRxStrRoom5} {
+	// Exercise inline StickyImmix bump allocation across small, medium,
+	// MaxImmixObjSize boundary, and LOS exact-refill output sizes.
+	for _, room := range []int{32, 80, 144, 272, 520, 1024, 8176, 8200} {
 		calls = append(calls, fmt.Sprintf("repSizes(%d)", room/2), fmt.Sprintf(`repSizes(%d, "b")`, room/2))
 	}
 
@@ -642,16 +642,6 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 			}
 			if rJIT.jit.rxNative == 0 {
 				t.Fatalf("marking=%v: native RegExp replace routine never ran (rxNative=0)", marking)
-			}
-			for i, pool := range rJIT.jit.rx.strPools {
-				if pool.size == 0 {
-					t.Errorf("replacement pool %d never filled", i)
-				}
-				for j, s := range pool.objects {
-					if (s != 0) != (uint64(j) < pool.count) {
-						t.Errorf("replacement pool %d, count %d: slot %d occupied=%t", i, pool.count, j, s != 0)
-					}
-				}
 			}
 		})
 	}

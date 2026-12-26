@@ -999,14 +999,18 @@ func (h *Heap) scanEphemeronAllPairs(tbl Ref, v *Visitor) bool {
 	pairs := va.InitLen / 2
 	base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
 	progressed := false
+	isLive := h.IsLive
+	if v.isMajor {
+		isLive = h.isLiveMajor
+	}
 	for i := uint32(0); i < pairs; i++ {
 		k := *(*Value)(unsafe.Add(base, uintptr(2*i)*ValueSize))
 		if !k.IsHeapRef() {
 			continue
 		}
-		if h.IsLive(k.Ref()) {
+		if isLive(k.Ref()) {
 			val := *(*Value)(unsafe.Add(base, uintptr(2*i+1)*ValueSize))
-			if val.IsHeapRef() && !h.IsLive(val.Ref()) {
+			if val.IsHeapRef() && !isLive(val.Ref()) {
 				v.VisitRef(val.Ref())
 				progressed = true
 			}
@@ -1061,7 +1065,7 @@ func (h *Heap) scanEphemeronDirtyCards(tbl Ref, v *Visitor) bool {
 	return progressed
 }
 
-func (h *Heap) clearDeadEphemerons(tables []Ref, dirtyOnly bool) {
+func (h *Heap) clearDeadEphemerons(tables []Ref, dirtyOnly bool, isLive func(Ref) bool) {
 	for _, tbl := range tables {
 		va := h.ValueArrayHeader(tbl)
 		initLen := va.InitLen &^ 1
@@ -1090,7 +1094,7 @@ func (h *Heap) clearDeadEphemerons(tables []Ref, dirtyOnly bool) {
 					}
 					for slot := start; slot+1 < end; slot += 2 {
 						kp := (*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
-						if kp.IsHeapRef() && !h.IsLive(kp.Ref()) {
+						if kp.IsHeapRef() && !isLive(kp.Ref()) {
 							*kp = DeletedKey
 							*(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize)) = DeletedKey
 						}
@@ -1101,7 +1105,7 @@ func (h *Heap) clearDeadEphemerons(tables []Ref, dirtyOnly bool) {
 		}
 		for slot := uint32(0); slot+1 < initLen; slot += 2 {
 			kp := (*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
-			if kp.IsHeapRef() && !h.IsLive(kp.Ref()) {
+			if kp.IsHeapRef() && !isLive(kp.Ref()) {
 				*kp = DeletedKey
 				*(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize)) = DeletedKey
 			}
@@ -1191,8 +1195,8 @@ func (h *Heap) CollectMinor() {
 	if h.cfg.VerifyMinor {
 		h.VerifyMinor()
 	}
-	h.clearDeadEphemerons(h.ephemerons, false)
-	h.clearDeadEphemerons(remEphemerons, true)
+	h.clearDeadEphemerons(h.ephemerons, false, h.IsLive)
+	h.clearDeadEphemerons(remEphemerons, true, h.IsLive)
 	h.sweepTouchedRecordsMinor()
 	h.clearNewTracedRefs()
 	for _, fn := range h.weakSweepers {
@@ -1214,12 +1218,13 @@ func (h *Heap) CollectMinor() {
 	}
 	h.youngExterns = h.youngExterns[:0]
 
+	keepWarmLOS := h.cfg.MemoryLimit == 0 && !h.cfg.Stress && !h.cfg.Poison
 	for _, e := range h.youngLOS {
 		if h.IsLive(e.ref) {
 			h.oldLOS = append(h.oldLOS, e)
 		} else {
 			h.largeObjectBytes -= e.allocSz
-			h.cage.freeLOSSpan(e.ref, e.mem, e.raw)
+			h.cage.freeLOSSpan(e.ref, e.mem, e.raw, keepWarmLOS)
 		}
 	}
 	h.youngLOS = h.youngLOS[:0]
@@ -1453,28 +1458,28 @@ func (h *Heap) CollectMajor() {
 	}
 
 	// Weak clearing after fixed point.
-	h.clearDeadEphemerons(h.ephemerons, false)
+	h.clearDeadEphemerons(h.ephemerons, false, h.isLiveMajor)
 	h.sweepRecordsMajor()
 	h.sweepTracedRefsMajor()
 	for _, fn := range h.weakSweepers {
-		fn(true, h.IsLive)
+		fn(true, h.isLiveMajor)
 	}
 	if h.TraceWeak != nil {
-		h.TraceWeak(true, h.IsLive)
+		h.TraceWeak(true, h.isLiveMajor)
 	}
 	h.recordMajorActive = false
 
 	// Release dead externs across both young and old lists.
 	liveExterns := h.oldExterns[:0]
 	for _, ref := range h.oldExterns {
-		if h.IsLive(ref) {
+		if h.isLiveMajor(ref) {
 			liveExterns = append(liveExterns, ref)
 		} else if handle := h.externHandleOf(ref, h.Header(ref)); handle != 0 {
 			h.externs.release(handle)
 		}
 	}
 	for _, ref := range h.youngExterns {
-		if h.IsLive(ref) {
+		if h.isLiveMajor(ref) {
 			liveExterns = append(liveExterns, ref)
 		} else if handle := h.externHandleOf(ref, h.Header(ref)); handle != 0 {
 			h.externs.release(handle)
@@ -1483,24 +1488,25 @@ func (h *Heap) CollectMajor() {
 	h.oldExterns = liveExterns
 	h.youngExterns = h.youngExterns[:0]
 
-	// Release dead LOS spans across both young and old lists.
+	// Release dead LOS spans across both young and old lists and flush warm LOS cache.
 	liveLOS := h.oldLOS[:0]
 	for _, e := range h.oldLOS {
-		if h.IsLive(e.ref) {
+		if h.isLiveMajor(e.ref) {
 			liveLOS = append(liveLOS, e)
 		} else {
 			h.largeObjectBytes -= e.allocSz
-			h.cage.freeLOSSpan(e.ref, e.mem, e.raw)
+			h.cage.freeLOSSpan(e.ref, e.mem, e.raw, false)
 		}
 	}
 	for _, e := range h.youngLOS {
-		if h.IsLive(e.ref) {
+		if h.isLiveMajor(e.ref) {
 			liveLOS = append(liveLOS, e)
 		} else {
 			h.largeObjectBytes -= e.allocSz
-			h.cage.freeLOSSpan(e.ref, e.mem, e.raw)
+			h.cage.freeLOSSpan(e.ref, e.mem, e.raw, false)
 		}
 	}
+	h.cage.flushWarmLOSSpans()
 	h.oldLOS = liveLOS
 	h.youngLOS = h.youngLOS[:0]
 

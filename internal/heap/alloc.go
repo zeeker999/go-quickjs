@@ -362,6 +362,21 @@ func (h *Heap) SetChargeableGoBytes(n uint64) {
 	h.reconcileLimit()
 }
 
+// SetDebugChecks updates per-heap GC stress, line poisoning, heap verification,
+// and minor-GC barrier verification flags (used by parallel VM tests).
+func (h *Heap) SetDebugChecks(stress, poison, verifyHeap, verifyMinor bool) {
+	h.cfg.Stress = stress
+	h.cfg.Poison = poison
+	h.cfg.VerifyHeap = verifyHeap
+	h.cfg.VerifyMinor = verifyMinor
+	if stress {
+		h.minorTrigger = 1
+	} else if h.cfg.MinorTrigger > 0 {
+		h.minorTrigger = h.cfg.MinorTrigger
+	}
+	h.reconcileLimit()
+}
+
 // EnableSampling configures allocation sampling via the unified limit (H-22).
 func (h *Heap) EnableSampling(initialDistance uint64, nextFn func() uint64, onSample func(SampleEvent)) {
 	h.reconcileConsumed()
@@ -2394,6 +2409,32 @@ func (h *Heap) IsLive(ref Ref) bool {
 		return false
 	}
 	return h.isLiveHeader(h.Header(ref))
+}
+
+// isLiveMajor reports whether ref was marked live during the current major
+// collection. In addition to matching h.liveColor, non-LOS non-immortal
+// objects must lie on a marked Immix line so a stale header left on a retained
+// line from two major cycles ago can never appear live before sweepLines
+// reclaims or poisons its unmarked line.
+func (h *Heap) isLiveMajor(ref Ref) bool {
+	if ref == RefNull {
+		return false
+	}
+	hdr := h.Header(ref)
+	c := hdr.Flags & ColorMask
+	if c == ColorImmortal {
+		return true
+	}
+	if c != h.liveColor {
+		return false
+	}
+	if hdr.IsLarge() {
+		return true
+	}
+	addr := h.cage.addrOf(ref)
+	off := addr & BlockMask
+	blkHdr := (*blockHeader)(unsafe.Add(h.cage.ptrAt(ref), -int(off)))
+	return blkHdr.lineMarks[off>>h.lineShift] != 0
 }
 
 // IsCommittedImmix reports whether ref points into a committed Immix chunk of h,

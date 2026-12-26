@@ -140,12 +140,21 @@ func (h *Heap) AllocSliceString(parent Ref, byteOff, byteLen, unitOff, unitLen u
 		return ref, nil
 	}
 	// Short slice or oversized parent: copy into a fresh flat string.
+	// Pin parent across the allocation so GC cannot reclaim parent before
+	// sub (a zero-copy view into parent's storage) is copied.
+	mark := h.pushTempRoot(parent)
 	if flags&StrFlagASCII != 0 {
-		return h.AllocFlatASCIIString(sub)
+		ref, err := h.AllocFlatASCIIString(sub)
+		h.popTempRoots(mark)
+		return ref, err
 	}
-	// Copy bytes out before allocating in case parent is inside the cage.
-	buf := append([]byte(nil), sub...)
-	return h.AllocFlatUTF8String(buf, unitLen, flags)
+	ref, buf, err := h.AllocFlatUTF8Bytes(int(byteLen), unitLen, flags)
+	h.popTempRoots(mark)
+	if err != nil {
+		return RefNull, err
+	}
+	copy(buf, sub)
+	return ref, nil
 }
 
 // StringMeta returns a string's UTF-16 code-unit length, WTF-8 byte length,
@@ -711,7 +720,6 @@ func (h *Heap) EnsureUnits16(ref Ref) (Ref, error) {
 	}
 
 	sh := (*StringHeader)(ptr)
-	rawBytes := h.CopyStringBytes(flat)
 	// Keep flat rooted while allocating the RawArray in case a collection runs.
 	mark := h.pushTempRoot(flat)
 	unitsRef, err := h.AllocRawArray(sh.Length * 2)
@@ -720,10 +728,13 @@ func (h *Heap) EnsureUnits16(ref Ref) (Ref, error) {
 		return RefNull, err
 	}
 
+	s, ok := h.StringFlatView(flat)
+	if !ok {
+		s = string(h.CopyStringBytes(flat))
+	}
 	dst := unsafe.Slice((*uint16)(unsafe.Add(h.cage.ptrAt(unitsRef), RawArrayHdrSize)), sh.Length)
 	i := 0
 	outIdx := 0
-	s := string(rawBytes)
 	for i < len(s) {
 		cp, sz := decodeWTF8Rune(s[i:])
 		if cp > 0xFFFF {
@@ -760,10 +771,35 @@ func (h *Heap) ReadUnits16(ref Ref) ([]uint16, error) {
 }
 
 // Units16View returns a direct slice view of the cached UTF-16 RawArray of a
-// non-ASCII string in the heap (no Go copy). Caller must not let the slice
-// escape past GC or Runtime.Close().
+// non-ASCII string in the heap (no Go copy). A KindSliceString shares its
+// parent's cached UTF-16 RawArray at UnitOffset without per-slice copies.
+// Caller must not let the slice escape past GC or Runtime.Close().
 func (h *Heap) Units16View(ref Ref) ([]uint16, error) {
-	unitsRef, err := h.EnsureUnits16(ref)
+	flat, err := h.FlattenString(ref)
+	if err != nil {
+		return nil, err
+	}
+	ptr := h.cage.ptrAt(flat)
+	if (*Header)(ptr).Kind == KindSliceString {
+		sl := (*SliceStringObj)(ptr)
+		if sl.Units16 == RefNull && sl.Parent != RefNull {
+			parent := sl.Parent
+			unitOff := sl.UnitOffset
+			unitLen := sl.Length
+			if unitLen == 0 {
+				return nil, nil
+			}
+			pu, err := h.Units16View(parent)
+			if err != nil || pu == nil {
+				return nil, err
+			}
+			end := uint64(unitOff) + uint64(unitLen)
+			if end <= uint64(len(pu)) {
+				return pu[unitOff:end], nil
+			}
+		}
+	}
+	unitsRef, err := h.EnsureUnits16(flat)
 	if err != nil || unitsRef == RefNull {
 		return nil, err
 	}
@@ -791,7 +827,17 @@ func (h *Heap) CachedUnits16View(ref Ref) []uint16 {
 		case KindExternString:
 			unitsRef = (*ExternStringObj)(ptr).Units16
 		case KindSliceString:
-			unitsRef = (*SliceStringObj)(ptr).Units16
+			sl := (*SliceStringObj)(ptr)
+			unitsRef = sl.Units16
+			if unitsRef == RefNull && sl.Parent != RefNull {
+				if pu := h.CachedUnits16View(sl.Parent); pu != nil {
+					end := uint64(sl.UnitOffset) + uint64(sl.Length)
+					if end <= uint64(len(pu)) {
+						return pu[sl.UnitOffset:end]
+					}
+				}
+				return nil
+			}
 		default:
 			return nil
 		}

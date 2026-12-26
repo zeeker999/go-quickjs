@@ -601,7 +601,7 @@ func (r *Runtime) toPropertyName(v Value) (propertyName, error) {
 			if !e.none {
 				return propertyName{atom: e.atom, hasAtom: true}, nil
 			}
-			if e.atom == r.atoms.next() {
+			if e.atom == r.atoms.version() {
 				return propertyName{name: r.strGo(s), noAtom: true}, nil
 			}
 		}
@@ -615,7 +615,7 @@ func (r *Runtime) toPropertyName(v Value) (propertyName, error) {
 			r.keyPut(keyAtom{s: s, atom: a})
 			return propertyName{atom: a, hasAtom: true}, nil
 		}
-		r.keyPut(keyAtom{s: s, atom: r.atoms.next(), none: true})
+		r.keyPut(keyAtom{s: s, atom: r.atoms.version(), none: true})
 		return propertyName{name: name, noAtom: true}, nil
 	case KindSymbol:
 		return propertyName{sym: v.Symbol()}, nil

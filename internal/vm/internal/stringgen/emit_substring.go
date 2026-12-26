@@ -204,8 +204,8 @@ func (e *emitter) emitRoutineSubstring() {
 	m.LoadU32(r6, r4, e.offSliceParent)
 	m.LoadU32(r2, r4, e.offSliceByteOff)
 	m.Op(aluAdd, r9, r2, true)
-	m.Load(r2, rS, e.offCtxCageBase)
-	e.emitDerefRef(r2, r6, r2)
+	m.Load(r5, rS, e.offCtxCageBase)
+	e.emitDerefRef(r2, r6, r5)
 	m.LoadU32(r5, r2, e.offStrByteLen)
 	m.Bind(parentReady)
 

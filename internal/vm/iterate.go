@@ -1045,7 +1045,11 @@ func (r *Runtime) restShaped(o Object, excluded []Value) (Object, bool) {
 		}
 		skip[i] = r.atoms.intern(r.strGo(k.String()))
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.heap.PinRef(heap.Ref(o))
 	out := r.newLiteralObject(r.proto.object, ClassObject, max(len(c.atoms)-len(excluded), 1))
+	r.heap.PinRef(heap.Ref(out))
 	for i, k := range c.atoms {
 		if slices.Contains(skip[:len(excluded)], k) {
 			continue

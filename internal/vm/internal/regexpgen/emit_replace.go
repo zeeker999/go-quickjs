@@ -140,7 +140,13 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.LoadU32(r8, r0, e.offHdrAux32)
 	m.Op(aluCmp, r8, r10, false)
 	m.Jcc(condNE, e.bail)
+	// Cache o.Vals PropStore ptr in saveVals and *regexpData in saveRd while
+	// r0 = oPtr is live.
+	m.LoadU32(r8, r0, e.offObjHdrVals)
+	e.emitRefToPtr(r8, r8, r10)
+	m.Store(rRX, e.offRxSaveVals, r8)
 	e.emitLoadRegExpData(r11, r0, r8, r10, e.bail)
+	m.Store(rRX, e.offRxSaveRd, r11)
 	m.Load(r8, r11, e.offRdRealm)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, e.bail)
@@ -149,8 +155,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r8, r8, 0)
 	m.Lea(r10, r8, e.fastOffset)
 	m.Store(rRX, e.offRxSaveFast, r10)
-	m.LoadU32(r8, r5, e.offRealmProtoR)
-	e.emitCheckRegexpProtoPristine(r8, r8, r10, e.bail)
+	e.emitCheckRegexpProtoPristine(r8, r10, e.bail)
 	m.Store(rRX, e.offRxSaveRec, r3)
 
 	// GoArgs[3] (arg1 = replacement): a String (ASCII or UTF-16, a rope
@@ -159,10 +164,9 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	argOK := m.NewLabel()
 	e.emitCheckTagRef(r11, r8, r10, e.stringBits, e.bail) // r11 = tv (String Ref)
 	// Replacement string (ASCII or UTF-16):
-	e.emitUnwrapThinStr(r11, r8, r10)
+	e.emitUnwrapThinStr(r11, r8, r10) // r8 = tvPtr, r10 = Kind
 	m.Store(rRX, e.offRxSaveTv, r11)
 	repTvFlat := m.NewLabel()
-	m.LoadU8(r10, r8, e.offHdrKind)
 	m.OpImm(aluCmp, r10, e.heapKindConsString, false)
 	repTvPrep := m.NewLabel()
 	m.Jcc(condE, repTvPrep)
@@ -177,7 +181,6 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 		m.Load(r11, rRX, e.offRxSaveTv)
 		e.emitUnwrapThinStr(r11, r8, r10)
 		m.Store(rRX, e.offRxSaveTv, r11)
-		m.LoadU8(r10, r8, e.offHdrKind)
 		m.OpImm(aluCmp, r10, e.heapKindConsString, false)
 		m.Jcc(condE, e.bail)
 		m.Load(r1, rRX, e.offRxSaveSt)
@@ -201,8 +204,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Bind(argOK)
 	m.Store(rRX, e.offRxSaveFlag, r7)
 
-	// Reload fast = &rd.re.core.fast saved above and oPtr for lastIndex.
-	e.emitRefToPtr(r9, r3, r10)
+	// Reload fast = &rd.re.core.fast saved above.
 	m.Load(r10, rRX, e.offRxSaveFast)
 
 	// Bounds checks: n = groupCount + 1 <= capMax/2, counters <= 32, emptyChecks <= 32.
@@ -223,8 +225,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 	// Require numeric lastIndex (o.Vals[0] < numberLimit) so resetting
 	// lastIndex never overwrites a pointer ref without a barrier.
-	m.LoadU32(r8, r9, e.offObjHdrVals)
-	e.emitRefToPtr(r8, r8, r11)
+	m.Load(r8, rRX, e.offRxSaveVals)
 	m.Load(r11, r8, 0) // r11 = lastIndex bits
 	m.MovImm(r8, e.numberLimit)
 	m.Op(aluCmp, r11, r8, true)
@@ -276,16 +277,13 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 	m.Bind(havePos)
 	// r4 = subjRef, r11 = start, r9 = fast.Flags, r10 = fast.
-	e.emitRefToPtr(r8, r4, r0)
+	m.Load(r8, rRX, e.offRxSaveStrs)     // cached subjPtr from emitPrepSubj
 	m.LoadU32(r8, r8, e.offStrHdrLength) // r8 = subjLen
 	posOK := m.NewLabel()
 	m.Op(aluCmp, r11, r8, true)
 	m.Jcc(condBE, posOK)
 	// Sticky start > subjLen: reset lastIndex = 0 and return Str(subj).
-	m.Load(r3, rRX, e.offRxSaveRec)
-	e.emitRefToPtr(r3, r3, r0)
-	m.LoadU32(r3, r3, e.offObjHdrVals)
-	e.emitRefToPtr(r3, r3, r0)
+	m.Load(r3, rRX, e.offRxSaveVals)
 	m.StoreImm(r3, 0, 0)
 	e.emitStoreKeepStr(r4)
 	m.Jmp(e.giveAndReturn)
@@ -330,6 +328,9 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	tmplDone := m.NewLabel()
 
 	m.Load(r0, rRX, e.offRxSaveTv)
+	m.Load(r1, rRX, e.offRxEmptyStr)
+	m.Op(aluCmp, r0, r1, true)
+	m.Jcc(condE, tmplDone)
 	e.emitCallStrBytesPtr()
 	m.MovRR(r5, r0)                       // r5 = tvPtr
 	m.LoadU32(r6, r1, e.offStrHdrByteLen) // r6 = len(tv.s) (bytes)
@@ -1237,10 +1238,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	noResetLI := m.NewLabel()
 	m.OpImm(aluTest, r9, e.flagGlobal|e.flagSticky, false)
 	m.Jcc(condE, noResetLI)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	e.emitRefToPtr(r3, r3, r0)
-	m.LoadU32(r3, r3, e.offObjHdrVals)
-	e.emitRefToPtr(r3, r3, r0)
+	m.Load(r3, rRX, e.offRxSaveVals)
 	m.StoreImm(r3, 0, 0)
 	m.Bind(noResetLI)
 	m.Load(r4, rRX, e.offRxSaveSubj)
@@ -1735,10 +1733,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.OpImm(aluTest, r9, e.flagGlobal, false)
 	chkStickyLI := m.NewLabel()
 	m.Jcc(condE, chkStickyLI)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	e.emitRefToPtr(r3, r3, r0)
-	m.LoadU32(r3, r3, e.offObjHdrVals)
-	e.emitRefToPtr(r3, r3, r0)
+	m.Load(r3, rRX, e.offRxSaveVals)
 	m.StoreImm(r3, 0, 0)
 	m.Jmp(commitLI)
 	m.Bind(chkStickyLI)
@@ -1748,10 +1743,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r0, r4, 8) // caps[1] of the single match
 	m.CvtI64ToF(f0, r0)
 	m.MovFToGPR(r0, f0)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	e.emitRefToPtr(r3, r3, r1)
-	m.LoadU32(r3, r3, e.offObjHdrVals)
-	e.emitRefToPtr(r3, r3, r1)
+	m.Load(r3, rRX, e.offRxSaveVals)
 	m.Store(r3, 0, r0)
 	m.Bind(commitLI)
 

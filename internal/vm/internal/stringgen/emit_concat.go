@@ -398,6 +398,9 @@ func (e *emitter) emitUnboxObject(valReg, refDst, tmpReg vreg, fail label) {
 // emitDerefRef computes ptrDst = cageReg + (uint64(refReg) << 3).
 // ptrDst must differ from cageReg.
 func (e *emitter) emitDerefRef(ptrDst, refReg, cageReg vreg) {
+	if ptrDst == cageReg {
+		panic("stringgen: emitDerefRef ptrDst aliases cageReg")
+	}
 	m := e.m
 	m.MovRR(ptrDst, refReg)
 	m.ShiftImm(shiftLeft, ptrDst, 3, true)

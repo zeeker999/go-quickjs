@@ -151,3 +151,85 @@ func TestHeapJITActiveStackExactTrace(t *testing.T) {
 		t.Fatal("overwritten dead object in JIT frame survived major GC")
 	}
 }
+
+// TestHeapJITSliceStringSubstring verifies that stringgen's RoutineSubstring
+// preserves the dereferenced parent pointer and ByteOffset when slicing a
+// KindSliceString (regression for emitDerefRef destination/temp register
+// aliasing).
+func TestHeapJITSliceStringSubstring(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	r.SetJITWarmUp(1, 1)
+
+	v, err := r.Run(compileForTest(t, `
+		function cut(s, a, b) {
+			return s.substring(a, b);
+		}
+		var base = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+		// Slice >= 32 bytes produces a KindSliceString in the engine heap.
+		var sliced = base.slice(10, 62);
+		var ok = true;
+		for (var i = 0; i < 40; i++) {
+			if (cut(sliced, 0, 5) !== "abcde") ok = false;
+			if (cut(sliced, 26, 32) !== "ABCDEF") ok = false;
+			if (cut(sliced, 5, 45) !== "fghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS") ok = false;
+		}
+		ok;
+	`))
+	if err != nil {
+		t.Fatalf("slice substring: %v", err)
+	}
+	if v != True {
+		t.Fatalf("slice substring returned %v, want true", v)
+	}
+	if !jitHasCompiled(r, "cut") {
+		t.Fatal("cut was not compiled by the JIT")
+	}
+}
+
+// TestHeapJITInlinedClosureUpvalueSurvivesMajorGCAndPark verifies that
+// closures and their upvalue cells referenced by JIT feedback (fb.cl,
+// fb.inlined, fb.made, fb.linked) stay properly traced and swept across
+// repeated major GCs with line poisoning and heap verification enabled.
+func TestHeapJITInlinedClosureUpvalueSurvivesMajorGCAndPark(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	r.SetJITWarmUp(1, 1)
+	r.heap.SetDebugChecks(false, true, true, false)
+	installHeapGC(t, r)
+
+	v, err := r.Run(compileForTest(t, `
+		function makeAdder(seed) {
+			var k = seed;
+			return function add(x) { return x + k; };
+		}
+		function runWith(fn, n) {
+			var s = 0;
+			for (var i = 0; i < n; i++) s += fn(i);
+			return s;
+		}
+		// Warm up and inline a closure capturing upvalue k, then replace it
+		// across 3 major GCs so any dead upvalue cell on a retained line is
+		// swept cleanly rather than left as a 2-color zombie in feedback.
+		var f1 = makeAdder(7);
+		var a1 = 0;
+		for (var i = 0; i < 20; i++) a1 = runWith(f1, 10);
+		f1 = null;
+		majorGC();
+		majorGC();
+		majorGC();
+		var f2 = makeAdder(11);
+		var a2 = runWith(f2, 10);
+		majorGC();
+		majorGC();
+		a1 === (45 + 70) && a2 === (45 + 110);
+	`))
+	if err != nil {
+		t.Fatalf("inlined closure major GC: %v", err)
+	}
+	if v != True {
+		t.Fatalf("inlined closure major GC returned %v, want true", v)
+	}
+}

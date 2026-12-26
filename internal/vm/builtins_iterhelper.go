@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
 )
 
@@ -119,8 +120,15 @@ func (r *Runtime) newHelper(h iterHelperData) Object {
 	o := r.newObj(r.helperProto, ClassIteratorHelper)
 	hp := new(iterHelperData)
 	*hp = h
+	hp.owner = o
 	r.objSetData(o, hp)
 	return o
+}
+
+func (r *Runtime) rememberHelper(h *iterHelperData) {
+	if h != nil && h.owner != 0 {
+		r.heap.ObjectBarrier(heap.Ref(h.owner))
+	}
 }
 
 func (r *Runtime) initIteratorHelpers() {
@@ -407,6 +415,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 		i := h.counter
 		h.counter++
 		h.argv[0], h.argv[1] = v, Float(i)
+		r.rememberHelper(h)
 		out, err := r.callDirect(h.fn, Undefined, h.argv[:])
 		if err != nil {
 			return Undefined, false, r.abandon(h, err)
@@ -422,6 +431,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 			i := h.counter
 			h.counter++
 			h.argv[0], h.argv[1] = v, Float(i)
+			r.rememberHelper(h)
 			keep, err := r.callDirect(h.fn, Undefined, h.argv[:])
 			if err != nil {
 				return Undefined, false, r.abandon(h, err)
@@ -476,6 +486,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 			i := h.counter
 			h.counter++
 			h.argv[0], h.argv[1] = v, Float(i)
+			r.rememberHelper(h)
 			mapped, err := r.callDirect(h.fn, Undefined, h.argv[:])
 			if err != nil {
 				return Undefined, false, r.abandon(h, err)
@@ -488,6 +499,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 				return Undefined, false, r.abandon(h, err)
 			}
 			h.inner, h.innerNext, h.hasInner = inner, innerNext, true
+			r.rememberHelper(h)
 		}
 
 	case helperZip:
@@ -515,6 +527,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 					return Undefined, false, err
 				}
 				h.inner, h.innerNext, h.hasInner = iter, next, true
+				r.rememberHelper(h)
 			}
 			// The value is taken out of the result rather than the result
 			// passed along, so what next returns is always a fresh object.
@@ -547,6 +560,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 				return Obj(r.newArrayFrom(out)), true, nil
 			}
 			h.buf = append(h.buf, v)
+			r.rememberHelper(h)
 			if int64(len(h.buf)) == h.size {
 				out := h.buf
 				h.buf = nil
@@ -574,6 +588,7 @@ func (r *Runtime) helperStep(h *iterHelperData) (Value, bool, error) {
 				h.buf = h.buf[1:]
 			}
 			h.buf = append(h.buf, v)
+			r.rememberHelper(h)
 			if int64(len(h.buf)) == h.size {
 				// The windows overlap, so each is a copy: the arrays handed
 				// out are the caller's to keep and change.

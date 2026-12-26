@@ -3,6 +3,8 @@ package vm
 import (
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestHeapRegExpBorrowZeroCopy verifies that zero-copy engine-heap string
@@ -241,4 +243,206 @@ func TestHeapNativeAllocFastPaths(t *testing.T) {
 			t.Fatalf("array push/pop/setIndex returned %v, want true", v)
 		}
 	})
+}
+
+// TestHeapNativeExternASCIIStringIndexOf verifies that nativegen's flatASCIIData
+// helper preserves the string pointer and length on ASCII KindExternString
+// instances (regression for register aliasing in indexOf/includes).
+func TestHeapNativeExternASCIIStringIndexOf(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+
+	// Allocate an ASCII KindExternString directly on the engine heap and
+	// expose it as a global so native String.prototype.indexOf executes on it.
+	extText := "prefix-needle-suffix-needle-end"
+	extRef, err := r.heap.AllocExternString(extText, uint32(len(extText)), nil)
+	if err != nil {
+		t.Fatalf("AllocExternString: %v", err)
+	}
+	if r.heap.Header(extRef).Kind != heap.KindExternString {
+		t.Fatalf("extRef kind = %v, want KindExternString", r.heap.Header(extRef).Kind)
+	}
+	if err := r.SetProp(Obj(r.Global()), r.Intern("extStr"), Str(String(extRef))); err != nil {
+		t.Fatalf("SetProp(extStr): %v", err)
+	}
+
+	v, err := r.Run(compileForTest(t, `
+		var ok = true;
+		for (var i = 0; i < 40; i++) {
+			if (extStr.indexOf("needle") !== 7) ok = false;
+			if (extStr.indexOf("needle", 8) !== 21) ok = false;
+			if (extStr.indexOf("missing") !== -1) ok = false;
+			if (extStr.indexOf("end") !== 28) ok = false;
+			if (!extStr.includes("suffix")) ok = false;
+		}
+		ok;
+	`))
+	if err != nil {
+		t.Fatalf("extern ASCII indexOf: %v", err)
+	}
+	if v != True {
+		t.Fatalf("extern ASCII indexOf returned %v, want true", v)
+	}
+}
+
+// TestHeapIteratorZipAndIterResultAcrossGC verifies that iterResult pins its
+// value across {value, done} object allocation, that Iterator.zip roots its
+// open iterators, padding, and step results across GC, and that groupsObject
+// and restShaped pin their operands across allocations under GC stress and
+// line poisoning.
+func TestHeapIteratorZipAndIterResultAcrossGC(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	r.heap.SetDebugChecks(true, true, true, false)
+	v, err := r.Run(compileForTest(t, `
+		var inputs = [["a", "b"], ["e", "f", "g"], ["i", "j", "k", "l"]];
+		var it = Iterator.zip(inputs, { mode: "longest", padding: ["p0", "p1", "p2"] });
+		var out = [];
+		for (var step of it) {
+			out.push(step.join(":"));
+		}
+		var m = "alpha-42".match(/(?<word>[a-z]+)-(?<num>[0-9]+)/);
+		var src = { a: "one", b: "two", c: "three", d: "four" };
+		var { a, ...rest } = src;
+		out.join("|") === "a:e:i|b:f:j|p0:g:k|p0:p1:l" &&
+			m.groups.word === "alpha" && m.groups.num === "42" &&
+			a === "one" && rest.b === "two" && rest.c === "three" && rest.d === "four";
+	`))
+	if err != nil {
+		t.Fatalf("iterResult/zip/groups/rest under GC stress: %v", err)
+	}
+	if v != True {
+		t.Fatalf("iterResult/zip/groups/rest returned %v, want true", v)
+	}
+}
+
+// TestHeapAtomRecycledSlotInvalidatesKeyAtoms verifies that negative keyAtoms
+// cache entries (none: true) are invalidated when major GC frees an atom and
+// a subsequent intern recycles that atom slot without increasing atoms.next().
+func TestHeapAtomRecycledSlotInvalidatesKeyAtoms(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	installHeapGC(t, r)
+
+	v, err := r.Run(compileForTest(t, `
+		// Intern a temporary dynamic atom, then drop its only owner and run
+		// major GC so its slot moves onto atomTable.free.
+		(function() {
+			var tmp = {};
+			tmp["ephemeral_recycled_key_1"] = 1;
+		})();
+		majorGC();
+		majorGC();
+
+		// Probe targetKey via 'in' while it is not yet an atom, populating a
+		// negative (none: true) keyAtoms entry for targetKey.
+		var targetKey = "late_interned_key_" + "xyz";
+		var probe = {};
+		var before = (targetKey in probe);
+
+		// Now assign targetKey as an own property: allocSlot recycles the freed
+		// slot without growing len(entries), and must advance atoms.version()
+		// so the cached negative entry is invalidated.
+		probe[targetKey] = 99;
+		var afterIn = (targetKey in probe);
+		var afterGet = probe[targetKey];
+		!before && afterIn && afterGet === 99;
+	`))
+	if err != nil {
+		t.Fatalf("recycled atom keyAtoms: %v", err)
+	}
+	if v != True {
+		t.Fatalf("recycled atom keyAtoms returned %v, want true", v)
+	}
+}
+
+// TestHeapRegExpAnnexSourceSurvivesMinorGCAfterCacheEviction verifies that
+// regexpAnnex.source (stored as a heap.TracedRef) stays alive across minor GC
+// even after r.regexpCache overflows and resets, so reading re.source on an
+// old RegExp never yields a reclaimed slot.
+func TestHeapRegExpAnnexSourceSurvivesMinorGCAfterCacheEviction(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	r.heap.SetDebugChecks(false, true, true, false)
+	installHeapGC(t, r)
+
+	v, err := r.Run(compileForTest(t, `
+		var re = new RegExp("alpha_beta_gamma_delta", "gi");
+		// Promote re to old space (FlagLogged == 0).
+		minorGC();
+		// Evict re's compiled pattern from r.regexpCache (> 256 patterns).
+		for (var i = 0; i < 300; i++) {
+			new RegExp("evict_pattern_" + i, "g");
+		}
+		// Lazily populate regexpAnnex.source with a young string on the old re.
+		var s1 = re.source;
+		// Collect minor GC: annex.source must be promoted via TracedRef.
+		minorGC();
+		minorGC();
+		var s2 = re.source;
+		var re2 = new RegExp(s2, "gi");
+		s1 === "alpha_beta_gamma_delta" && s2 === "alpha_beta_gamma_delta" && re2.test("ALPHA_BETA_GAMMA_DELTA");
+	`))
+	if err != nil {
+		t.Fatalf("regexpAnnex.source across minor GC: %v", err)
+	}
+	if v != True {
+		t.Fatalf("regexpAnnex.source returned %v, want true", v)
+	}
+}
+
+// TestHeapDenseSpliceShiftUnshiftWriteBarriers verifies that in-place
+// spliceDense, shiftDense, and unshiftDense maintain StickyImmix write
+// barriers (StoreElemRange) on both small uncarded and large carded old dense
+// arrays when inserting young heap references across minor GC.
+func TestHeapDenseSpliceShiftUnshiftWriteBarriers(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	r.heap.SetDebugChecks(false, true, true, true)
+	installHeapGC(t, r)
+
+	v, err := r.Run(compileForTest(t, `
+		// Small uncarded old array (len < CardThreshold).
+		var small = [1, 2, 3, 4, 5, 6];
+		// Large carded old array (len > CardThreshold = 512).
+		var large = new Array(700);
+		for (var i = 0; i < 700; i++) large[i] = i;
+		// Promote both arrays and their backing stores to old space.
+		minorGC();
+		minorGC();
+
+		// Mutate in place with freshly allocated young strings/objects.
+		var sRemoved = small.splice(2, 2, { k: "sA" }, "sB_" + "young", { k: "sC" });
+		var sShifted = small.shift();
+		small.unshift({ k: "sHead" }, "sHead2_" + "young");
+
+		var lRemoved = large.splice(600, 3, { k: "lA" }, "lB_" + "young");
+		var lShifted = large.shift();
+		large.unshift({ k: "lHead" });
+
+		// Minor GC with VerifyMinor+Poison catches any missed card or object barrier.
+		minorGC();
+		minorGC();
+
+		sRemoved.join(",") === "3,4" &&
+			sShifted === 1 &&
+			small[0].k === "sHead" && small[1] === "sHead2_young" &&
+			small[3].k === "sA" && small[4] === "sB_young" && small[5].k === "sC" &&
+			lRemoved.join(",") === "600,601,602" &&
+			lShifted === 0 &&
+			large[0].k === "lHead" &&
+			large[600].k === "lA" && large[601] === "lB_young" &&
+			large.length === 699;
+	`))
+	if err != nil {
+		t.Fatalf("dense splice/shift/unshift barriers: %v", err)
+	}
+	if v != True {
+		t.Fatalf("dense splice/shift/unshift barriers returned %v, want true", v)
+	}
 }

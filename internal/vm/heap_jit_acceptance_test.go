@@ -15,24 +15,6 @@ import (
 // object so JIT-compiled scripts can trigger StickyImmix minor and major
 // collections directly from native calls, exits, and callbacks without touching
 // Go's process-wide runtime.GC.
-func installHeapGC(t *testing.T, r *Runtime) {
-	t.Helper()
-	minorFn := r.NewFunction("minorGC", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-		rt.heap.CollectMinor()
-		return Undefined, nil
-	})
-	majorFn := r.NewFunction("majorGC", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-		rt.heap.CollectMajor()
-		return Undefined, nil
-	})
-	if err := r.SetProp(Obj(r.Global()), r.Intern("minorGC"), minorFn); err != nil {
-		t.Fatalf("install minorGC: %v", err)
-	}
-	if err := r.SetProp(Obj(r.Global()), r.Intern("majorGC"), majorFn); err != nil {
-		t.Fatalf("install majorGC: %v", err)
-	}
-}
-
 // jitHasCompiled reports whether r has installed compiled native code for a
 // function named name in r.jit.regCache.
 func jitHasCompiled(r *Runtime, name string) bool {

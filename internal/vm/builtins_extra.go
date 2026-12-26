@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"math"
 	"math/bits"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1649,7 +1648,30 @@ func (r *Runtime) spliceDense(this Value, args []Value) (Value, bool, error) {
 		return Undefined, true, err
 	}
 	out := r.newArrayFrom(elems[start : start+remove])
-	r.objSetElems(o, slices.Replace(slices.Clone(elems), int(start), int(start+remove), inserted...))
+	newLen := int(n) - int(remove) + len(inserted)
+	if newLen == 0 {
+		r.objSetElemsLen(o, 0)
+		return Obj(out), true, nil
+	}
+	var store heap.Ref
+	if newLen > cap(elems) {
+		sc := r.heap.OpenHandleScope()
+		r.heap.PinRef(heap.Ref(out))
+		var gerr error
+		store, gerr = r.heap.ObjEnsureElemsCap(heap.Ref(o), uint32(newLen))
+		r.heap.CloseHandleScope(sc)
+		if gerr != nil {
+			panic(gerr)
+		}
+		elems = r.objElems(o)
+	} else {
+		store = r.heap.ObjElemsStore(heap.Ref(o))
+	}
+	buf := elems[:max(int(n), newLen)]
+	copy(buf[int(start)+len(inserted):newLen], buf[int(start)+int(remove):int(n)])
+	copy(buf[int(start):int(start)+len(inserted)], inserted)
+	r.objSetElemsLen(o, newLen)
+	r.heap.StoreElemRange(store, uint32(start), uint32(newLen))
 	return Obj(out), true, nil
 }
 
@@ -1693,11 +1715,11 @@ func (r *Runtime) shiftDense(this Value) (Value, bool, error) {
 	if isHole(first) {
 		first = Undefined
 	}
-	for i := 0; i < n-1; i++ {
-		r.storeElem(o, uint32(i), elems[i+1])
-	}
-	r.storeElem(o, uint32(n-1), Undefined)
+	copy(elems, elems[1:])
 	r.objSetElemsLen(o, n-1)
+	if n > 1 {
+		r.heap.StoreElemRange(r.heap.ObjElemsStore(heap.Ref(o)), 0, uint32(n-1))
+	}
 	return first, true, nil
 }
 
@@ -1720,7 +1742,28 @@ func (r *Runtime) unshiftDense(this Value, args []Value) (Value, bool, error) {
 	if err := r.countWalk(n); err != nil {
 		return Undefined, true, err
 	}
-	r.objSetElems(o, slices.Insert(slices.Clone(elems), 0, args...))
+	if len(args) == 0 {
+		return Float(float64(len(elems))), true, nil
+	}
+	oldLen := len(elems)
+	ins := len(args)
+	newLen := int(n)
+	var store heap.Ref
+	if newLen > cap(elems) {
+		var gerr error
+		store, gerr = r.heap.ObjEnsureElemsCap(heap.Ref(o), uint32(newLen))
+		if gerr != nil {
+			panic(gerr)
+		}
+		elems = r.objElems(o)
+	} else {
+		store = r.heap.ObjElemsStore(heap.Ref(o))
+	}
+	buf := elems[:newLen]
+	copy(buf[ins:newLen], buf[:oldLen])
+	copy(buf[:ins], args)
+	r.objSetElemsLen(o, newLen)
+	r.heap.StoreElemRange(store, 0, uint32(newLen))
 	return Float(float64(n)), true, nil
 }
 

@@ -380,16 +380,18 @@ func (r *Runtime) initRegExpBuiltins() {
 		}
 		// It is the pattern's, which its RegExps share.
 		a := rt.annexOf(re)
-		if a.source == 0 {
-			// An empty pattern reports "(?:)" so that the result can be fed
-			// back to the constructor.
-			text := "(?:)"
-			if re.Source() != "" {
-				text = escapeRegExpSource(re.Source())
-			}
-			a.source = rt.newString(text)
+		if v, ok := rt.heap.ReadTracedRef(a.source); ok {
+			return Value(v), nil
 		}
-		return Str(a.source), nil
+		// An empty pattern reports "(?:)" so that the result can be fed
+		// back to the constructor.
+		text := "(?:)"
+		if re.Source() != "" {
+			text = escapeRegExpSource(re.Source())
+		}
+		s := Str(rt.newString(text))
+		a.source = rt.heap.AllocTracedRef(s.HeapValue())
+		return s, nil
 	})
 
 	// flags is assembled from the individual getters rather than from the
@@ -1011,7 +1013,10 @@ type regexpAnnex struct {
 	r *Runtime
 	// groups is the groups' layout, once groupsLayoutOf has made it.
 	groups *groupsLayout
-	source String
+	// source is the cached RegExp.prototype.source string, stored as a
+	// TracedRef because multiple old RegExp objects share one regexpAnnex
+	// even after its compiled pattern is evicted from r.regexpCache.
+	source heap.TracedRef
 }
 
 // annexOf is a pattern's regexpAnnex, made if it has none of this runtime's.
@@ -1079,7 +1084,15 @@ func (r *Runtime) groupsObject(g *groupsLayout, vals []Value) Value {
 	if g == nil {
 		return Undefined
 	}
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	for _, v := range vals {
+		if v.IsHeapRef() {
+			r.heap.PinValue(v.HeapValue())
+		}
+	}
 	o := r.newLiteralObject(0, ClassObject, len(g.names))
+	r.heap.PinRef(heap.Ref(o))
 	if g.shape != nil {
 		for _, gs := range g.groups {
 			r.objAppendVal(o, groupValue(gs, vals))

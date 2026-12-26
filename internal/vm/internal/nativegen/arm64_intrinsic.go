@@ -38,12 +38,15 @@ func (g *armGen) flatASCIICheck(hdrPtr, tmp Reg, fail Label) {
 // dataDst, lenDst, and tmp must be distinct (hdrPtr may equal dataDst).
 func (g *armGen) flatASCIIData(dataDst, lenDst, hdrPtr, tmp Reg) {
 	a := g.a
+	extern := a.NewLabel()
 	done := a.NewLabel()
 	a.LoadU32(lenDst, hdrPtr, offStrLength)
 	a.LoadU8(tmp, hdrPtr, offHdrKind)
-	a.AddImm(dataDst, hdrPtr, int64(heapStringHdrSize), true)
 	a.CmpImm(tmp, int64(heapKindFlatASCII), false)
-	a.BCond(EQ, done)
+	a.BCond(NE, extern)
+	a.AddImm(dataDst, hdrPtr, int64(heapStringHdrSize), true)
+	a.B(done)
+	a.Bind(extern)
 	a.Load(dataDst, hdrPtr, offExternDataPtr)
 	a.Bind(done)
 }

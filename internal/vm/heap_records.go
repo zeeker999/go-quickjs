@@ -5,6 +5,7 @@ import (
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
 // Record tables for shapes, closure templates, realms, modules, and regCode
@@ -770,12 +771,12 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	for _, a := range r.regexpFlagAtoms {
 		v.VisitAtom(uint32(a))
 	}
-	for _, re := range r.regexpCache {
+	traceRegExp := func(re *regexp.Regexp) {
 		if re == nil {
-			continue
+			return
 		}
 		if annex, ok := re.Annex().(*regexpAnnex); ok && annex != nil && annex.r == r {
-			visitStrRef(v, annex.source)
+			v.VisitTracedRef(annex.source)
 			if annex.groups != nil {
 				for _, a := range annex.groups.names {
 					v.VisitAtom(uint32(a))
@@ -785,6 +786,12 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 				}
 			}
 		}
+	}
+	for _, re := range r.regexpCache {
+		traceRegExp(re)
+	}
+	for i := range r.regexpLits {
+		traceRegExp(r.regexpLits[i].re)
 	}
 	// Cached runtime strings.
 	if r.comma != 0 {

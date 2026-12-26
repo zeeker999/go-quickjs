@@ -43,12 +43,15 @@ func (g *nativeGen) flatASCIICheck(hdrPtr, tmp Reg, fail Label) {
 // dataDst, lenDst, and tmp must be distinct (hdrPtr may equal dataDst).
 func (g *nativeGen) flatASCIIData(dataDst, lenDst, hdrPtr, tmp Reg) {
 	a := g.a
+	extern := a.NewLabel()
 	done := a.NewLabel()
 	a.LoadU32(lenDst, hdrPtr, offStrLength)
 	a.LoadU8(tmp, hdrPtr, offHdrKind)
-	a.Lea(dataDst, hdrPtr, heapStringHdrSize)
 	a.OpImm(Cmp, tmp, int32(heapKindFlatASCII), false)
-	a.Jcc(CondE, done)
+	a.Jcc(CondNE, extern)
+	a.Lea(dataDst, hdrPtr, heapStringHdrSize)
+	a.Jmp(done)
+	a.Bind(extern)
 	a.Load(dataDst, hdrPtr, offExternDataPtr)
 	a.Bind(done)
 }

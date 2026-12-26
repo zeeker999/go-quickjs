@@ -209,6 +209,9 @@ func traceObjectPool(s *jitState, v *heap.Visitor, pool *abi.ObjectPool) {
 		if src.root != nil && src.root.recordID != 0 {
 			v.VisitRecord(heap.RecordShape, src.root.recordID)
 		}
+		if src.realm != nil && src.realm.recordID != 0 {
+			v.VisitRecord(heap.RecordRealm, src.realm.recordID)
+		}
 	}
 }
 
@@ -244,6 +247,35 @@ func traceJITFeedbackStrong(s *jitState, v *heap.Visitor, fb *jitFeedback) {
 		if sh != nil && sh.recordID != 0 {
 			v.VisitRecord(heap.RecordShape, sh.recordID)
 		}
+	}
+	traceClosure(fb.cl, v)
+	for _, cl := range fb.inlined {
+		traceClosure(cl, v)
+	}
+	for _, cl := range fb.regSeen {
+		traceClosure(cl, v)
+	}
+	for _, cl := range fb.made {
+		traceClosure(cl, v)
+	}
+	for _, cl := range fb.linked {
+		traceClosure(cl, v)
+	}
+	for _, rf := range fb.regCallees {
+		if rf != nil {
+			if rf.fb != nil {
+				traceClosure(rf.fb.cl, v)
+			}
+			if rf.fwd != nil {
+				visitObjRef(v, rf.fwd.ctor)
+			}
+		}
+	}
+	for i := range fb.virtualRoots {
+		if sh := fb.virtualRoots[i].root; sh != nil && sh.recordID != 0 {
+			v.VisitRecord(heap.RecordShape, sh.recordID)
+		}
+		visitObjRef(v, fb.virtualRoots[i].proto)
 	}
 }
 
@@ -793,6 +825,10 @@ func sweepObjectPoolMajor(pool *abi.ObjectPool, isLive func(heap.Ref) bool, isRe
 		}
 		if src.root != nil && (src.root.recordDead || (src.root.recordID != 0 && !isRecordLive(heap.RecordShape, src.root.recordID))) {
 			src.root = nil
+			sourceDead = true
+		}
+		if src.realm != nil && (src.realm.recordDead || (src.realm.recordID != 0 && !isRecordLive(heap.RecordRealm, src.realm.recordID))) {
+			src.realm = nil
 			sourceDead = true
 		}
 		if src.sharedOf != nil {
@@ -1524,35 +1560,14 @@ func (r *Runtime) traceJITRoots(v *heap.Visitor) {
 			traceObjectPool(s, v, s.copies[i].pool)
 		}
 	}
-	if s.rx != nil {
-		if s.rx.inRefill {
-			visitStrRef(v, s.rx.saveOut)
-			visitObjRef(v, s.rx.saveArrObj)
-			visitObjRef(v, s.rx.saveGrpObj)
-			visitRawRefWord(v, uint64(s.rx.saveRec))
-			visitRawRefWord(v, uint64(s.rx.saveSubj))
-			visitRawRefWord(v, uint64(s.rx.saveArr))
-			visitRawRefWord(v, uint64(s.rx.saveGrp))
-			for i := range s.rx.strPools {
-				n := int(s.rx.strPools[i].count)
-				if n > len(s.rx.strPools[i].objects) {
-					n = len(s.rx.strPools[i].objects)
-				}
-				for j := 0; j < n; j++ {
-					visitStrRef(v, s.rx.strPools[i].objects[j])
-				}
-			}
-		} else {
-			for i := range s.rx.strPools {
-				if n := int(s.rx.strPools[i].count); n > 0 {
-					if n > len(s.rx.strPools[i].objects) {
-						n = len(s.rx.strPools[i].objects)
-					}
-					clear(s.rx.strPools[i].objects[:n])
-					s.rx.strPools[i].count = 0
-				}
-			}
-		}
+	if s.rx != nil && s.rx.inRefill {
+		visitStrRef(v, s.rx.saveOut)
+		visitObjRef(v, s.rx.saveArrObj)
+		visitObjRef(v, s.rx.saveGrpObj)
+		visitRawRefWord(v, uint64(s.rx.saveRec))
+		visitRawRefWord(v, uint64(s.rx.saveSubj))
+		visitRawRefWord(v, uint64(s.rx.saveArr))
+		visitRawRefWord(v, uint64(s.rx.saveGrp))
 	}
 	if s.str != nil {
 		visitStrRef(v, s.str.commaStr)
@@ -1772,22 +1787,14 @@ func (r *Runtime) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool) {
 	for _, c := range s.ssaCtxs {
 		scrubJITContext(c, isLive)
 	}
-	if s.rx != nil {
-		if !s.rx.inRefill {
-			s.rx.saveOut = 0
-			s.rx.saveArrObj = 0
-			s.rx.saveGrpObj = 0
-			s.rx.saveRec = 0
-			s.rx.saveSubj = 0
-			s.rx.saveArr = 0
-			s.rx.saveGrp = 0
-		}
-		for i := range s.rx.strPools {
-			n := int(s.rx.strPools[i].count)
-			if n < len(s.rx.strPools[i].objects) {
-				clear(s.rx.strPools[i].objects[n:])
-			}
-		}
+	if s.rx != nil && !s.rx.inRefill {
+		s.rx.saveOut = 0
+		s.rx.saveArrObj = 0
+		s.rx.saveGrpObj = 0
+		s.rx.saveRec = 0
+		s.rx.saveSubj = 0
+		s.rx.saveArr = 0
+		s.rx.saveGrp = 0
 	}
 	for _, l := range s.regLearned {
 		if l != nil {
@@ -1875,6 +1882,34 @@ func jitRegKeepHasDead(e *jitRegEntry, isLive func(heap.Ref) bool, isRecordLive 
 			return true
 		}
 	}
+	if jitClosureDead(fb.cl, isLive, isRecordLive) {
+		return true
+	}
+	for _, cl := range fb.inlined {
+		if jitClosureDead(cl, isLive, isRecordLive) {
+			return true
+		}
+	}
+	for _, cl := range fb.regSeen {
+		if jitClosureDead(cl, isLive, isRecordLive) {
+			return true
+		}
+	}
+	for _, cl := range fb.made {
+		if jitClosureDead(cl, isLive, isRecordLive) {
+			return true
+		}
+	}
+	for _, cl := range fb.linked {
+		if jitClosureDead(cl, isLive, isRecordLive) {
+			return true
+		}
+	}
+	for i := range fb.virtualRoots {
+		if !shapeAlive(fb.virtualRoots[i].root) || !refAlive(fb.virtualRoots[i].proto) {
+			return true
+		}
+	}
 	for _, pool := range fb.pools {
 		if pool == nil {
 			continue
@@ -1886,9 +1921,44 @@ func jitRegKeepHasDead(e *jitRegEntry, isLive func(heap.Ref) bool, isRecordLive 
 			src := (*jitPoolSource)(pool.Source)
 			if !refAlive(src.ctor) || !valAlive(src.tmpl) || !refAlive(src.env) || !refAlive(src.gen) ||
 				(src.sharedOf != nil && (src.sharedOf.recordDead || (src.sharedOf.recordID != 0 && !isRecordLive(heap.RecordTemplate, src.sharedOf.recordID)) || int(src.sharedPC) >= len(src.sharedOf.ic) || !refAlive(src.sharedOf.ic[src.sharedPC].p1))) ||
-				!shapeAlive(src.root) {
+				!shapeAlive(src.root) ||
+				(src.realm != nil && (src.realm.recordDead || (src.realm.recordID != 0 && !isRecordLive(heap.RecordRealm, src.realm.recordID)))) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// jitClosureDead reports whether any engine-heap reference or tracked record
+// reachable through cl (matching traceClosure) died during major GC.
+func jitClosureDead(cl *closure, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) bool {
+	if cl == nil {
+		return false
+	}
+	if cl.realm != nil && (cl.realm.recordDead || (cl.realm.recordID != 0 && !isRecordLive(heap.RecordRealm, cl.realm.recordID))) {
+		return true
+	}
+	if cl.closureCode != nil {
+		if cl.closureCode.recordDead || (cl.closureCode.recordID != 0 && !isRecordLive(heap.RecordTemplate, cl.closureCode.recordID)) {
+			return true
+		}
+		if cl.closureCode.env != 0 && !isLive(heap.Ref(cl.closureCode.env)) {
+			return true
+		}
+		for _, c := range cl.closureCode.consts {
+			if tid := c.templateID(); tid != 0 {
+				if !isRecordLive(heap.RecordTemplate, tid) {
+					return true
+				}
+			} else if hv := c.HeapValue(); (hv.IsHeapRef() && !isLive(hv.Ref())) || (hv.IsRecordNumber() && !isRecordLive(hv.Record())) {
+				return true
+			}
+		}
+	}
+	for _, u := range cl.upvalues {
+		if u != 0 && !isLive(heap.Ref(u)) {
+			return true
 		}
 	}
 	return false
@@ -1912,20 +1982,8 @@ func jitParkedSlotsDead(p *jitParked, isLive func(heap.Ref) bool, isRecordLive f
 				return true
 			}
 		case jitParkSlotClosure:
-			cl := (*closure)(unsafe.Pointer(ptr))
-			if cl.realm != nil && (cl.realm.recordDead || (cl.realm.recordID != 0 && !isRecordLive(heap.RecordRealm, cl.realm.recordID))) {
+			if jitClosureDead((*closure)(unsafe.Pointer(ptr)), isLive, isRecordLive) {
 				return true
-			}
-			if cl.closureCode != nil && (cl.closureCode.recordDead || (cl.closureCode.recordID != 0 && !isRecordLive(heap.RecordTemplate, cl.closureCode.recordID))) {
-				return true
-			}
-			if cl.env != 0 && !isLive(heap.Ref(cl.env)) {
-				return true
-			}
-			for _, u := range cl.upvalues {
-				if u != 0 && !isLive(heap.Ref(u)) {
-					return true
-				}
 			}
 		}
 	}
@@ -1963,7 +2021,8 @@ func jitPoolSourceHasDead(pool *abi.ObjectPool, isLive func(heap.Ref) bool, isRe
 		src := (*jitPoolSource)(pool.Source)
 		if !refAlive(src.ctor) || !valAlive(src.tmpl) || !refAlive(src.env) || !refAlive(src.gen) ||
 			(src.sharedOf != nil && (src.sharedOf.recordDead || (src.sharedOf.recordID != 0 && !isRecordLive(heap.RecordTemplate, src.sharedOf.recordID)) || int(src.sharedPC) >= len(src.sharedOf.ic) || !refAlive(src.sharedOf.ic[src.sharedPC].p1))) ||
-			!shapeAlive(src.root) {
+			!shapeAlive(src.root) ||
+			(src.realm != nil && (src.realm.recordDead || (src.realm.recordID != 0 && !isRecordLive(heap.RecordRealm, src.realm.recordID)))) {
 			return true
 		}
 	}
@@ -2194,19 +2253,10 @@ func sweepJITLearnedMajor(l *jitLearned, isLive func(heap.Ref) bool, isRecordLiv
 		cls := l.genSteps[i].cls
 		kept := cls[:0]
 		for _, cl := range cls {
-			if cl == nil || (cl.env != 0 && !isLive(heap.Ref(cl.env))) || (cl.realm != nil && (cl.realm.recordDead || (cl.realm.recordID != 0 && !isRecordLive(heap.RecordRealm, cl.realm.recordID)))) {
+			if cl == nil || jitClosureDead(cl, isLive, isRecordLive) {
 				continue
 			}
-			deadUp := false
-			for _, u := range cl.upvalues {
-				if u != 0 && !isLive(heap.Ref(u)) {
-					deadUp = true
-					break
-				}
-			}
-			if !deadUp {
-				kept = append(kept, cl)
-			}
+			kept = append(kept, cl)
 		}
 		clear(cls[len(kept):])
 		l.genSteps[i].cls = kept

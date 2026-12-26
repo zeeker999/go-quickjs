@@ -204,7 +204,7 @@ func init() {
 			if e.none {
 				// A key no property has, while it names no atom, on a
 				// chain of objects that holds its keys.
-				if e.atom != r.atoms.next() {
+				if e.atom != r.atoms.version() {
 					return false, false
 				}
 				for p := o; p != 0; p = r.objProto(p) {

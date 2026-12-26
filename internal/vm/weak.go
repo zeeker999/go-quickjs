@@ -236,7 +236,7 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	}
 	for i := range r.keyAtoms {
 		ka := &r.keyAtoms[i]
-		if (ka.s != 0 && !isLive(heap.Ref(ka.s))) || deadAtom(ka.atom) {
+		if (ka.s != 0 && !isLive(heap.Ref(ka.s))) || (!ka.none && deadAtom(ka.atom)) {
 			*ka = keyAtom{}
 		}
 	}

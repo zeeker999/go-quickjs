@@ -120,7 +120,7 @@ func (d *regexpData) TracePayload(v *heap.Visitor) {
 	}
 	if d.re != nil {
 		if annex, ok := d.re.Annex().(*regexpAnnex); ok && annex != nil {
-			visitStrRef(v, annex.source)
+			v.VisitTracedRef(annex.source)
 			if annex.groups != nil {
 				for _, a := range annex.groups.names {
 					v.VisitAtom(uint32(a))

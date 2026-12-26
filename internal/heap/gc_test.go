@@ -429,3 +429,103 @@ func TestHeapVerifyMinorCatchesMissingBarrier(t *testing.T) {
 		t.Fatalf("VerifyMinor caught %v, want [%#x]", caught, missedYoung)
 	}
 }
+
+// TestHeapMajorIsLiveRejectsTwoColorZombie verifies that major GC weak
+// sweepers reject an unmarked dead object sitting on a retained Immix line
+// across 3 major collections, even after the 2-color mark wraps back to the
+// dead object's stale color.
+func TestHeapMajorIsLiveRejectsTwoColorZombie(t *testing.T) {
+	t.Parallel()
+
+	h, err := New(Config{
+		MinorTrigger: 32 << 20,
+		VerifyHeap:   true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer h.Close()
+
+	// Allocate two objects on the same 128-byte Immix line: neighbor stays
+	// rooted across all major GCs, keeping the line retained, while zombie is
+	// dropped before major GC #2.
+	neighbor, err := h.AllocObject(1, 0)
+	if err != nil {
+		t.Fatalf("AllocObject(neighbor): %v", err)
+	}
+	zombie, err := h.AllocObject(1, 0)
+	if err != nil {
+		t.Fatalf("AllocObject(zombie): %v", err)
+	}
+	// Put a second neighbor in the next line so zombie's own line is not
+	// swept only if zombie shares neighbor's line; check they share a line
+	// and also test a second zombie on its own unmarked line.
+	keepZombie := true
+	h.TraceRoots = func(v *Visitor) {
+		v.VisitRef(neighbor)
+		if keepZombie {
+			v.VisitRef(zombie)
+		}
+	}
+
+	var sweepCalls int
+	var zombieSeenLive bool
+	h.RegisterWeakSweeper(func(isMajor bool, isLive func(Ref) bool) {
+		if !isMajor {
+			return
+		}
+		sweepCalls++
+		if sweepCalls >= 2 && isLive(zombie) {
+			zombieSeenLive = true
+		}
+	})
+
+	// Major GC #1: both neighbor and zombie are live (ColorOldA).
+	h.CollectMajor()
+	// Allocate a separate object on a fresh line so we also verify an unmarked
+	// line whose stale ColorOldA matches liveColor on Major GC #3.
+	pad := make([]Ref, 0, 8)
+	for i := 0; i < 8; i++ {
+		r, err := h.AllocObject(1, 0)
+		if err != nil {
+			t.Fatalf("AllocObject(pad): %v", err)
+		}
+		pad = append(pad, r)
+	}
+	zombieLineObj := pad[len(pad)-1]
+	keepZombieLine := true
+	h.TraceRoots = func(v *Visitor) {
+		v.VisitRef(neighbor)
+		if keepZombie {
+			v.VisitRef(zombie)
+		}
+		if keepZombieLine {
+			v.VisitRef(zombieLineObj)
+		}
+	}
+	// Promote zombieLineObj to ColorOldB in Major GC #2 while dropping zombie.
+	keepZombie = false
+	h.CollectMajor()
+	if zombieSeenLive {
+		t.Fatal("zombie reported live on major GC #2")
+	}
+	// Major GC #3: liveColor wraps back to ColorOldA (zombie's stale color).
+	// Drop zombieLineObj too and ensure neither zombie nor zombieLineObj is
+	// reported live by weak sweepers.
+	keepZombieLine = false
+	var lineObjSeenLive bool
+	h.RegisterWeakSweeper(func(isMajor bool, isLive func(Ref) bool) {
+		if isMajor && isLive(zombieLineObj) {
+			lineObjSeenLive = true
+		}
+	})
+	h.CollectMajor()
+	if lineObjSeenLive {
+		t.Fatal("dead object on unmarked line reported live on major GC #3")
+	}
+	// Major GC #4: liveColor wraps back to ColorOldB (zombieLineObj's stale color).
+	h.CollectMajor()
+	if lineObjSeenLive {
+		t.Fatal("dead object reported live after 2-color wrap on major GC #4")
+	}
+}

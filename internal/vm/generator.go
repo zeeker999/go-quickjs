@@ -617,14 +617,26 @@ func (r *Runtime) initGeneratorBuiltins() {
 // same two, so after the first the rest copy its shape rather than finding
 // each property's place: one allocation where there were three.
 func (r *Runtime) iterResult(v Value, done bool) Object {
+	var sc heap.HandleScope
+	pinned := v.IsHeapRef()
+	if pinned {
+		sc = r.heap.OpenHandleScope()
+		r.heap.PinValue(v.HeapValue())
+	}
 	if s := r.iterResultShape; s != nil && s.proto == r.proto.object {
 		o := r.newShapedLiteral(s, ClassObject, 2)
+		if pinned {
+			r.heap.CloseHandleScope(sc)
+		}
 		r.heap.ObjSetValn(heap.Ref(o), 2)
 		r.storeProp(o, 0, v)
 		r.storeProp(o, 1, Bool(done))
 		return o
 	}
 	o := r.newLiteralObject(r.proto.object, ClassObject, 2)
+	if pinned {
+		r.heap.CloseHandleScope(sc)
+	}
 	r.objSetOwnRaw(o, atomValue, v, propDefault)
 	r.objSetOwnRaw(o, atomDone, Bool(done), propDefault)
 	if s := r.objShape(o); s != nil && !s.unique && s.n == 2 {

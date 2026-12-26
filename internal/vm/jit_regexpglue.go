@@ -43,37 +43,28 @@ const (
 // in jitRegExpScratch.pieces for a native replace.
 const jitRxPiecesMax = 32
 
-// Pooled string block classes for native replace output strings, plus
-// pooled plain Array blocks for native match/split result arrays and
-// jitRegExpRefillStub action codes.
+// Action codes for jitRegExpRefillStub and pooled plain Array / groups
+// object limits.
 const (
-	jitRxStrClasses         = 6
-	jitRxStrRoom0           = 32
-	jitRxStrRoom1           = 80
-	jitRxStrRoom2           = 144
-	jitRxStrRoom3           = 272
-	jitRxStrRoom4           = 520
-	jitRxStrRoom5           = 1024
-	jitRxRefillStr0         = 10 // jitRegExpRefillStub codes 10..15
-	jitRxArrPoolMax         = 8  // pooled plain arrays of 1..8 elements
-	jitRxRefillArr0         = 20 // jitRegExpRefillStub code for arrPools[0..7] (20..27)
-	jitRxRefillPrepSubj     = 30 // flatten saveSubj (and cache UTF-16 units if non-ASCII)
-	jitRxRefillPrepTv       = 31 // flatten saveTv
-	jitRxRefillGrowSpans    = 32 // grow spansBuf to at least saveNeed int64 slots
-	jitRxRefillShrinkSpans  = 33 // release oversized spansBuf back to inline spans
-	jitRxRefillMatchAlloc   = 34 // allocate match result (saveArrObj, saveStrsObj) for saveN in 5..32
-	jitRxRefillEmptyArr     = 35 // allocate empty Array (saveArrObj)
-	jitRxRefillGroupsLayout = 36 // initialize regexpAnnex.groups and eagerly build groupsLayout.shape
-	jitRxRefillGrpAlloc     = 37 // allocate blank groups object (saveGrpObj) for >8 named groups
-	jitRxRefillUTF16Slice   = 38 // allocate UTF-16 slice (saveOut) when cutting inside a 4-byte pair
-	jitRxRefillPoll         = 39 // nothing: the routine's poll, a call of Go between matches
-	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
-	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
-	jitRxRefillTick         = 48 // interrupt check when r.interruptCounter expires in a global loop
-	jitRxRefillGrowReplace  = 49 // compact a plain replacement or grow its offsets
-	jitRxRefillPrepMatch    = 50 // match may search a wide string by byte
-	jitRxRefillPrepReplace  = 51 // likewise for a plain replacement
-	jitRxRefillAlloc0       = jitRxStrRoom5 + 1
+	jitRxArrPoolMax         = 8      // pooled plain arrays of 1..8 elements
+	jitRxRefillArr0         = 20     // jitRegExpRefillStub code for arrPools[0..7] (20..27)
+	jitRxRefillPrepSubj     = 30     // flatten saveSubj (and cache UTF-16 units if non-ASCII)
+	jitRxRefillPrepTv       = 31     // flatten saveTv
+	jitRxRefillGrowSpans    = 32     // grow spansBuf to at least saveNeed int64 slots
+	jitRxRefillShrinkSpans  = 33     // release oversized spansBuf back to inline spans
+	jitRxRefillMatchAlloc   = 34     // allocate match result (saveArrObj, saveStrsObj) for saveN in 5..32
+	jitRxRefillEmptyArr     = 35     // allocate empty Array (saveArrObj)
+	jitRxRefillGroupsLayout = 36     // initialize regexpAnnex.groups and eagerly build groupsLayout.shape
+	jitRxRefillGrpAlloc     = 37     // allocate blank groups object (saveGrpObj) for >8 named groups
+	jitRxRefillUTF16Slice   = 38     // allocate UTF-16 slice (saveOut) when cutting inside a 4-byte pair
+	jitRxRefillPoll         = 39     // nothing: the routine's poll, a call of Go between matches
+	jitRxGroupsPoolMax      = 8      // pooled null-prototype groups objects for 1..8 named groups
+	jitRxRefillGrp0         = 40     // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
+	jitRxRefillTick         = 48     // interrupt check when r.interruptCounter expires in a global loop
+	jitRxRefillGrowReplace  = 49     // compact a plain replacement or grow its offsets
+	jitRxRefillPrepMatch    = 50     // match may search a wide string by byte
+	jitRxRefillPrepReplace  = 51     // likewise for a plain replacement
+	jitRxRefillStrExact     = 52     // allocate exact-size flat ASCII string (length in pollRegs[2]) into saveOut
 	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort or r.ctxDone not nil
 	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
 )
@@ -86,13 +77,6 @@ type jitRxPiece struct {
 	lo   int64
 	hi   int64
 	_    [0]func()
-}
-
-// A refill makes at most 16 strings, far fewer than an ObjectPool holds.
-type jitRxStrPool struct {
-	_           [0]func()
-	objects     [16]String
-	count, size uint64
 }
 
 // jitRegExpScratch is a runtime's scratch workspace for native RegExp glue
@@ -108,6 +92,7 @@ type jitRegExpScratch struct {
 
 	// Process-constant addresses populated once at allocation.
 	cageBase    uintptr // r.heap.Base() (immutable per Runtime; 1-load Ref->ptr)
+	heapBump    uintptr // &r.heap.cursor (immutable per Runtime; [0]=cursor, [8]=limit)
 	charStrings uintptr // &r.jit.charStrings[0] (256 tagged 1-char ASCII/Latin-1 Values)
 	externSlots uintptr // r.heap.ExternSlotsPtr() (*[]externSlot header)
 	shapeTable  uintptr // &r.shapeTable (*[]*shape header)
@@ -126,6 +111,8 @@ type jitRegExpScratch struct {
 	saveSt      uintptr
 	saveBack    uintptr
 	saveRec     uintptr
+	saveRd      uintptr // cached *regexpData for saveRec (kept alive by saveRec's ExternSlot)
+	saveVals    uintptr // cached cage address of saveRec's o.Vals PropStore (non-moving)
 	saveSubj    uintptr
 	saveFast    uintptr
 	saveArr     uintptr
@@ -178,7 +165,6 @@ type jitRegExpScratch struct {
 	stack    [jitRegExpStackLen]uint64
 	spans    [jitRxSpansMax]int64
 	pieces   [jitRxPiecesMax]jitRxPiece
-	strPools [jitRxStrClasses]jitRxStrPool
 
 	// polls counts the routines' polls (jitRxRefillPoll), and stops the
 	// stops their global loops found (jitRxStopped), for the tests.
@@ -196,15 +182,16 @@ type jitRegExpScratch struct {
 // array for unused exec results, and the realm's exec reuse table. Stored on
 // Realm so nothing on Runtime retains a realm.
 type jitRegExpRealm struct {
-	matchPools   [jitRegExpPoolMax]abi.ObjectPool
-	arrPools     [jitRxArrPoolMax]abi.ObjectPool
-	groupsPools  [jitRxGroupsPoolMax]abi.ObjectPool
 	initShape    *shape
 	protoShape   *shape
+	protoPtr     uintptr // immutable cage address of r.proto.regexp (StickyImmix is non-moving)
 	initShapeID  uint32
 	protoShapeID uint32
 	dummy        Object
 	reuseTable   *execReuseTable
+	matchPools   [jitRegExpPoolMax]abi.ObjectPool
+	arrPools     [jitRxArrPoolMax]abi.ObjectPool
+	groupsPools  [jitRxGroupsPoolMax]abi.ObjectPool
 	_            [0]func()
 }
 
@@ -263,9 +250,14 @@ func (r *Runtime) jitRegExpEnsure() {
 			}
 		}
 		var annexIface any = (*regexpAnnex)(nil)
+		bumpCur, bumpLim := r.heap.BumpPtrs()
+		if uintptr(unsafe.Pointer(bumpLim)) != uintptr(unsafe.Pointer(bumpCur))+8 {
+			panic("vm: heap BumpPtrs cursor/limit are not adjacent")
+		}
 		rx := &jitRegExpScratch{
 			rt:          r,
 			cageBase:    r.heap.Base(),
+			heapBump:    uintptr(unsafe.Pointer(bumpCur)),
 			charStrings: uintptr(unsafe.Pointer(s.charStrings)),
 			externSlots: r.heap.ExternSlotsHeader(),
 			shapeTable:  uintptr(unsafe.Pointer(&r.shapeTable)),
@@ -293,6 +285,7 @@ func (r *Runtime) jitRegExpEnsure() {
 			initShape:    r.regexpInitShape,
 			initShapeID:  r.ensureShapeRecord(r.regexpInitShape),
 			protoShape:   protoShape,
+			protoPtr:     r.heap.Addr(heap.Ref(r.proto.regexp)),
 			protoShapeID: protoShapeID,
 		}
 
@@ -533,6 +526,15 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		}
 		rx.saveGrpObj = o
 		return
+	case jitRxRefillStrExact:
+		need := rx.pollRegs[2]
+		if need == 0 || need > maxStringLength {
+			rx.saveOut = 0
+			return
+		}
+		out, _ := r.newFlatASCII(int(need))
+		rx.saveOut = out
+		return
 	case jitRxRefillUTF16Slice:
 		rx.saveOut = 0
 		if rx.saveSubj != 0 {
@@ -575,15 +577,6 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		}
 		return
 	}
-	if n >= jitRxRefillAlloc0 {
-		if n > maxStringLength {
-			rx.saveOut = 0
-			return
-		}
-		out, _ := r.newFlatASCII(int(n))
-		rx.saveOut = out
-		return
-	}
 	if n >= jitRxRefillArr0 && n < jitRxRefillArr0+jitRxArrPoolMax {
 		if r.Realm.rx == nil {
 			return
@@ -607,37 +600,6 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			arr := r.newArrObj(proto, idx+1)
 			pool.Refs[i] = uint32(arr)
 			pool.Count = uint64(i + 1)
-		}
-		return
-	}
-	if n >= jitRxRefillStr0 && n < jitRxRefillStr0+jitRxStrClasses {
-		cls := int(n - jitRxRefillStr0)
-		pool := &rx.strPools[cls]
-		if pool.count != 0 {
-			return
-		}
-		// Bound the bytes held idle by halving the refill limit every two classes.
-		maxCap := uint64(len(pool.objects)) >> (cls / 2)
-		sz := min(2*max(pool.size, 4), maxCap)
-		pool.size = sz
-		var room int
-		switch cls {
-		case 0:
-			room = jitRxStrRoom0
-		case 1:
-			room = jitRxStrRoom1
-		case 2:
-			room = jitRxStrRoom2
-		case 3:
-			room = jitRxStrRoom3
-		case 4:
-			room = jitRxStrRoom4
-		case 5:
-			room = jitRxStrRoom5
-		}
-		dst := unsafe.Slice((*uint32)(unsafe.Pointer(&pool.objects[0])), int(sz))
-		if err := r.heap.AllocFlatASCIIBatch(room, dst, &pool.count); err != nil {
-			// Leave whatever was already populated in pool.objects[:pool.count].
 		}
 		return
 	}
