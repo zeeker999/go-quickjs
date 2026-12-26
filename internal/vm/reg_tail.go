@@ -598,7 +598,8 @@ func (r *Runtime) regExtrasLetGo() {
 // construction's: the count from its caller's instruction (regLegacyCount),
 // the parameters from the window, and the arguments past those the window
 // keeps (regCode.keep) from what regKeepWindow kept. A frame
-// regDirectLegacy entered has every argument kept. Of either, a parameter
+// regDirectLegacy entered has every argument kept, and one native code
+// entered for an apply its caller's (regLegacyApplied). Of any, a parameter
 // kept in the frame alone is read as it is now (legacyReadsNow). It reports
 // false where neither says how many there were.
 func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
@@ -621,6 +622,8 @@ func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
 	var args []Value
 	if all {
 		args = append(args, kept...)
+	} else if applied, ok := r.regLegacyApplied(i); ok {
+		args = append(args, applied...)
 	} else {
 		argc := r.regLegacyCount(i, f)
 		if argc < 0 {
@@ -642,26 +645,48 @@ func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
 	return args, true
 }
 
+// regLegacyApplied is the arguments of the frame at depth i where native code
+// called it as its caller handed on its own, g.apply(x, arguments)
+// (apply_args): the caller's, which its frame has as they were passed. Native
+// code makes such a call only where no assignment to a parameter would show in
+// them (compile's ForwardsNatively); Go makes any other, and keeps them.
+func (r *Runtime) regLegacyApplied(i int) ([]Value, bool) {
+	c, pc := r.regLegacyCaller(i)
+	if c == nil || regAt(c.code, pc).Op() != bytecode.RApplyArgs {
+		return nil, false
+	}
+	caller := r.frameAt(i - 1)
+	if fn := caller.cl.fn; verifyWindows && fn.MappedArguments && fn.ParamCount > 0 && fn.AssignsParams {
+		panic("vm: Go's call of an apply_args kept no arguments for f.arguments")
+	}
+	return caller.args, true
+}
+
+// regLegacyCaller is the register code of the caller of the frame at depth i
+// and the instruction its pc is past, which is where a call sets it; or nil.
+func (r *Runtime) regLegacyCaller(i int) (*regCode, int) {
+	if i == 0 {
+		return nil, 0
+	}
+	caller := r.frameAt(i - 1)
+	if caller.cl == nil || caller.cl.reg == nil || caller.pc == 0 || int(caller.pc-1) >= len(caller.cl.reg.rc.Code) {
+		return nil, 0
+	}
+	return caller.cl.reg, int(caller.pc - 1)
+}
+
 // regLegacyCount is how many arguments the caller of the frame at depth i
 // passed it, by the one instruction of the caller's register code its pc is
-// past, which is where a call sets it: a call's or a construction's own
-// count, for a derived class's constructor that passes its arguments on
-// theirs, and a setter's one. It is -1 where the caller runs no register
-// code or the instruction is none of these.
+// past: a call's or a construction's own count, for a derived class's
+// constructor that passes its arguments on theirs, and a setter's one. It is
+// -1 where the caller runs no register code or the instruction is none of
+// these.
 //
 // A frame called through Function.prototype.call (regFrameThrough) was
 // given one less than the instruction counts, which is call's receiver.
 func (r *Runtime) regLegacyCount(i int, f *frame) int {
-	if i == 0 {
-		return -1
-	}
-	caller := r.frameAt(i - 1)
-	if caller.cl == nil || caller.cl.reg == nil || caller.pc == 0 {
-		return -1
-	}
-	c := caller.cl.reg
-	pc := int(caller.pc - 1)
-	if pc >= len(c.rc.Code) {
+	c, pc := r.regLegacyCaller(i)
+	if c == nil {
 		return -1
 	}
 	switch w := regAt(c.code, pc); w.Op() {
@@ -674,7 +699,7 @@ func (r *Runtime) regLegacyCount(i int, f *frame) int {
 	case bytecode.RSuperCall:
 		return int(w.B())
 	case bytecode.RSuperForward:
-		return len(caller.args)
+		return len(r.frameAt(i - 1).args)
 	case bytecode.RSetProp:
 		// A setter's, native code's call: Go's keeps them.
 		return 1

@@ -375,8 +375,11 @@ call pays for the count, so both are found when they are asked for.
   Native code calls it itself, and through `call` the instruction counts the
   receiver too: the call's state says so (`abi.CallState`'s `Through`), and the
   frame Go makes of the level is marked with it, by its kind
-  (`regFrameThrough`), when it is made. Nothing is kept, and the call pays
-  nothing.
+  (`regFrameThrough`), when it is made. For an apply that hands the caller's
+  arguments on (`apply_args`) they are the caller's, which its frame has as
+  they were passed (`regLegacyApplied`): native code makes such a call only
+  where no assignment to a parameter would show in them. Nothing is kept, and
+  the call pays nothing.
 - **Each value**: a parameter only the function's frame keeps is read from the
   window, as it is now. One a closure captures, and every one of a function
   whose parameter list is not simple or that has `arguments` or a direct

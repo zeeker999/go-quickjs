@@ -26,6 +26,18 @@ var legacyKeptCalls = []struct{ name, src string }{
 	{"callFromGetter", "var box = { get g() { return g } }; function f(a, b) { return box.g.call(o, a) }"},
 	{"callIsGetter", "Object.defineProperty(g, 'call', { get() { return Function.prototype.call } }); function f(a, b) { return g.call(o, a) }"},
 	{"callInConstructor", "function K(a, b) { this.r = g.call(this, a) } function f(a, b) { return new K(a, b).r }"},
+	// Function.prototype.apply, of the caller's arguments and an array's.
+	{"apply", "function f(a, b) { return g.apply(this, arguments) }"},
+	{"applyUsed", "function f(a, b) { var r = g.apply(this, arguments); return r + 1 }"},
+	{"applyAssigned", "function f(a, b) { a = 'n'; return g.apply(this, arguments) }"},
+	{"applyMore", "function f1(a) { return g.apply(this, arguments) } function f(a, b) { return f1(a, b, a, b) }"},
+	{"applyNone", "function f1() { return g.apply(this, arguments) } function f(a, b) { return f1() }"},
+	{"applyTwice", "function f1() { return g.apply(this, arguments) } function f2() { return f1.apply(this, arguments) } function f(a, b) { return f2(a) + f2(a, b, a) }"},
+	{"applyInConstructor", "function K() { this.r = g.apply(this, arguments) } function f(a, b) { return new K(a, b).r }"},
+	{"applyMethod", "function K() { this.init.apply(this, arguments) } K.prototype.init = function () { this.r = g.apply(this, arguments) }; function f(a, b) { return new K(a, b).r }"},
+	{"applyEach", "function f(a, b) { return [g, h, g, k][a & 3].apply(this, arguments) }"},
+	{"applyArray", "function f(a, b) { return g.apply(o, [a]) }"},
+	{"applyNothing", "function f(a, b) { return g.apply(o) }"},
 	// Call, called by call and apply.
 	{"callCall", "function f(a, b) { return f.call.call(g, o, a) }"},
 	{"callApply", "function f(a, b) { return f.call.apply(g, [o, a]) }"},
@@ -142,7 +154,7 @@ func TestJITLegacyCallsNative(t *testing.T) {
 		{"strict, quirks", "function g(p, q) { 'use strict'; return big(p) }", true},
 		{"arguments, quirks", "function g(p, q) { return big(arguments[0]) }", true},
 	} {
-		for _, f := range []string{"return g.call(o, a, b) + 1"} {
+		for _, f := range []string{"return g.call(o, a, b) + 1", "return g.apply(this, arguments) + 1"} {
 			t.Run(fmt.Sprintf("%s/%s", g.name, f), func(t *testing.T) {
 				t.Parallel()
 				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: g.quirks})
