@@ -2378,8 +2378,11 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jmp(commitHit)
 
 	// Fresh matchBlock pool (n = 1..4) or single-alloc refill (n = 5..32):
+	// Pop immediately into saveArrObj (traced across any refill GC) so a
+	// subsequent groups-pool refill cannot drain matchPools[n-1] before pop.
 	m.Bind(tryPool)
 	ensureGroups := m.NewLabel()
+	popMatchPool := m.NewLabel()
 	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
 	allocLargeMatch := m.NewLabel()
 	m.OpImm(aluCmp, r6, e.poolMax, true)
@@ -2418,7 +2421,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r5, r4, e.offPoolCount)
 		m.Op(aluTest, r5, r5, true)
 		m.Jcc(condE, e.bail)
-		m.Jmp(ensureGroups)
+		m.Jmp(popMatchPool)
 
 		// Large capture count (n = 5..32): allocate via jitRegExpRefillStub BEFORE commitHit.
 		m.Bind(allocLargeMatch)
@@ -2434,9 +2437,22 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Jmp(ensureGroups)
 	})
 
-	// If HasNamed != 0, ensure groupsPools[m-1] (m = 1..8) or saveGrpObj (m > 8)
-	// BEFORE commitHit so commitHit remains 100% infallible.
+	m.Bind(popMatchPool)
+	m.OpImm(aluSub, r5, 1, true) // cnt = pool.Count - 1
+	m.Store(r4, e.offPoolCount, r5)
+	m.ShiftImm(shiftLeft, r5, 2, true) // cnt * 4 (ObjectPool.Refs stride)
+	m.Lea(r2, r4, e.offPoolRefs)
+	m.Op(aluAdd, r2, r5, true)
+	m.LoadU32(r3, r2, 0) // r3 = arrRef = pool.Refs[cnt]
+	m.MovImm(r1, 0)
+	m.Store32(r2, 0, r1) // clear pool.Refs[cnt] = 0
+	m.Store32(rRX, e.offRxSaveArrObj, r3)
+
+	// If HasNamed != 0, pop from groupsPools[m-1] (m = 1..8) or allocate
+	// (m > 8) into saveGrpObj BEFORE commitHit so commitHit remains 100%
+	// infallible and GC during fillLoop cannot drain groupsPools[m-1].
 	m.Bind(ensureGroups)
+	popGrpPool := m.NewLabel()
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU8(r0, r10, e.offFastHasNamed)
 	m.Op(aluTest, r0, r0, false)
@@ -2477,7 +2493,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Load(r5, r4, e.offPoolCount)
 		m.Op(aluTest, r5, r5, true)
 		m.Jcc(condE, e.bail)
-		m.Jmp(commitHit)
+		m.Jmp(popGrpPool)
 
 		m.Bind(allocLargeGrp)
 		m.MovImm(r1, uint64(e.refillGrpAlloc))
@@ -2491,6 +2507,22 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 		m.Jcc(condE, e.bail)
 		m.Jmp(commitHit)
 	})
+
+	m.Bind(popGrpPool)
+	m.OpImm(aluSub, r5, 1, true)
+	m.Store(r4, e.offPoolCount, r5)
+	m.ShiftImm(shiftLeft, r5, 2, true)
+	m.Lea(r2, r4, e.offPoolRefs)
+	m.Op(aluAdd, r2, r5, true)
+	m.LoadU32(r3, r2, 0) // r3 = grpRef
+	m.MovImm(r1, 0)
+	m.Store32(r2, 0, r1) // clear pool.Refs[cnt] = 0
+	// Set grpObj.Aux32 = gl.shape.recordID before fillLoop may trigger GC.
+	e.emitRefToPtr(r4, r3, r0)
+	m.Load(r1, r8, e.offGLShape)
+	m.LoadU32(r1, r1, e.offShapeRecID)
+	m.Store32(r4, e.offHdrAux32, r1)
+	m.Store32(rRX, e.offRxSaveGrpObj, r3)
 
 	// ------------------------------------------------------------------
 	// Commit side effects (100% infallible from here!)
@@ -2567,35 +2599,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitStoreKeepObj(r3)
 	m.Jmp(fillArr)
 
-	// Fresh pool path (n = 1..4) or pre-allocated large match (n = 5..32):
+	// Fresh match array (popped from matchPools[n-1] or allocated via
+	// jitRxRefillMatchAlloc in tryPool): root saveArrObj in Keep, clear it.
 	m.Bind(isPool)
-	m.Load(r6, rRX, e.offRxSaveN) // r6 = n
-	useLargeMatch := m.NewLabel()
-	m.OpImm(aluCmp, r6, e.poolMax, true)
-	m.Jcc(condA, useLargeMatch)
-
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmPool)
-	m.Op(aluAdd, r4, r3, true) // r4 = pool
-	m.Load(r5, r4, e.offPoolCount)
-	m.OpImm(aluSub, r5, 1, true) // cnt = pool.Count - 1
-	m.Store(r4, e.offPoolCount, r5)
-	m.ShiftImm(shiftLeft, r5, 2, true) // cnt * 4 (ObjectPool.Refs stride)
-	m.Lea(r2, r4, e.offPoolRefs)
-	m.Op(aluAdd, r2, r5, true)
-	m.LoadU32(r3, r2, 0) // r3 = arr = pool.Refs[cnt]
-	m.MovImm(r1, 0)
-	m.Store32(r2, 0, r1) // clear pool.Refs[cnt] = 0
-	m.Store(rRX, e.offRxSaveArr, r3)
-	e.emitStoreKeepObj(r3)
-	m.Jmp(fillArr)
-
-	// Large match path (n = 5..32): root saveArrObj in Keep, clear saveArrObj.
-	m.Bind(useLargeMatch)
 	m.LoadU32(r3, rRX, e.offRxSaveArrObj)
 	m.Store(rRX, e.offRxSaveArr, r3)
 	e.emitStoreKeepObj(r3)
@@ -2705,56 +2711,14 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitObjBarrier(r7, r8)
 
 	// Populate arr.Vals[2] = Obj(groups) if HasNamed != 0.
+	// saveGrpObj was already popped (with gl.shape.recordID) or allocated in
+	// ensureGroups so GC during fillLoop cannot drain groupsPools[m-1].
 	namedDone := m.NewLabel()
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU8(r0, r10, e.offFastHasNamed)
 	m.Op(aluTest, r0, r0, false)
 	m.Jcc(condE, namedDone)
 
-	m.Load(r8, rRX, e.offRxSaveGL)
-	m.Load(r6, r8, e.offGLRawNames+8) // r6 = m
-	useLargeGrp := m.NewLabel()
-	haveGrpObj := m.NewLabel()
-	m.OpImm(aluCmp, r6, e.groupsPoolMax, true)
-	m.Jcc(condA, useLargeGrp)
-
-	// Pop blank groups object from rxRealm.groupsPools[m-1].
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmGrpPool)
-	m.Op(aluAdd, r4, r3, true)
-	m.Load(r5, r4, e.offPoolCount)
-	m.OpImm(aluSub, r5, 1, true)
-	m.Store(r4, e.offPoolCount, r5)
-	m.ShiftImm(shiftLeft, r5, 2, true)
-	m.Lea(r2, r4, e.offPoolRefs)
-	m.Op(aluAdd, r2, r5, true)
-	m.LoadU32(r3, r2, 0) // r3 = grpRef
-	m.MovImm(r1, 0)
-	m.Store32(r2, 0, r1) // clear pool.Refs[cnt] = 0
-	m.Store(rRX, e.offRxSaveGrp, r3)
-	// 1. Set grpObj.Aux32 = gl.shape.recordID.
-	e.emitRefToPtr(r4, r3, r0)
-	m.Load(r1, r8, e.offGLShape)
-	m.LoadU32(r1, r1, e.offShapeRecID)
-	m.Store32(r4, e.offHdrAux32, r1)
-	// 2. Root grpObj in arr.Vals[2] (+16) with object barrier on arr.
-	m.Load(r7, rRX, e.offRxSaveArr)
-	e.emitRefToPtr(r4, r7, r0) // r4 = arrPtr
-	m.LoadU32(r2, r4, e.offObjHdrVals)
-	e.emitRefToPtr(r2, r2, r0) // r2 = arrValsPtr
-	m.MovImm(r0, e.objectBits)
-	m.Op(aluOr, r3, r0, true)
-	m.Store(r2, 16, r3)
-	e.emitObjBarrier(r7, r4)
-	m.Jmp(haveGrpObj)
-
-	// Large groups object (m > 8): use pre-allocated saveGrpObj (already carries
-	// its own non-shared shape from jitRxRefillGrpAlloc).
-	m.Bind(useLargeGrp)
 	m.LoadU32(r3, rRX, e.offRxSaveGrpObj)
 	m.Store(rRX, e.offRxSaveGrp, r3)
 	m.MovImm(r1, 0)
@@ -2769,7 +2733,6 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitObjBarrier(r7, r4)
 
 	// Fill grpObj.Vals[j] for j = 0 .. m-1 from arr.Elems via gl.groups[j].
-	m.Bind(haveGrpObj)
 	m.StoreImm(rRX, e.offRxSaveIdx, 0)
 	gFillLoop := m.NewLabel()
 	gFillNext := m.NewLabel()
@@ -2951,6 +2914,9 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// ------------------------------------------------------------------
 	e.rare(func() {
 		m.Bind(e.bail)
+		m.MovImm(r1, 0)
+		m.Store32(rRX, e.offRxSaveArrObj, r1)
+		m.Store32(rRX, e.offRxSaveGrpObj, r1)
 		// A call that goes to Go gives back a spans buffer it grew past
 		// spansShrink, as one that returns does.
 		bailShrunk := m.NewLabel()

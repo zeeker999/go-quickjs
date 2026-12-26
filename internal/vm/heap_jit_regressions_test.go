@@ -233,3 +233,53 @@ func TestHeapJITInlinedClosureUpvalueSurvivesMajorGCAndPark(t *testing.T) {
 		t.Fatalf("inlined closure major GC returned %v, want true", v)
 	}
 }
+
+// TestHeapJITRegExpNamedGroupsPoolGC verifies that the native JIT RegExp exec
+// glue pops pooled match and groups objects into GC-rooted scratch slots
+// (saveArrObj/saveGrpObj) before fillLoop allocates capture substrings. If a
+// GC fires during fillLoop, traceObjectPool drains groupsPools, so deferring
+// the pop until after fillLoop underflows pool.Count and faults on RefNull.
+func TestHeapJITRegExpNamedGroupsPoolGC(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	r.SetJITWarmUp(1, 1)
+	r.heap.SetDebugChecks(false, true, true, false)
+
+	v, err := r.Run(compileForTest(t, `
+		function runSmall() {
+			var re = /(?<prefix>[a-z]{16})-(?<mid>[0-9]{16})-(?<tail>[a-z]{16})/;
+			var s = "abcdefghijklmnop-0123456789012345-qrstuvwxyzabcdef";
+			var ok = 0;
+			for (var i = 0; i < 4000; i++) {
+				var m = re.exec(s);
+				if (m && m.groups &&
+					m.groups.prefix === "abcdefghijklmnop" &&
+					m.groups.mid === "0123456789012345" &&
+					m.groups.tail === "qrstuvwxyzabcdef") {
+					ok++;
+				}
+			}
+			return ok;
+		}
+		function runLarge() {
+			var re = /(?<a1>\w+)-(?<a2>\w+)-(?<a3>\w+)-(?<a4>\w+)-(?<a5>\w+)-(?<a6>\w+)-(?<a7>\w+)-(?<a8>\w+)-(?<a9>\w+)-(?<a10>\w+)/;
+			var s = "one11111111-two22222222-three333333-four4444444-five5555555-six66666666-seven777777-eight888888-nine9999999-ten00000000";
+			var ok = 0;
+			for (var i = 0; i < 600; i++) {
+				var m = re.exec(s);
+				if (m && m.groups && m.groups.a1 === "one11111111" && m.groups.a10 === "ten00000000") {
+					ok++;
+				}
+			}
+			return ok;
+		}
+		runSmall() === 4000 && runLarge() === 600;
+	`))
+	if err != nil {
+		t.Fatalf("JIT named groups exec under GC: %v", err)
+	}
+	if v != True {
+		t.Fatalf("JIT named groups exec under GC returned %v, want true", v)
+	}
+}

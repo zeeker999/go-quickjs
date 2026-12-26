@@ -1107,6 +1107,7 @@ func (r *Runtime) groupsObject(g *groupsLayout, vals []Value) Value {
 		g.made = true
 		if s := r.objShape(o); s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
 			g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n])}
+			r.ensureShapeRecord(g.shape)
 		}
 	}
 	return Obj(o)
