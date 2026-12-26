@@ -1983,6 +1983,191 @@ placements), against `main`, each figure with the three minor triggers:
 | Allocation and JIT | Allocations a second, Go allocations, handles made, code size, compile time, spills with `heapBase` pinned and reloaded on amd64, offsets against raw 48-bit pointers, size of maps, `keep` cells left. |
 | Embedding | First use, repeated `Close()`, 100 runtimes, little address space (`RLIMIT_AS`), failing 32-bit chunks, memory given back on Windows and macOS, the Go handler table on 386, micro-benchmarks of `ShortBigInt` and `RecordWord`. |
 
+### Stage D1 measured results
+
+#### Final V8 v7 score results (single-path engine heap vs `main` `d295d9ea6`)
+
+Measured on idle `darwin/arm64` and `linux/amd64` (`GOAMD64=v1`) hosts with
+`CGO_ENABLED=0 go build -buildvcs=false` and locked `layoutpad`, running
+`internal/cmd/v8bench -mode score` (plain, `-jit`, and `-jit -jitbackground`).
+
+`darwin/arm64` (`d295d9ea6` → engine heap):
+
+| Benchmark | Plain | Sync JIT | Background JIT |
+|---|---|---|---|
+| Richards | 3,414 → 3,474 (+1.8%) | 26,759 → 32,372 (+21.0%) | 26,360 → 29,255 (+11.0%) |
+| DeltaBlue | 3,871 → 4,179 (+8.0%) | 33,132 → 40,458 (+22.1%) | 33,079 → 40,603 (+22.7%) |
+| Crypto | 5,258 → 5,633 (+7.1%) | 28,566 → 28,278 (-1.0%) | 28,526 → 28,547 (+0.1%) |
+| RayTrace | 10,276 → 17,412 (+69.4%) | 43,616 → 60,605 (+39.0%) | 44,429 → 65,933 (+48.4%) |
+| EarleyBoyer | 12,200 → 14,555 (+19.3%) | 26,598 → 31,781 (+19.5%) | 26,708 → 31,232 (+16.9%) |
+| RegExp | 8,974 → 8,793 (-2.0%) | 25,209 → 23,638 (-6.2%) | 25,300 → 23,547 (-6.9%) |
+| Splay | 16,241 → 18,001 (+10.8%) | 28,986 → 37,518 (+29.4%) | 27,617 → 36,109 (+30.7%) |
+| NavierStokes | 10,275 → 10,367 (+0.9%) | 48,430 → 47,885 (-1.1%) | 48,824 → 48,282 (-1.1%) |
+| **Score (v7)** | **7,752 → 8,739 (+12.7%)** | **31,777 → 36,322 (+14.3%)** | **31,650 → 36,072 (+14.0%)** |
+| Go GC time | 3,707 → 486 ms (-86.9%) | 9,315 → 920 ms (-90.1%) | 10,872 → 978 ms (-91.0%) |
+| Go allocs | 9,035 → 1,430 MB (-84.2%) | 22,924 → 2,865 MB (-87.5%) | 22,874 → 2,976 MB (-87.0%) |
+| Peak RSS | 146.6 → 132.5 MB (-9.6%) | 2,333.8 → 195.3 MB (-91.6%) | 3,019.4 → 197.6 MB (-93.5%) |
+
+`linux/amd64` (`GOAMD64=v1`, `d295d9ea6` → engine heap):
+
+| Benchmark | Plain | Sync JIT | Background JIT |
+|---|---|---|---|
+| Richards | 2,941 → 2,898 (-1.5%) | 23,832 → 23,596 (-1.0%) | 21,640 → 20,736 (-4.2%) |
+| DeltaBlue | 3,025 → 3,346 (+10.6%) | 22,559 → 26,222 (+16.2%) | 22,474 → 26,553 (+18.2%) |
+| Crypto | 3,535 → 3,625 (+2.5%) | 23,212 → 22,333 (-3.8%) | 23,116 → 22,109 (-4.4%) |
+| RayTrace | 7,525 → 13,011 (+72.9%) | 22,496 → 34,557 (+53.6%) | 22,644 → 34,853 (+53.9%) |
+| EarleyBoyer | 7,881 → 9,732 (+23.5%) | 15,709 → 21,531 (+37.1%) | 15,699 → 20,589 (+31.1%) |
+| RegExp | 6,553 → 6,391 (-2.5%) | 23,412 → 20,618 (-11.9%) | 23,139 → 20,184 (-12.8%) |
+| Splay | 8,500 → 12,533 (+47.4%) | 18,433 → 22,929 (+24.4%) | 17,952 → 31,178 (+73.7%) |
+| NavierStokes | 8,459 → 8,463 (+0.0%) | 37,729 → 36,358 (-3.6%) | 37,694 → 36,397 (-3.4%) |
+| **Score (v7)** | **5,533 → 6,456 (+16.7%)** | **22,752 → 25,463 (+11.9%)** | **22,364 → 25,861 (+15.6%)** |
+| Go GC time | 13,626 → 2,108 ms (-84.5%) | 27,560 → 2,593 ms (-90.6%) | 29,349 → 3,203 ms (-89.1%) |
+| Go allocs | 5,858 → 924 MB (-84.2%) | 13,519 → 1,730 MB (-87.2%) | 13,553 → 1,783 MB (-86.8%) |
+| Peak RSS | 124.8 → 98.9 MB (-20.8%) | 1,608.8 → 157.0 MB (-90.2%) | 1,539.0 → 282.1 MB (-81.7%) |
+
+#### Earlier Stage D1 spike results (before fast-path restoration, vs `543b5c1f4`)
+
+Measured on `linux/amd64` (Go 1.27, `-tags quickjs_jit`) against `main`
+(`543b5c1f4`) using fresh `internal/cmd/v8bench` processes (median of 3 runs
+for JIT modes, 2 runs for interpreter modes; 4 MiB default minor trigger
+unless noted). Havlak (AWFY) was not present on the test host, so the
+allocation-heavy geometric mean is reported over Splay, EarleyBoyer, and
+RayTrace (the three allocation-heavy V8 benchmarks).
+
+#### D1 gate summary (4 MiB minor trigger)
+
+| Measure | Go threshold | Stop threshold | Measured (vs `main` `543b5c1f4`) |
+|---|---|---|---|
+| Allocation-heavy 3 (Splay, EarleyBoyer, RayTrace) with JIT, `GOMAXPROCS=1` | +30% or more | less than +15% | **+21.8%** geomean (RayTrace +19.4%, EarleyBoyer +27.4%, Splay +18.8%); Go GC mark **-74.1%** (99.1 → 25.7 ms) |
+| Allocation-heavy 3 with JIT, `GOMAXPROCS=12` | +10% or more | less than +5% | **+6.0%** geomean (RayTrace +21.4%, EarleyBoyer +8.1%, Splay -9.2%); Go GC mark **-69.9%** (186.8 → 56.2 ms) |
+| Allocation-heavy 3 without JIT (native handlers), `GOMAXPROCS=12` | +10% or more | slower than `main` | **-42.2%** geomean (`-19.2%` under `QJS_NONATIVE=1`); see fallbacks below |
+| Rest of V8 suite without JIT, geometric mean | ≤ 2% slower | > 5% slower | **-23.8%** native handlers (`-32.5%` under `QJS_NONATIVE=1`); RegExp `-48.5%` from `CopyGo` |
+| Peak RSS, per benchmark (JIT, `GOMAXPROCS=12`) | ≤ `main` | > 1.25× `main` | Splay **0.75×** (80.4 → 60.4 MB), RayTrace **0.94×** (45.4 → 42.5 MB), EarleyBoyer **1.14×** (50.4 → 57.4 MB); full V8 suite **0.84×** (106.5 → 89.4 MB) |
+| `TestJITRetention` & `TestJITRetentionRemade` | passes unchanged | fails | **PASS** unchanged; Go GC work cut **97–98%** (`sparse`: 621.2 → 19.6 ms; `dense`: 831.3 → 16.1 ms) |
+| Deferred allocation bytes (`DeferredAllocBytes / TotalAllocatedBytes`) | ≤ 5% | — | **0.000%** (Splay, EarleyBoyer, RayTrace), **0.356%** (RegExp) |
+| `RemSetOverflowMajors` | — | — | **0** across every benchmark and every trigger (1, 4, 16 MiB) |
+
+#### V8 suite breakdown (`v8bench -bench v8 -mode fixed`)
+
+| Benchmark | JIT P=1 `main` → `heap` | JIT P=12 `main` → `heap` | No-JIT native P=12 | No-JIT `NONATIVE` P=12 | Per-bench Peak RSS (JIT P=12) |
+|---|---|---|---|---|---|
+| Richards | 8.8 → 7.9 ms (+11.4%) | 7.2 → 8.2 ms (-12.2%) | 6.8 → 7.4 ms (-8.8%) | 12.4 → 14.8 ms (-16.3%) | 31.4 → 34.4 MB (1.10×) |
+| DeltaBlue | 20.1 → 24.7 ms (-18.6%) | 20.6 → 24.1 ms (-14.5%) | 11.8 → 14.9 ms (-21.1%) | 19.4 → 25.2 ms (-23.2%) | 36.4 → 37.4 MB (1.03×) |
+| Crypto | 46.1 → 48.6 ms (-5.1%) | 45.2 → 46.7 ms (-3.2%) | 176.4 → 210.3 ms (-16.1%) | 251.9 → 375.0 ms (-32.8%) | 36.4 → 36.5 MB (1.00×) |
+| RayTrace | 40.6 → 34.0 ms (+19.4%) | 38.0 → 31.3 ms (+21.4%) | 57.3 → 111.8 ms (-48.7%) | 98.3 → 124.1 ms (-20.8%) | 45.4 → 42.5 MB (0.94×) |
+| EarleyBoyer | 123.2 → 96.7 ms (+27.4%) | 102.9 → 95.2 ms (+8.1%) | 166.1 → 348.3 ms (-52.3%) | 268.2 → 333.7 ms (-19.6%) | 50.4 → 57.4 MB (1.14×) |
+| RegExp | 108.7 → 138.5 ms (-21.5%) | 101.3 → 134.9 ms (-24.9%) | 150.0 → 291.2 ms (-48.5%) | 172.5 → 324.2 ms (-46.8%) | — |
+| Splay | 70.3 → 59.2 ms (+18.8%) | 56.1 → 61.8 ms (-9.2%) | 76.9 → 97.3 ms (-20.9%) | 94.0 → 113.3 ms (-17.0%) | 80.4 → 60.4 MB (0.75×) |
+| NavierStokes | 32.3 → 34.8 ms (-7.2%) | 31.5 → 34.5 ms (-8.7%) | 98.3 → 118.9 ms (-17.3%) | 154.2 → 252.3 ms (-38.9%) | 39.4 → 37.4 MB (0.95×) |
+| **TOTAL (all 8)** | **463.5 → 458.3 ms (+1.1%)** | **413.9 → 452.2 ms (-8.5%)** | **754.2 → 1214.7 ms (-37.9%)** | **1082.7 → 1577.2 ms (-31.4%)** | **106.5 → 89.4 MB (0.84×)** |
+| **Go allocs (suite)** | **272.9 → 96.2 MB (-64.7%)** | **275.2 → 96.4 MB (-65.0%)** | **245.1 → 223.3 MB** | **244.8 → 224.3 MB** | — |
+
+Extra Octane workloads (JIT, `v8bench -bench octane -mode fixed -jit`):
+- **Box2D:** P=1 165.8 → 156.8 ms (+5.7%, Go GC mark -47%); P=12 129.6 → 147.5 ms (-12.1%, RSS 152.4 → 154.5 MB).
+- **RegExp:** P=1 120.6 → 157.8 ms (-23.6%); P=12 105.7 → 132.6 ms (-20.3%).
+- **Typescript:** P=1 3681.5 → 4014.9 ms (-8.3%, Peak RSS **556.4 → 425.5 MB, -23.5%**, Go GC mark **502.2 → 95.8 ms, -81%**); P=12 3186.5 → 4150.4 ms (-23.2%, Peak RSS **521.7 → 451.7 MB, -13.4%**, Go GC mark **649.3 → 146.9 ms, -77%**).
+
+#### Minor trigger sweep (1, 4, and 16 MiB; JIT, `GOMAXPROCS=1`)
+
+Five iterations per benchmark with `BenchmarkSuite.ResetRNG()` + `Setup()` +
+`run()` + `TearDown()` (note Splay's single-Setup 5-run peak minor pause at
+4 MiB is 1.88 ms and `OccupiedLineBytes / LastMajorLiveBytes` is **1.22×**;
+the table below includes per-iteration tree rebuilds):
+
+| Benchmark | Trigger | Wall | Minor / Major GCs | Max minor / major pause | Total pause | Committed | Deferred % | Traced (min / maj) | String kinds (ASCII / UTF8 / Cons / Extern) |
+|---|---|---|---|---|---|---|---|---|---|
+| Splay | 1 MiB | 278.8 ms | 127 / 5 | 0.75 / 23.26 ms | 105.78 ms | 56.75 MB | 0.000% | 127.7 / 114.2 MB | 568 / 0 / 0 / 0 KB |
+| Splay | 4 MiB | 269.6 ms | 31 / 4 | 2.07 / 20.75 ms | 104.37 ms | 56.75 MB | 0.000% | 124.5 / 104.7 MB | 552 / 0 / 0 / 0 KB |
+| Splay | 16 MiB | 264.7 ms | 7 / 4 | 8.32 / 19.23 ms | 103.70 ms | 69.34 MB | 0.000% | 112.2 / 93.7 MB | 712 / 0 / 0 / 0 KB |
+| EarleyBoyer | 1 MiB | 120.6 ms | 43 / 2 | 0.61 / 1.36 ms | 15.73 ms | 20.97 MB | 0.000% | 20.6 / 2.2 MB | 3.3 / 4.3 / 0 / 0 KB |
+| EarleyBoyer | 4 MiB | 112.0 ms | 10 / 1 | 1.41 / 0.37 ms | 7.46 ms | 20.97 MB | 0.000% | 11.8 / 0.1 MB | 2.9 / 4.3 / 0 / 0 KB |
+| EarleyBoyer | 16 MiB | 103.9 ms | 2 / 0 | 1.96 / 0.00 ms | 3.25 ms | 25.17 MB | 0.000% | 4.2 / 0.0 MB | 0 / 0 / 0 / 0 KB |
+| RayTrace | 1 MiB | 35.4 ms | 12 / 0 | 0.59 / 0.00 ms | 2.00 ms | 8.39 MB | 0.000% | 0.8 / 0.0 MB | 0 / 0 / 0 / 0 KB |
+| RayTrace | 4 MiB | 34.4 ms | 3 / 0 | 0.46 / 0.00 ms | 0.76 ms | 10.49 MB | 0.000% | 0.2 / 0.0 MB | 0 / 0 / 0 / 0 KB |
+| RayTrace | 16 MiB | 35.0 ms | 0 / 0 | 0.00 / 0.00 ms | 0.00 ms | 18.87 MB | 0.000% | 0.0 / 0.0 MB | 0 / 0 / 0 / 0 KB |
+| RegExp | 1 MiB | 240.7 ms | 112 / 1 | 0.38 / 0.87 ms | 15.95 ms | 23.18 MB | 1.600% | 17.4 / 0.9 MB | 526 / 4.6 / 8.9 / 0 KB |
+| RegExp | 4 MiB | 238.6 ms | 28 / 1 | 0.53 / 0.85 ms | 8.47 ms | 25.28 MB | 0.356% | 16.0 / 2.8 MB | 1277 / 350 / 17.8 / 0 KB |
+| RegExp | 16 MiB | 233.0 ms | 7 / 1 | 0.90 / 1.01 ms | 5.57 ms | 31.57 MB | 0.097% | 15.3 / 2.6 MB | 1094 / 350 / 20.4 / 0 KB |
+
+`RemSetOverflowMajors` was **0** in every row above.
+
+#### Major pause scaling (10, 50, and 200 MB live JS object graphs)
+
+| Target live | `LastMajorLiveBytes` | `OccupiedLineBytes` | `LargeObjectBytes` | `CommittedHeapBytes` | Major GC pause |
+|---|---|---|---|---|---|
+| 10 MB | 9.2 MB | 7.9 MB | 1.3 MB | 13.9 MB | **1.66 ms** |
+| 50 MB | 45.9 MB | 39.4 MB | 6.6 MB | 52.7 MB | **14.40 ms** |
+| 200 MB | 183.6 MB | 157.3 MB | 26.2 MB | 191.9 MB | **59.72 ms** |
+
+#### Named micro-costs and embedding footprint
+
+| Benchmark | Measured | Notes |
+|---|---|---|
+| `deep_alloc` (2000 × depth 100 = 400k objects) | 5.28 ms (13.2 ns/obj) | 5 minor GCs, 0 major, max minor pause 0.30 ms |
+| 1M-entry old `Map` + 20 inserts across nursery churn | 27.62 ms | 12 minor GCs, max minor pause **0.39 ms**, **12 cards scanned** (1 card/GC) |
+| 1M object stores into 1M-element old array | 7.37 ms (7.4 ns/store) | Card-marked generational write barrier |
+| Host callback (200k calls): 0 / 1 / 3 object args | 25.4 / 26.3 / 28.2 ns/call | ~0.9 ns per object argument |
+| 100 idle runtimes | +33.6 MB Go `HeapAlloc` (327.8 KB/rt) | 6.0 MiB/rt `CommittedHeapBytes` (immortal + value stack + first arena chunk) |
+| `ShortBigInt` (1M additions) | 18.85 ms (18.8 ns/op) | Unboxed inline 50-bit NaN-box |
+| `RecordWord` (1M indexed reads) | 18.96 ms (19.0 ns/op) | Indexed property record |
+
+#### Active fallbacks in Stage 10C / D1
+
+1. **Interpreter-only `nativegen` fast paths (`quickjs_native_v1`, 13 test files):**
+   The core register-interpreter native handlers and the entire optimizing/baseline
+   JIT (`internal/jit/mir`, `baselinegen`, `regexpgen`, `stringgen`) run natively
+   on 8-byte engine-heap values, and the 4 core native handler suites
+   (`native_ctor_test.go`, `native_leafmiss_test.go`, `native_forward_test.go`,
+   `objectcreate_native_test.go`) run unconditionally. Thirteen secondary
+   interpreter-only `nativegen` fast-path families still fall back to Go handlers
+   in non-JIT mode (explaining most of the -42.2% vs -19.2% gap between native
+   and `QJS_NONATIVE=1` non-JIT interpreter runs) and keep their exit-count
+   assertions gated behind `//go:build quickjs_native_v1`:
+   - `keyed_store_native_test.go` (keyed indexed stores)
+   - `native_bigcmp_test.go` (native BigInt comparisons)
+   - `native_cursor_test.go` (native iterator cursors)
+   - `native_dict_test.go` (dictionary property fast paths)
+   - `native_getter_test.go` (own/prototype getter fast paths)
+   - `native_init_test.go` (native constructor init plans)
+   - `native_leaf_test.go` (native leaf call plans)
+   - `native_map_test.go` (Map/Set native lookup steps)
+   - `native_mega_index_test.go` (megamorphic indexed access)
+   - `native_mega_test.go` (megamorphic named property access)
+   - `native_new_test.go` (native `new` fast-path allocation)
+   - `native_paths_test.go` (mixed secondary interpreter fast paths)
+   - `native_strcall_test.go` (native string method fast calls)
+2. **String borders (`CopyGo` / `ExternString`):**
+   RegExp matching currently copies engine-heap subjects via `CopyGo` rather than
+   borrowing in a critical section, accounting for the ~202 MB Go allocations and
+   -21% to -48% slowdown on `RegExp`. `SliceString`, `BuilderString`, and
+   `PrefixString` remain deferred until after D1 as specified under
+   [The other strings](#the-other-strings).
+3. **Go-side interpreter indirection (`QJS_NONATIVE=1`):**
+   Go handlers pay `HandleScope` and `heapBase + (ref << 3)` indirection on
+   every object/property/element access (-19.2% on the alloc-heavy 3, -32.5% on
+   the rest of V8 under `QJS_NONATIVE=1`).
+
+#### Multi-platform verification summary
+
+- `darwin/arm64`: full `go test ./...` and `go test -tags quickjs_jit ./...`,
+  `internal/jit/verify`, `-race`, `QJS_NONATIVE=1`.
+- `darwin/amd64` (Rosetta): `internal/heap`, `internal/jit/...`, `internal/vm`
+  native/heap suites.
+- `linux/amd64`: full `go test -tags quickjs_jit ./...`,
+  `QJS_NONATIVE=1 go test -tags quickjs_jit ./internal/vm`, `internal/jit/verify`,
+  `-gcflags=all=-d=checkptr=2`, `-race`, `TestJITRetention` +
+  `TestJITRetentionRemade`, and `QJS_GC_VERIFY_MINOR=1 QJS_HEAP_VERIFY=1` across
+  all 7 V8 benchmarks at `GOMAXPROCS=1` and `12`.
+- `linux/386`: `go build ./...` and `TestLengthsPastAnInt32`.
+- `windows/amd64` (plain and `-tags quickjs_jit`) & `windows/arm64`:
+  `go build ./...`.
+- Invariants: `TestJITSameWorkWhileMarking` (0 differ, 0 known),
+  `TestIntendedInlining`, `TestHeapInventory` (239 fields),
+  `TestNoReferenceInFuncValues` (835 func literals), `TestNoFusedArithmetic`,
+  `TestCompilerApart`, `TestTestsRunInParallelOrSaySerial`, and all generator
+  consistency tests (`TestRegNativeGenerated`, `TestSnapshotGenerated`,
+  `Test{Baseline,RegExp,String}Routines{Linked,Generated}`).
+
 ---
 
 ## After the decision
@@ -2143,6 +2328,12 @@ slow paths alone.
 Benchmarks and `TestJITRetention` report every category, and sum only
 `CommittedHeapBytes`, Go's `HeapAlloc` and `NonGoExternalBytes`, which do not
 overlap. The peak resident set is measured apart.
+
+Hosts can trigger an explicit major collection of the engine heap via
+`(*quickjs.Runtime).GC()` (Go embedding API only; no JavaScript global is
+exposed). Outside a `NoGC` section it sweeps dropped host roots and runs
+`CollectMajor` immediately; inside a Go host callback invoked from JS (`NoGC >
+0`) it schedules a deferred major collection that runs at the next safepoint.
 
 ### The memory limit
 

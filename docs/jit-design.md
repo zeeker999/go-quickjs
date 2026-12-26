@@ -7881,7 +7881,27 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
 - **Compile time:** 2 to 6% cheaper (*estimate*), the keep pass and the
   marking paths gone against root maps' metadata.
 - **Gate:** the maintainer's go or no-go on the spike's numbers (D1).
-- **Status:** not started.
+- **Status:** implemented (Stages 10A, 10B, 10C, and D1 measurements in
+  [engine-heap-design.md](engine-heap-design.md#stage-d1-measured-results)).
+  With the single-path 8-byte StickyImmix engine heap and all native
+  interpreter (`nativegen`), `regexpgen`, `stringgen`, and JIT fast paths
+  adapted to it, V8 v7 `-mode score` against `main` (`d295d9ea6`) measures:
+  - `darwin/arm64`: Plain **8,739** vs 7,752 (**+12.7%**; RayTrace +69.4%,
+    EarleyBoyer +19.3%, Splay +10.8%), Sync JIT **36,322** vs 31,777
+    (**+14.3%**; Richards +21.0%, DeltaBlue +22.1%, RayTrace +39.0%,
+    EarleyBoyer +19.5%, Splay +29.4%), Background JIT **36,072** vs 31,650
+    (**+14.0%**; RayTrace +48.4%, Splay +30.7%); Go GC time **-87% to -91%**,
+    Go allocs **-84% to -88%**, JIT Peak RSS **2.3–3.0 GB → ~195 MB (-92% to
+    -94%)**.
+  - `linux/amd64` (`GOAMD64=v1`): Plain **6,456** vs 5,533 (**+16.7%**;
+    RayTrace +72.9%, Splay +47.4%, EarleyBoyer +23.5%), Sync JIT **25,463** vs
+    22,752 (**+11.9%**; RayTrace +53.6%, EarleyBoyer +37.1%, Splay +24.4%,
+    DeltaBlue +16.2%), Background JIT **25,861** vs 22,364 (**+15.6%**;
+    Splay +73.7%, RayTrace +53.9%, EarleyBoyer +31.1%); Go GC time **-85% to
+    -91%**, Go allocs **-84% to -87%**, JIT Peak RSS **1.5–1.6 GB → 157–282 MB
+    (-82% to -90%)**.
+  `TestJITRetention` passes unchanged with 97–98% less Go GC time,
+  `RemSetOverflowMajors` is 0, and deferred allocation share is ≤ 0.36%.
 
 ### Order
 
