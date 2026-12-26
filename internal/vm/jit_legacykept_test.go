@@ -42,6 +42,17 @@ var legacyKeptCalls = []struct{ name, src string }{
 	{"callCall", "function f(a, b) { return f.call.call(g, o, a) }"},
 	{"callApply", "function f(a, b) { return f.call.apply(g, [o, a]) }"},
 	{"callCallArguments", "function f1() { return f.call.apply(g, arguments) } function f(a, b) { return f1(o, a) }"},
+	// Callbacks, of the built-ins native code makes loops of and others.
+	{"callCallback", "function f(a, b) { return [a].map(f.call, g)[0] }"},
+	{"callback", "function f(a, b) { return [a].map(g)[0] }"},
+	{"callbackMore", "function f(a, b) { return [a].map(g, o, b, b, b)[0] }"},
+	{"callbackReduce", "function f(a, b) { return [a, b, a].reduce(g) }"},
+	{"callbackFilter", "function f(a, b) { var r = ''; [a, b].filter(function own(p, q, s, u) { r += args(own); return true }); return r }"},
+	{"callbackForEach", "function f(a, b) { var r = ''; [a, b].forEach(function own(p, q, s) { r += args(own) + g.call(o, p) }); return r }"},
+	{"callbackTyped", "var ta = new Int32Array(3); function f(a, b) { var r = ''; ta.forEach(function own(p, q, s) { r += args(own) }); return r }"},
+	{"callbackSort", "function f(a, b) { var r = ''; [3, 1, 2].sort(function own(p, q) { r += args(own); return p - q }); return r }"},
+	{"callbackMap", "var m = new Map([[1, 2], [3, 4]]); function f(a, b) { var r = ''; m.forEach(function own(p, q, s) { r += args(own) }); return r }"},
+	{"callbackReplace", "function f(a, b) { return 'xyx'.replace(/x/g, g) }"},
 	// Reflect.apply and a bound function's call, and call bound.
 	{"reflect", "function f(a, b) { return Reflect.apply(g, o, [a]) }"},
 	{"reflectArguments", "function f(a, b) { return Reflect.apply(g, o, arguments) }"},
@@ -154,13 +165,14 @@ func TestJITLegacyCallsNative(t *testing.T) {
 		{"strict, quirks", "function g(p, q) { 'use strict'; return big(p) }", true},
 		{"arguments, quirks", "function g(p, q) { return big(arguments[0]) }", true},
 	} {
-		for _, f := range []string{"return g.call(o, a, b) + 1", "return g.apply(this, arguments) + 1"} {
+		for _, f := range []string{"return g.call(o, a, b) + 1", "return g.apply(this, arguments) + 1", "nums.forEach(cb); return a + 2"} {
 			t.Run(fmt.Sprintf("%s/%s", g.name, f), func(t *testing.T) {
 				t.Parallel()
 				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: g.quirks})
 				jitDefaultsForTest(r)
 				if _, err := r.Run(compileForTest(t, `
-					var o = {}
+					var o = {}, nums = [1, 2, 3]
+					function cb(p, q, s) { o.t = big(p) }
 					function big(x) { 'use strict'; try { if (x < 0) throw x } finally { x++ } return x }
 					`+g.src+`
 					function f(a, b) { try { `+f+` } finally { o.n = a } }

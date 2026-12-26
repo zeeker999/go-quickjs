@@ -378,8 +378,10 @@ call pays for the count, so both are found when they are asked for.
   (`regFrameThrough`), when it is made. For an apply that hands the caller's
   arguments on (`apply_args`) they are the caller's, which its frame has as
   they were passed (`regLegacyApplied`): native code makes such a call only
-  where no assignment to a parameter would show in them. Nothing is kept, and
-  the call pays nothing.
+  where no assignment to a parameter would show in them. A built-in's callback
+  with nothing kept is one of a loop native code makes, and has as many as the
+  built-in passes (`jitLoopPasses`). Nothing is kept for any of these, and the
+  call pays nothing.
 - **Each value**: a parameter only the function's frame keeps is read from the
   window, as it is now. One a closure captures, and every one of a function
   whose parameter list is not simple or that has `arguments` or a direct

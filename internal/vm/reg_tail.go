@@ -678,16 +678,29 @@ func (r *Runtime) regLegacyCaller(i int) (*regCode, int) {
 // regLegacyCount is how many arguments the caller of the frame at depth i
 // passed it, by the one instruction of the caller's register code its pc is
 // past: a call's or a construction's own count, for a derived class's
-// constructor that passes its arguments on theirs, and a setter's one. It is
-// -1 where the caller runs no register code or the instruction is none of
-// these.
+// constructor that passes its arguments on theirs, and a setter's one. A
+// built-in whose callback has no arguments kept is one native code makes a
+// loop of, which passes as many as it is said to (jitLoopPasses). It is -1
+// where the caller is neither or the instruction is none of these.
 //
 // A frame called through Function.prototype.call (regFrameThrough) was
 // given one less than the instruction counts, which is call's receiver.
 func (r *Runtime) regLegacyCount(i int, f *frame) int {
 	c, pc := r.regLegacyCaller(i)
 	if c == nil {
-		return -1
+		if i == 0 || r.frameAt(i-1).cl != nil {
+			return -1
+		}
+		n := -1
+		if caller := r.frameAt(i - 1); caller.callee != 0 {
+			if re := r.frameRealm(caller); re != nil {
+				n = re.jitLoopPasses(caller.callee)
+			}
+		}
+		if verifyWindows && n < 0 {
+			panic("vm: a built-in's call of a function kept no arguments for f.arguments")
+		}
+		return n
 	}
 	switch w := regAt(c.code, pc); w.Op() {
 	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW:

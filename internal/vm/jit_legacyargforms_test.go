@@ -26,7 +26,7 @@ func TestJITLegacyArgumentsForms(t *testing.T) {
 	} {
 		t.Run(s.name, func(t *testing.T) {
 			t.Parallel()
-			for _, c := range slices.Concat(legacyArgsForms, legacyArgsThroughCall, legacyArgsThroughApply) {
+			for _, c := range slices.Concat(legacyArgsForms, legacyArgsThroughCall, legacyArgsThroughApply, legacyArgsCallbacks) {
 				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: true})
 				r.jitStress = s.c
 				if got := legacyArgsForTest(t, r, c.src, s.runs); got != c.want {
