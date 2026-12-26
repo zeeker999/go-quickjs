@@ -56,7 +56,7 @@ func overBudget(times []timed, spent map[string]float64, results []result, total
 		}
 		took /= by
 		switch seconds, named := of[r.test]; {
-		case named && took > budgetGrown*seconds+budgetSlack:
+		case named && took > float64(budgetGrown*seconds)+budgetSlack:
 			over = append(over, fmt.Sprintf("%s took %.0f s, and %s has it at %g", r.test, took, path, seconds))
 		case !named && took > budgetUnnamed:
 			over = append(over, fmt.Sprintf("%s took %.0f s, and is not in %s", r.test, took, path))
