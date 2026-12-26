@@ -26,8 +26,15 @@ func newHas() func(unsafe.Pointer) bool {
 // TestModuleFootprintCountsCode pins that the register code a module's
 // functions are compiled to is counted in the footprint of what reaches
 // it, once however many objects stand for the compiled module: a Module,
-// its clone in the same runtime and two instances of it.
+// its clone in the same runtime and two instances of it. Functions native
+// code runs are compiled to none, and only their records are counted, so
+// once too.
 func TestModuleFootprintCountsCode(t *testing.T) {
+	t.Parallel()
+	EachCodeMode(t, testModuleFootprintCountsCode)
+}
+
+func testModuleFootprintCountsCode(t *testing.T, native bool, mode func(quickjs.Value)) {
 	rt := quickjs.New()
 	defer rt.Close()
 	if err := Install(rt); err != nil {
@@ -56,6 +63,7 @@ func TestModuleFootprintCountsCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mode(mod)
 	clone, err := rt.Serialize(mod, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -89,8 +97,8 @@ func TestModuleFootprintCountsCode(t *testing.T) {
 		t.Fatalf("run(3) = %v, %v", res, err)
 	}
 	codeBytes := md.code.MemoryFootprint(newHas())
-	if codeBytes-before < int64(len(b)) {
-		t.Fatalf("running a module of %d bytes compiled %d bytes of code", len(b), codeBytes-before)
+	if grown := codeBytes - before; grown <= 0 || (grown < int64(len(b))) != native {
+		t.Fatalf("running a module of %d bytes compiled %d bytes of code", len(b), grown)
 	}
 	without := newHas()
 	without(unsafe.Pointer(md.code))

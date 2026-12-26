@@ -2234,9 +2234,7 @@ wasm/wasmjs/gcobject_test.go TestGCObjectsGeneric
 wasm/wasmjs/install_off_test.go TestInstallNotBuilt
 wasm/wasmjs/jspi_test.go TestPromisingStackEndsCollectedAfterResuming
 wasm/wasmjs/jspi_test.go TestPromisingStackEndsOnClose
-wasm/wasmjs/memlimit_internal_test.go TestModuleFootprintCountsCode
 wasm/wasmjs/memlimit_test.go TestMemoryLimitBuffers
-wasm/wasmjs/memlimit_test.go TestMemoryLimitCountsCode
 wasm/wasmjs/memlimit_test.go TestMemoryLimitCountsModules
 wasm/wasmjs/memlimit_test.go TestMemoryLimitCountsWasm
 wasm/wasmjs/memlimit_test.go TestMemoryLimitGC

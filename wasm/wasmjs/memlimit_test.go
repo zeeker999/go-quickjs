@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/wasm/wasmjs"
 	"github.com/go-quickjs/go-quickjs/wasm/wat"
 )
 
@@ -216,24 +217,36 @@ func manyCallsModule(n, calls int) []byte {
 // compiled: a module of 1.2 MB whose one call compiles 31 MB of it, with
 // the functions' records, ran to its end under a limit of 16 MiB, which now
 // stops it as an allocation past the limit does. Under a limit it fits, it
-// runs.
+// runs; and it does under 16 MiB where native code runs every function,
+// which is compiled to no register code, the limit counting none of the
+// native.
 func TestMemoryLimitCountsCode(t *testing.T) {
+	t.Parallel()
 	bin := manyCallsModule(400, 500)
-	run := func(limit int64) error {
-		rt := newRuntime(t, quickjs.WithMemoryLimit(limit))
-		if err := rt.Global().Set("bytes", rt.NewArrayBuffer(bin, quickjs.CopyMemory)); err != nil {
-			t.Fatal(err)
+	wasmjs.EachCodeMode(t, func(t *testing.T, native bool, mode func(quickjs.Value)) {
+		run := func(limit int64) error {
+			rt := newRuntime(t, quickjs.WithMemoryLimit(limit))
+			if err := rt.Global().Set("bytes", rt.NewArrayBuffer(bin, quickjs.CopyMemory)); err != nil {
+				t.Fatal(err)
+			}
+			mod, err := rt.Eval(`globalThis.mod = new WebAssembly.Module(bytes)`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mode(mod)
+			v, err := rt.Eval(`new WebAssembly.Instance(mod).exports.run(7)`)
+			if err == nil && v.String() != "7" {
+				t.Fatalf("run(7) = %v", v)
+			}
+			return err
 		}
-		v, err := rt.Eval(`new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.run(7)`)
-		if err == nil && v.String() != "7" {
-			t.Fatalf("run(7) = %v", v)
+		if err := run(16 << 20); native && err != nil {
+			t.Fatalf("natively under 16 MiB: %v", err)
+		} else if !native && !errors.Is(err, quickjs.ErrMemoryLimit) {
+			t.Fatalf("compiling 31 MB of code under 16 MiB: got %v, want ErrMemoryLimit", err)
 		}
-		return err
-	}
-	if err := run(16 << 20); !errors.Is(err, quickjs.ErrMemoryLimit) {
-		t.Fatalf("compiling 31 MB of code under 16 MiB: got %v, want ErrMemoryLimit", err)
-	}
-	if err := run(128 << 20); err != nil {
-		t.Fatalf("under 128 MiB: %v", err)
-	}
+		if err := run(128 << 20); err != nil {
+			t.Fatalf("under 128 MiB: %v", err)
+		}
+	})
 }
