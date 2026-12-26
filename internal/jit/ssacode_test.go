@@ -1590,6 +1590,9 @@ func TestWorkspaceCompileAllocations(t *testing.T) {
 	if len(jobs) < 200 {
 		t.Fatalf("only %d programs compiled", len(jobs))
 	}
+	if !allocsOrdinary {
+		t.Skip("allocations are counted only in an ordinary build: checkptr=2 moves variables to the heap")
+	}
 	// The allocation check allocates, as the compiles do not.
 	opts.CheckAllocations = false
 	allocs := testing.AllocsPerRun(3, func() {
