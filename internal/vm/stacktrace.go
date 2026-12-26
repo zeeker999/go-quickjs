@@ -163,8 +163,13 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 		}
 		fr := stackFrame{this: f.this, callee: f.callee}
 		newTarget := f.newTarget
-		if f.regKind != 0 {
+		if f.cl != nil && f.regKind != 0 {
 			fr.this, newTarget = r.regFrameThis(f)
+		}
+		if r.test != nil && fr.this.IsObject() && fr.this.Object() == nil {
+			// A raw word of native code's beside a nil pointer, which is no
+			// frame's receiver: read where the frame has none.
+			panic("vm: a frame's receiver is an object with no pointer")
 		}
 		if f.cl != nil {
 			fr.fn = f.cl.fn

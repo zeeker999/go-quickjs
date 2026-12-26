@@ -174,6 +174,7 @@ func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newT
 	// The saved pc is past the instruction a frame is at: apply_args, the
 	// body's fourth.
 	f.pc = 4
+	f.regKind = 0
 	f.this = Obj(o)
 	f.thisRef = nil
 	f.newTarget = newTarget

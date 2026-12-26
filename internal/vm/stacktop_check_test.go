@@ -43,15 +43,16 @@ func checkHandlers(tab *[256]regHandler) {
 }
 
 // checkedHandler is h after checkStackTop, with the runtime's stack top
-// past the top frame's registers, checkTailToInvariants, checkTagWord and,
-// with the JIT, a check of the words by which the frame's template says
-// its tier (checkTierWords), and in a build with quickjs_verify the
-// stack's halves (checkHalves); each for-in's start and step check its
-// cursor's atoms (checkForInAtoms).
+// past the top frame's registers, checkTailToInvariants, checkFrameKind,
+// checkTagWord and, with the JIT, a check of the words by which the
+// frame's template says its tier (checkTierWords), and in a build with
+// quickjs_verify the stack's halves (checkHalves); each for-in's start and
+// step check its cursor's atoms (checkForInAtoms).
 func checkedHandler(h regHandler) regHandler {
 	return func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		checkStackTop(st, w)
 		checkTailToInvariants(st, w)
+		checkFrameKind(st)
 		checkTagWord(st)
 		if checkThrow != nil && w.Op() == bytecode.RThrow {
 			checkThrow(st)
@@ -219,6 +220,33 @@ func checkTailToInvariants(st *regState, w bytecode.RInstr) {
 	case bytecode.RWithPush:
 		if c := st.native; c != nil && c.depth > 0 && c.depth > c.framed {
 			panic(fmt.Sprintf("vm: with_push at depth %d past the frames Go has made (%d)", c.depth, c.framed))
+		}
+	}
+}
+
+// kindOfNone is a frame kind no maker of frames writes.
+const kindOfNone = 0xff
+
+// baseOfNone is a frame's base in no stack.
+const baseOfNone = -1 << 30
+
+// checkFrameKind panics where the frame st runs was made without its kind
+// (frame's regKind, whose comment has the rule), and gives the next two
+// frames past the runtime's depth, which are no call's, a kind and a base no
+// maker writes: a maker of a closure's frame that writes none leaves that
+// kind on it, whatever the frame before it was, and a reader that asks a
+// built-in's frame for either reads outside the stack at once.
+func checkFrameKind(st *regState) {
+	if st == nil || st.r == nil {
+		return
+	}
+	if f := st.f; f != nil && f.cl != nil && f.regKind == kindOfNone {
+		panic(fmt.Sprintf("vm: the frame of %q was made without its kind", f.cl.fn.Name))
+	}
+	for d := uint(st.r.frameDepth); d < uint(st.r.frameDepth)+2; d++ {
+		if b := d / frameBlockSize; b < uint(len(st.r.frames)) {
+			f := &st.r.frames[b][d%frameBlockSize]
+			f.regKind, f.base = kindOfNone, baseOfNone
 		}
 	}
 }

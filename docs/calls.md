@@ -321,6 +321,12 @@ its record's call. So a native call writes four words and the
 interpreter's state of the callee, and a stack trace, `f.caller`, the
 debugger and an exit see the frames they would in Go.
 
+A frame's kind (`regKind`) is a closure's frame's: what makes one writes it.
+A built-in's frame, which has no closure, has none: the field, as its base
+and pc, is then what the frame before it at its depth left, and a reader
+asks for the closure first (`checkFrameKind` holds the package's tests to
+it).
+
 A frame keeps the first `with` object it is inside in the frame itself
 (`frame.scope`), its scope chain a slice over it, so that a frame's
 first `with` makes no slice; `with_push`, which alone sets a frame's

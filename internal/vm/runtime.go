@@ -1049,8 +1049,16 @@ type frame struct {
 	base int
 	pc   uint32
 	// regKind says where a register frame keeps what the heap frame's this
-	// and newTarget would (regFrameThis): zero for every other frame, which
-	// the register calls leave it on returning.
+	// and newTarget would (regFrameThis). It is a closure's frame's: what
+	// makes one writes it, 0 where this and newTarget are the frame's own.
+	// A built-in's frame, with no closure, has none, and what makes one
+	// leaves here what the frame before it at its depth had, as an ended
+	// frame may keep any: whatever reads it asks for the closure first --
+	// or reads it of a frame the native handlers entered, a closure's always,
+	// whose kind their call wrote and whose closure Go is to write
+	// (nativeMake). locals, base, pc, thisRef, evalVars and withScopes go by
+	// the same rule. The memory meter alone reads a built-in's frame whole,
+	// on purpose: what the frame keeps of the one before it is held.
 	regKind uint8
 	// paramsOnly runs the frame's parameter prologue and stops there, which is
 	// how a generator binds its parameters when it is called rather than on

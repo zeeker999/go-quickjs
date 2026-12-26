@@ -91,6 +91,7 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 	f.locals = locals
 	f.base = base + lc
 	f.pc = 0
+	f.regKind = 0
 	f.this = this
 	f.newTarget = Undefined
 	f.callee = o
@@ -1841,7 +1842,8 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 	return siteObject[struct{}](r, ic, root, m)
 }
 
-// A register frame's regKind: what a stack trace reads of it where the heap
+// A register frame's regKind (frame's, whose comment says who writes it and
+// who may read it): what a stack trace reads of the frame where the heap
 // frame's this and newTarget are not written.
 const (
 	// regFrameCall is rhCallW's frame: its this is its window's second
