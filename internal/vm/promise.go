@@ -474,6 +474,7 @@ func (r *Runtime) runJob(j job) {
 // deadline stops -- the queue checks for one between its jobs -- and a count
 // of jobs would stop a program that is only long, as V8 does not.
 func (r *Runtime) DrainJobs() error {
+	defer r.hostLeave(r.frameDepth)
 	if r.stopped != nil {
 		return r.stopped
 	}

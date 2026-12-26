@@ -365,7 +365,17 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 			}
 		}
 
+		// A panic leaving the function unwinds the script that called it,
+		// up to the call into the runtime that ran it, which records it
+		// (vm.Unwound). One that the function recovered for itself, of a
+		// call it made into the runtime, left the frames of that call: the
+		// script would go on in them, and the recorded panic goes on in
+		// its place (vm.HostUnwoundCheck).
+		depth := callRT.FrameDepth()
 		out := fv.Call(in)
+		if callRT.LeftSince(depth) {
+			vm.HostUnwoundCheck(callRT, depth)
+		}
 
 		// A function that closed its runtime -- as process.exit does -- has
 		// ended the script there: nothing more of it runs, not a catch and
@@ -428,6 +438,14 @@ func decodeInto(rt *vm.Runtime, val vm.Value, dst reflect.Value) error {
 	return decodeAt(rt, val, dst, 0)
 }
 
+// toNumber is rt's ToNumber, a number's its own.
+func toNumber(rt *vm.Runtime, v vm.Value) (float64, error) {
+	if v.IsNumber() {
+		return v.Number(), nil
+	}
+	return rt.ToNumber(v)
+}
+
 // decodeAt is decodeInto of a value depth levels down.
 func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error {
 	if depth > maxConvertDepth {
@@ -470,7 +488,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 		return nil
 
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		n, err := rt.ToNumber(val)
+		n, err := toNumber(rt, val)
 		if err != nil {
 			return err
 		}
@@ -484,7 +502,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 		return nil
 
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		n, err := rt.ToNumber(val)
+		n, err := toNumber(rt, val)
 		if err != nil {
 			return err
 		}
@@ -498,7 +516,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 		return nil
 
 	case reflect.Float32, reflect.Float64:
-		n, err := rt.ToNumber(val)
+		n, err := toNumber(rt, val)
 		if err != nil {
 			return err
 		}

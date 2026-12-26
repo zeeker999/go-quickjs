@@ -186,6 +186,7 @@ const maxCloneDepth = 10000
 // bytes move, and it is detached; a host object is the codec's to transfer.
 // A value that cannot be serialized is a *DataCloneError.
 func (r *Runtime) Serialize(v Value, transfer []Value, codec *Codec) (*Serialized, error) {
+	defer r.hostLeave(r.frameDepth)
 	s := &serializer{r: r, codec: codec, out: &Serialized{}, memory: map[*Object]int{}}
 	var buffers []*Object
 	for _, t := range transfer {
@@ -622,6 +623,7 @@ type deserializer struct {
 // holds. A serialized value is deserialized once: the bytes of a transferred
 // buffer go with it.
 func (r *Runtime) Deserialize(s *Serialized, codec *Codec) (Value, error) {
+	defer r.hostLeave(r.frameDepth)
 	d := &deserializer{r: r, codec: codec, in: s, made: make([]Value, len(s.nodes)), done: make([]bool, len(s.nodes))}
 	return d.value(s.root)
 }

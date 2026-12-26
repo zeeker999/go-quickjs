@@ -154,6 +154,9 @@ func (v Value) String() string {
 	if v.rt == nil {
 		return "0" // the zero Value
 	}
+	if v.v.IsString() {
+		return v.v.String().Go()
+	}
 	s, err := v.rt.ToString(v.v)
 	if err != nil {
 		return "<" + v.Kind().String() + ">"
@@ -169,6 +172,9 @@ func (v Value) Bool() bool { return v.v.Truthy() }
 func (v Value) Float() float64 {
 	if v.rt == nil {
 		return 0 // the zero Value
+	}
+	if v.v.IsNumber() {
+		return v.v.Number()
 	}
 	n, err := v.rt.ToNumber(v.v)
 	if err != nil {
@@ -204,6 +210,11 @@ func (v Value) Equal(other Value) (bool, error) {
 		}
 	} else if other.foreign(rt) {
 		return false, ErrForeignValue
+	}
+	if v.v.IsObject() == other.v.IsObject() {
+		// Nothing is converted, or no object is: no script runs.
+		res, err := rt.LooseEquals(v.v, other.v)
+		return res.Truthy(), wrapThrown(rt, err)
 	}
 	// Loose equality can call user code through valueOf, so it can fail.
 	res, err := rt.Call(rt.NewFunction("", 2, looseEqualsNative), vm.Undefined,
@@ -265,7 +276,7 @@ func (v Value) Len() int {
 	if err != nil {
 		return 0
 	}
-	f, err := v.rt.ToNumber(n)
+	f, err := toNumber(v.rt, n)
 	if err != nil || math.IsNaN(f) {
 		return 0
 	}

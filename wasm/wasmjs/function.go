@@ -162,7 +162,9 @@ func (a *api) invoke(f *engine.Function, args []engine.Val, act *activation) ([]
 		c.jsFrames++
 		defer func() { c.jsFrames-- }()
 	}
-	res, err := engine.InvokeTraced(runtimeContext{a.rt}, f, args, &act.trace)
+	depth := vm.HostFrameDepth(a.rt)
+	res, err := a.invokeEngine(f, args, act)
+	a.unwoundCheck(depth, err)
 	if err != nil {
 		if t, ok := err.(*engine.Trap); ok {
 			// The error is made while the call is still the function's:
@@ -175,6 +177,27 @@ func (a *api) invoke(f *engine.Function, args []engine.Val, act *activation) ([]
 		return nil, a.runError(err)
 	}
 	return res, nil
+}
+
+// invokeEngine is the engine's call of f, out of which a panic that
+// unwound script of the runtime's under it goes on with its own value
+// (unwrapUnwound).
+func (a *api) invokeEngine(f *engine.Function, args []engine.Val, act *activation) (res []engine.Val, err error) {
+	defer unwrapUnwound()
+	return engine.InvokeTraced(runtimeContext{a.rt}, f, args, &act.trace)
+}
+
+// unwrapUnwound is the end of a call of wasm the script made for a panic
+// leaving it: an Unwound, which an import's call of script panicked with
+// across the engine's frames (unwoundEdge), goes on as the value it holds,
+// back on the script's side.
+func unwrapUnwound() {
+	if p := recover(); p != nil {
+		if u, ok := p.(*vm.Unwound); ok {
+			p = u.Value
+		}
+		panic(p)
+	}
 }
 
 // runtimeContext is the context wasm runs under: done when the host has
@@ -274,10 +297,39 @@ func (a *api) hostFunction(callable vm.Value, c module.CanonicalIndex, index uin
 			// runtime's goroutine, which alone runs script.
 			return sc.callOut(stackMsg{run: func() error { return a.callImport(callable, sig, args, results) }})
 		}
+		defer a.unwoundEdge()
 		return a.callImport(callable, sig, args, results)
 	})
 	fn.Index = index
 	return fn
+}
+
+// unwoundEdge is the end of an import's call of script for a panic
+// leaving it, which unwound the runtime's frames: the runtime records it
+// and runs no more script, and it goes on across the engine's frames as an
+// Unwound holding its value, which the engine's call makes no error of,
+// to the call of wasm the script made (unwrapUnwound).
+func (a *api) unwoundEdge() {
+	if p := recover(); p != nil {
+		vm.HostUnwound(a.rt, p)
+		if _, ok := p.(*vm.Unwound); !ok {
+			p = &vm.Unwound{Value: p}
+		}
+		panic(p)
+	}
+}
+
+// unwoundCheck is the end of a call into wasm the script made, of the
+// engine's answer err: where a host function under it -- a builder's,
+// which makes an error of any panic -- called into the runtime and that
+// call ended abnormally, the script would go on in the frames it left. It
+// panics in their place (vm.HostUnwoundCheck) with the recorded panic's
+// value, else the error the host function's call failed with.
+func (a *api) unwoundCheck(depth int, err error) {
+	if err != nil && vm.HostFrameDepth(a.rt) != depth {
+		vm.HostUnwound(a.rt, err)
+	}
+	vm.HostUnwoundCheck(a.rt, depth)
 }
 
 // callImport calls callable with wasm's arguments and converts what it

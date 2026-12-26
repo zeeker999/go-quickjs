@@ -476,6 +476,12 @@ type runtimeTail struct {
 	// has closed, asked once and kept (ctxEnded).
 	ctxDone <-chan struct{}
 	ctxErr  error
+	// unwound is the first panic that unwound the runtime's frames
+	// (Unwound), after which it runs no more script; OnUnwound, which its
+	// host may set, is told so once, as it happens. Last, past what the
+	// native handlers read.
+	unwound   *Unwound
+	OnUnwound func()
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1518,8 +1524,17 @@ func (r *Runtime) RunsNativeHandlers() bool { return r.runNative }
 // the stack it is still using.
 func (r *Runtime) hostCall(fn func()) {
 	r.hostCalls++
-	defer func() { r.hostCalls-- }()
+	defer func() {
+		r.hostCalls--
+		// A panic of the callback's unwinds what called it (Unwound).
+		if p := recover(); p != nil {
+			r.unwoundBy(p)
+			panic(p)
+		}
+	}()
+	depth := r.frameDepth
 	fn()
+	r.unwoundCheck(depth)
 }
 
 // Interrupted is why the host has stopped the runtime -- its context ended,
@@ -1715,19 +1730,27 @@ func (r *Runtime) edgeClock() int { return r.backEdges - r.edgeCredit }
 // within a script -- a host function calling back in -- it does nothing: the
 // script it is part of is still stopped.
 func (r *Runtime) ClearStop() {
-	if r.frameDepth == 0 && r.stopped != nil {
-		r.stopped = nil
-		clear(r.microtasks)
-		r.microtasks, r.jobHead = r.microtasks[:0], 0
-		// Its turn is over too: what its frames left past the stack's top
-		// and in the frames they returned from goes (endTurn). Left, its
-		// registers outlived it, held for the collector and counted by the
-		// next call's memory limit wherever that call's frames covered the
-		// slots without writing them -- a frame stopped at the limit had
-		// the next call, which allocated almost nothing, stopped there as
-		// well.
-		r.endTurn()
+	if r.stopped != nil {
+		r.forgetStop()
 	}
+}
+
+// forgetStop is ClearStop's work, where there is a stop to forget.
+func (r *Runtime) forgetStop() {
+	if r.frameDepth != 0 {
+		return
+	}
+	r.stopped = nil
+	clear(r.microtasks)
+	r.microtasks, r.jobHead = r.microtasks[:0], 0
+	// Its turn is over too: what its frames left past the stack's top
+	// and in the frames they returned from goes (endTurn). Left, its
+	// registers outlived it, held for the collector and counted by the
+	// next call's memory limit wherever that call's frames covered the
+	// slots without writing them -- a frame stopped at the limit had
+	// the next call, which allocated almost nothing, stopped there as
+	// well.
+	r.endTurn()
 }
 
 // checkInterruptPoll is checkInterruptNow at a back edge's check, which

@@ -38,6 +38,11 @@ var (
 	// runtime under it is closed: JITCrashesFail, for the packages whose
 	// tests fail on a crash of the JIT's compiler.
 	Closing func(rt any)
+	// Lost, where a test package of the module sets it in an init, is given
+	// a panic of the engine's, and its stack, that no runtime is left to be
+	// told of: one on the goroutine of a suspended WebAssembly stack whose
+	// runtime has dropped it.
+	Lost func(p any, stack []byte)
 )
 
 // JITCrashesFail panics, naming the first, where the VM runtime of rt, a

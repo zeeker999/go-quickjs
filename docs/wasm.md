@@ -148,8 +148,14 @@ other host modules that implement system interfaces. Nothing reaches the
 process unless it is configured: see [WASI](#wasi).
 
 A host function that panics fails its call, with the panic's value as the
-error if it is one. A module's start function runs once its memories are
-bounded by the runtime's limit.
+error if it is one. A panic that unwound a JavaScript runtime's script --
+of a Go function the script called, under a host function's call into
+the runtime or under an import of the JavaScript namespace -- closes that
+runtime, which runs no more script, and goes on with its own value
+through the JavaScript namespace's imports and calls to the outermost
+call into the runtime (`quickjs.ErrInternal` describes what that call
+returns). A module's start function runs once its memories are bounded
+by the runtime's limit.
 
 ## WASI
 

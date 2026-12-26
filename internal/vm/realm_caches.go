@@ -87,6 +87,19 @@ const turnWants = 64
 // it. Nothing is ever written to it.
 var hasNone hasCache
 
+// turnAsked reports whether turnStarts has anything to take back, and
+// turnHeld whether turnCachesAway has anything to let go of: a call from Go
+// that needs neither makes no call of them.
+func (r *Runtime) turnAsked() bool {
+	m := r.weakMaps
+	return m != nil && m.turn.want != 0 && m.turn.held == nil
+}
+
+func (r *Runtime) turnHeld() bool {
+	m := r.weakMaps
+	return m != nil && (m.turn.held != nil || len(m.calls.megas) != 0)
+}
+
 // turnStarts takes the caches back as a turn starts with no frame running,
 // if a turn asked for them lately.
 func (r *Runtime) turnStarts() {

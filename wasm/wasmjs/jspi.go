@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/engine"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/module"
@@ -145,6 +147,9 @@ type stackMsg struct {
 	done    bool
 	results []engine.Val
 	err     error
+	// panicked is a panic of the stack's goroutine, which the runtime's
+	// goroutine panics with where it handles the stack's calls.
+	panicked *vm.Unwound
 }
 
 // suspension is a call of a suspending import: the function, wasm's
@@ -300,6 +305,30 @@ func (a *api) callPromising(fs *funcSlot, args []vm.Value) (vm.Value, error) {
 	a.jspi.started(a.qrt, life)
 	go func() {
 		defer a.jspi.ended(life)
+		defer func() {
+			// A panic of the stack's own -- the engine's -- is the
+			// runtime's, which would have run the call: handed to its
+			// goroutine, which records it with this goroutine's stack and
+			// panics with its value (service), rather than end the
+			// process. The script's frames below the promising call are
+			// unwound then (vm.Unwound).
+			// Of a stack nothing can resume any more, none is left to tell
+			// but a test (hostaccess.Lost).
+			if p := recover(); p != nil {
+				stack := debug.Stack()
+				select {
+				case ctx.toJS <- stackMsg{done: true, panicked: &vm.Unwound{Value: p, Stack: stack}}:
+				case <-ctx.canceled:
+					if h := hostaccess.Lost; h != nil {
+						h(p, stack)
+					}
+				}
+			}
+		}()
+		if h := a.stackPanic; h != nil {
+			h(false)
+			defer h(true)
+		}
 		res, err := engine.InvokeTraced(ctx, f, vals, &act.trace)
 		select {
 		case ctx.toJS <- stackMsg{done: true, results: res, err: err}:
@@ -337,6 +366,10 @@ func (a *api) service(s *jspiStack) error {
 			}
 			return nil
 		default:
+			if m.panicked != nil {
+				vm.HostUnwound(a.rt, m.panicked)
+				panic(m.panicked.Value)
+			}
 			if m.err != nil {
 				if t, ok := m.err.(*engine.Trap); ok {
 					// The error is made while the call may still be

@@ -28,6 +28,20 @@ type hostBuffer struct {
 }
 
 var (
+	// HostUnwound records p, a panic leaving frames of r's -- a Go
+	// function's that script called, a WebAssembly import's call of
+	// script, a host's guard -- as the panic that unwound r, unless one
+	// is recorded, and returns the record (Unwound). The caller panics on
+	// with p as it came.
+	HostUnwound func(r *Runtime, p any) *Unwound
+	// HostFrameDepth is r's frame depth, which a call into r from Go
+	// leaves as it was where it ends normally (HostUnwoundCheck).
+	HostFrameDepth func(r *Runtime) int
+	// HostUnwoundCheck, asked as Go code that script called returns to
+	// the script, panics where r was unwound meanwhile or its frames are
+	// not at depth, HostFrameDepth's as the code began: with the recorded
+	// panic's value, else an error naming the frames left (Unwound).
+	HostUnwoundCheck func(r *Runtime, depth int)
 	// HostSetCanBlock sets whether this runtime's agent may suspend in
 	// Atomics.wait. Agents can block by default; realms share their agent's
 	// setting. Atomics.waitAsync does not suspend and is unaffected.
@@ -194,6 +208,9 @@ var meterData func(m *memoryMeter, d any)
 type HostStackOverflow struct{}
 
 func init() {
+	HostUnwound = func(r *Runtime, p any) *Unwound { return r.unwoundBy(p) }
+	HostFrameDepth = func(r *Runtime) int { return r.frameDepth }
+	HostUnwoundCheck = func(r *Runtime, depth int) { r.unwoundCheck(depth) }
 	HostSetCanBlock = func(r *Runtime, canBlock bool) { r.cannotBlock = !canBlock }
 	HostConstructor = func(r *Runtime, name string, length int, proto *Object, fn NativeFunc) *Object {
 		c, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
@@ -214,10 +231,11 @@ func init() {
 		return v.Object().dataOf()
 	}
 	HostProtoFromNewTarget = func(r *Runtime, fallback *Object) (*Object, error) {
+		defer r.hostLeave(r.frameDepth)
 		return r.protoFromNewTargetErr(fallback)
 	}
 	HostToBigInt64 = func(r *Runtime, v Value) (int64, error) {
-		b, err := r.toBigIntOperand(v)
+		b, err := r.hostBigInt(v)
 		if err != nil {
 			return 0, err
 		}
@@ -373,6 +391,7 @@ func init() {
 		return nil, false
 	}
 	HostCaptureStack = func(r *Runtime, o *Object) {
+		defer r.hostLeave(r.frameDepth)
 		e := newErrorObject(r.proto.nativeErrors[errError])
 		r.attachStack(e, r.captureTrace(nil, true))
 		v, err := r.getProp(e, atomStack, Obj(e))
@@ -382,10 +401,13 @@ func init() {
 		o.setOwnRaw(atomStack, v, propWritable|propConfigurable)
 	}
 	HostSetPrototype = func(o, proto *Object) { o.setProto(proto) }
-	HostHasProperty = func(r *Runtime, o *Object, key Atom) (bool, error) { return r.hasPropErr(o, key) }
+	HostHasProperty = func(r *Runtime, o *Object, key Atom) (bool, error) {
+		defer r.hostLeave(r.frameDepth)
+		return r.hasPropErr(o, key)
+	}
 	HostStringFromUnits = func(u []uint16) *String { return fromUnits(u) }
 	HostToBigUint64 = func(r *Runtime, v Value) (uint64, bool, error) {
-		b, err := r.toBigIntOperand(v)
+		b, err := r.hostBigInt(v)
 		if err != nil {
 			return 0, false, err
 		}

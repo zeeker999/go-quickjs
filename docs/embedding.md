@@ -243,6 +243,15 @@ different: it is thrown as an ordinary exception, so if you need to tell "my
 call ran out of time" apart from "a Go function reported a timeout", check for
 `*quickjs.Error` first.
 
+A Go function that panics ends the script that called it, and with it the
+runtime, whose state the panic leaves half done: every later call returns
+`ErrClosed`, and what is left is to `Close` it. The panic goes on with its own
+value to the outermost call into the runtime, which returns it as `ErrInternal`
+-- `Eval` and the other calls that run code -- or, as a `Value`'s `Call`, `Get`
+or `String`, lets it go on to its caller. Recovering it in between, in a Go
+function the script called, does not save the script. `runtime.Goexit`, which
+`testing`'s `FailNow` calls, ends a runtime the same way.
+
 A script compiled from another language -- TypeScript, say -- may name its
 source map with `//# sourceMappingURL=`. A runtime made `WithSourceMaps` writes
 an error's stack in the original source, as Node's `--enable-source-maps` does;

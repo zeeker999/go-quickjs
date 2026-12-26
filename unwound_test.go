@@ -1,0 +1,347 @@
+package quickjs_test
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"testing"
+
+	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
+)
+
+// TestRecoveredPanicUnderScript checks that a Go function the script
+// called, which called into the runtime and recovered for itself the panic
+// that call ended in, does not return to the script, which would go on in
+// the frames the panic left: the script's caller ends with ErrInternal
+// naming the first panic, and the runtime is closed. The function calls
+// in by Value.Call and by Eval, and is called as a plain function, a
+// getter and a setter, a built-in's callback (sort's and map's), from a
+// constructor's body and from an async function after an await; with the
+// JIT and without. The native cases have it called many times first, by
+// functions the JIT has compiled by then, and recover a panic of the last
+// call: the frames left are under native code's.
+func TestRecoveredPanicUnderScript(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, src string
+		// quiet is how many calls of hide end normally before the one
+		// that recovers a panic.
+		quiet int
+	}{
+		{name: "plain", src: `hide()`},
+		{name: "getter", src: `var o = {}; Object.defineProperty(o, "g", { get: hide }); o.g`},
+		{name: "setter", src: `var o = {}; Object.defineProperty(o, "s", { set: hide }); o.s = 1`},
+		{name: "sort", src: `[3, 1, 2].sort(hide)`},
+		{name: "map", src: `[1, 2].map(hide)`},
+		{name: "constructor", src: `function C() { this.v = hide() } new C()`},
+		{name: "async", src: `(async function () { await 0; hide() })()`},
+		{"native", `function leaf(i) { return hide() + i }
+			function run(n) { var s = 0; for (var i = 0; i < n; i++) s += leaf(i); return s }
+			run(400)`, 399},
+		{"native map", `function each(a) { return a.map(function (x) { return hide() + x }) }
+			for (var i = 0; i < 200; i++) each([1, 2])`, 399},
+	}
+	for _, jit := range []bool{false, true} {
+		for _, via := range []string{"Call", "Eval"} {
+			for _, tc := range cases {
+				t.Run(fmtName(jit, via, tc.name), func(t *testing.T) {
+					t.Parallel()
+					var opts []quickjs.Option
+					if jit {
+						opts = jitOnTheSpot
+					}
+					rt := quickjs.New(opts...)
+					t.Cleanup(func() { rt.Close() })
+					hostaccess.VM(rt).SetJITWarmUp(8, 8)
+					rt.Set("boom", func() { panic(errors.New("boom under a Go function")) })
+					inner, err := rt.Eval(`(function () { boom() })`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					quiet := tc.quiet
+					rt.Set("hide", func(r *quickjs.Runtime) int {
+						if quiet > 0 {
+							quiet--
+							return 1
+						}
+						if st := hostaccess.VM(r).JITStats(); jit && tc.quiet > 0 && st.Budget != 0 && st.Entries == 0 {
+							t.Errorf("no native code ran: %+v", st)
+						}
+						defer func() { recover() }()
+						if via == "Call" {
+							inner.Call()
+						} else {
+							r.Eval(`boom()`)
+						}
+						return 1
+					})
+					_, err = rt.Eval(tc.src + `; globalThis.out = "ran on"`)
+					if err == nil {
+						err = rt.RunJobs()
+					}
+					if !errors.Is(err, quickjs.ErrInternal) || !strings.Contains(err.Error(), "boom under a Go function") {
+						t.Errorf("got %v; want ErrInternal naming the first panic", err)
+					}
+					if _, err := rt.Eval("1"); !errors.Is(err, quickjs.ErrClosed) {
+						t.Errorf("the runtime after: %v; want ErrClosed", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func fmtName(jit bool, via, name string) string {
+	s := "interpreter"
+	if jit {
+		s = "jit"
+	}
+	return s + "/" + via + "/" + name
+}
+
+// panicsHere is the Go code that panics in TestUnwoundUnderEveryCall, whose
+// name a host's recover looks for on the stack.
+//
+//go:noinline
+func panicsHere() { panic(errSentinel) }
+
+// TestUnwoundUnderEveryCall checks that however a call into the runtime
+// that runs script ends abnormally -- a Go function's panic, a panic of
+// the engine's own, a goroutine's exit (runtime.Goexit, as testing's
+// FailNow does), which no recover sees -- the runtime is closed as the
+// call ends, and its Context cancelled, whichever call it was, one with a
+// boundary (ErrInternal) or none. Under a call with none, a panic reaches
+// the host's recover with its own value, ==, on its own stack: the function
+// that panicked is still on it. In the nested cases a Go function the
+// script called makes the call and recovers the panic, which goes on from
+// its return. With the JIT and without.
+func TestUnwoundUnderEveryCall(t *testing.T) {
+	t.Parallel()
+	type env struct {
+		rt *quickjs.Runtime
+		// o's every property and conversion runs the code that ends, and
+		// hit is a function that does.
+		o, hit quickjs.Value
+		ctx    context.Context
+	}
+	// async leaves a job that runs hit, and returns its promise.
+	async := func(e env) quickjs.Value {
+		fn, err := e.rt.Eval(`(async () => { await 0; hit() })`)
+		if err != nil {
+			panic(err)
+		}
+		p, err := fn.Call()
+		if err != nil {
+			panic(err)
+		}
+		return p
+	}
+	calls := []struct {
+		name string
+		do   func(e env) error
+		// bounded says the call makes an error of a panic (ErrInternal).
+		bounded bool
+	}{
+		{name: "Call", do: func(e env) error { _, err := e.hit.Call(); return err }},
+		{name: "CallContext", do: func(e env) error { _, err := e.hit.CallContext(e.ctx); return err }},
+		{name: "New", do: func(e env) error { _, err := e.hit.New(); return err }},
+		{name: "Get", do: func(e env) error { _, err := e.o.Get("x"); return err }},
+		{name: "Get of a proxy", do: func(e env) error {
+			p, err := e.o.Get("proxy")
+			if err != nil {
+				return err
+			}
+			_, err = p.Get("x")
+			return err
+		}},
+		{name: "Set", do: func(e env) error { return e.o.Set("x", 1) }},
+		{name: "String", do: func(e env) error { _ = e.o.String(); return nil }},
+		{name: "Float", do: func(e env) error { e.o.Float(); return nil }},
+		{name: "Equal", do: func(e env) error {
+			one, err := e.rt.Encode(1)
+			if err != nil {
+				return err
+			}
+			_, err = e.o.Equal(one)
+			return err
+		}},
+		{name: "Decode", do: func(e env) error { var m map[string]any; return e.o.Decode(&m) }},
+		{name: "Await", bounded: true, do: func(e env) error { _, err := async(e).Await(e.ctx); return err }},
+		{name: "Await of a thenable", do: func(e env) error {
+			th, err := e.o.Get("thenable")
+			if err != nil {
+				return err
+			}
+			_, err = th.Await(e.ctx)
+			return err
+		}},
+		{name: "RunJobsContext", bounded: true, do: func(e env) error { async(e); return e.rt.RunJobsContext(e.ctx) }},
+		{name: "RunJobs", bounded: true, do: func(e env) error { async(e); return e.rt.RunJobs() }},
+		{name: "Eval", bounded: true, do: func(e env) error { _, err := e.rt.Eval("hit()"); return err }},
+		{name: "EvalModule", bounded: true, do: func(e env) error { _, err := e.rt.EvalModule("m.mjs", "hit()"); return err }},
+		{name: "RunProgram", bounded: true, do: func(e env) error {
+			p, err := quickjs.Compile("p.js", "hit()")
+			if err != nil {
+				return err
+			}
+			_, err = e.rt.RunProgram(p)
+			return err
+		}},
+		{name: "nested Call", do: func(e env) error {
+			fn, err := e.rt.Encode(func() { defer func() { recover() }(); e.hit.Call() })
+			if err != nil {
+				return err
+			}
+			_, err = fn.Call()
+			return err
+		}},
+		{name: "nested Get", do: func(e env) error {
+			fn, err := e.rt.Encode(func() { defer func() { recover() }(); e.o.Get("x") })
+			if err != nil {
+				return err
+			}
+			_, err = fn.Call()
+			return err
+		}},
+	}
+	const returned, exited = "returned", "exited"
+	for _, jit := range []bool{false, true} {
+		for _, kind := range []string{"panic", "engine", "exit"} {
+			for _, tc := range calls {
+				t.Run(fmtName(jit, kind, tc.name), func(t *testing.T) {
+					t.Parallel()
+					var opts []quickjs.Option
+					if jit {
+						opts = jitOnTheSpot
+					}
+					rt := quickjs.New(opts...)
+					t.Cleanup(func() { rt.Close() })
+					rtCtx := rt.Context()
+					rt.Set("panic", panicsHere)
+					rt.Set("exit", func() { runtime.Goexit() })
+					rt.Global().Set("engine", hostaccess.Wrap(rt, hostaccess.VM(rt).NewFunction("engine", 0,
+						func(*vm.Runtime, vm.Value, []vm.Value) (vm.Value, error) { panicsHere(); return vm.Undefined, nil })))
+					o, err := rt.Eval(`function hit() { ` + kind + `() }
+						({ get x() { hit() }, set x(v) { hit() }, toString() { hit() }, valueOf() { hit() },
+							proxy: new Proxy({}, { get() { hit() } }), thenable: { get then() { hit() } } })`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					hit, err := rt.Get("hit")
+					if err != nil {
+						t.Fatal(err)
+					}
+					var end any = exited
+					var stack string
+					var callErr error
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						defer func() {
+							if p := recover(); p != nil {
+								end, stack = p, string(debug.Stack())
+							}
+						}()
+						callErr = tc.do(env{rt, o, hit, t.Context()})
+						end = returned
+					}()
+					<-done
+					switch {
+					case kind == "exit":
+						if end != exited {
+							t.Errorf("the goroutine's exit ended as %v, %v", end, callErr)
+						}
+					case tc.bounded:
+						if end != returned || !errors.Is(callErr, quickjs.ErrInternal) || !strings.Contains(callErr.Error(), errSentinel.Error()) ||
+							!strings.Contains(callErr.Error(), "panicsHere") {
+							t.Errorf("ended as %v, %v; want ErrInternal naming the panic and its stack", end, callErr)
+						}
+					default:
+						if end != errSentinel {
+							t.Errorf("ended as %#v, %v; want the sentinel itself", end, callErr)
+						} else if !strings.HasPrefix(tc.name, "nested") && !strings.Contains(stack, "panicsHere") {
+							t.Errorf("the function that panicked is not on the stack the host recovers on:\n%s", stack)
+						}
+					}
+					if _, err := rt.Eval("1"); !errors.Is(err, quickjs.ErrClosed) {
+						t.Errorf("the runtime after: %v; want ErrClosed", err)
+					}
+					if rtCtx.Err() == nil {
+						t.Error("the runtime's Context is not cancelled")
+					}
+				})
+			}
+		}
+	}
+}
+
+// errSentinel is what the Go functions of the tests below panic with,
+// which a host recovering the panic compares.
+var errSentinel = errors.New("the host's own panic")
+
+// recoverCall calls fn as a host does with no boundary above (Value.Call),
+// recovering what it panics with.
+func recoverCall(fn quickjs.Value) (p any) {
+	defer func() { p = recover() }()
+	fn.Call()
+	return nil
+}
+
+// TestPanicGoesOnWithItsValue checks that a Go function's panic under a
+// call with no boundary (Value.Call) reaches the host's recover as it was
+// panicked -- the same value, ==, not one of the engine's -- when the
+// function is called directly, through sort's callback, and through a
+// Go function that calls back in by Eval; and that the runtime is closed
+// then, whatever the host does next: Eval, Value.Get and Value.Call
+// return ErrClosed, and String and Float run none of its script.
+func TestPanicGoesOnWithItsValue(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		for _, tc := range []struct{ name, src string }{
+			{"direct", `(function () { boom() })`},
+			{"sort", `(function () { [2, 1, 3].sort(function (a, b) { boom(); return a - b }) })`},
+			{"eval", `(function () { evalBoom() })`},
+		} {
+			t.Run(fmtName(jit, "Call", tc.name), func(t *testing.T) {
+				t.Parallel()
+				var opts []quickjs.Option
+				if jit {
+					opts = append(opts, quickjs.WithJIT())
+				}
+				rt := quickjs.New(opts...)
+				t.Cleanup(func() { rt.Close() })
+				ran := 0
+				rt.Set("boom", func() { panic(errSentinel) })
+				rt.Set("evalBoom", func(r *quickjs.Runtime) { r.Eval(`boom()`) })
+				rt.Set("count", func() string { ran++; return "ran" })
+				obj, err := rt.Eval(`({ toString() { return count() }, valueOf() { count(); return 5 }, get g() { return count() } })`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fn, err := rt.Eval(tc.src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p := recoverCall(fn); p != errSentinel {
+					t.Errorf("recovered %#v; want the sentinel itself", p)
+				}
+				if _, err := rt.Eval("1"); !errors.Is(err, quickjs.ErrClosed) {
+					t.Errorf("Eval after: %v; want ErrClosed", err)
+				}
+				if _, err := obj.Get("g"); !errors.Is(err, quickjs.ErrClosed) {
+					t.Errorf("Value.Get after: %v; want ErrClosed", err)
+				}
+				if _, err := fn.Call(); !errors.Is(err, quickjs.ErrClosed) {
+					t.Errorf("Value.Call after: %v; want ErrClosed", err)
+				}
+				if s, f := obj.String(), obj.Float(); s != "<object>" || f == f || ran != 0 {
+					t.Errorf("String and Float after: %q, %v, script ran %d times; want the placeholder, NaN and none", s, f, ran)
+				}
+			})
+		}
+	}
+}

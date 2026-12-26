@@ -778,6 +778,7 @@ func (df *DebugFrame) Scopes() []DebugScope {
 // in would: it sees and may change the frame's bindings, and its this.
 // Nothing it runs stops, and an exception it throws is returned.
 func (df *DebugFrame) Evaluate(src string) (Value, error) {
+	defer df.r.hostLeave(df.r.frameDepth)
 	r := df.r
 	d := r.debug
 	if !df.pause.live || d == nil {

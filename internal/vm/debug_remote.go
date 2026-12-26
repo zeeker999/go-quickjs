@@ -308,6 +308,7 @@ type DebugValue struct {
 
 // DebugDescribe describes a value without running any of a script's code.
 func (r *Runtime) DebugDescribe(v Value) DebugValue {
+	defer r.hostLeave(r.frameDepth)
 	switch {
 	case v.IsUndefined():
 		return DebugValue{Type: "undefined", Description: "undefined"}
@@ -502,6 +503,7 @@ type DebugInternal struct {
 // running none of a script's code: a proxy's traps are not asked, and an
 // accessor is listed rather than called.
 func (r *Runtime) DebugProperties(o *Object) ([]DebugProperty, []DebugInternal) {
+	defer r.hostLeave(r.frameDepth)
 	var internal []DebugInternal
 	if p := proxyOf(o); p != nil {
 		target, handler := Null, Null

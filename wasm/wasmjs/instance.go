@@ -278,6 +278,17 @@ func (a *api) instantiateModule(t thrower, md *moduleData, ffi vm.Value) (*engin
 // runInstantiate runs engine.Instantiate in the runtime's context, charging
 // the instance to the runtime's memory limit.
 func (a *api) runInstantiate(md *moduleData, externs []engine.Extern) (*engine.Instance, error) {
+	depth := vm.HostFrameDepth(a.rt)
+	inst, err := a.instantiateEngine(md, externs)
+	a.unwoundCheck(depth, err)
+	return inst, err
+}
+
+// instantiateEngine is the engine's instantiation, whose start function
+// may call imports: a panic that unwound script of the runtime's under it
+// goes on with its own value (unwrapUnwound).
+func (a *api) instantiateEngine(md *moduleData, externs []engine.Extern) (*engine.Instance, error) {
+	defer unwrapUnwound()
 	return engine.InstantiateBudget(runtimeContext{a.rt}, md.code, externs, a.budget)
 }
 

@@ -126,6 +126,9 @@ type api struct {
 	// jspi is the state of the promising calls that are running, nil
 	// without the JS Promise Integration.
 	jspi *jspiState
+	// stackPanic, a test's, runs on a promising call's goroutine before
+	// the call and, over, after it, and may panic there (jspi.go).
+	stackPanic func(over bool)
 
 	// qrt is the public runtime, which internal scripts are evaluated in;
 	// streamFn and streamThen are the functions streamingJS makes.

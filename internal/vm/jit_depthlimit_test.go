@@ -624,7 +624,9 @@ func jitNoViewKey() string {
 // call ends there with a panic -- which the embedding interface returns as
 // its internal error -- with nothing of the script run after, no catch or
 // finally of its among it, and the runtime then closes with no look at its
-// levels. It runs in the build with the checks, which alone asks where no
+// levels. So it does where the call is one a Go function under the script
+// made, which recovers the panic and returns to the script: the script does
+// not go on. It runs in the build with the checks, which alone asks where no
 // context is missing.
 func TestJITNoViewEndsTheCall(t *testing.T) {
 	t.Parallel()
@@ -635,8 +637,8 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 		t.Skip("a build without the checks asks for a context only where one is missing (jitContextsFor), which no level's is")
 	}
 	regNoInline(t)
-	const script = "try { drive() } catch (e) { look('caught') } finally { look('finally') }; look('after')"
-	run := func(t *testing.T, native, views bool, fail func(r *Runtime, key string) bool) (r *Runtime, looked []string, p any) {
+	const script = "try { %s } catch (e) { look('caught') } finally { look('finally') }; look('after')"
+	run := func(t *testing.T, native, views, recovered bool, fail func(r *Runtime, key string) bool) (r *Runtime, looked []string, p any) {
 		jitTestSwitch(t, func(jc *jitTestConfig) {
 			// Views at every call of Go, or where one is needed alone.
 			jc.noForcedViews = !views
@@ -659,9 +661,23 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 			t.Fatal(err)
 		}
 		jitClosureOfForTest(t, r, "glue").closureCode.jitRegRefused = true
+		call := "drive()"
+		if recovered {
+			call = "recovers(drive); look('went on')"
+			r.global.setOwnRaw(r.atoms.intern("recovers"), Obj(r.newNativeFunc("recovers", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+				// As the embedding interface has a host's function end.
+				depth := r.FrameDepth()
+				func() {
+					defer func() { recover() }()
+					r.Call(args[0], Undefined, nil)
+				}()
+				r.unwoundCheck(depth)
+				return Undefined, nil
+			})), propDefault)
+		}
 		func() {
 			defer func() { p = recover() }()
-			if _, err := r.Run(compileForTest(t, script)); err != nil {
+			if _, err := r.Run(compileForTest(t, fmt.Sprintf(script, call))); err != nil {
 				t.Errorf("a script's error: %v", err)
 			}
 		}()
@@ -671,7 +687,7 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 		t.Run(fmt.Sprintf("native=%v/views=%v", c.native, c.views), func(t *testing.T) {
 			t.Parallel()
 			seen := map[string]int{}
-			r, looked, p := run(t, c.native, c.views, func(_ *Runtime, key string) bool { seen[key]++; return false })
+			r, looked, p := run(t, c.native, c.views, false, func(_ *Runtime, key string) bool { seen[key]++; return false })
 			breaks := r.jitTest.breaks != nil
 			if p != nil || !slices.Equal(looked, []string{"finally", "after"}) {
 				t.Fatalf("with contexts for all: panicked with %v, looked %v", p, looked)
@@ -689,11 +705,16 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 					t.Errorf("no context asked for by %s: that way is not tested", key)
 				}
 			}
-			for _, key := range slices.Sorted(maps.Keys(seen)) {
-				t.Run(key, func(t *testing.T) {
+			for i, key := range slices.Repeat(slices.Sorted(maps.Keys(seen)), 2) {
+				recovered := i >= len(seen)
+				name := key
+				if recovered {
+					name += "/recovered"
+				}
+				t.Run(name, func(t *testing.T) {
 					t.Parallel()
 					failed := 0
-					r, looked, p := run(t, c.native, c.views, func(_ *Runtime, k string) bool {
+					r, looked, p := run(t, c.native, c.views, recovered, func(_ *Runtime, k string) bool {
 						if k == key {
 							failed++
 						}

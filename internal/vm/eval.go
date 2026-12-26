@@ -129,6 +129,10 @@ func (r *Runtime) materialize(c bytecode.Constant, cl *closure) Value {
 
 // Run executes a compiled top-level program and returns its completion value.
 func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
+	if r.unwound != nil {
+		return Undefined, ErrUnwound
+	}
+	defer r.hostLeave(r.frameDepth)
 	cl := prepareRun[struct{}](r, fn)
 	// `this` at the top level of a script is the global object regardless of
 	// strictness. Only a strict function invoked without a receiver, and module
@@ -147,23 +151,39 @@ func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
 
 // Call invokes a callable value from Go.
 func (r *Runtime) Call(fn Value, this Value, args []Value) (Value, error) {
+	if r.unwound != nil {
+		return Undefined, ErrUnwound
+	}
+	defer r.hostLeave(r.frameDepth)
 	if r.frameDepth != 0 {
 		return r.call(fn, this, args)
 	}
-	r.turnStarts()
+	if r.turnAsked() {
+		r.turnStarts()
+	}
 	v, err := r.call(fn, this, args)
-	r.turnCachesAway()
+	if r.turnHeld() {
+		r.turnCachesAway()
+	}
 	return v, err
 }
 
 // Construct invokes a constructor from Go.
 func (r *Runtime) Construct(fn Value, args []Value) (Value, error) {
+	if r.unwound != nil {
+		return Undefined, ErrUnwound
+	}
+	defer r.hostLeave(r.frameDepth)
 	if r.frameDepth != 0 {
 		return r.construct(fn, args)
 	}
-	r.turnStarts()
+	if r.turnAsked() {
+		r.turnStarts()
+	}
 	v, err := r.construct(fn, args)
-	r.turnCachesAway()
+	if r.turnHeld() {
+		r.turnCachesAway()
+	}
 	return v, err
 }
 
@@ -181,11 +201,123 @@ func (r *Runtime) NewObject() *Object {
 func (r *Runtime) NewArray(vals []Value) *Object { return r.newArrayFrom(vals) }
 
 // GetProp reads a property from a value.
-func (r *Runtime) GetProp(v Value, key Atom) (Value, error) { return r.getValueProp(v, key) }
+func (r *Runtime) GetProp(v Value, key Atom) (Value, error) {
+	if v.IsObject() {
+		switch got, how := r.plainProp(v.Object(), key); how {
+		case propPlain:
+			return got, nil
+		case propGetter:
+			return r.getByGetter(got, v)
+		}
+	}
+	return r.getGuarded(v, key)
+}
 
-// SetProp writes a property on a value.
+// getByGetter is a property's value got from its getter, for a host.
+func (r *Runtime) getByGetter(getter, v Value) (Value, error) {
+	defer r.hostLeave(r.frameDepth)
+	return r.callScriptMethod(getter, v, nil)
+}
+
+// getGuarded is GetProp where the read may run script in another way.
+func (r *Runtime) getGuarded(v Value, key Atom) (Value, error) {
+	defer r.hostLeave(r.frameDepth)
+	return r.getValueProp(v, key)
+}
+
+// What plainProp found: the value; a getter to call for it; or an object
+// that says for itself what its properties are.
+const (
+	propPlain = iota
+	propGetter
+	propAsk
+)
+
+// plainProp is getProp as far as it runs none of a script's code: a data
+// property of o's or of its chain's, one a class makes as it is read,
+// undefined where no object of the chain has key, or an accessor's getter,
+// not called. It asks at a proxy, a module's namespace, whose read may
+// evaluate the module, and a mapped arguments object.
+func (r *Runtime) plainProp(o *Object, key Atom) (Value, int) {
+	for ; o != nil; o = o.proto() {
+		if o.class != ClassObject {
+			if o.class == ClassProxy || o.class == ClassModuleNamespace || o.flags&objMappedArguments != 0 {
+				return Undefined, propAsk
+			}
+			if !key.IsIndex() {
+				if v, ok, err := r.getExoticNamed(o, key); err != nil {
+					return Undefined, propAsk
+				} else if ok {
+					return v, propPlain
+				}
+			}
+		}
+		if key.IsIndex() {
+			if v, ok := o.getElem(key.Index()); ok {
+				return v, propPlain
+			}
+			if o.class != ClassObject {
+				if v, ok, err := r.getExoticIndex(o, key.Index()); err != nil {
+					return Undefined, propAsk
+				} else if ok {
+					return v, propPlain
+				}
+			}
+		}
+		i := o.findOwn(key)
+		if i < 0 {
+			continue
+		}
+		switch p := (ownProp{o, i}); {
+		case p.flags()&propPrivate != 0:
+		case p.flags()&propAccessor == 0:
+			return p.value(), propPlain
+		default:
+			if a := p.getterSetter(); a != nil && a.getter != nil {
+				return Obj(a.getter), propGetter
+			}
+			return Undefined, propPlain
+		}
+	}
+	return Undefined, propPlain
+}
+
+// SetProp writes a property on a value. The writes that run none of a
+// script's code are done before the guard: one to a writable data property
+// an ordinary object has, and one of a name (addPlain).
 func (r *Runtime) SetProp(v Value, key Atom, val Value) error {
+	if v.IsObject() && !key.IsIndex() {
+		if o := v.Object(); o.class == ClassObject {
+			i := o.findOwn(key)
+			if i < 0 {
+				if addPlain(o, key, val) {
+					return nil
+				}
+			} else if o.shape.keys[i].flags&(propPrivate|propAccessor|propUninit|propWritable) == propWritable {
+				o.written(i, val)
+				o.vals()[i] = val
+				return nil
+			}
+		}
+	}
+	return r.setGuarded(v, key, val)
+}
+
+// setGuarded is SetProp where the write may run script.
+func (r *Runtime) setGuarded(v Value, key Atom, val Value) error {
+	defer r.hostLeave(r.frameDepth)
 	return r.setValueProp(v, key, val, true)
+}
+
+// addPlain is setProp where o is an ordinary object without key, which is
+// no index, and nothing of its chain has key: o gets the property. It
+// reports whether it wrote.
+func addPlain(o *Object, key Atom, val Value) bool {
+	if o.flags&objExtensible == 0 || !noneHas(o.proto(), key) {
+		return false
+	}
+	o.appendProp(Property{key: key, flags: propDefault, value: val})
+	return true
 }
 
 // DefineProp installs an own data property with the default attributes.
@@ -195,7 +327,24 @@ func (r *Runtime) DefineProp(o *Object, key Atom, val Value) error {
 
 // OwnKeys returns an object's own enumerable string keys.
 func (r *Runtime) OwnKeys(o *Object) []Atom {
+	if o.class == ClassProxy || o.class == ClassModuleNamespace {
+		return r.scriptKeys(o)
+	}
 	r.materializeFunctionProto(o)
+	keys := o.ownKeys(false, r.atoms)
+	out := keys[:0]
+	for _, k := range keys {
+		if yes, err := r.isEnumerable(o, k); err == nil && yes {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// scriptKeys is OwnKeys of a proxy, whose traps are the script's, or of a
+// module's namespace, which may evaluate the module.
+func (r *Runtime) scriptKeys(o *Object) []Atom {
+	defer r.hostLeave(r.frameDepth)
 	keys := o.ownKeys(false, r.atoms)
 	out := keys[:0]
 	for _, k := range keys {
@@ -210,13 +359,41 @@ func (r *Runtime) OwnKeys(o *Object) []Atom {
 }
 
 // ToString converts a value to a string, which may call user code.
-func (r *Runtime) ToString(v Value) (*String, error) { return r.toString(v) }
+func (r *Runtime) ToString(v Value) (*String, error) {
+	if v.IsNumber() {
+		return r.numberString(v.num), nil
+	}
+	if v.IsObject() {
+		return r.objectToString(v)
+	}
+	return r.toString(v)
+}
+
+// objectToString is ToString of an object, whose conversion may be a script's.
+func (r *Runtime) objectToString(v Value) (*String, error) {
+	defer r.hostLeave(r.frameDepth)
+	return r.toString(v)
+}
 
 // ToNumber converts a value to a number, which may call user code.
-func (r *Runtime) ToNumber(v Value) (float64, error) { return r.toNumber(v) }
+func (r *Runtime) ToNumber(v Value) (float64, error) {
+	if v.IsObject() {
+		return r.objectToNumber(v)
+	}
+	return r.toNumber(v)
+}
+
+// objectToNumber is ToNumber of an object, whose conversion may be a script's.
+func (r *Runtime) objectToNumber(v Value) (float64, error) {
+	defer r.hostLeave(r.frameDepth)
+	return r.toNumber(v)
+}
 
 // Iterate drives the iteration protocol over a value.
-func (r *Runtime) Iterate(v Value, fn func(Value) error) error { return r.iterate(v, fn) }
+func (r *Runtime) Iterate(v Value, fn func(Value) error) error {
+	defer r.hostLeave(r.frameDepth)
+	return r.iterate(v, fn)
+}
 
 // IsCallable reports whether a value can be called.
 func IsCallable(v Value) bool { return isCallable(v) }
@@ -297,6 +474,12 @@ func (r *Runtime) ThrowPlainError(format string, args ...any) error {
 
 // LooseEquals applies the == operator, which may call user code.
 func (r *Runtime) LooseEquals(a, b Value) (Value, error) {
+	if a.IsObject() == b.IsObject() {
+		// Neither is converted: two objects are the same one or not.
+		eq, err := r.looseEquals(a, b)
+		return Bool(eq), err
+	}
+	defer r.hostLeave(r.frameDepth)
 	eq, err := r.looseEquals(a, b)
 	if err != nil {
 		return Undefined, err
@@ -336,6 +519,7 @@ func (r *Runtime) newTarget() Value {
 
 // SetEvaluator installs eval and the Function constructor.
 func (r *Runtime) SetEvaluator(fn Evaluator) {
+	defer r.hostLeave(r.frameDepth)
 	r.evaluator = fn
 	if r.meter != nil {
 		r.evaluator = ownEvaluator[struct{}](fn)

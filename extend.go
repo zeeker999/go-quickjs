@@ -153,7 +153,7 @@ func (r *Runtime) RequireModule(specifier, referrer string) (v Value, err error)
 	if r.closed || r.rt == nil {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err)
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
 	_, leave := r.enter(context.Background())
 	defer leave()
 	rt := r.rt
@@ -372,7 +372,7 @@ func (r *Runtime) RunJobs() (err error) {
 	if r.closed {
 		return ErrClosed
 	}
-	defer r.guard(&err)
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
 	// The engine is held here: a job that closes the Runtime lets go of it.
 	rt := r.rt
 	// An interrupt the last call ended with is that call's.

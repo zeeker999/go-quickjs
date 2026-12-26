@@ -257,11 +257,13 @@ func (h *HostPromise) Value() Value { return Obj(h.promise) }
 // Resolve settles the promise with a value. A thenable is adopted, so
 // resolving with another promise makes this one follow it.
 func (h *HostPromise) Resolve(v Value) {
+	defer h.rt.hostLeave(h.rt.frameDepth)
 	_, _ = h.rt.callObject(h.resolve, Undefined, []Value{v}, Undefined)
 }
 
 // Reject settles the promise with a reason.
 func (h *HostPromise) Reject(v Value) {
+	defer h.rt.hostLeave(h.rt.frameDepth)
 	_, _ = h.rt.callObject(h.reject, Undefined, []Value{v}, Undefined)
 }
 

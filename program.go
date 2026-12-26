@@ -149,7 +149,7 @@ func (r *Runtime) RunProgramContext(ctx context.Context, p *Program) (result Val
 	if p == nil {
 		return Value{}, errors.New("quickjs: RunProgram of a nil *Program")
 	}
-	defer r.guard(&err)
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
 	fn, err := p.code(r)
 	if err != nil {
 		return Value{}, err

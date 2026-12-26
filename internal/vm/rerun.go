@@ -110,6 +110,10 @@ type programFn struct {
 // after every function and closure of the package, and with what the package
 // that instantiates it is, which is the one that exports Program.
 func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
+	if r.unwound != nil {
+		return Undefined, ErrUnwound
+	}
+	defer r.hostLeave(r.frameDepth)
 	cl := r.prepare(fn)
 	p := seedLiterals[struct{}](r, cl)
 	if r.frameDepth == 0 {

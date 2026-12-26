@@ -138,7 +138,10 @@ func (r *Runtime) SetModuleLoader(fn ModuleLoader) {
 
 // ModuleNamespace returns a module's namespace object, for a host that wants to
 // read its exports.
-func (r *Runtime) ModuleNamespace(m *Module) (*Object, error) { return r.namespaceObject(m) }
+func (r *Runtime) ModuleNamespace(m *Module) (*Object, error) {
+	defer r.hostLeave(r.frameDepth)
+	return r.namespaceObject(m)
+}
 
 // newModule prepares a compiled module for linking.
 func (r *Runtime) newModule(specifier string, fn *bytecode.Function) *Module {
@@ -214,6 +217,7 @@ type ModuleImportRequest struct {
 // than copies -- a cyclic import reads a binding that does not have a value
 // yet, and must see it appear rather than capture undefined.
 func (r *Runtime) Link(m *Module) error {
+	defer r.hostLeave(r.frameDepth)
 	switch m.state {
 	case ModuleLinked, ModuleEvaluating, ModuleEvaluated:
 		return nil
@@ -546,6 +550,7 @@ func isInternalModuleName(name string) bool {
 // and the modules that depend on it are run later, when it finishes, in the
 // order they were reached.
 func (r *Runtime) EvaluateModule(m *Module) (Value, error) {
+	defer r.hostLeave(r.frameDepth)
 	if m.state == ModuleEvaluatingAsync || m.state == ModuleEvaluated {
 		if m.cycleRoot != nil {
 			// A module of a cycle is evaluated as part of its root, which is

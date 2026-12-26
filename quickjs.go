@@ -88,6 +88,8 @@ import (
 type Runtime struct {
 	rt     *vm.Runtime
 	closed bool
+	// broken says a panic broke the runtime, which closeBroken closed.
+	broken bool
 	// ctx is the runtime's lifetime, which Close ends.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -613,6 +615,9 @@ func New(opts ...Option) *Runtime {
 		r.moduleFetchLimit = defaultModuleFetchLimit
 	}
 	r.rt.Host = r
+	// A panic that unwound the engine's frames, whoever recovers it: the
+	// runtime runs no more script (vm.Unwound).
+	r.rt.OnUnwound = r.closeBroken
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	if !c.noCodeGeneration {
 		r.installCodeGeneration()
@@ -741,10 +746,28 @@ var ErrForeignValue = errors.New("quickjs: a value of another runtime cannot be 
 // ErrInternal reports a bug in the engine itself, reached by running a script.
 //
 // A host embedding this package to run untrusted code must not be taken down by
-// the code it is sandboxing, so a panic anywhere inside the engine is caught at
-// the boundary and returned as an error instead. It is deliberately not a
-// JavaScript exception: a script cannot catch one, because after an internal
-// failure the runtime's invariants are no longer known to hold.
+// the code it is sandboxing, so a panic inside the engine under the calls
+// that run code -- the Runtime's and a Realm's Eval methods, EvalModule,
+// RunProgram, RequireModule, RunJobs and RunJobsContext, and the jobs a
+// Value's Await runs -- is caught there and returned as an error instead. It
+// is deliberately not a JavaScript exception: a script cannot catch one,
+// because after an internal failure the runtime's invariants are no longer
+// known to hold. The boundary is the outermost such call: one that a Go
+// function the script called makes, and a WebAssembly call between, let the
+// panic go on to it as it came, since the script would run on in frames the
+// panic unwound. A Go function called by script that calls back in sees the
+// panic itself, not ErrInternal. The other calls into the runtime -- a
+// Value's Call, New, Get, Set, String and the like -- have no boundary: the
+// panic reaches their caller with its own value, who may recover it.
+//
+// Whichever call it was, one that ran script and did not end normally closes
+// the runtime as it ends, since the frames it left are not restored: for a
+// panic of a Go function the script called, of a host's callback such as a
+// module loader, or of the engine's own, and for its goroutine's exit
+// (runtime.Goexit, as testing's FailNow does). A host that recovers the
+// panic finds the runtime closed (ErrClosed). So does a Go function that
+// returns to the script after recovering a panic of its own call into the
+// runtime: the panic goes on from its return.
 //
 // On Windows this does not hold for the code the JIT makes (WithJIT): a memory
 // fault inside it ends the process and cannot be returned as an error, since
@@ -758,22 +781,60 @@ var ErrInternal = errors.New("quickjs: internal error")
 // guard converts a panic inside the engine into an error.
 //
 // The runtime is marked closed, since continuing to use one whose invariants
-// may have been broken is worse than refusing to.
-func (r *Runtime) guard(err *error) {
+// may have been broken is worse than refusing to. nested says the call it
+// guards was made while the runtime ran -- by a Go function the script
+// called -- whose script would go on in frames the panic unwound: the
+// panic goes on as it came, and the outermost call makes the error of the
+// first panic's value and stack, which the engine recorded (vm.Unwound).
+//
+// depth is the engine's frame depth as the call began, which it ends at
+// where it ends normally: a goroutine's exit under it (runtime.Goexit,
+// as testing's FailNow does), which no recover sees, leaves the frames
+// deeper, and the runtime is closed as for a panic.
+func (r *Runtime) guard(err *error, nested bool, depth int) {
 	p := recover()
 	if p == nil {
+		if r.rt != nil && r.rt.FrameDepth() != depth {
+			vm.HostUnwound(r.rt, "quickjs: the goroutine exited under a call into the runtime")
+			r.closeBroken()
+		}
 		return
 	}
+	if r.rt == nil {
+		r.closeBroken()
+		*err = fmt.Errorf("%w: %v\n%s", ErrInternal, p, debug.Stack())
+		return
+	}
+	u := vm.HostUnwound(r.rt, p)
+	if nested {
+		panic(p)
+	}
+	r.closeBroken()
+	*err = fmt.Errorf("%w: %v\n%s", ErrInternal, u.Value, u.Stack)
+}
+
+// closeBroken closes the runtime once a panic has broken it, whoever
+// recovers the panic (the engine's OnUnwound, the guard): it runs no more
+// script, its Context is cancelled, and what was posted to an AsyncWork
+// and has not run -- behind the function that panicked, perhaps -- is
+// told the runtime is closed. The rest of Close waits for the outermost
+// call to end.
+func (r *Runtime) closeBroken() {
+	if r.broken {
+		return
+	}
+	r.broken = true
 	r.closed = true
 	if r.cancel != nil {
 		r.cancel()
 	}
 	if r.rt != nil {
-		// What was posted to an AsyncWork and has not run -- behind the
-		// function that panicked, perhaps -- is told the runtime is closed.
+		// What would run script of it stops at its first call: a
+		// Value's String or Float, whose conversion is the script's,
+		// gives the placeholder or NaN, as once the runtime is closed.
+		r.rt.Halt(ErrClosed)
 		r.rt.CloseHostJobs()
 	}
-	*err = fmt.Errorf("%w: %v\n%s", ErrInternal, p, debug.Stack())
 }
 
 // Eval compiles and runs src, returning its completion value.
@@ -809,7 +870,7 @@ func (r *Runtime) evalInternal(name, src string) (result Value, err error) {
 	if r.closed {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err)
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
 	fn, err := compileScript(src, name, compileConfig{}, r.nodeQuirks, false)
 	if err != nil {
 		return Value{}, err
@@ -835,7 +896,7 @@ func (r *Runtime) evalIn(ctx context.Context, re *vm.Realm, name, src string) (r
 	if r.closed {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err)
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
 	fn, err := r.compile(src, name)
 	if err != nil {
 		return Value{}, err
@@ -1305,7 +1366,7 @@ func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source strin
 	if r.rt == nil {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err)
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
 	_, leave := r.enter(ctx)
 	defer leave()
 

@@ -431,6 +431,8 @@ func recovered(x *exec, r any) error {
 		}
 		return v
 	}
+	// No error: the panic is not the call's. An import's call of script whose
+	// frames a panic unwound panics so (wasmjs's unwoundEdge).
 	panic(r)
 }
 
