@@ -7902,6 +7902,12 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
     (-82% to -90%)**.
   `TestJITRetention` passes unchanged with 97–98% less Go GC time,
   `RemSetOverflowMajors` is 0, and deferred allocation share is ≤ 0.36%.
+  test262 passes **100,277 / 100,277 (0 failures)** across Plain, Sync JIT,
+  Baseline JIT, Background JIT, and Debugger modes; Web Tooling passes all
+  18/18 tools with exact `main` result hashes across Plain (-5.0% CPU, -81.8%
+  Go GC), Sync JIT (-4.2% CPU, -75.2% Go GC), and Background JIT (-64.8% Go
+  GC), as well as under `QJS_HEAP_VERIFY=1 QJS_HEAP_POISON=1`. See
+  [engine-heap-vm-guide.md](engine-heap-vm-guide.md) for VM/JIT coding rules.
 
 ### Order
 

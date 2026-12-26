@@ -2025,6 +2025,24 @@ Measured on idle `darwin/arm64` and `linux/amd64` (`GOAMD64=v1`) hosts with
 | Go allocs | 5,858 → 924 MB (-84.2%) | 13,519 → 1,730 MB (-87.2%) | 13,553 → 1,783 MB (-86.8%) |
 | Peak RSS | 124.8 → 98.9 MB (-20.8%) | 1,608.8 → 157.0 MB (-90.2%) | 1,539.0 → 282.1 MB (-81.7%) |
 
+#### test262 conformance and Web Tooling Benchmark (`d295d9ea6` → engine heap)
+
+- **test262** (`100,277 passed, 0 failed, 42 skipped` — **100.00% of executed**)
+  across all 5 execution modes: Plain (30.0 s), Sync JIT (38.0 s), Baseline
+  JIT (46.1 s), Background JIT (38.6 s), and Debugger (32.3 s).
+- **Web Tooling Benchmark** (18/18 tools, `-mode fixed -n 3`, all result
+  hashes verified against `main` `d295d9ea6`, `darwin/arm64`):
+  - Plain: wall 15,691 → 17,725 ms, CPU **19,332 → 18,367 ms (-5.0%)**, Go
+    allocs **8,230 → 2,421 MB (-70.6%)**, Go GC mark **4,178 → 758 ms (-81.8%)**.
+  - Sync JIT: wall 14,428 → 16,673 ms, CPU **18,456 → 17,687 ms (-4.2%)**, Go
+    allocs **9,466 → 3,435 MB (-63.7%)**, Go GC mark **4,461 → 1,106 ms (-75.2%)**.
+  - Background JIT: wall 11,941 → 15,431 ms, CPU 20,116 → 20,450 ms (+1.7%),
+    Go allocs **11,596 → 6,134 MB (-47.1%)**, Go GC mark **5,296 → 1,865 ms (-64.8%)**.
+  - All 18/18 tools also pass under `QJS_HEAP_VERIFY=1 QJS_HEAP_POISON=1` in
+    both Plain and JIT modes.
+- See [engine-heap-vm-guide.md](engine-heap-vm-guide.md) for the VM/JIT
+  rooting, write-barrier, weak-cache, and stress-verification guidelines.
+
 #### Earlier Stage D1 spike results (before fast-path restoration, vs `543b5c1f4`)
 
 Measured on `linux/amd64` (Go 1.27, `-tags quickjs_jit`) against `main`
