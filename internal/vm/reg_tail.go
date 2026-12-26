@@ -622,7 +622,7 @@ func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
 	if all {
 		args = append(args, kept...)
 	} else {
-		argc := r.regLegacyCount(i)
+		argc := r.regLegacyCount(i, f)
 		if argc < 0 {
 			return nil, false
 		}
@@ -648,7 +648,10 @@ func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
 // count, for a derived class's constructor that passes its arguments on
 // theirs, and a setter's one. It is -1 where the caller runs no register
 // code or the instruction is none of these.
-func (r *Runtime) regLegacyCount(i int) int {
+//
+// A frame called through Function.prototype.call (regFrameThrough) was
+// given one less than the instruction counts, which is call's receiver.
+func (r *Runtime) regLegacyCount(i int, f *frame) int {
 	if i == 0 {
 		return -1
 	}
@@ -663,7 +666,11 @@ func (r *Runtime) regLegacyCount(i int) int {
 	}
 	switch w := regAt(c.code, pc); w.Op() {
 	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW:
-		return int(w.X())
+		n := int(w.X())
+		if f.regKind == regFrameThrough {
+			n = max(n-1, 0)
+		}
+		return n
 	case bytecode.RSuperCall:
 		return int(w.B())
 	case bytecode.RSuperForward:

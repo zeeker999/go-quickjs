@@ -370,7 +370,13 @@ call pays for the count, so both are found when they are asked for.
   derived class's constructor that passes its arguments on, theirs; for a
   setter native code calls, one. A call Go makes for a built-in, or through
   `call`, `apply` or a bound function, has no such instruction and keeps every
-  argument at its depth while it runs (`regDirectLegacy`, `regScopedLegacy`).
+  argument at its depth while it runs (`regDirectLegacy`, `regScopedLegacy`);
+  the call handlers leave a sloppy function called so to Go (`legacyKept`).
+  Native code calls it itself, and through `call` the instruction counts the
+  receiver too: the call's state says so (`abi.CallState`'s `Through`), and the
+  frame Go makes of the level is marked with it, by its kind
+  (`regFrameThrough`), when it is made. Nothing is kept, and the call pays
+  nothing.
 - **Each value**: a parameter only the function's frame keeps is read from the
   window, as it is now. One a closure captures, and every one of a function
   whose parameter list is not simple or that has `arguments` or a direct

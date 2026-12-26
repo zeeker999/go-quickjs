@@ -2,7 +2,10 @@
 
 package vm
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestJITLegacyArgumentsForms holds native code to the answers
 // TestLegacyArgumentsForms pins, at every one of the calls: before the code is
@@ -23,7 +26,7 @@ func TestJITLegacyArgumentsForms(t *testing.T) {
 	} {
 		t.Run(s.name, func(t *testing.T) {
 			t.Parallel()
-			for _, c := range legacyArgsForms {
+			for _, c := range slices.Concat(legacyArgsForms, legacyArgsThroughCall) {
 				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: true})
 				r.jitStress = s.c
 				if got := legacyArgsForTest(t, r, c.src, s.runs); got != c.want {
@@ -31,5 +34,19 @@ func TestJITLegacyArgumentsForms(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestJITLegacyArgumentsTailCalled is TestLegacyArgumentsTailCalled in native
+// code.
+func TestJITLegacyArgumentsTailCalled(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, c := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+		r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: true})
+		r.jitStress = c
+		legacyArgsTailsForTest(t, r, 60)
 	}
 }

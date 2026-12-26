@@ -1961,6 +1961,13 @@ const (
 	// regFrameEnter is regEnterW's: its this is its window's, its
 	// new.target the frame's.
 	regFrameEnter
+	// regFrameThrough is regFrameEnter of a frame Go makes of a native
+	// level called through Function.prototype.call, WithNodeQuirks: the
+	// caller's instruction counts its receiver too, which f.arguments leaves
+	// out (regLegacyCount). It keeps no arguments and is no construction's.
+	// Before regFrameGenStep, from which on the call handlers' return takes
+	// a frame's kind for one it does not end.
+	regFrameThrough
 	// regFrameAwaitJob is an async function's, resumed by its await's
 	// job from the job queue, its this and new.target the frame's
 	// (regColdGen).
@@ -1991,7 +1998,7 @@ func (r *Runtime) regFrameThis(f *frame) (this, newTarget Value) {
 	}
 	this = r.stack[f.base+1]
 	newTarget = Undefined
-	if f.regKind == regFrameEnter || f.regKind == regFrameConstruct || f.regKind == regFrameSuper {
+	if f.regKind == regFrameEnter || f.regKind == regFrameThrough || f.regKind == regFrameConstruct || f.regKind == regFrameSuper {
 		newTarget = f.newTarget
 	}
 	return this, newTarget

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -198,6 +199,81 @@ func TestLegacyArgumentsForms(t *testing.T) {
 				t.Errorf("native %v, %s: %s\ngot  %s\nwant %s", native, c.name, c.src, got, c.want)
 			}
 			r.Close()
+		}
+	}
+}
+
+// legacyArgsTailSetup has strict functions call a sloppy one in tail
+// position, as given, with more and fewer arguments than its parameters and
+// their own, and through Function.prototype.call; legacyArgsTails are run deep
+// in a recursion that is no tail call's, where a call in tail position gives
+// its frame to a strict callee.
+const legacyArgsTailSetup = `
+	function given(a, b) { b = 'B'; return show(given.arguments) }
+	function more(x) { 'use strict'; return given(1, 2, 3) }
+	function fewer(x, y, z) { 'use strict'; return given(7) }
+	function through(x) { 'use strict'; return given.call(null, 1, 2, 3, 4) }
+	function twice(x) { 'use strict'; return more(x) }
+	function down(n, f) { if (n > 0) { var r = down(n - 1, f); return r } return f(5) + '|' }
+`
+
+var legacyArgsTails = []struct{ name, want string }{
+	{"more", "3:1,B,3|"}, {"fewer", "1:7|"}, {"through", "4:1,B,3,4|"}, {"twice", "3:1,B,3|"},
+}
+
+// legacyArgsTailsForTest runs each of legacyArgsTails n times in r at depths
+// on both sides of tailCallDepth.
+func legacyArgsTailsForTest(t *testing.T, r *Runtime, n int) {
+	t.Helper()
+	if _, err := r.Run(compileForTest(t, legacyArgsSetup+legacyArgsTailSetup)); err != nil {
+		t.Fatal(err)
+	}
+	for _, depth := range []int{1, tailCallDepth - 4, tailCallDepth + 4, 4 * tailCallDepth} {
+		for _, c := range legacyArgsTails {
+			for range n {
+				v, err := r.Run(compileForTest(t, "down("+strconv.Itoa(depth)+", "+c.name+")"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := r.strGo(v.String()); got != c.want {
+					t.Errorf("%s, %d deep: %s, want %s", c.name, depth, got, c.want)
+					break
+				}
+			}
+		}
+	}
+}
+
+// TestLegacyArgumentsTailCalled holds f.arguments of a sloppy function called
+// in tail position, and what it rests on: a sloppy function has no call in
+// tail position itself, and is given no frame by one (regCode's tailTo), so
+// that the instruction before its caller's pc is the call that made its frame.
+func TestLegacyArgumentsTailCalled(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{true, false} {
+		r := newTestRuntime(t, Config{NodeQuirks: true, test: &testConfig{native: switchOf(native)}})
+		defer r.Close()
+		legacyArgsTailsForTest(t, r, 3)
+		for _, f := range []struct {
+			src    string
+			strict bool
+		}{
+			{"(function (a) { return given(a) })", false},
+			{"(function (a) { return given.call(null, a) })", false},
+			{"(function (a) { 'use strict'; return given(a) })", true},
+			{"(function (a) { 'use strict'; return given.call(null, a) })", true},
+		} {
+			v, err := r.Run(compileForTest(t, f.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cl := r.objFn(v.Object()).closure
+			if cl.reg == nil {
+				r.regOf(cl)
+			}
+			if cl.fn.HasTailCall != f.strict || cl.reg.tailTo != f.strict {
+				t.Errorf("%s: has a call in tail position %v, is given a frame %v; want both %v", f.src, cl.fn.HasTailCall, cl.reg.tailTo, f.strict)
+			}
 		}
 	}
 }

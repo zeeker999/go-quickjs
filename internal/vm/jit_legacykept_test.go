@@ -1,0 +1,187 @@
+//go:build quickjs_jit
+
+package vm
+
+import (
+	"fmt"
+	"testing"
+)
+
+// legacyKeptCalls are the ways a function f, given a and b, calls g: with the
+// arguments their names say, one less, as many as or more than g has
+// parameters. o is an object, S1 and S2 values no call of g's here passes
+// but the longer call the test may make first.
+var legacyKeptCalls = []struct{ name, src string }{
+	{"call", "function f(a, b) { return g.call(o, a, b) }"},
+	{"callNone", "function f(a, b) { return g.call(o) }"},
+	{"callNoThis", "function f(a, b) { return g.call() }"},
+	{"callOne", "function f(a, b) { return g.call(o, a) }"},
+	{"callMany", "function f(a, b) { return g.call(o, a, b, a, b, a, b) }"},
+	{"callUsed", "function f(a, b) { var r = g.call(o, a, b); r += g.call(o, b); return r }"},
+	{"callLoop", "function f(a, b) { var r = ''; for (var i = 0; i < 3; i++) r += g.call(o, i, b); return r }"},
+	{"callPrimitive", "function f(a, b) { return g.call(a, b) }"},
+	{"callEach", "function f(a, b) { return [g, h, g, k][a & 3].call(o, a) }"},
+	{"callMade", "function f(a, b) { var g2 = function (p) { return args(g2) }; return g2.call(o, a) }"},
+	{"callMany2", "function mk() { return function g2(p) { return args(g2) } } var gs = [mk(), mk(), mk(), mk(), mk(), mk(), mk()]; function f(a, b) { return gs[a % 7].call(o, a) }"},
+	{"callFromGetter", "var box = { get g() { return g } }; function f(a, b) { return box.g.call(o, a) }"},
+	{"callIsGetter", "Object.defineProperty(g, 'call', { get() { return Function.prototype.call } }); function f(a, b) { return g.call(o, a) }"},
+	{"callInConstructor", "function K(a, b) { this.r = g.call(this, a) } function f(a, b) { return new K(a, b).r }"},
+	// Call, called by call and apply.
+	{"callCall", "function f(a, b) { return f.call.call(g, o, a) }"},
+	{"callApply", "function f(a, b) { return f.call.apply(g, [o, a]) }"},
+	{"callCallArguments", "function f1() { return f.call.apply(g, arguments) } function f(a, b) { return f1(o, a) }"},
+	// Reflect.apply and a bound function's call, and call bound.
+	{"reflect", "function f(a, b) { return Reflect.apply(g, o, [a]) }"},
+	{"reflectArguments", "function f(a, b) { return Reflect.apply(g, o, arguments) }"},
+	{"bound", "var bg = g.bind(o, 's'); function f(a, b) { return bg(a) }"},
+	{"boundCall", "var bg = f.call.bind(g); function f(a, b) { return bg(o, a) }"},
+	// Ordinary calls, a super's call of a function, and an accessor's.
+	{"plain", "function f(a, b) { return g(a) }"},
+	{"plainMany", "function f(a, b) { return g(a, b, a, b, a, b) }"},
+	{"method", "o.g = g; function f(a, b) { return o.g(a, b) }"},
+	{"spread", "function f(a, b) { return g(...[a, b]) }"},
+	{"spreadArguments", "function f(a, b) { return g(...arguments) }"},
+	{"construct", "function G(p) { this.r = args(G) } function f(a, b) { return new G(a, b).r }"},
+	{"super", "function G(p) { this.r = args(G) } class D extends G { constructor(a, b) { super(a, b, a) } } function f(a, b) { return new D(a, b).r }"},
+	{"superForward", "function G(p) { this.r = args(G) } class D extends G {} function f(a, b) { return new D(a, b).r }"},
+	{"accessor", "var box = { get g() { return args(Object.getOwnPropertyDescriptor(box, 'g').get) }, set s(v) { seen = args(Object.getOwnPropertyDescriptor(box, 's').set) } }; function f(a, b) { box.s = a; return seen + box.g }"},
+}
+
+// legacyKeptCallees are g: of no, fewer, as many and more parameters than its
+// calls pass, giving what f.arguments, or its own arguments object, is.
+var legacyKeptCallees = []struct{ name, src string }{
+	{"none", "function g() { return args(g) }"},
+	{"one", "function g(p) { return args(g) }"},
+	{"four", "function g(p, q, r, s) { return args(g) }"},
+	{"itself", "function g(p, q) { return show(g.arguments) }"},
+	{"twice", "function g(p) { var r = args(g); big(); return r + args(g) }"},
+	{"deeper", "function via(x) { return args(g) } function g(p, q, r) { return via(p) + via(q) }"},
+	{"assigned", "function g(p, q, r) { r = S1; q = S2; return args(g) }"},
+	{"local", "function g(p, q) { var l = S1, m = S2; var r = args(g); if (l !== S1 || m !== S2) r += 'local'; return r }"},
+	{"captured", "function g(p, q) { var c = () => q; return args(g) + show([c()]) }"},
+	{"again", "function g(p, q) { if (p === 'in') return args(g); return args(g) + g.call(o, 'in') + g('in', q, S1) + args(g) }"},
+	{"arguments", "function g(p, q) { return args(g) + show(arguments) }"},
+	{"argumentsLength", "function g(p) { return args(g) + arguments.length }"},
+	{"strict", "function g(p, q) { 'use strict'; return args(g) }"},
+	{"leaf", "function g(p) { return p }"},
+}
+
+// TestJITLegacyKeptArguments holds that f.arguments, under WithNodeQuirks, is the
+// arguments of f's call and no other's -- as many, each the one passed, or
+// what a parameter is now -- however the call was made, as the interpreter
+// has it: with fewer, as many and more than f's parameters, after a longer
+// call of f by the same caller, whose arguments past the parameters the
+// runtime may still hold, f calling itself, and read by a function f calls.
+func TestJITLegacyKeptArguments(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		var S1 = { S: 1 }, S2 = { S: 2 }, o = {}, seen = ''
+		function big() { var t = 0; for (var i = 0; i < 3; i++) t += i; return t }
+		function show(a) {
+			if (!a) return String(a)
+			var s = a.length + '('
+			for (var i = 0; i < a.length; i++) s += (a[i] === S1 ? 'S1' : a[i] === S2 ? 'S2' : a[i] === o ? 'o' : typeof a[i] === 'object' ? typeof a[i] : a[i]) + ','
+			return s + ')'
+		}
+		function args(f) { var a; try { a = f.arguments } catch (e) { return e.name } big(); return show(a) }
+		function h(p, q, r) { return 'h' + args(h) }
+		function k() { return 'k' + args(k) }
+		function times(n) {
+			var t = 0, s = ''
+			for (var i = 0; i < n; i++) {
+				var r = String(run(i & 255, 'b'))
+				for (var j = 0; j < r.length; j++) t = (t * 31 + r.charCodeAt(j)) | 0
+				if (i % 97 === 0) s = r
+			}
+			return t + ' ' + s
+		}
+	`
+	for _, call := range legacyKeptCalls {
+		for _, first := range []struct{ name, src string }{
+			{"", "function run(a, b) { return f(a, b) }"},
+			{"/longerFirst", "function run(a, b) { g(a, S1, S2, S1, S2); return f(a, b) + (g.call(o, a, S1, S2, S1, S2) ? f(a, b) : '') }"},
+		} {
+			t.Run(call.name+first.name, func(t *testing.T) {
+				t.Parallel()
+				for _, g := range legacyKeptCallees {
+					t.Run(g.name, func(t *testing.T) {
+						t.Parallel()
+						for _, s := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+							// Without the threshold's stress the calls' feedback
+							// is of some runs, as by default, but of fewer.
+							n, few := "times(40)", func(*Runtime) {}
+							if !s.threshold {
+								n, few = "times(200)", func(r *Runtime) { r.jitCallThreshold, r.jitICThreshold = 30, 30 }
+							}
+							jitAgreesForTestMade(t, Config{NodeQuirks: true}, s, few, setup+g.src+"\n"+call.src+"\n"+first.src, n, n, n)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+// TestJITLegacyCallsNative holds that native code calls a function itself,
+// with no call of Go, WithNodeQuirks as without it, whether f.arguments of it
+// counts the call's arguments (legacyKept) or not.
+func TestJITLegacyCallsNative(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, g := range []struct {
+		name, src string
+		quirks    bool
+	}{
+		{"sloppy", "function g(p, q) { return big(p) }", false},
+		{"sloppy, quirks", "function g(p, q) { return big(p) }", true},
+		{"strict, quirks", "function g(p, q) { 'use strict'; return big(p) }", true},
+		{"arguments, quirks", "function g(p, q) { return big(arguments[0]) }", true},
+	} {
+		for _, f := range []string{"return g.call(o, a, b) + 1"} {
+			t.Run(fmt.Sprintf("%s/%s", g.name, f), func(t *testing.T) {
+				t.Parallel()
+				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: g.quirks})
+				jitDefaultsForTest(r)
+				if _, err := r.Run(compileForTest(t, `
+					var o = {}
+					function big(x) { 'use strict'; try { if (x < 0) throw x } finally { x++ } return x }
+					`+g.src+`
+					function f(a, b) { try { `+f+` } finally { o.n = a } }
+					function loop(n) { let s = 0; for (let i = 0; i < n; i++) s += f(i, 2); return s }
+				`)); err != nil {
+					t.Fatal(err)
+				}
+				for range 40 {
+					if _, err := r.Run(compileForTest(t, "loop(200)")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				calls := func() (n int) {
+					for _, e := range r.jit.regCache {
+						if e != nil && e.life != nil {
+							n += int(e.life.ssaStats.goCalls)
+						}
+					}
+					return n
+				}
+				before := calls()
+				v, err := r.Run(compileForTest(t, "''+loop(1000)"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := r.strGo(v.String()), fmt.Sprint(1000*999/2+2000); got != want {
+					t.Fatalf("loop(1000) = %s, want %s", got, want)
+				}
+				// QJS_JIT_STRESS's break adds calls of Go that are the switch's.
+				if n := calls() - before; n != 0 && r.jitTest.breaks == nil {
+					t.Errorf("%d calls of Go for loop(1000), want 0", n)
+				}
+			})
+		}
+	}
+}
