@@ -78,6 +78,18 @@ jobs:
       - name: Check the sums the compiler moves
         run: go run ./internal/cmd/hoistcheck
 
+      # The layout lock (AGENTS.md, "Package vm's code layout"), of every
+      # platform with targets, since the builds are cross-compiled. The
+      # targets are one toolchain's, the one layoutlock.txt names, which no
+      # job's tests run with: TestLayoutLock skips itself in all of them.
+      # layoutpad fails with another toolchain.
+      - name: Check the layout lock
+        shell: bash
+        run: |
+          lock=internal/vm/layoutlock.txt
+          export GOTOOLCHAIN=$(awk '$1 == "toolchain" { print $2 }' "$lock")
+          go run ./internal/cmd/layoutpad -check -config "$(awk '$1 == "config" { print $2 "/" $3 }' "$lock" | paste -sd, -)"
+
       # Generated programs, run in the interpreter, the tree tier and the
       # JIT under stress, must give the same answer.
       - name: Fuzz
