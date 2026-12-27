@@ -3548,7 +3548,8 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 			}
 		}
 		// The frames of the inlined frames each level's call is made from,
-		// below it (jitRegCallFrames), shownN[k] of them below level k's.
+		// below it (jitRegCallFrames), or of the built-in whose loop calls
+		// it, shownN[k] of them below level k's.
 		var shown []*frame
 		shownN := make([]int, len(levels))
 		for k := range levels {
@@ -3559,6 +3560,12 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 			} else {
 				shown = r.jitRegCallFrames(levels[k-1].ctx, levels[k-1].c, shown)
 			}
+			// A built-in loop's callback, called from no inlined frame: the
+			// built-in's frame below the level's, as native code counted it
+			// in the depths of the levels past it (abi.LevelDepth).
+			if ci := s.callerCtxOf(l.ctx); s.jitInLoopBelow(l.ctx) != 0 {
+				shown = append(shown, r.jitRegPushLoopFrame(r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop), Undefined))
+			}
 			shownN[k] = len(shown) - before
 			pc := uint32(0)
 			if k < len(levels)-1 {
@@ -3566,6 +3573,9 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 				pc = uint32(rpc) + 1
 			}
 			s.regNestFrames = append(s.regNestFrames, r.jitRegPushLevel(l, pc))
+		}
+		if jitLevelsMadeCheck != nil {
+			jitLevelsMadeCheck(r, idx, root)
 		}
 		frames := s.regNestFrames[fbase:]
 		ctxTop := s.ctxTop
@@ -3768,6 +3778,12 @@ var jitHeldSlots func(r *Runtime, root int, chain []jitChainLevel) func(jitHeldD
 // take a call of it for one of any func() of the program, script's among
 // them.
 type jitHeldDone struct{}
+
+// jitLevelsMadeCheck is jitLazyMadeCheck of the frames a call of Go from
+// the level in context idx, of the run in context root, makes at once,
+// where a generator's resumption is among the levels (jitRegGoCallLevels):
+// told as they are made.
+var jitLevelsMadeCheck func(r *Runtime, idx, root int)
 
 // jitRegCallerLoop is the loop word (abi.LevelLoop) of the level in
 // context i, which runs e's code, where it calls the level in context j

@@ -29,7 +29,6 @@ function H(x) { try { if (x % 5 == 0) throw x; return F(x) } catch (e) { return 
 var a = [1, 2, 3, 4], ta = new Int32Array(a), n = 0
 function times(f) { names = {}; for (var i = 0; i < 300; i++) f(i); return Object.keys(names).sort().join() }
 function is(got, want) { if (got !== want) throw new Error(got + ', want ' + want); return got }
-function none(got, want) { return is(got.split(',').filter(s => s && s !== want).join(), '') }
 `
 	for _, body := range []string{"F(x)", "H(x)", "G(x).next()"} {
 		for _, c := range []struct{ call, want string }{
@@ -46,11 +45,7 @@ function none(got, want) { return is(got.split(',').filter(s => s && s !== want)
 				t.Run(body+"/"+c.want+"/"+stress, func(t *testing.T) {
 					t.Parallel()
 					src := setup + "function run(i) { " + fmt.Sprintf(c.call, body) + " }"
-					is := "is"
-					if body == "G(x).next()" {
-						is = "none"
-					}
-					round := fmt.Sprintf("%s(times(run),'%s')", is, c.want)
+					round := fmt.Sprintf("is(times(run),'%s')", c.want)
 					jitAgreesForTestIn(t, Config{}, parseJITStress(stress), src, round, round, round)
 				})
 			}
