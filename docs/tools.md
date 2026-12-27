@@ -77,6 +77,17 @@ in which V8 departs from the standard: with `-conformance.jit
 whose two outcomes differ, a failure's message included, fails the run. Few
 of its tests read what the mode alone keeps.
 
+A test262 test calls its functions soon after they are compiled, so an
+ordinary run never sees the first call of a function that has let go of its
+AST, as one first called late in a program has. `-conformance.uncalled=reparse`
+has every function let go of its AST as its compile ends, and its first call
+parse its text again; `=freeze` has it frozen too, but for evaluated code's.
+With `-conformance.compare` each test runs in the interpreter's ordinary way
+as well, and with `-conformance.jit` the first of the two runs has the JIT.
+It finds a fault only in functions that some test calls: none calls what
+`export default async function` makes. It does not go with
+`-conformance.debugger`, whose code keeps its ASTs.
+
 ### The JIT's flags
 
 With `-jit` (a build with `-tags quickjs_jit`):
