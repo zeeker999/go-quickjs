@@ -29,7 +29,7 @@ concurrency:
 # same Go and runner, not a job of its own -- vet, the loop hoists and the
 # fuzzing one job, the race detector with the portability builds, the 386
 # spec scripts with the newest Go's tests, the WebAssembly spec with the
-# JIT's test262 -- and the run is 37 jobs, those past 20 starting when the
+# JIT's test262 -- and the run is 46 jobs, those past 20 starting when the
 # first end, after 5 to 18 minutes, in no order of the file's: one of 34
 # minutes once began after 12. So the shorter jobs, of less than 18 minutes
 # but on macOS, ask for their machines after the long ones, by needing the
@@ -179,6 +179,12 @@ jobs:
           "CPU: " + $p.Name + " | " + $p.Caption
           "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
 
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests).
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -193,7 +199,8 @@ jobs:
       # which arm64 Linux does with go.mod's Go, the shortest of these jobs,
       # and the next job with the newest.
       - name: Run tests
-        run: go test -count=1 ${{ matrix.os != 'ubuntu-24.04-arm' && '-skip TestNoFusedArithmetic' || '' }} ./...
+        shell: bash
+        run: go run ./internal/cmd/testslow -title "every package's tests (${{ matrix.os }})" -- go test -json -count=1 ${{ matrix.os != 'ubuntu-24.04-arm' && '-skip TestNoFusedArithmetic' || '' }} ./...
 
       # What the heap's scan of the goroutine's stack finds rests on the forms
       # the compiler keeps a reference in, which are its own in each version
@@ -250,6 +257,14 @@ jobs:
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
         run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
+
+      - name: Upload the tests' events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-test-${{ matrix.os }}
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
 
   newest:
     # The module builds with the Go go.mod names, which the jobs above test;
@@ -506,6 +521,12 @@ jobs:
           "CPU: " + $p.Name + " | " + $p.Caption
           "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
 
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests).
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -611,6 +632,14 @@ jobs:
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 
+      - name: Upload the tests' events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-boundary-${{ matrix.os }}-${{ matrix.lanes }}
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
+
   # test262 with the JIT made to compile on the first call, poll Go every
   # few back edges and finish in the interpreter from wherever it got to
   # (QJS_JIT_STRESS, internal/vm), and the WebAssembly spec and threads
@@ -645,6 +674,12 @@ jobs:
       # scripts are read as they are: keep their LFs on Windows.
       - name: Keep line endings
         run: git config --global core.autocrlf false
+
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests).
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
 
       - name: Check out repository
         uses: actions/checkout@v4
@@ -736,6 +771,14 @@ jobs:
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_wasm ./wasm/wasmjs -count=1
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_jit,quickjs_wasm ./wasm/wasmjs -count=1
 
+      - name: Upload the tests' events
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-conformance-${{ matrix.os }}
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
+
   # The VM's own tests under test262's stress, but on macOS (the job above):
   # those that count native calls, exits and compiles take the JIT's own
   # thresholds (jitRuntimeForTest, jitDefaultsForTest), the rest run
@@ -773,6 +816,12 @@ jobs:
       - name: Keep line endings
         run: git config --global core.autocrlf false
 
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests).
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -805,6 +854,14 @@ jobs:
           without="-without source,own"
           if [ "$RUNNER_OS" = Linux ]; then export QJS_TEST_WORDCHECKS=1; without=; fi
           go run ./internal/cmd/testslow -procs -1 -memory 14 $without -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm
+
+      - name: Upload the tests' events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-stress-${{ matrix.os }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
 
   # The VM's short tests with a mark in steps held open nearly all the time
   # (QJS_GC_STEPS): a minor collection comes at each call and back edge, and
@@ -881,6 +938,12 @@ jobs:
       QJS_GC_STRESS: ${{ !matrix.steps && 'minor' || '' }}
       QJS_HEAP_POISON: "1"
     steps:
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests).
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -893,6 +956,14 @@ jobs:
       - name: Test the VM's short tests
         shell: bash
         run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt${{ matrix.times }} -title "marks held open, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 45m ./internal/vm
+
+      - name: Upload the tests' events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-steps-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
 
   # Code the runners' CPUs would not choose, on runners that would: the
   # JIT's jumps padded off 32-byte boundaries as on Intel cores with the
@@ -952,6 +1023,12 @@ jobs:
       QUICKJS_REQUIRE_JIT: "1"
       QJS_JIT_PADJCC: ${{ matrix.padjcc }}
     steps:
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests).
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -980,6 +1057,53 @@ jobs:
         if: matrix.padjcc == '1' && matrix.shard != '1/2'
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
+
+      - name: Upload the tests' events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-variants-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
+
+  # The VM's tests that skip in every job that runs them, which no job
+  # fails for: a switch no job sets any more, a corpus none has. The jobs
+  # above that run package vm keep which tests ran and skipped; this one
+  # names each that ran in none and internal/cmd/skipsall/reviewed.txt does
+  # not. It needs them all: a job that failed may have cut its tests short,
+  # and one that is missing may be the only one to run a test. For now it
+  # warns and does not fail: it is to fail, by skipsall's exit, once a run of
+  # the main branch names none.
+  skipped-tests:
+    name: Tests that skip in every job
+    needs: [test, native-boundary, jit-conformance, vm-stress, gc-steps, cpu-variants]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download the tests' events
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-events-*
+          path: test-events
+
+      - name: Find the tests that skip in every job
+        shell: bash
+        run: |
+          mapfile -t files < <(find test-events -name '*.json' | sort)
+          set -o pipefail
+          { echo '```'
+            go run ./internal/cmd/skipsall -package github.com/go-quickjs/go-quickjs/internal/vm "${files[@]}" 2>&1 || end=$?
+            echo '```'
+            [ "${end:-0}" -eq 0 ] || echo "::warning title=Tests that skip in every job::skipsall exits $end: see the summary"; } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The JIT's kernels and the tree tier's, on arm64 (macOS and Linux)
   # and amd64 (Linux). A shared
