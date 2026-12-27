@@ -13,7 +13,6 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
-	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -3636,6 +3635,10 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	// levels they make meanwhile (regLevelsIn) takes one of its own rather
 	// than writing over the chain read here.
 	s.chainScratch = nil
+	var held func(jitHeldDone)
+	if h := jitHeldSlots; h != nil {
+		held = h(r, lz.root, chain)
+	}
 	// The call level i makes: the state its callee's record names, made
 	// at i's window and operands' first.
 	var st *abi.CallState
@@ -3732,6 +3735,9 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		st, win, stk = next, x.window, x.stack
 	}
 	r.Realm = realm
+	if held != nil {
+		held(jitHeldDone{})
+	}
 	// Back to the scratch, holding no level's entry or state.
 	clear(chain)
 	s.chainScratch = chain[:0]
@@ -3748,6 +3754,20 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 // -- a frame left out or one too many, each frame above it one place off
 // -- fails every test that reaches it.
 var jitLazyMadeCheck func(r *Runtime, lz *jitLazyLevels)
+
+// jitHeldSlots, which internal/vm's tests set (jit_heldslots_test.go) and
+// production code leaves nil, is given a run's context and the levels of its
+// native calls Go is about to make frames of while the code below each runs
+// still (jitRegUnwindLevelsTo, jitRegMakeLazy), and its answer is called
+// once they are made: no frame is made of a slot whose value that code keeps
+// elsewhere (jit.CallSlotsOf).
+var jitHeldSlots func(r *Runtime, root int, chain []jitChainLevel) func(jitHeldDone)
+
+// jitHeldDone is what jitHeldSlots' answer takes: a type of its own, by which
+// internal/cmd/rootcheck, which goes by the types of func values, does not
+// take a call of it for one of any func() of the program, script's among
+// them.
+type jitHeldDone struct{}
 
 // jitRegCallerLoop is the loop word (abi.LevelLoop) of the level in
 // context i, which runs e's code, where it calls the level in context j
@@ -4149,6 +4169,10 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		}
 		levels = append(levels, l)
 	}
+	var held func(jitHeldDone)
+	if h := jitHeldSlots; h != nil {
+		held = h(r, idx, chain)
+	}
 	clear(chain)
 	s.chainScratch = chain[:0]
 	n := len(levels)
@@ -4262,6 +4286,9 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		if c := s.ssaCtxs[l.ctx]; !jitLevelCompact(c, l.e) {
 			r.jitRegReopenCells(frames[k], l.e, l.wb, c, false)
 		}
+	}
+	if held != nil {
+		held(jitHeldDone{})
 	}
 	u.idx, u.levels, u.frames, u.loopFrames, u.shown, u.shownN, u.ctxTop = idx, levels, frames, loopFrames, shown, shownN, ctxTop
 	return u
@@ -4771,33 +4798,26 @@ func (r *Runtime) jitRegLoopCallee(idx int, levels []jitRegLevel, k int) bool {
 		if idx >= len(s.regRuns) || s.regRuns[idx].e == nil {
 			return false
 		}
-		// The run's own frame, whose loop's slots its native code keeps
-		// in registers during the call.
 		run := &s.regRuns[idx]
 		rpc, _ := jit.CallPC(s.ssaCtxs[idx])
-		return r.jitRegLoopCalleeOf(idx, run.c, int(rpc), nil, 0)
+		return r.jitRegLoopCalleeOf(idx, run.c, int(rpc))
 	}
 	x := &levels[k-1]
-	return r.jitRegLoopCalleeOf(x.ctx, x.c, x.pc, x.e.p, x.wb)
+	return r.jitRegLoopCalleeOf(x.ctx, x.c, x.pc)
 }
 
 // jitRegLoopCalleeOf pushes the frame of the built-in whose loop register
 // code c makes at register pc at, in context ctx, if it makes one there
-// (jitRegLoopCallee): its receiver the loop's array, from the loop's slots
-// of the code p, its window at wb, where the slots are written (p not
-// nil), and else the prototype of the loop's kind, which a stack trace
-// names the frame by all the same. It reports whether it pushed one.
-func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int, p *ir.Program, wb int) bool {
+// (jitRegLoopCallee): its receiver the prototype of the loop's kind, which a
+// stack trace names the frame by. The loop's array native code may keep in
+// a register while the callback runs, its slot of the loop's written only
+// as the code leaves. It reports whether it pushed one.
+func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int) bool {
 	loop := r.jitHeaderWord(r.jit.ssaCtxs[ctx], abi.LevelLoop)
 	if loop == 0 || c == nil || at >= len(c.rc.Code) || regAt(c.code, at).Op() != bytecode.RCallMW {
 		return false
 	}
-	arr := Undefined
-	if p != nil {
-		// Where the level's code keeps it: the level runs still.
-		arr = r.stack[jitRegLiveSlotIndex(r, r.jit.ssaCtxs[ctx], p, wb, p.Locals+int(loop&0xffffffff)-1)]
-	}
-	r.jitRegPushLoopFrame(loop, arr)
+	r.jitRegPushLoopFrame(loop, Undefined)
 	return true
 }
 
