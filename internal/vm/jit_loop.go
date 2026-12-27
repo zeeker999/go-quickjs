@@ -3,7 +3,10 @@
 package vm
 
 import (
+	"unsafe"
+
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -313,8 +316,8 @@ func jitRegSlotIndex(p *ir.Program, wb, i int) int {
 // as Go's forEach has a frame while its callback runs (nativeFrame), for
 // the frames Go makes of a callback inlined in the loop, which a stack
 // trace shows: "at Array.forEach". Its receiver is arr, the loop's array,
-// or, where the slot holds none, the prototype of the loop's kind, which
-// the trace names the frame by all the same. It returns the frame.
+// or, were arr no object, which the tests hold never to be, the prototype
+// of the loop's kind. It returns the frame.
 func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) *frame {
 	kind := int(loop >> 32)
 	fe := r.jitLoopFn(kind)
@@ -324,6 +327,8 @@ func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) *frame {
 	}
 	if arr.IsObject() {
 		this = arr
+	} else if r.test != nil {
+		panic("vm: a built-in's loop whose call does not say its array")
 	}
 	nf := r.pushFrame()
 	nf.cl, nf.native, nf.this, nf.newTarget, nf.callee, nf.args = nil, r.objFn(fe).name.text(), this, Undefined, fe, nil
@@ -334,6 +339,35 @@ func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) *frame {
 		nf.openUpvalues = nf.openUpvalues[:0]
 	}
 	return nf
+}
+
+// jitRegLoopArrayIn is the array of the loop, loop its header word, that
+// the code in context i calls its callback from (jitRegPushLoopFrame's
+// arr): what the call's state says of the loop's first slot, which native
+// code writes only as it leaves; Undefined where the state does not say.
+func (r *Runtime) jitRegLoopArrayIn(i int, loop uint64) Value {
+	return jitLoopArray(jit.CallSlot(r.jit.ssaCtxs[i], int(loop&0xffffffff)-1))
+}
+
+// jitLoopArray is the value of word, a loop's array, if ok says there is
+// one.
+func jitLoopArray(word uint64, ok bool) Value {
+	if !ok {
+		return Undefined
+	}
+	return Value(word)
+}
+
+// jitRegLoopArray is jitRegLoopArrayIn of the call whose state is st, made
+// by a level whose window is window and whose operands' first is stack, as
+// the frame record of the callback names them: run is the run's context.
+func (r *Runtime) jitRegLoopArray(run *abi.Context, st *abi.CallState, window, stack uintptr, loop uint64) Value {
+	wi, ok1 := r.jitStackIndex(window)
+	si, ok2 := r.jitStackIndex(stack)
+	if st == nil || !ok1 || !ok2 {
+		return Undefined
+	}
+	return jitLoopArray(jit.CallSlotOf(run, st, unsafe.Pointer(&r.stack[wi]), unsafe.Pointer(&r.stack[si]), int(loop&0xffffffff)-1))
 }
 
 // jitLoopCallsTake takes into the hints of cl's function, its key key, the
