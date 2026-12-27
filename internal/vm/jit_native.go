@@ -4446,6 +4446,18 @@ func (r *Runtime) jitRegRunGoProfit(e *jitRegEntry, run *jitRegRun, rpc int) boo
 	return life.loopSlow
 }
 
+// jitRegSuperseded reports whether e, code the cache has let go of, went
+// for code another compile of its function made, which a run still in e
+// goes on in from its next poll. The run's calls of Go are not judged
+// (jitRegRunGoProfit): the verdict is the function's, and what the old code
+// leaves to Go the new one may do natively. Judged, the turns between the
+// install of code compiled in the background and that poll had the loop
+// slow, until it was retried, for what its code no longer did.
+func (r *Runtime) jitRegSuperseded(e *jitRegEntry) bool {
+	now := r.jit.regCache[e.key]
+	return now != nil && now != e && now.code != nil && !now.invalid
+}
+
 // jitRegRunDid counts in runWork what run, a run of e's code begun at a
 // loop's header, did since it began or its own code last went on from a
 // call of Go, at a call of Go it makes at register pc rpc: every such call,
@@ -4824,7 +4836,7 @@ func (r *Runtime) jitRegGoCall(ctx *abi.Context, idx int) bool {
 	}
 	rpc := int(ctx.ExitPC)
 	began := run.osr && run.e != nil && run.e.life != nil
-	judged := began && r.jitRegGoSettled(ctx, run.c, rpc) && !r.jitRegGoLearned(run.e, run.c, ctx, rpc)
+	judged := began && !(run.e.dropped && r.jitRegSuperseded(run.e)) && r.jitRegGoSettled(ctx, run.c, rpc) && !r.jitRegGoLearned(run.e, run.c, ctx, rpc)
 	run.leave = judged && r.jitRegRunGoProfit(run.e, run, rpc)
 	if began && !judged {
 		r.jitRegRunDid(run.e, run, rpc)

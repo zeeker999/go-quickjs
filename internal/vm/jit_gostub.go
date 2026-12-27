@@ -729,7 +729,7 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o Object, fd *funcDa
 	// is false in any other.
 	loop, judged := run.osr, false
 	if loop {
-		judged = life != nil && !learned
+		judged = life != nil && !learned && !(e.dropped && r.jitRegSuperseded(e))
 		run.leave = judged && r.jitRegRunGoProfit(e, run, rpc)
 		if life != nil && !judged {
 			r.jitRegRunDid(e, run, rpc)
