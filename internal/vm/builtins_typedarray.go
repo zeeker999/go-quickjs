@@ -584,7 +584,10 @@ func (rt *Runtime) typedArrayEach(t *typedArrayData, ready *regCallback, cb, thi
 // that element.
 func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thisArg, this Value, n, kind int) (Value, error) {
 	backwards := kind == tcFindLast || kind == tcFindLastIndex
-	kept := rt.newHeldList()
+	var kept heldList
+	if kind == tcFilter {
+		kept = rt.newHeldList()
+	}
 	argv, direct := elementArgs(ready, this)
 	for k := 0; k < n; k++ {
 		i := k
