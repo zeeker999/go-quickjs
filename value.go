@@ -106,6 +106,19 @@ func wrapValue(rt *vm.Runtime, v vm.Value) Value {
 // not take it (ErrForeignValue).
 func (v Value) foreign(rt *vm.Runtime) bool { return v.rt != nil && v.rt != rt }
 
+// checkIncoming validates a Value passed from the host into rt, rejecting
+// foreign values with ErrForeignValue and released or closed values with
+// ErrClosed.
+func (v Value) checkIncoming(rt *vm.Runtime) error {
+	if v.foreign(rt) {
+		return ErrForeignValue
+	}
+	if v.closed() {
+		return ErrClosed
+	}
+	return nil
+}
+
 // closed reports whether v belongs to a Runtime that has been closed, whose
 // heap a method of v must neither read nor write, or was released, so that
 // what it names may be gone.

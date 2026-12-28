@@ -1027,7 +1027,13 @@ func init() {
 	hostaccess.VM = func(rt any) *vm.Runtime { return rt.(*Runtime).rt }
 	hostaccess.Usable = func(rt any) error { return rt.(*Runtime).closedOrInitErr() }
 	hostaccess.Wrap = func(rt any, v vm.Value) any { return wrapValue(rt.(*Runtime).rt, v) }
-	hostaccess.Unwrap = func(v any) vm.Value { return v.(Value).v }
+	hostaccess.Unwrap = func(v any) vm.Value {
+		val := v.(Value)
+		if val.closed() {
+			return vm.Undefined
+		}
+		return val.v
+	}
 	hostaccess.ValueVM = func(v any) *vm.Runtime { return v.(Value).rt }
 	hostaccess.EvalInternal = func(rt any, name, src string) (any, error) {
 		return rt.(*Runtime).evalInternal(name, src)
@@ -1324,9 +1330,9 @@ func (r *Runtime) DetachArrayBuffer(v Value) (err error) {
 		return r.closedOrInitErr()
 	}
 	defer g.ExitTo(&err)
-	if v.foreign(r.rt) {
+	if err := v.checkIncoming(r.rt); err != nil {
 		g.Complete()
-		return ErrForeignValue
+		return err
 	}
 	err = r.wrapError(r.rt.DetachArrayBuffer(v.v))
 	g.Complete()

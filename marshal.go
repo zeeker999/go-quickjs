@@ -48,11 +48,8 @@ func encodeValue(rt *vm.Runtime, v any) (vm.Value, error) {
 	case nil:
 		return vm.Null, nil
 	case Value:
-		if x.foreign(rt) {
-			return vm.Undefined, ErrForeignValue
-		}
-		if x.closed() {
-			return vm.Undefined, ErrClosed
+		if err := x.checkIncoming(rt); err != nil {
+			return vm.Undefined, err
 		}
 		return x.v, nil
 	case bool:
@@ -290,10 +287,11 @@ func goErrorThrown(rt *vm.Runtime, err error) error {
 func thrownGoError(rt *vm.Runtime, err error) error {
 	var jsErr *Error
 	if errors.As(err, &jsErr) {
-		if jsErr.value.rt != rt {
+		if jsErr.value.rt != rt || jsErr.value.closed() {
 			// An exception of another runtime is its objects, which this one
 			// must not hold -- nor run their code on its goroutine. Only its
-			// message crosses, and the Go error it was made from.
+			// message crosses, and the Go error it was made from. A released
+			// exception value similarly cannot be rethrown by reference.
 			return rt.ThrowError(&crossedError{msg: jsErr.Error(), cause: jsErr.Unwrap()})
 		}
 		if jsErr.thrown != nil {

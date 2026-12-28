@@ -91,9 +91,9 @@ func (r *Runtime) SetModuleValues(name string, exports map[string]Value) (err er
 	out := make([]vm.NativeExport, 0, len(names))
 	for _, k := range names {
 		v := exports[k]
-		if v.foreign(r.rt) {
+		if err := v.checkIncoming(r.rt); err != nil {
 			g.Complete()
-			return ErrForeignValue
+			return err
 		}
 		out = append(out, vm.NativeExport{Name: k, Value: v.v})
 	}
@@ -585,8 +585,8 @@ func (r *Runtime) Throw(v Value) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
-	if v.foreign(r.rt) {
-		return ErrForeignValue
+	if err := v.checkIncoming(r.rt); err != nil {
+		return err
 	}
 	return wrapThrown(r.rt, r.rt.ThrowValue(v.v))
 }

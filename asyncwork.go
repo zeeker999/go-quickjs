@@ -188,6 +188,7 @@ func (r *Runtime) AsyncContext() Value {
 // SetAsyncContext makes v the async context and returns the one before, for
 // the host to put back when what it runs in v is done. A call into the
 // runtime from Go -- Eval, RunJobs -- leaves the context as it found it.
+// A foreign or released value sets undefined.
 func (r *Runtime) SetAsyncContext(v Value) (prev Value) {
 	if r.closedOrInitErr() != nil {
 		return Value{}

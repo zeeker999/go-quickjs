@@ -227,6 +227,121 @@ func TestHeapReleasedValue(t *testing.T) {
 		if err := r.Set("x", copied); !errors.Is(err, quickjs.ErrClosed) {
 			t.Errorf("%s: Set: %v, want ErrClosed", src, err)
 		}
+		if _, err := r.Serialize(copied, nil); !errors.Is(err, quickjs.ErrClosed) {
+			t.Errorf("%s: Serialize: %v, want ErrClosed", src, err)
+		}
+		if err := r.SetModuleValues("released-mod", map[string]quickjs.Value{"v": copied}); !errors.Is(err, quickjs.ErrClosed) {
+			t.Errorf("%s: SetModuleValues: %v, want ErrClosed", src, err)
+		}
+		if _, err := r.NewRealm(quickjs.WithSandbox(copied)); !errors.Is(err, quickjs.ErrClosed) {
+			t.Errorf("%s: NewRealm(WithSandbox): %v, want ErrClosed", src, err)
+		}
+		if err := r.Throw(copied); !errors.Is(err, quickjs.ErrClosed) {
+			t.Errorf("%s: Throw: %v, want ErrClosed", src, err)
+		}
+		if err := r.DetachArrayBuffer(copied); !errors.Is(err, quickjs.ErrClosed) {
+			t.Errorf("%s: DetachArrayBuffer: %v, want ErrClosed", src, err)
+		}
+	}
+}
+
+// TestHeapReleasedValueNoAlias verifies that released values and their copies
+// are rejected before side effects (module publishing, buffer detachment,
+// transfer lists), cannot recover unrelated fresh objects through
+// SetAsyncContext, and are rejected by CloneCodec.Revive and rethrowing a
+// released *Error.
+func TestHeapReleasedValueNoAlias(t *testing.T) {
+	t.Parallel()
+	r := quickjs.New()
+	defer r.Close()
+
+	// Failed SetModuleValues with a released value must not publish the module.
+	rel := mustEval(t, r, "({ a: 1 })")
+	relCopy := rel
+	rel.Release()
+	if err := r.SetModuleValues("never-published", map[string]quickjs.Value{"v": relCopy}); !errors.Is(err, quickjs.ErrClosed) {
+		t.Fatalf("SetModuleValues: %v, want ErrClosed", err)
+	}
+	if _, err := r.EvalModule("/check", `import { v } from "never-published"; v`); err == nil {
+		t.Fatal("failed SetModuleValues published module")
+	}
+
+	// Failed Serialize with a released value in Transfer must not detach a sibling buffer.
+	buf := mustEval(t, r, "var ab = new ArrayBuffer(16); ab")
+	if _, err := r.Serialize(buf, &quickjs.CloneOptions{Transfer: []quickjs.Value{buf, relCopy}}); !errors.Is(err, quickjs.ErrClosed) {
+		t.Fatalf("Serialize transfer: %v, want ErrClosed", err)
+	}
+	if got := mustEval(t, r, "ab.byteLength").Float(); got != 16 {
+		t.Fatalf("sibling ArrayBuffer detached on failed Serialize: byteLength=%v", got)
+	}
+
+	// Released ArrayBuffer passed to DetachArrayBuffer must not detach.
+	ab2 := mustEval(t, r, "var ab2 = new ArrayBuffer(8); ab2")
+	ab2Copy := ab2
+	ab2.Release()
+	if err := r.DetachArrayBuffer(ab2Copy); !errors.Is(err, quickjs.ErrClosed) {
+		t.Fatalf("DetachArrayBuffer: %v, want ErrClosed", err)
+	}
+	if got := mustEval(t, r, "ab2.byteLength").Float(); got != 8 {
+		t.Fatalf("released ArrayBuffer detached: byteLength=%v", got)
+	}
+
+	// CloneCodec.Revive returning a released value must fail with ErrClosed.
+	branded := mustEval(t, r, "({})")
+	if !branded.SetCloneBrand(1) {
+		t.Fatal("SetCloneBrand failed")
+	}
+	s, err := r.Serialize(branded, &quickjs.CloneOptions{
+		Codec: &quickjs.CloneCodec{
+			Serialize: func(v quickjs.Value) (any, bool, error) { return "tok", true, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revived bool
+	if _, err := r.Deserialize(s, &quickjs.CloneCodec{
+		Revive: func(token any) (quickjs.Value, error) {
+			revived = true
+			return relCopy, nil
+		},
+	}); !errors.Is(err, quickjs.ErrClosed) || !revived {
+		t.Fatalf("Deserialize Revive released: revived=%v err=%v, want true/ErrClosed", revived, err)
+	}
+
+	// Rethrowing a released *Error must not expose its released object.
+	_, thrownErr := r.Eval(`throw { tag: "orig" }`)
+	var jsErr *quickjs.Error
+	if !errors.As(thrownErr, &jsErr) {
+		t.Fatalf("expected *quickjs.Error, got %T", thrownErr)
+	}
+	jsErr.Value().Release()
+	if err := r.Set("rethrow", func() error { return thrownErr }); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustEval(t, r, `try { rethrow(); "none" } catch (e) { String(e.tag) }`).String(); got != "undefined" {
+		t.Fatalf("rethrown released *Error exposed tag=%q", got)
+	}
+
+	// SetAsyncContext reuse check across GC and fresh object allocation.
+	old, fresh := make([]quickjs.Value, 3000), make([]quickjs.Value, 3000)
+	for i := range old {
+		old[i] = r.NewObject()
+		old[i].Release()
+	}
+	r.GC()
+	for i := range fresh {
+		fresh[i] = r.NewObject()
+		if err := fresh[i].Set("new", i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, v := range old {
+		r.SetAsyncContext(v)
+		w := r.AsyncContext()
+		if !w.IsUndefined() {
+			t.Fatalf("old[%d]: AsyncContext returned %v, want undefined", i, w.Kind())
+		}
 	}
 }
 

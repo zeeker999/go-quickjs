@@ -42,9 +42,15 @@ func (r *Runtime) NewRealm(opts ...RealmOption) (_ *Realm, err error) {
 	for _, o := range opts {
 		o(&c)
 	}
-	if c.sandbox != nil && (c.sandbox.rt != r.rt || !c.sandbox.v.IsObject()) {
-		g.Complete()
-		return nil, errors.New("quickjs: a realm's sandbox must be an object of its runtime")
+	if c.sandbox != nil {
+		if c.sandbox.closed() {
+			g.Complete()
+			return nil, ErrClosed
+		}
+		if c.sandbox.rt != r.rt || !c.sandbox.v.IsObject() {
+			g.Complete()
+			return nil, errors.New("quickjs: a realm's sandbox must be an object of its runtime")
+		}
 	}
 	vmRealm, root := r.rt.NewHostRealm()
 	re := &Realm{rt: r, realm: vmRealm, root: root}

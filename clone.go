@@ -111,18 +111,18 @@ func (r *Runtime) Serialize(v Value, opts *CloneOptions) (_ *Serialized, err err
 		return nil, r.closedOrInitErr()
 	}
 	defer g.ExitTo(&err)
-	if v.foreign(r.rt) {
+	if err := v.checkIncoming(r.rt); err != nil {
 		g.Complete()
-		return nil, ErrForeignValue
+		return nil, err
 	}
 	var transfer []vm.Value
 	var codec *CloneCodec
 	if opts != nil {
 		transfer = make([]vm.Value, len(opts.Transfer))
 		for i, t := range opts.Transfer {
-			if t.foreign(r.rt) {
+			if err := t.checkIncoming(r.rt); err != nil {
 				g.Complete()
-				return nil, ErrForeignValue
+				return nil, err
 			}
 			transfer[i] = r.vmValue(t)
 		}
@@ -164,9 +164,9 @@ func (r *Runtime) Deserialize(s *Serialized, codec *CloneCodec) (_ Value, err er
 }
 
 // vmValue is the engine's value for a Value, or undefined for one that is
-// not of this runtime.
+// not of this runtime or has been released or closed.
 func (r *Runtime) vmValue(v Value) vm.Value {
-	if v.rt == r.rt && v.rt != nil {
+	if v.rt == r.rt && v.rt != nil && !v.closed() {
 		return v.v
 	}
 	return vm.Undefined
@@ -197,6 +197,9 @@ func (r *Runtime) vmCodec(c *CloneCodec) *vm.Codec {
 			hostReturned(rt, depth)
 			if err != nil {
 				return vm.Undefined, err
+			}
+			if v.closed() {
+				return vm.Undefined, ErrClosed
 			}
 			return r.vmValue(v), nil
 		}
