@@ -87,7 +87,7 @@ func TestCageFreeAccounting(t *testing.T) {
 	}
 	var spans []span
 	for i := range 40 {
-		ref, mem, raw, err := h.cage.allocLOSSpan(uint64(1+i%7) << 16)
+		ref, mem, raw, err := h.cage.allocLOSSpan(uint64(1+i%7)<<16, true)
 		if err != nil {
 			t.Fatal(err)
 		}

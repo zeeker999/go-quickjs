@@ -934,7 +934,7 @@ const losInset = 64
 // allocLOSSpan allocates a page-aligned span for a large object (> 8,192 bytes).
 // On 64-bit, spans live inside the compressed cage so LOS objects use
 // standard 32-bit Refs. On 32-bit, each LOS object is its own OS mapping.
-func (c *cage) allocLOSSpan(size uint64) (Ref, []byte, []byte, error) {
+func (c *cage) allocLOSSpan(size uint64, zero bool) (Ref, []byte, []byte, error) {
 	page := osPageSize
 	if page < 4096 {
 		page = 4096
@@ -954,7 +954,9 @@ func (c *cage) allocLOSSpan(size uint64) (Ref, []byte, []byte, error) {
 					c.warmLOSSpans[i].size -= spanSize
 				}
 				c.warmLOSBytes -= spanSize
-				clear(mem)
+				if zero {
+					clear(mem)
+				}
 				return Ref(off >> refShift), mem, nil, nil
 			}
 		}
@@ -1025,7 +1027,8 @@ func (c *cage) allocLOSSpan(size uint64) (Ref, []byte, []byte, error) {
 // the span stays committed in warmLOSSpans, to avoid mprotect/madvise + page-fault
 // thrashing on workloads that allocate short-lived large strings or arrays (e.g.
 // coffeescript). So does a span whose pages the system does not take back: it
-// holds its old contents, which only a warm span is cleared of.
+// holds its old contents, which are cleared on reuse unless the caller
+// initializes its own payload.
 func (c *cage) freeLOSSpan(ref Ref, mem, raw []byte, warm uint64) {
 	spanSize := uint64(len(mem))
 	if spanSize == 0 {

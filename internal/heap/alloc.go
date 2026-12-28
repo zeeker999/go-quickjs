@@ -456,7 +456,21 @@ func (h *Heap) AllocDynamic(size uint64, kind Kind) (Ref, error) {
 		aligned = HeaderSize
 	}
 	if aligned > MaxImmixObjSize {
-		return h.allocLOS(aligned, kind)
+		return h.allocLOS(aligned, kind, true)
+	}
+	return h.AllocImmix(aligned, kind)
+}
+
+// allocDynamicNoZero is AllocDynamic for callers that initialize every byte
+// they expose (ValueArray with InitLen=0 and cleared cards, or flat strings
+// whose bytes are written before publication), skipping the warm-LOS clear.
+func (h *Heap) allocDynamicNoZero(size uint64, kind Kind) (Ref, error) {
+	aligned := alignUp64(size, 8)
+	if aligned < HeaderSize {
+		aligned = HeaderSize
+	}
+	if aligned > MaxImmixObjSize {
+		return h.allocLOS(aligned, kind, false)
 	}
 	return h.AllocImmix(aligned, kind)
 }
@@ -751,11 +765,11 @@ func (h *Heap) makeBlock(ch *cageChunk) *blockMeta {
 	return blk
 }
 
-func (h *Heap) allocLOS(size uint64, kind Kind) (Ref, error) {
+func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.askIfDue(size)
-	ref, mem, raw, err := h.cage.allocLOSSpan(size)
+	ref, mem, raw, err := h.cage.allocLOSSpan(size, zero)
 	if err != nil && h.spaceSpent() {
-		if ref, mem, raw, err = h.cage.allocLOSSpan(size); err != nil {
+		if ref, mem, raw, err = h.cage.allocLOSSpan(size, zero); err != nil {
 			h.spaceSpent()
 		}
 	}
@@ -818,7 +832,7 @@ func (h *Heap) AllocValueArray(kind Kind, allocCap uint32) (Ref, error) {
 	if !ok {
 		return RefNull, ErrMemoryLimit
 	}
-	ref, err := h.AllocDynamic(allocSize, kind)
+	ref, err := h.allocDynamicNoZero(allocSize, kind)
 	if err != nil {
 		return RefNull, err
 	}
@@ -1927,7 +1941,7 @@ func (h *Heap) AllocFlatASCIIString(s string) (Ref, error) {
 		}
 		return ref, nil
 	}
-	ref, err := h.AllocDynamic(sz, KindFlatASCIIString)
+	ref, err := h.allocDynamicNoZero(sz, KindFlatASCIIString)
 	if err != nil {
 		return RefNull, err
 	}
