@@ -259,7 +259,7 @@ func TestJITPoolSizedByUse(t *testing.T) {
 	t.Parallel()
 	for _, make := range []string{`function () { return n }`, `() => n`, `{n: n}`, `[n, 1]`, `new P(n)`} {
 		// The collections are the test's own.
-		r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{}}})
+		r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{}}})
 		if _, err := r.Run(compileForTest(t, `
 			function P(n) { this.n = n }
 			function site(n) { return `+make+` }
