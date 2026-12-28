@@ -114,6 +114,12 @@ func TestNativeCodeWritesNoProcessWord(t *testing.T) {
 		known[a], seen[field] = true, true
 	}
 	addressFields(reflect.ValueOf(jitEncoding), "Encoding", func(field string, a uint64) {
+		// HeapBigHead is a packed uint64 BigInt header constant
+		// (0x100000447), not an address, but its value can fall in Mach-O's
+		// static data range on macOS.
+		if field == "Encoding.HeapBigHead" {
+			return
+		}
 		if staticAddress(a) {
 			allow(field, a)
 		}
