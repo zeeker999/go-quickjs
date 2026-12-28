@@ -338,8 +338,16 @@ func (r *Runtime) jitNoteOwnAccessor(c *propCache, o Object, idx int32, write bo
 	r.cacheListed(c)
 	osh := r.objShape(o)
 	for i := range s.accessors {
-		if a := &s.accessors[i]; a.shape == osh && a.idx == idx {
-			a.fn = fn
+		if a := &s.accessors[i]; a.shape == osh && a.idx == idx && a.set == write {
+			if a.fn == fn {
+				return
+			}
+			// A snapshot shares s.accessors with the runtime, so replacing an
+			// accessor function must copy into a new backing array.
+			cloned := make([]jitAccessorCase, len(s.accessors))
+			copy(cloned, s.accessors)
+			cloned[i].fn = fn
+			s.accessors = cloned
 			return
 		}
 	}

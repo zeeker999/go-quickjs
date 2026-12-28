@@ -199,3 +199,51 @@ func TestSweepLeavesWhatASnapshotShares(t *testing.T) {
 		t.Errorf("a step's result written in place: the check names %q", name)
 	}
 }
+
+// TestNoteOwnAccessorLeavesWhatASnapshotShares checks that replacing an own
+// accessor function at the same shape and slot copies propSeen.accessors
+// instead of overwriting the backing array shared with a snapshot.
+func TestNoteOwnAccessorLeavesWhatASnapshotShares(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true})
+	v, err := r.Run(compileForTest(t, `
+		var o = {};
+		Object.defineProperty(o, "x", { get() { return 1; }, configurable: true });
+		o;
+	`))
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	o := v.Object()
+	idx := r.objFindOwn(o, r.Intern("x"))
+	if idx < 0 {
+		t.Fatal("own accessor slot not found")
+	}
+	c := &propCache{}
+	r.jitNoteOwnAccessor(c, o, idx, false)
+	if c.poly == nil || c.poly.seen == nil || len(c.poly.seen.accessors) != 1 {
+		t.Fatalf("expected 1 recorded accessor, got %+v", c.poly)
+	}
+	snap := c.poly.seen.accessors
+	origFn := snap[0].fn
+
+	s := &jitSnapshot{jitSnapRoot: &jitSnapRoot{}}
+	s.d.prop.ic = []propCache{*c}
+	jitSnapFuncGatherers[len(jitSnapFuncGatherers)-1](s, nil)
+
+	if _, err := r.Run(compileForTest(t, `
+		Object.defineProperty(o, "x", { get() { return 2; }, configurable: true });
+	`)); err != nil {
+		t.Fatalf("redefine: %v", err)
+	}
+	r.jitNoteOwnAccessor(c, o, idx, false)
+	if got := c.poly.seen.accessors[0].fn; got == origFn {
+		t.Fatal("expected updated accessor function in propSeen.accessors")
+	}
+	if snap[0].fn != origFn {
+		t.Fatalf("snapshot slice mutated: got %v, want %v", snap[0].fn, origFn)
+	}
+	if name := jitSnapWritten(s); name != "" {
+		t.Fatalf("jitNoteOwnAccessor wrote into %s", name)
+	}
+}
