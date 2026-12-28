@@ -119,6 +119,9 @@ func (r *Runtime) sweepYoungCaches(isLive func(heap.Ref) bool) {
 	}
 	for _, cc := range r.young.calls {
 		w.calls(cc)
+		if h := cc.regSeenOf(); h != cc {
+			w.calls(h)
+		}
 		cc.sweepJITWeak(false, w.isLive, w.isRecordLive)
 	}
 	inits := r.young.inits[:0]
@@ -138,6 +141,7 @@ func (r *Runtime) sweepYoungCaches(isLive func(heap.Ref) bool) {
 	if r.heap.MarkOpen() {
 		r.filled.props = append(r.filled.props, r.young.props...)
 		r.filled.calls = append(r.filled.calls, r.young.calls...)
+		r.filled.calls = append(r.filled.calls, r.young.calls...)
 	}
 	r.young.cachesForget()
 }
@@ -152,6 +156,7 @@ func (r *Runtime) traceFilledCaches(v *heap.Visitor) {
 	// these get it.
 	r.shapes.flushPendingShapes()
 	r.filled.props = append(r.filled.props, r.young.props...)
+	r.filled.calls = append(r.filled.calls, r.young.calls...)
 	for _, c := range r.filled.props {
 		r.traceShared(v, c)
 		c.shapes(ask)
