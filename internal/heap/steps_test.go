@@ -629,21 +629,27 @@ func TestStepsOfLargeHeapsOnly(t *testing.T) {
 	}
 	defer h.Close()
 	h.OpenHandleScope()
-	root := stepsArray(t, h, KindValueArray, 1<<12)
+	const rootCap = 1 << 14
+	root := stepsArray(t, h, KindValueArray, rootCap)
 	h.PinValue(ObjectValue(root))
-	grow := func(from, to uint64, cost float64) {
-		for i := uint32(from / 8100); h.inUse() < to; i++ {
+	var idx uint32
+	grow := func(to uint64, cost float64) {
+		for h.inUse() < to {
+			if idx >= rootCap {
+				t.Fatalf("root array exhausted at %d slots before inUse reached %d (got %d)", rootCap, to, h.inUse())
+			}
 			// What a byte takes is given, for the machine may be slow, or busy.
 			h.steps.markCost, h.steps.sweepCost = cost, 0
-			h.StoreElem(root, i, ObjectValue(stepsArray(t, h, KindValueArray, 1000)))
+			h.StoreElem(root, idx, ObjectValue(stepsArray(t, h, KindValueArray, 1000)))
+			idx++
 			h.Safepoint()
 		}
 	}
-	grow(0, 5<<20, 0.3)
+	grow(5<<20, 0.3)
 	if h.steps.stats.Opened != 0 {
 		t.Errorf("%d marks in steps in a heap of 5 MB, where a stroke takes 1.5 ms", h.steps.stats.Opened)
 	}
-	grow(5<<20, 24<<20, 3)
+	grow(24<<20, 3)
 	if h.steps.stats.Opened == 0 {
 		t.Error("no mark in steps in a heap of 24 MB, where a stroke takes 72 ms")
 	}
