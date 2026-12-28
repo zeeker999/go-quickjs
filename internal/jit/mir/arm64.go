@@ -2050,6 +2050,12 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdEqStringUnits:
 		c.a.Bind(it.l0)
 		wx, wy := c.gpr(it.v.Args[0], a64A), c.gpr(it.v.Args[1], a64B)
+		var notStr arm64.Label
+		if it.flags != 0 {
+			notStr = c.a.NewLabel()
+			c.heapCmpTag(wx, a64C, c.enc.TagString)
+			c.a.BCond(arm64.NE, notStr)
+		}
 		c.refToPtr(a64A, wx)
 		c.a.FMovToF(a64F1, a64A)
 		c.refToPtr(a64C, wy)
@@ -2058,6 +2064,13 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Cmp(a64A, a64B, false)
 		c.a.BCond(arm64.NE, it.l3)
 		c.stringBytes(it.l1, it.l2, it.l3)
+		if it.flags != 0 {
+			c.a.Bind(notStr)
+			c.a.MovImm(a64D, c.enc.TagHeapBigInt>>32)
+			c.a.Cmp(a64C, a64D, true)
+			c.a.BCond(arm64.EQ, it.l1)
+			c.a.B(it.l3)
+		}
 	case a64ColdEqLoose:
 		v := it.v
 		x, y := v.Args[0], v.Args[1]
@@ -3740,35 +3753,17 @@ func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.a.B(yes)
 	c.a.Bind(differ)
 	if v.Op == ssa.OpEqWord || v.Index == 1 {
-		// Strict === of unequal bit patterns: equal only for +0/-0, or
-		// two distinct-Ref Strings or HeapBigInts (checked via GoEqual).
-		notNum := c.a.NewLabel()
-		c.movImm(a64C, abi.NumberLimit)
-		c.a.Cmp(wx, a64C, true)
-		c.a.BCond(arm64.HS, notNum)
-		c.a.Cmp(wy, a64C, true)
-		c.a.BCond(arm64.HS, no)
-		c.a.FMovToF(a64F0, wx)
-		c.a.FMovToF(a64F1, wy)
-		c.a.FCmp(a64F0, a64F1)
-		c.a.BCond(arm64.EQ, yes)
-		c.a.B(no)
-		c.a.Bind(notNum)
-		// Only same-tag String or HeapBigInt pairs can be strictly equal
-		// with different 64-bit words.
-		c.a.ShiftImm(arm64.Lsr, a64C, wx, 32, true)
-		c.a.ShiftImm(arm64.Lsr, a64D, wy, 32, true)
-		c.a.Cmp(a64C, a64D, true)
-		c.a.BCond(arm64.NE, no)
-		c.a.MovImm(a64D, c.enc.TagString>>32)
-		c.a.Cmp(a64C, a64D, true)
-		units := c.a.NewLabel()
-		c.a.BCond(arm64.EQ, units)
-		c.addCold(a64Cold{kind: a64ColdEqStringUnits, v: v, l0: units, l1: exit, l2: yes, l3: no})
-		c.a.MovImm(a64D, c.enc.TagHeapBigInt>>32)
-		c.a.Cmp(a64C, a64D, true)
-		c.a.BCond(arm64.EQ, exit)
-		c.jumpTo(t, no)
+		// Strict === of unequal 64-bit words: equal only for +0/-0
+		// ((wx|wy)<<1 == 0) or two distinct-Ref Strings or HeapBigInts
+		// (same upper 32-bit tag, checked out of line).
+		sameTag := c.a.NewLabel()
+		c.addCold(a64Cold{kind: a64ColdEqStringUnits, v: v, l0: sameTag, l1: exit, l2: yes, l3: no, flags: 1})
+		c.a.Op(arm64.Eor, a64C, wx, wy, true)
+		c.a.ShiftImm(arm64.Lsr, a64C, a64C, 32, true)
+		c.a.Cbz(a64C, sameTag, true)
+		c.a.Op(arm64.Orr, a64C, wx, wy, true)
+		c.a.Op(arm64.Adds, arm64.ZR, a64C, a64C, true)
+		c.jumpIf(t, arm64.EQ)
 		c.setBool(v, to, t, 1)
 		return
 	}

@@ -2200,6 +2200,12 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdEqStringUnits:
 		c.a.Bind(it.l0)
 		wx, wy := c.gpr(it.v.Args[0], scratchA), c.gpr(it.v.Args[1], scratchB)
+		var notStr amd64.Label
+		if it.flags != 0 {
+			notStr = c.a.NewLabel()
+			c.heapCmpTag(wx, scratchC, c.enc.TagString)
+			c.a.Jcc(amd64.CondNE, notStr)
+		}
 		c.valueToPtr(scratchA, wx)
 		c.a.MovQToX(xScratch1, scratchA)
 		c.valueToPtr(scratchC, wy)
@@ -2208,6 +2214,12 @@ func (c *compiler) runCold(i int) {
 		c.a.Op(amd64.Cmp, scratchA, scratchB, false)
 		c.a.Jcc(amd64.CondNE, it.l3)
 		c.stringBytes(it.l1, it.l2, it.l3)
+		if it.flags != 0 {
+			c.a.Bind(notStr)
+			c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagHeapBigInt>>32)), false)
+			c.a.Jcc(amd64.CondE, it.l1)
+			c.a.Jmp(it.l3)
+		}
 	case amd64ColdEqLoose:
 		v := it.v
 		x, y := v.Args[0], v.Args[1]
@@ -17513,33 +17525,19 @@ func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 	// Unequal 64-bit words.
 	c.a.Bind(differ)
 	if v.Op == ssa.OpEqWord || v.Index == 1 {
-		// Strict === of unequal bit patterns: equal only for +0/-0, or
-		// two distinct-Ref Strings or HeapBigInts (checked via GoEqual).
-		notNum := c.a.NewLabel()
-		c.cmpWord(wx, abi.NumberLimit)
-		c.a.Jcc(amd64.CondAE, notNum)
-		c.cmpWord(wy, abi.NumberLimit)
-		c.a.Jcc(amd64.CondAE, no)
-		c.a.MovQToX(xScratch0, wx)
-		c.a.MovQToX(xScratch1, wy)
-		c.a.SSEOp(amd64.UcomiSD, xScratch0, xScratch1)
-		c.a.Jcc(amd64.CondP, no)
-		c.a.Jcc(amd64.CondE, yes)
-		c.a.Jmp(no)
-		c.a.Bind(notNum)
+		// Strict === of unequal 64-bit words: equal only for +0/-0
+		// ((wx|wy)<<1 == 0) or two distinct-Ref Strings or HeapBigInts
+		// (same upper 32-bit tag, checked out of line).
+		sameTag := c.a.NewLabel()
+		c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, v: v, l0: sameTag, l1: exit, l2: yes, l3: no, flags: 1})
 		c.a.MovRR(scratchC, wx)
+		c.a.Op(amd64.Xor, scratchC, wy, true)
 		c.a.ShiftImm(amd64.Shr, scratchC, 32, true)
-		c.a.MovRR(scratchA, wy)
-		c.a.ShiftImm(amd64.Shr, scratchA, 32, true)
-		c.a.Op(amd64.Cmp, scratchC, scratchA, false)
-		c.a.Jcc(amd64.CondNE, no)
-		c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagString>>32)), false)
-		units := c.a.NewLabel()
-		c.a.Jcc(amd64.CondE, units)
-		c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, v: v, l0: units, l1: exit, l2: yes, l3: no})
-		c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagHeapBigInt>>32)), false)
-		c.a.Jcc(amd64.CondE, exit)
-		c.jumpTo(t, no)
+		c.a.Jcc(amd64.CondE, sameTag)
+		c.a.MovRR(scratchC, wx)
+		c.a.Op(amd64.Or, scratchC, wy, true)
+		c.a.Op(amd64.Add, scratchC, scratchC, true)
+		c.jumpIf(t, amd64.CondE)
 		c.setBool(v, to, t, 1)
 		return
 	}
