@@ -231,8 +231,19 @@ func TestJITBigIntBoxedAfterItsLoop(t *testing.T) {
 		function neg(n, k) { let s = -(1n << 60n); for (let i = 0; i < n; i++) s -= 3n; if (k) s = 1n << 55n; out = s; return n }
 		function read(f, n, k) { f(n, k); return Number(out % 1000003n) }`
 	r := jitDefaultRuns(t, setup, slices.Repeat([]string{`read(sum, 3000)`, `read(hash, 3000)`, `read(neg, 3000, false)`, `read(neg, 0, true)`}, 20)...)
+	r.jitDrain()
 	defer holdCollectorNow(t)()
+	// Settle any pending AfterGoCycle from an earlier Go GC cycle before
+	// measuring allocations inside the loop below.
+	if _, err := r.Run(compileForTest(t, "0")); err != nil {
+		t.Fatal(err)
+	}
 	for _, call := range []string{`sum(%d)`, `hash(%d)`, `neg(%d, false)`} {
+		warm := compileForTest(t, fmt.Sprintf(call, 3000))
+		if _, err := r.Run(warm); err != nil {
+			t.Fatal(err)
+		}
+		r.jitDrain()
 		grew := func(n int) uint64 {
 			src := compileForTest(t, fmt.Sprintf(call, n))
 			r.heap.CollectMajor()
@@ -246,7 +257,6 @@ func TestJITBigIntBoxedAfterItsLoop(t *testing.T) {
 			}
 			return now.SmallAllocatedSinceGC - was.SmallAllocatedSinceGC
 		}
-		grew(3000)
 		if few, many := grew(300), grew(9000); many > few+8700*24/10 {
 			countErrorf(t, "%s: %d bytes for 300 turns, %d for 9000: a box at each turn", call, few, many)
 		}
