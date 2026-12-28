@@ -314,8 +314,8 @@ func (g *armGen) objectFromVal(ptrDst, refDst, val Reg, miss Label) {
 	a.ShiftImm(Lsr, rJ, rT, 32, true)
 	a.Cbnz(rJ, miss, true)
 	a.Cbz(rT, miss, false)
-	a.MovRR32(refDst, rT)
-	a.AddUxtw(ptrDst, rCage, rT, 3)
+	a.MovRR32(refDst, val)
+	a.AddUxtw(ptrDst, rCage, val, 3)
 }
 
 // storeStackTop writes top to rt.stackTop and raises rt.stackHigh if top
@@ -346,7 +346,7 @@ func (g *armGen) objectPtr(ptrDst, addr Reg) {
 	a.ShiftImm(Lsr, rJ, rT, 32, true)
 	a.Cbnz(rJ, g.exit, true)
 	a.Cbz(rT, g.exit, false)
-	a.AddUxtw(ptrDst, rCage, rT, 3)
+	a.AddUxtw(ptrDst, rCage, r9, 3)
 }
 
 func (g *armGen) callRememberObj(owner Reg, done Label) {
@@ -542,16 +542,30 @@ func (g *armGen) readSlotOr(objPtr Reg, onMiss Label) {
 		mega = g.megaMiss
 		g.megaRet = hit
 	}
-	a.LoadU32(r9, objPtr, offHdrAux32)
+	ool, doneSlot := a.NewLabel(), a.NewLabel()
+	a.Load(rT, objPtr, 0)
+	a.ShiftImm(Lsr, r9, rT, 32, true)
 	a.LoadU32(r8, rC, offPCOwnShapeID)
 	a.Cmp(r8, r9, false)
 	a.BCond(NE, miss)
-	a.LoadU32(r8, objPtr, offObjVals)
 	a.LoadS32(r9, rC, offPCIdx)
-	a.AddUxtw(rC, rCage, r8, 3)
-	a.AddLsl(rC, rC, r9, 3)
+	a.MovImm(r8, uint64(0xFF|uint32(objHasExt)<<16))
+	a.Op(And, rT, rT, r8, false)
+	a.CmpImm(rT, int64(heapKindObject), false)
+	a.BCond(NE, ool)
+	a.LoadU8(r8, objPtr, offObjValn)
+	a.CmpImm(r8, 255, false)
+	a.BCond(EQ, ool)
+	a.AddImm(r9, r9, int64(heapObjectHdrSize>>3), true)
+	a.AddLsl(rC, objPtr, r9, 3)
+	a.Bind(doneSlot)
 
 	g.late = append(g.late, func() {
+		a.Bind(ool)
+		a.LoadU32(r8, objPtr, offObjVals)
+		a.Op(Add, r8, r8, r9, true)
+		a.AddLsl(rC, rCage, r8, 3)
+		a.B(doneSlot)
 		a.Bind(miss)
 		a.Cbz(r9, mega, false)
 		a.LoadU32(r8, rC, offPCShapeID)

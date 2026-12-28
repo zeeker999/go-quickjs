@@ -592,16 +592,28 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
 	}
 
 	// Fast path: ownShape hit, as ownSlot's.
-	a.LoadU32(R9, objPtr, offHdrAux32)
+	ool, doneSlot := a.NewLabel(), a.NewLabel()
+	a.Load(R8, objPtr, 0)
+	a.MovRR(R9, R8)
+	a.ShiftImm(Shr, R9, 32, true)
 	a.CmpMem(R9, RCX, offPCOwnShapeID, false)
 	a.Jcc(CondNE, miss)
-	a.LoadU32(R8, objPtr, offObjVals)
 	a.LoadS32(R9, RCX, offPCIdx)
-	a.Load(RCX, RDI, ncCageBase)
-	a.Op(Add, R8, R9, true)
-	a.LeaIdx(RCX, RCX, R8, 8, 0)
+	a.OpImm(And, R8, int32(0xFF|uint32(objHasExt)<<16), false)
+	a.OpImm(Cmp, R8, int32(heapKindObject), false)
+	a.Jcc(CondNE, ool)
+	a.CmpMem8(objPtr, offObjValn, 255)
+	a.Jcc(CondE, ool)
+	a.LeaIdx(RCX, objPtr, R9, 8, heapObjectHdrSize)
+	a.Bind(doneSlot)
 
 	g.late = append(g.late, func() {
+		a.Bind(ool)
+		a.LoadU32(R8, objPtr, offObjVals)
+		a.Load(RCX, RDI, ncCageBase)
+		a.Op(Add, R8, R9, true)
+		a.LeaIdx(RCX, RCX, R8, 8, 0)
+		a.Jmp(doneSlot)
 		// Check primary entry (may be prototype read) or poly entries.
 		a.Bind(miss)
 		a.Op(Test, R9, R9, false)
