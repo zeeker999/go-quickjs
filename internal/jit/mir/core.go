@@ -4818,7 +4818,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	c.keepIvs = c.refIvSlice(2 * nk)[:0]
 	read := func(k int, a, b int32) {
 		extend(k, a, b)
-		c.keepIvs = append(c.keepIvs, refIv{start: a, end: b, spill: int32(k)})
+		c.keepIvs = c.appendRefIv(c.keepIvs, refIv{start: a, end: b, spill: int32(k)})
 	}
 	nf := f.NumValues()
 	// cell is, by value ID, 1 plus the cell an address is of; for a cell
@@ -5315,7 +5315,16 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	for i := range c.keepIvs {
 		c.keepIvs[i].spill = phys[c.keepIvs[i].spill]
 	}
-	slices.SortFunc(c.keepIvs, func(a, b refIv) int { return cmp.Compare(a.start, b.start) })
+	keepSorted := true
+	for i := 1; i < len(c.keepIvs); i++ {
+		if c.keepIvs[i].start < c.keepIvs[i-1].start {
+			keepSorted = false
+			break
+		}
+	}
+	if !keepSorted {
+		slices.SortFunc(c.keepIvs, func(a, b refIv) int { return cmp.Compare(a.start, b.start) })
+	}
 	buildRefTree(c.keepIvs, 0, len(c.keepIvs))
 	for _, v := range writers {
 		v.Index = int(phys[v.Index])

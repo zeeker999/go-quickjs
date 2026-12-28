@@ -536,6 +536,13 @@ func (c *core) refIvSlice(n int) []refIv {
 	return make([]refIv, n)
 }
 
+func (c *core) appendRefIv(s []refIv, x refIv) []refIv {
+	if c.ws != nil {
+		return c.ws.refIvs.Append(s, x)
+	}
+	return append(s, x)
+}
+
 func (c *core) rangesBuf() []liveRange {
 	if c.ws != nil {
 		return c.ws.rangesBuf[:0]
