@@ -121,7 +121,7 @@ func TestStepsHearOfStores(t *testing.T) {
 				e.cell = held(h.AllocCell(Undefined))
 				e.fn = held(h.AllocFunction(0, 0, 1))
 				e.ext = held(h.AllocExotic(KindObject, 0, 0, ObjFlagHasExt))
-				h.AttachExtern(e.ext, e.payload, 64, ExternGoHeap)
+				h.AttachExtern(e.ext, e.payload, 64)
 				h.markOpened()
 
 				v, err := h.AllocObject(0, 0)

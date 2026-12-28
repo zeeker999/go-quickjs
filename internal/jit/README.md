@@ -3813,9 +3813,8 @@ the string's length wherever the string is (mir's `stringUnit`): a byte of
 a flat ASCII string's text, or one of the UTF-16 units a flat string keeps
 once something has made them. A flat string with three bytes per UTF-16
 unit also admits a direct read. Three is the maximum, so every unit has
-that width and none belongs to a pair. The interpreter and both JIT tiers
-share the decoder in `internal/jit/stringunit`. It also gives `codePointAt`
-its answer with no need to read a second unit. Out of line, native code
+that width and none belongs to a pair, which also gives `codePointAt` its
+answer with no need to read a second unit. Out of line, native code
 reads the other forms of a string whose text lies in one place too: a rope
 made flat is the string it leads to -- the parsers' sources are such -- and a
 string that Go holds and a slice have their unit from one routine that the

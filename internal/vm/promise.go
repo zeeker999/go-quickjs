@@ -436,7 +436,6 @@ type jobKind uint8
 
 const (
 	jobHost jobKind = iota
-	jobAwait
 	jobThenable
 	jobReaction
 	jobMicrotask

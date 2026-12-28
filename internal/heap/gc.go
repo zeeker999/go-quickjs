@@ -157,7 +157,7 @@ func (h *Heap) collectMark() {
 // what has been allocated outside the blocks since: what the trigger of a
 // major collection goes by.
 func (h *Heap) inUse() uint64 {
-	return h.occupiedLineBytes + h.largeObjectBytes + h.externs.goBytes + h.externs.nonGoBytes + h.recordBytes
+	return h.occupiedLineBytes + h.largeObjectBytes + h.externs.goBytes + h.recordBytes
 }
 
 // lastInUse is what the heap had in use at its last major collection, and the

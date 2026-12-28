@@ -387,7 +387,7 @@ func (g *armGen) genYield() {
 	a.Load(r9, r8, 0)
 	a.Store(rCtx, scr(sV0), r9)
 	// The generator, next's frame's this, its pc and state.
-	g.genOfStep(rD, rC)
+	g.genOfStep(rD)
 	a.Store(rCtx, scr(sE), rD)
 	a.Load(r9, rCtx, ncCodeBase)
 	a.Op(Sub, rC, rIP, r9, true)
@@ -514,7 +514,7 @@ func (g *armGen) genReturn() {
 	a.Bind(haveVal)
 	a.Store(rCtx, scr(sV0), r8)
 	a.Store8(rS, offFRegKind, ZR)
-	g.genOfStep(rD, rC)
+	g.genOfStep(rD)
 	a.MovImm(rC, uint64(genCompleted))
 	a.Store8(rD, off("generator.state"), rC)
 	g.genPop()
@@ -545,8 +545,8 @@ func (g *armGen) genReturn() {
 }
 
 // genOfStep puts in dst the *generator of the top frame, a step genStep
-// entered, as amd64's. tmp must differ from dst and rT.
-func (g *armGen) genOfStep(dst, tmp Reg) {
+// entered, as amd64's.
+func (g *armGen) genOfStep(dst Reg) {
 	a := g.a
 	a.Load(dst, rCtx, ncNF)
 	a.Load(dst, dst, offFThis-sizeFrame)
@@ -574,7 +574,7 @@ func (g *armGen) genPop() {
 	a.MovRR(r8, rRegs)
 	a.Load(rIP, r8, recPC)
 	a.Load(rRegs, r8, recBase)
-	g.callerState(2)
+	g.callerState()
 }
 
 // genValue stores the 8-byte Value of a step in scr(sV0) in its caller's

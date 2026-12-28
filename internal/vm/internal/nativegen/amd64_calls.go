@@ -1207,7 +1207,7 @@ func (g *nativeGen) contIn(after *Label) {
 
 // callerState restores the caller frame whose window is R12 (with the ended
 // window in R8) as the top frame in RDI. Reloads R15 (ic). Preserves R14.
-func (g *nativeGen) callerState(step int) {
+func (g *nativeGen) callerState() {
 	a := g.a
 	toBase, have, rcOK := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Store(RDI, ncRegs, R12)
@@ -1279,7 +1279,7 @@ func (g *nativeGen) emitCont() {
 		g.throwPrefix(lbl)
 		var after Label
 		g.contIn(&after)
-		g.callerState(1)
+		g.callerState()
 		a.Bind(after)
 		a.Load(RAX, RBX, 0)
 		if dstA {
@@ -1300,7 +1300,7 @@ func (g *nativeGen) emitCont() {
 		g.throwPrefix(g.contSuper)
 		var after Label
 		g.contIn(&after)
-		g.callerState(1)
+		g.callerState()
 		a.Bind(after)
 		g.superPost()
 		g.next()

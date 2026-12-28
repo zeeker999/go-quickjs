@@ -1599,7 +1599,7 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.Bind(g.blCont)
 		var after Label
 		g.contIn(&after)
-		g.callerState(1)
+		g.callerState()
 		a.Bind(after)
 		a.Br(8)
 		g.afterTail()

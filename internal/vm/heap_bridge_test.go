@@ -30,14 +30,14 @@ func TestHeapBridgeLifecycle(t *testing.T) {
 		t.Fatalf("new runtime heap closed=%v unmaps=%d, want false/0", r1.HeapClosed(), r1.HeapUnmapCount())
 	}
 
-	// Unaudited entry increments both Runtime.NoGC and Heap.NoGC; audited leaves them unchanged.
+	// Unaudited entry increments both the runtime's noGC and Heap.NoGC; audited leaves them unchanged.
 	gOuter := r1.EnterEntry(false, nil)
-	if r1.NoGC() != 1 || r1.Heap().NoGC() != 1 {
-		t.Fatalf("after unaudited entry: rt.NoGC=%d heap.NoGC=%d, want 1/1", r1.NoGC(), r1.Heap().NoGC())
+	if r1.noGC != 1 || r1.Heap().NoGC() != 1 {
+		t.Fatalf("after unaudited entry: rt.NoGC=%d heap.NoGC=%d, want 1/1", r1.noGC, r1.Heap().NoGC())
 	}
 	gInner := r1.EnterEntry(true, nil)
-	if r1.NoGC() != 1 || r1.Heap().NoGC() != 1 {
-		t.Fatalf("after audited entry: rt.NoGC=%d heap.NoGC=%d, want 1/1", r1.NoGC(), r1.Heap().NoGC())
+	if r1.noGC != 1 || r1.Heap().NoGC() != 1 {
+		t.Fatalf("after audited entry: rt.NoGC=%d heap.NoGC=%d, want 1/1", r1.noGC, r1.Heap().NoGC())
 	}
 
 	// Closing inside an active entry defers unmapping until the outermost Exit.
@@ -57,8 +57,8 @@ func TestHeapBridgeLifecycle(t *testing.T) {
 	if !r1.HeapClosed() || r1.HeapUnmapCount() != 1 {
 		t.Fatalf("after outermost exit: closed=%v unmaps=%d, want true/1", r1.HeapClosed(), r1.HeapUnmapCount())
 	}
-	if r1.NoGC() != 0 || r1.Heap().NoGC() != 0 {
-		t.Fatalf("after outermost exit: rt.NoGC=%d heap.NoGC=%d, want 0/0", r1.NoGC(), r1.Heap().NoGC())
+	if r1.noGC != 0 || r1.Heap().NoGC() != 0 {
+		t.Fatalf("after outermost exit: rt.NoGC=%d heap.NoGC=%d, want 0/0", r1.noGC, r1.Heap().NoGC())
 	}
 
 	// Second ReleaseClosed must be a no-op (still exactly 1 unmap).
@@ -97,8 +97,8 @@ func TestHeapBridgeAbnormalUnwind(t *testing.T) {
 		if recovered != "boom" {
 			t.Fatalf("recovered = %v, want boom", recovered)
 		}
-		if r.NoGC() != 0 || r.Heap().NoGC() != 0 {
-			t.Fatalf("after panic: rt.NoGC=%d heap.NoGC=%d, want 0/0", r.NoGC(), r.Heap().NoGC())
+		if r.noGC != 0 || r.Heap().NoGC() != 0 {
+			t.Fatalf("after panic: rt.NoGC=%d heap.NoGC=%d, want 0/0", r.noGC, r.Heap().NoGC())
 		}
 		if _, err := r.Run(compileForTest(t, "1")); err != ErrUnwound {
 			t.Errorf("after panic a script ends with %v, want ErrUnwound", err)
@@ -122,8 +122,8 @@ func TestHeapBridgeAbnormalUnwind(t *testing.T) {
 			runtime.Goexit()
 		}()
 		<-done
-		if r.NoGC() != 0 || r.Heap().NoGC() != 0 {
-			t.Fatalf("after Goexit: rt.NoGC=%d heap.NoGC=%d, want 0/0", r.NoGC(), r.Heap().NoGC())
+		if r.noGC != 0 || r.Heap().NoGC() != 0 {
+			t.Fatalf("after Goexit: rt.NoGC=%d heap.NoGC=%d, want 0/0", r.noGC, r.Heap().NoGC())
 		}
 		if _, err := r.Run(compileForTest(t, "1")); err != ErrUnwound {
 			t.Errorf("after Goexit a script ends with %v, want ErrUnwound", err)

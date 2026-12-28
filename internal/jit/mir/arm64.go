@@ -727,7 +727,7 @@ func (c *a64Compiler) ownDisp(w abi.LevelWord, off int32) int32 {
 }
 
 // slotAddr is the base register and displacement of a frame slot's word.
-func (c *a64Compiler) slotAddr(slot int, ref bool, scratch arm64.Reg) (arm64.Reg, int32) {
+func (c *a64Compiler) slotAddr(slot int, scratch arm64.Reg) (arm64.Reg, int32) {
 	off := c.enc.NumOffset
 	if h, ok := c.regHome(slot); ok {
 		// A register's home, past the frame's values (layRegHomes).
@@ -755,7 +755,7 @@ func (c *a64Compiler) slotAddr(slot int, ref bool, scratch arm64.Reg) (arm64.Reg
 
 // slotSource puts in dst a slot's source, as amd64's does.
 func (c *a64Compiler) slotSource(slot int, dst arm64.Reg) {
-	base, disp := c.slotAddr(slot, false, dst)
+	base, disp := c.slotAddr(slot, dst)
 	c.a.AddImm(dst, base, int64(disp-c.enc.NumOffset), true)
 }
 
@@ -999,7 +999,7 @@ func (c *a64Compiler) materialize(v *ssa.Value, dst arm64.Reg) {
 			c.slotSource(v.Aux, dst)
 		}
 	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf:
-		base, off := c.slotAddr(v.Args[0].Aux, true, dst)
+		base, off := c.slotAddr(v.Args[0].Aux, dst)
 		c.a.Load(dst, base, off)
 		c.a.AndImm(dst, dst, 0xFFFFFFFF, true)
 	case ssa.OpConstCell:
@@ -1023,7 +1023,7 @@ func (c *a64Compiler) materialize(v *ssa.Value, dst arm64.Reg) {
 		c.movImm(dst, v.Const.Bits)
 	case ssa.OpLoadSlot:
 		// As amd64's: a slot an entry loads for its unboxing alone.
-		base, disp := c.slotAddr(v.Aux, false, dst)
+		base, disp := c.slotAddr(v.Aux, dst)
 		c.a.Load(dst, base, disp)
 	default:
 		panic("materialize " + v.Op.String())
@@ -1245,7 +1245,7 @@ func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
 		} else {
 			w = c.gpr(v, a64A)
 		}
-		base, disp := c.slotAddr(i, false, a64C)
+		base, disp := c.slotAddr(i, a64C)
 		c.a.Store(base, disp, w)
 	}
 	c.a.B(then)
@@ -3031,7 +3031,7 @@ func (c *a64Compiler) joinCheck(v *ssa.Value) {
 			c.a.Load(a64B, r, 0)
 			c.a.Bind(done)
 		} else if o, static := c.origin.Of(x); static && o >= 0 {
-			base, disp := c.slotAddr(o, false, a64A)
+			base, disp := c.slotAddr(o, a64A)
 			c.a.Load(a64B, base, disp)
 		} else {
 			c.a.MovRR(a64B, c.gpr(x, a64A))
@@ -3153,7 +3153,7 @@ func (c *a64Compiler) callEntry() {
 		}
 	}
 	// As amd64's: last, its record, the call's word in recCall.
-	c.frameRecord(base, recRet, recCall, recWin, false, nil)
+	c.frameRecord(base, recRet, recCall, recWin)
 }
 
 // block emits one block. next is the block laid out after it.
@@ -3552,7 +3552,7 @@ func (c *a64Compiler) test(v *ssa.Value, t a64Target) {
 		c.codeIs(c.gpr(arg(0), a64C), v.Calls()[0], a64GuardLabel(c, t.no))
 		c.jumpIf(t, arm64.EQ)
 	case ssa.OpLooseNullish:
-		c.looseNullish(v, c.guardFor(v), &t)
+		c.looseNullish(v, &t)
 	case ssa.OpEqTagged, ssa.OpEqWord:
 		c.eqTagged(v, c.guardFor(v), &t)
 	case ssa.OpTypeIs:
@@ -3611,7 +3611,7 @@ func (c *a64Compiler) setBool(v *ssa.Value, to *a64Target, t a64Target, yes uint
 
 // looseNullish is x == null, as amd64's: null's or undefined's word, or an
 // object with [[IsHTMLDDA]].
-func (c *a64Compiler) looseNullish(v *ssa.Value, guard a64Guard, to *a64Target) {
+func (c *a64Compiler) looseNullish(v *ssa.Value, to *a64Target) {
 	a := v.Args[0]
 	t := c.tests(to, false)
 	w := c.gpr(a, a64B)
@@ -3632,7 +3632,7 @@ func (c *a64Compiler) looseNullish(v *ssa.Value, guard a64Guard, to *a64Target) 
 
 // strictConst is amd64's (x === k of a constant k's word, or of an ASCII
 // string constant's bytes). It uses A, B, C and D.
-func (c *a64Compiler) strictConst(v *ssa.Value, guard a64Guard, to *a64Target) bool {
+func (c *a64Compiler) strictConst(v *ssa.Value, to *a64Target) bool {
 	if x, k, ok := v.WordConstant(); ok {
 		t := c.tests(to, true)
 		w := c.gpr(x, a64A)
@@ -3709,7 +3709,7 @@ func (c *a64Compiler) strictConst(v *ssa.Value, guard a64Guard, to *a64Target) b
 
 // eqTagged is OpEqTagged, as amd64's.
 func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
-	if (v.Op == ssa.OpEqWord || v.Index == 1) && c.strictConst(v, guard, to) {
+	if (v.Op == ssa.OpEqWord || v.Index == 1) && c.strictConst(v, to) {
 		return
 	}
 	x, y := v.Args[0], v.Args[1]
@@ -4020,7 +4020,7 @@ func (c *a64Compiler) objectOf(v *ssa.Value, guard a64Guard) bool {
 
 // reference finds the reference a is, of the kind whose word is word, into
 // C, as amd64's does. It uses A and B.
-func (c *a64Compiler) reference(v, a *ssa.Value, word uint64, guard a64Guard) bool {
+func (c *a64Compiler) reference(a *ssa.Value, word uint64, guard a64Guard) bool {
 	w := c.gpr(a, a64A)
 	c.heapCmpTag(w, a64B, word)
 	guard.jump(arm64.NE)
@@ -4029,7 +4029,7 @@ func (c *a64Compiler) reference(v, a *ssa.Value, word uint64, guard a64Guard) bo
 }
 
 // sourceRef extracts the 32-bit compressed engine-heap Ref of a into C.
-func (c *a64Compiler) sourceRef(a *ssa.Value, guard a64Guard) {
+func (c *a64Compiler) sourceRef(a *ssa.Value) {
 	w := c.gpr(a, a64A)
 	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
 }
@@ -4525,7 +4525,7 @@ func (c *a64Compiler) catchTo(k a64CatchStub) {
 	}
 	keep := c.keepDisp(k.keep)
 	c.a.Load(a64B, c.kvr(), keep+c.enc.NumOffset)
-	base, disp := c.slotAddr(k.reg, false, a64A)
+	base, disp := c.slotAddr(k.reg, a64A)
 	c.a.Store(base, disp, a64B)
 	c.catchJump(k)
 }
@@ -5683,10 +5683,7 @@ func (c *a64Compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.Store(a64A, c.hvo(abi.LevelGenCursor), u)
 	// As amd64's: the record in the step's context, the next context and
 	// the generator read again past a store while the collector marks.
-	c.frameRecord(t, ret, a64Stack, a64Locals, true, func() {
-		c.a.MovRR(next, a64Ctx)
-		c.a.Load(g, next, abi.OffGenObject)
-	})
+	c.frameRecord(t, ret, a64Stack, a64Locals)
 	// Its registers, the generator's values.
 	c.a.Load(u, g, c.enc.GenVals)
 	c.a.Store(next, abi.OffLocals, u)
@@ -6884,7 +6881,7 @@ func (c *a64Compiler) callWordAt(st *abi.CallState, slot int) (base arm64.Reg, d
 	if st.SharesSlot(slot) {
 		panic(fmt.Errorf("%w: a call's operand it wrote no word of", ErrLayout))
 	}
-	return c.slotAddr(slot, false, a64C)
+	return c.slotAddr(slot, a64C)
 }
 
 // callFrame computes the callee's frame address past the stack's top.
@@ -6905,7 +6902,7 @@ func (c *a64Compiler) restoreSavesOf(v *ssa.Value, refused bool) {
 			continue
 		}
 		if sv.frame != 0 {
-			base, disp := c.slotAddr(sv.frame-1, false, a64A)
+			base, disp := c.slotAddr(sv.frame-1, a64A)
 			if sv.float {
 				c.a.LoadF(arm64.FReg(sv.reg), base, disp)
 			} else {
@@ -7018,7 +7015,7 @@ func (c *a64Compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, gu
 // pop pops a call of Array.prototype.pop's receiver's last element, as
 // amd64's does. It uses A, B, C and D.
 func (c *a64Compiler) pop(v *ssa.Value) {
-	c.sourceRef(v.Args[0], a64Guard{})
+	c.sourceRef(v.Args[0])
 	c.refToPtr(a64D, a64C)
 	c.a.LoadU32(a64B, a64D, c.enc.ArrLen)
 	c.a.AddImm(a64B, a64B, -1, true)
@@ -7052,7 +7049,7 @@ func (c *a64Compiler) push(v *ssa.Value) {
 	if len(xs) == 0 {
 		if !dropped {
 			if !haveRecv {
-				c.sourceRef(recv, a64Guard{})
+				c.sourceRef(recv)
 			}
 			c.refToPtr(a64D, a64C)
 			c.a.LoadU32(a64B, a64D, c.enc.ArrLen)
@@ -7078,7 +7075,7 @@ func (c *a64Compiler) push(v *ssa.Value) {
 		if k == 0 && haveRecv {
 			c.a.FMovFromF(a64C, a64F2)
 		} else {
-			c.sourceRef(recv, a64Guard{})
+			c.sourceRef(recv)
 		}
 		noPtr := c.plainStore(x)
 		c.refToPtr(a64C, a64C)
@@ -11166,7 +11163,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 		c.a.ShiftImm(arm64.Lsl, a64A, a64A, 63, true)
 		c.a.Cbnz(a64A, stub, true)
 	}
-	if !c.reference(v, v.Args[0], c.enc.TagObject, guard) {
+	if !c.reference(v.Args[0], c.enc.TagObject, guard) {
 		return
 	}
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), a64C)
@@ -11203,7 +11200,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 		slots = min(slots, c.tailRegs())
 	}
 	for i := range slots {
-		nb, nd := c.slotAddr(i, false, a64C)
+		nb, nd := c.slotAddr(i, a64C)
 		if i == 0 && fnDirect {
 			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
 			c.a.AndImm(a64A, a64A, 0xFFFFFFFF, true)
@@ -11245,7 +11242,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 		c.a.Cbz(a64C, none, true)
 		if v.Key&ssa.TailArrow != 0 {
 			// An arrow's: the this it captured, its register 1, kept.
-			nb, nd := c.slotAddr(1, false, a64B)
+			nb, nd := c.slotAddr(1, a64B)
 			c.a.Load(a64A, nb, nd)
 			c.a.Store(a64C, 0, a64A)
 		} else if thisUndef {
@@ -12496,12 +12493,12 @@ func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 	array, have, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.heapCmpTag(c.gpr(a, a64A), a64B, c.enc.TagString)
 	c.a.BCond(arm64.NE, array)
-	c.reference(v, a, c.enc.TagString, guard)
+	c.reference(a, c.enc.TagString, guard)
 	c.refToPtr(a64C, a64C)
 	c.a.LoadU32(a64C, a64C, c.enc.StrLength)
 	c.a.B(have)
 	c.a.Bind(array)
-	c.reference(v, a, c.enc.TagObject, guard)
+	c.reference(a, c.enc.TagObject, guard)
 	c.refToPtr(a64A, a64C)
 	c.a.LoadU8(a64B, a64A, c.enc.ObjectClass)
 	if v.Index&ssa.LengthOfObject != 0 && v.IC != nil && len(v.IC.Cases) != 0 {
@@ -12616,7 +12613,7 @@ func (c *a64Compiler) shapeLengthCases(v *ssa.Value, done arm64.Label, guard a64
 
 // stringCode is charCodeAt called on a string, as amd64's is.
 func (c *a64Compiler) stringCode(v *ssa.Value, guard a64Guard) {
-	if !c.reference(v, v.Args[0], c.enc.TagObject, guard) {
+	if !c.reference(v.Args[0], c.enc.TagObject, guard) {
 		return
 	}
 	c.a.Load(a64B, a64Ctx, abi.OffCharCode)
@@ -12634,7 +12631,7 @@ func (c *a64Compiler) stringCode(v *ssa.Value, guard a64Guard) {
 // end, the undefined cell where Go says so (ssa.GoStringAbsent), its out
 // of line path made only where the read is, as amd64's.
 func (c *a64Compiler) stringChar(v *ssa.Value, guard a64Guard) {
-	if !c.reference(v, v.Args[0], c.enc.TagString, guard) {
+	if !c.reference(v.Args[0], c.enc.TagString, guard) {
 		return
 	}
 	var past a64Guard
@@ -12686,7 +12683,7 @@ func (c *a64Compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none arm64.La
 		fail.jump(arm64.HS)
 		c.a.FMovToF(a64F0, w)
 	}
-	c.reference(v, s, c.enc.TagString, fail)
+	c.reference(s, c.enc.TagString, fail)
 	c.refToPtr(a64C, a64C)
 	again := c.a.NewLabel()
 	c.a.Bind(again)
@@ -13157,7 +13154,7 @@ func (c *a64Compiler) charAddr(v *ssa.Value, guard a64Guard) {
 // stringUnit reads the code unit at index key of str, a string, into A, as
 // amd64's, and reports whether the code goes on. It uses B and C.
 func (c *a64Compiler) stringUnit(v, str, key *ssa.Value, guard a64Guard) bool {
-	if !c.reference(v, str, c.enc.TagString, guard) {
+	if !c.reference(str, c.enc.TagString, guard) {
 		return false
 	}
 	c.stringUnitAt(key, guard, c.stubLabel(v.State, exitKind(v.Aux)))
@@ -13359,7 +13356,7 @@ func (c *a64Compiler) substringChar(v *ssa.Value) {
 		}
 		fail.jump(arm64.NE)
 	}
-	c.reference(v, v.Args[0], c.enc.TagString, fail)
+	c.reference(v.Args[0], c.enc.TagString, fail)
 	c.stringUnitAt(v.Args[1], fail, none)
 	c.a.CmpImm(a64A, 256, true)
 	fail.jump(arm64.HS)
@@ -13650,7 +13647,7 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 	if fresh {
 		c.freshCell(v.Args[0], fail)
 	} else {
-		c.storeCell(v, stub, slow, found)
+		c.storeCell(v, slow, found)
 	}
 	c.a.Bind(found)
 	var w arm64.Reg
@@ -13912,7 +13909,7 @@ func (c *a64Compiler) elementCell(array *ssa.Value, guard a64Guard) {
 // where the array may take it, or a store at its length where it has room
 // appended, the cell's address in A at found, a cell it does not find going
 // to slow.
-func (c *a64Compiler) storeCell(v *ssa.Value, stub, slow, found arm64.Label) {
+func (c *a64Compiler) storeCell(v *ssa.Value, slow, found arm64.Label) {
 	array := v.Args[0]
 	fail := a64GuardLabel(c, slow)
 	// Elements an array literal's arrays share (FlagShared) are written
@@ -14085,13 +14082,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoadSlot:
 		if isFloat(v) {
 			// Typed code's raw float64 slot, its word's bits.
-			base, disp := c.slotAddr(v.Aux, false, a64A)
+			base, disp := c.slotAddr(v.Aux, a64A)
 			c.a.LoadF(a64F0, base, disp)
 			c.setF(v, a64F0)
 			break
 		}
 		d := c.gdst(v)
-		base, disp := c.slotAddr(v.Aux, false, d)
+		base, disp := c.slotAddr(v.Aux, d)
 		c.a.Load(d, base, disp)
 		c.setG(v, d)
 	case ssa.OpHeapLoad, ssa.OpHeapStore:
@@ -14194,7 +14191,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		if v.Index == ssa.ObjectOfTry {
 			// As amd64's: 0 where it is no object.
 			zero, done := c.a.NewLabel(), c.a.NewLabel()
-			if c.reference(v, v.Args[0], c.enc.TagObject, a64GuardLabel(c, zero)) {
+			if c.reference(v.Args[0], c.enc.TagObject, a64GuardLabel(c, zero)) {
 				c.a.B(done)
 			}
 			c.a.Bind(zero)
@@ -14295,7 +14292,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpCursorOf:
 		c.cursorOf(v, guard)
 	case ssa.OpSameSymbol:
-		if c.reference(v, v.Args[0], c.enc.TagSymbol, guard) {
+		if c.reference(v.Args[0], c.enc.TagSymbol, guard) {
 			c.movImm(a64B, v.Const.Bits)
 			c.a.Cmp(a64C, a64B, true)
 			guard.jump(arm64.NE)
@@ -14323,7 +14320,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.BCond(arm64.HS, deep)
 		c.cold = append(c.cold, func() {
 			c.a.Bind(deep)
-			if !c.reference(v, v.Args[0], c.enc.TagObject, guard) {
+			if !c.reference(v.Args[0], c.enc.TagObject, guard) {
 				return
 			}
 			c.tailGoBuiltin(leave, on, true)
@@ -14836,7 +14833,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Cset(d, arm64.EQ)
 		c.setG(v, d)
 	case ssa.OpLooseNullish:
-		c.looseNullish(v, c.guardFor(v), nil)
+		c.looseNullish(v, nil)
 	case ssa.OpEqTagged, ssa.OpEqWord:
 		c.eqTagged(v, c.guardFor(v), nil)
 	case ssa.OpNot:
@@ -15249,7 +15246,7 @@ func (c *a64Compiler) divide32(v *ssa.Value) {
 // frameRecord is amd64's: the 32-byte engine-heap frame record below window w:
 // -32 return addr, -24 closure (written by headerAt), -16 call word, -8 caller
 // window.
-func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg, inline bool, reload func()) {
+func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg) {
 	c.a.Store(w, -32, ret)
 	c.a.Store(w, -16, call)
 	c.a.Store(w, -8, win)

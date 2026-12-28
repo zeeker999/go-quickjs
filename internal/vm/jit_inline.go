@@ -513,7 +513,7 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		// compares it, called from the inlined frame (ssa's wholeAt).
 		// Not learned, isEOF(x)'s x == EOF inlined had left native code at
 		// each call.
-		str = r.jitRegCompareSeen(l, x.cl, c, x.wb, pc) || str
+		str = r.jitRegCompareSeen(l, c, x.wb, pc) || str
 		// An operator that met an object, whose conversion may run script.
 		str = r.jitRegObjectArithSeen(l, c, x.wb, pc) || str
 		// An operator whose operands met what the callee's lattice had not

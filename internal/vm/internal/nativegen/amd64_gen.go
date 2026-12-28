@@ -645,7 +645,7 @@ func (g *nativeGen) genPop() {
 	a.MovRR(R8, R12)
 	a.Load(RBX, R8, recPC)
 	a.Load(R12, R8, recBase)
-	g.callerState(2)
+	g.callerState()
 }
 
 // genValue stores the 8-byte Value of a step in scr(sV0) in the register

@@ -104,8 +104,8 @@ func TestHeapRegExpBorrowZeroCopy(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "SyntaxError") {
 			t.Fatalf("expected SyntaxError on catastrophic split, got %v", err)
 		}
-		if r.NoGC() != 0 || r.Heap().NoGC() != 0 {
-			t.Fatalf("noGC leaked after complexity error: rt=%d heap=%d", r.NoGC(), r.Heap().NoGC())
+		if r.noGC != 0 || r.Heap().NoGC() != 0 {
+			t.Fatalf("noGC leaked after complexity error: rt=%d heap=%d", r.noGC, r.Heap().NoGC())
 		}
 	})
 }

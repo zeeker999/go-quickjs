@@ -221,7 +221,7 @@ func (e *emitter) emitRoutineAppend() {
 	m.Store32(r8, e.offStrLength, r3)
 	m.Bind(appAsciiDone)
 
-	// Increment r.jit.appended, write tagged s to ctx.KeepWordAt(st.Keep), return directly.
+	// Increment r.jit.appended, write tagged s to ctx.KeepWord(st.Keep), return directly.
 	m.Load(r3, r2, e.offRtJIT)
 	m.Load(r4, r3, e.offJitAppended)
 	m.OpImm(aluAdd, r4, 1, true)
@@ -328,7 +328,7 @@ func (e *emitter) emitRoutineAppend() {
 	m.Store16(r7, e.offStrAux16, r4)
 
 	m.Bind(appFlatDone)
-	// Store original tagged s into ctx.KeepWordAt(st.Keep), bump appended, return.
+	// Store original tagged s into ctx.KeepWord(st.Keep), bump appended, return.
 	appFinishBuilder := m.NewLabel()
 	m.Bind(appFinishBuilder)
 	m.Load(r2, rS, e.offSsSaveCtx)

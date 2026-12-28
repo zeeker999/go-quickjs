@@ -36,7 +36,7 @@ func peaked(t *testing.T) (h *Heap, kept *Ref) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.AttachExtern(ref, nil, 8, ExternGoHeap)
+		h.AttachExtern(ref, nil, 8)
 		roots = append(roots, ref)
 		h.Safepoint()
 	}
@@ -107,7 +107,7 @@ func TestCollectAllGivesBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.AttachExtern(ref, i, 8, ExternGoHeap)
+		h.AttachExtern(ref, i, 8)
 		roots = append(roots, ref)
 		h.Safepoint()
 	}
@@ -244,7 +244,7 @@ func TestDroppedAfterGoCycleFreed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.AttachExtern(ref, p, uint64(len(p)), ExternGoHeap)
+	h.AttachExtern(ref, p, uint64(len(p)))
 	// No weak pointer says so: read while Go marks, it would keep the payload.
 	freed := make(chan struct{})
 	runtime.AddCleanup(p, func(freed chan struct{}) { close(freed) }, freed)

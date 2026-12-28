@@ -1904,7 +1904,7 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	}
 	r.jitRegStringAddSeen(l, c, wb, rpc)
 	r.jitRegObjectArithSeen(l, c, wb, rpc)
-	r.jitRegCompareSeen(l, f.cl, c, wb, rpc)
+	r.jitRegCompareSeen(l, c, wb, rpc)
 	op, ok := r.jitRegPropOp(f, c, wb, rpc)
 	if !ok {
 		op, ok = r.jitRegInstanceOp(f, c, wb, rpc)

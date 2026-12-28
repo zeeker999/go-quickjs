@@ -551,7 +551,7 @@ func (r *Runtime) objSetData(o Object, d any) {
 	case *disposableStackData:
 		p.owner = o
 	}
-	r.heap.ObjSetExtern(heap.Ref(o), d, payloadSize(d), heap.ExternGoHeap)
+	r.heap.ObjSetExtern(heap.Ref(o), d, payloadSize(d))
 }
 
 // newObjWith is newObjExt and objSetData in one, for the state d that a

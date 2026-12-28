@@ -146,7 +146,7 @@ func scanPay(h *Heap) *scanPayload {
 	if err != nil {
 		panic(err)
 	}
-	h.AttachExtern(o, p, 0, ExternGoHeap)
+	h.AttachExtern(o, p, 0)
 	return p
 }
 

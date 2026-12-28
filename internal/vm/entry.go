@@ -209,9 +209,6 @@ func (r *Runtime) entrySafepoint() {
 	}
 }
 
-// NoGC returns the current collection-deferral depth.
-func (r *Runtime) NoGC() int { return r.noGC }
-
 // EnterNoGC increments the runtime's collection-deferral depth.
 func (r *Runtime) EnterNoGC() {
 	r.noGC++

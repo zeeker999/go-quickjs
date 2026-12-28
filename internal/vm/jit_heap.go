@@ -1177,7 +1177,7 @@ func traceJITContext(r *Runtime, v *heap.Visitor, c *abi.Context) {
 						// reference, is such a copy: they have it in a register
 						// that code they enter saves before it writes it.
 						ref := heap.Ref(uint32(word))
-						r.checkMapped(c, m, "register", n, word, heap.Value(word).IsHeapRef() && ref != 0 && ref < refsEnd, ref)
+						r.checkMapped(c, "register", n, word, heap.Value(word).IsHeapRef() && ref != 0 && ref < refsEnd, ref)
 						v.VisitLoose(heap.Value(word))
 					}
 				}
@@ -1204,7 +1204,7 @@ func (s *jitState) ownGoMap(c *abi.Context) bool {
 // what holds without a tag (abi.UntagRef), of the level c is of, or none, 0.
 func (r *Runtime) visitUntagged(v *heap.Visitor, c *abi.Context, m *abi.SafepointMap, what string, n int, word uint64) {
 	ref := heap.Ref(abi.UntagRef(word, uint64(r.heap.Base())))
-	r.checkMapped(c, m, what, n, word, word != 0, ref)
+	r.checkMapped(c, what, n, word, word != 0, ref)
 	if ref != 0 {
 		v.VisitRef(ref)
 	}
@@ -1215,11 +1215,11 @@ func (r *Runtime) visitUntagged(v *heap.Visitor, c *abi.Context, m *abi.Safepoin
 const refsEnd = heap.Ref(heap.MaxCageBytes>>3 - 1<<10)
 
 // checkMapped fails, in a heap that checks (heap.Checks' Poison), where word,
-// what a safepoint's map m says holds a reference, ref -- slot n of what, of
+// what a safepoint's map says holds a reference, ref -- slot n of what, of
 // the level c is of, nil where the level has no context of its own -- does
 // not name an object: the map is wrong, or the code has let the object go.
 // is says whether word is a reference at all, as a value need not be.
-func (r *Runtime) checkMapped(c *abi.Context, m *abi.SafepointMap, what string, n int, word uint64, is bool, ref heap.Ref) {
+func (r *Runtime) checkMapped(c *abi.Context, what string, n int, word uint64, is bool, ref heap.Ref) {
 	if !is || !r.heap.Poisons() {
 		return
 	}
@@ -3316,7 +3316,7 @@ func (j *jitRegJob) refsDone() {
 // collectRefs captures every engine-heap reference and record number named by
 // j's closure, realm, entry, and snapshot into j's list on the runtime
 // goroutine before handing j to a background worker (TestHeapCompileJobRoots).
-func (j *jitRegJob) collectRefs(r *Runtime) {
+func (j *jitRegJob) collectRefs() {
 	if j == nil {
 		return
 	}

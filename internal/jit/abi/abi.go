@@ -2063,7 +2063,7 @@ const (
 	// value is there already, and the call stores no record of it.
 	ExitSlotWord
 	// ExitKeepWord is the word of the keep cell at slot N past the frame's
-	// operands' first (Context.KeepWordAt), where a keep or a call other
+	// operands' first (Context.KeepWord), where a keep or a call other
 	// than the one described wrote the value.
 	ExitKeepWord
 	// ExitObjectReg and ExitObjectSpill are an object's address in the

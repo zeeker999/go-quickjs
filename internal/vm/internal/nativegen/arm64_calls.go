@@ -1130,7 +1130,7 @@ func (g *armGen) contIn(after *Label) {
 
 // callerState restores the caller frame whose window is rRegs (with the ended
 // window in r8) as the top frame in rCtx. Reloads rIC. Preserves X8.
-func (g *armGen) callerState(step int) {
+func (g *armGen) callerState() {
 	a := g.a
 	toBase, have, rcOK := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Store(rCtx, ncRegs, rRegs)
@@ -1195,7 +1195,7 @@ func (g *armGen) emitCont() {
 		g.throwPrefix(lbl)
 		var after Label
 		g.contIn(&after)
-		g.callerState(1)
+		g.callerState()
 		a.Bind(after)
 		a.Load(rW, rIP, 0)
 		if dstA {
@@ -1215,7 +1215,7 @@ func (g *armGen) emitCont() {
 		g.throwPrefix(g.contSuper)
 		var after Label
 		g.contIn(&after)
-		g.callerState(1)
+		g.callerState()
 		a.Bind(after)
 		g.superPost()
 		g.next()

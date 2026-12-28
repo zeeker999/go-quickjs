@@ -815,7 +815,7 @@ func regUnaryConverts(w bytecode.RInstr) bool {
 }
 
 // jitRegCompareSeen learns, at a deoptimization or a host exit of register
-// code at register pc rpc of c, cl's, whose frame's window at wb holds the
+// code at register pc rpc of c, whose frame's window at wb holds the
 // state at the instruction's start, a comparison's branch whose operands'
 // conversion to a primitive may run script, which native code's comparison
 // leaves to Go: a loose equality's, == or !=, that compares an object with
@@ -832,7 +832,7 @@ func regUnaryConverts(w bytecode.RInstr) bool {
 // and a captured object, k < p, left native code at each call, its code
 // judged slow, and its native callers called it through Go. It reports
 // whether it learned one.
-func (r *Runtime) jitRegCompareSeen(l *jitEntry, cl *closure, c *regCode, wb, rpc int) bool {
+func (r *Runtime) jitRegCompareSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
 	if rpc < 0 || rpc >= len(c.rc.Code) || jitHintHas(l.regHints.WholeOps, int32(rpc), &l.hintSteps) {
 		return false
 	}

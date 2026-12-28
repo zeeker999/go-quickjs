@@ -131,12 +131,6 @@ const (
 	stepsHeld = 20
 )
 
-// stepsCareful has the last step do what is not needed once every write of a
-// layout, a record, an atom or a traced reference into something old is told of:
-// it reads each record the mark reached once more, and lets no layout or atom
-// die. For counting what that costs.
-const stepsCareful = false
-
 // lineReached is the bit of a line's mark that says that the open mark came to
 // an object on it.
 const lineReached = 2
@@ -712,20 +706,6 @@ func (h *Heap) markRest(v *Visitor) {
 		h.worklist = append(h.worklist, m.large[i].ref)
 	}
 	m.large = m.large[:0]
-	for tbl := range h.records {
-		t := &h.records[tbl]
-		if !stepsCareful {
-			break
-		}
-		for id := 1; id < len(t.slots); id++ {
-			s := &t.slots[id]
-			if !s.inUse || s.mark != h.recordMarkGen && (!stepsCareful || RecordTable(tbl) != RecordShape) {
-				continue
-			}
-			s.mark = h.recordMarkGen
-			h.recordWorklist = append(h.recordWorklist, recordRef{table: RecordTable(tbl), id: uint32(id)})
-		}
-	}
 	if h.TraceFilled != nil {
 		h.TraceFilled(v)
 	}
@@ -735,9 +715,6 @@ func (h *Heap) markRest(v *Visitor) {
 	}
 	clear(m.walks)
 	m.walks = m.walks[:0]
-	if stepsCareful && h.TraceAtoms != nil {
-		h.TraceAtoms(v)
-	}
 	v.liveBytes, v.liveCount = v.liveBytes+m.liveBytes, v.liveCount+m.liveCount
 }
 
@@ -813,9 +790,6 @@ func (h *Heap) checkStep() {
 		}
 	}
 	v.onRecord = func(table RecordTable, id uint32) {
-		if table == RecordShape && stepsCareful {
-			return // none dies
-		}
 		if s := h.records[table].slots; int(id) < len(s) && s[id].inUse && s[id].mark != h.recordMarkGen {
 			panic("heap: a mark in steps has been through " + of() + ", which has " + h.nameRecord(table, id) + ", not reached")
 		}

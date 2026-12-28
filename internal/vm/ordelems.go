@@ -58,7 +58,7 @@ func (r *Runtime) allocOrdElemsBox(e *ordElems) heap.Ref {
 		return heap.RefNull
 	}
 	e.owner = ref
-	r.heap.AttachExtern(ref, e, payloadSize(e), heap.ExternGoHeap)
+	r.heap.AttachExtern(ref, e, payloadSize(e))
 	return ref
 }
 

@@ -1724,7 +1724,7 @@ func (g *nativeGen) jitBack() {
 	// the frame that ended.
 	var after Label
 	g.contIn(&after)
-	g.callerState(1)
+	g.callerState()
 	a.Bind(after)
 	a.Load(R9, RDI, ncRT)
 	a.Store(R9, offRtBackEdges, R11)

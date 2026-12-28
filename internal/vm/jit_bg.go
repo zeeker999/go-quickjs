@@ -239,7 +239,7 @@ func jitRegScratchBase(p *ir.Program) int {
 // workers.
 func (r *Runtime) jitRegSubmit(j *jitRegJob) {
 	s := r.jit
-	j.collectRefs(r)
+	j.collectRefs()
 	j.done = make(chan struct{})
 	s.regJobs = append(s.regJobs, j)
 	if j.osrAt != 0 {

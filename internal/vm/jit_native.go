@@ -3578,7 +3578,7 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 				// lowering on.
 				r.jitRegReopt(f.cl, e)
 			}
-			if l := r.jitRegLearnedFor(f, e); r.jitRegObjectArithSeen(l, c, wb, exitPC) || r.jitRegCompareSeen(l, f.cl, c, wb, exitPC) {
+			if l := r.jitRegLearnedFor(f, e); r.jitRegObjectArithSeen(l, c, wb, exitPC) || r.jitRegCompareSeen(l, c, wb, exitPC) {
 				// An operator that met an object, run whole by Go from the
 				// next lowering on.
 				r.jitRegReopt(f.cl, e)

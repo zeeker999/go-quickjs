@@ -1143,7 +1143,7 @@ func (c *compiler) ownDisp(w abi.LevelWord, off int32) int32 {
 
 // slotAddr is the base register and displacement of a frame slot's word.
 // A captured binding's value is found through its cell, into scratch.
-func (c *compiler) slotAddr(slot int, ref bool, scratch amd64.Reg) (amd64.Reg, int32) {
+func (c *compiler) slotAddr(slot int, scratch amd64.Reg) (amd64.Reg, int32) {
 	off := c.enc.NumOffset
 	if h, ok := c.regHome(slot); ok {
 		// A register's home, past the frame's values (layRegHomes).
@@ -1173,7 +1173,7 @@ func (c *compiler) slotAddr(slot int, ref bool, scratch amd64.Reg) (amd64.Reg, i
 // of its value -- a local's or an operand's in the frame, the receiver's in
 // the context, a captured binding's in its cell.
 func (c *compiler) slotSource(slot int, dst amd64.Reg) {
-	base, disp := c.slotAddr(slot, false, dst)
+	base, disp := c.slotAddr(slot, dst)
 	c.a.Lea(dst, base, disp-c.enc.NumOffset)
 }
 
@@ -1398,7 +1398,7 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 			c.slotSource(v.Aux, dst)
 		}
 	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf:
-		base, off := c.slotAddr(v.Args[0].Aux, true, dst)
+		base, off := c.slotAddr(v.Args[0].Aux, dst)
 		c.a.LoadU32(dst, base, off)
 		c.refToPtr(dst, refReg(dst))
 	case ssa.OpConstCell:
@@ -1422,7 +1422,7 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 		c.movImm(dst, v.Const.Bits)
 	case ssa.OpLoadSlot:
 		// A slot an entry loads for its unboxing alone (findLazy).
-		base, disp := c.slotAddr(v.Aux, false, dst)
+		base, disp := c.slotAddr(v.Aux, dst)
 		c.a.Load(dst, base, disp)
 	default:
 		panic("materialize " + v.Op.String())
@@ -3024,7 +3024,7 @@ func (c *compiler) joinCheck(v *ssa.Value) {
 			c.a.Load(scratchB, r, 0)
 			c.a.Bind(done)
 		} else if o, static := c.origin.Of(x); static && o >= 0 {
-			base, disp := c.slotAddr(o, false, scratchA)
+			base, disp := c.slotAddr(o, scratchA)
 			c.a.Load(scratchB, base, disp)
 		} else {
 			c.a.MovRR(scratchB, c.gpr(x, scratchA))
@@ -3122,7 +3122,7 @@ func (c *compiler) callEntry() {
 	}
 	// Last, once the frame's registers are set: its record (frameRecord),
 	// the call's word in recCall, which every caller sets.
-	c.frameRecord(base, recRet, recCall, recWin, false, nil)
+	c.frameRecord(base, recRet, recCall, recWin)
 }
 
 // frameRecord writes the frame record of a level the code's call entry
@@ -3137,7 +3137,7 @@ func (c *compiler) callEntry() {
 // enters a level from the handlers with their record written, gives the
 // entry the words that record holds (the VM's bridgeIn), which the writes
 // leave as they are.
-func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool, reload func()) {
+func (c *compiler) frameRecord(w, ret, call, win amd64.Reg) {
 	c.a.Store(w, -32, ret)
 	c.a.Store(w, -16, call)
 	c.a.Store(w, -8, win)
@@ -3272,7 +3272,7 @@ func (c *compiler) genFrame(gr ssa.GenResume, blk *ssa.Block) {
 	c.a.Store(scratchA, c.hvo(abi.LevelGenObject), g)
 	c.a.Load(u, next, abi.OffGenCursor)
 	c.a.Store(scratchA, c.hvo(abi.LevelGenCursor), u)
-	c.frameRecord(t, ret, regStack, regLocals, true, nil)
+	c.frameRecord(t, ret, regStack, regLocals)
 	// Its registers, the generator's values.
 	c.a.Load(u, g, c.enc.GenVals)
 	c.a.Store(next, abi.OffLocals, u)
@@ -4849,7 +4849,7 @@ func (c *compiler) callWords(st *abi.CallState, slot int) (amd64.Reg, int32) {
 	if st.SharesSlot(slot) {
 		panic(fmt.Errorf("%w: a call's operand it wrote no word of", ErrLayout))
 	}
-	return c.slotAddr(slot, false, scratchC)
+	return c.slotAddr(slot, scratchC)
 }
 
 // callFrame computes the callee's frame address past the stack's top.
@@ -4876,7 +4876,7 @@ func (c *compiler) restoreSavesOf(v *ssa.Value, refused bool) {
 			continue
 		}
 		if sv.frame != 0 {
-			base, disp := c.slotAddr(sv.frame-1, false, scratchA)
+			base, disp := c.slotAddr(sv.frame-1, scratchA)
 			if sv.float {
 				c.a.LoadSD(amd64.XReg(sv.reg), base, disp)
 			} else {
@@ -5520,7 +5520,7 @@ func (c *compiler) wordX(dst amd64.XReg, x *ssa.Value, add bool) {
 	if !remat(x) && !c.tableCell(x) {
 		if c.isLazy(x) {
 			if x.Op == ssa.OpLoadSlot {
-				base, disp := c.slotAddr(x.Aux, false, scratchA)
+				base, disp := c.slotAddr(x.Aux, scratchA)
 				if add {
 					c.a.AddSDMem(dst, base, disp)
 				} else {
@@ -9176,7 +9176,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 		slots = min(slots, c.tailRegs())
 	}
 	for i := range slots {
-		nb, nd := c.slotAddr(i, false, scratchC)
+		nb, nd := c.slotAddr(i, scratchC)
 		if i == 0 && fnDirect {
 			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
 			c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
@@ -9220,7 +9220,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 		c.a.Jcc(amd64.CondE, none)
 		if v.Key&ssa.TailArrow != 0 {
 			// An arrow's: the this it captured, its register 1, kept.
-			nb, nd := c.slotAddr(1, false, scratchB)
+			nb, nd := c.slotAddr(1, scratchB)
 			c.a.Load(scratchA, nb, nd)
 			c.a.Store(scratchC, 0, scratchA)
 		} else if thisUndef {
@@ -10158,7 +10158,7 @@ func (c *compiler) genericViaCallee(v *ssa.Value, site *ssa.CallSite, miss amd64
 	}
 	c.heapCmpTag(c.gpr(recv, scratchA), scratchB, c.enc.TagObject)
 	c.a.Jcc(amd64.CondNE, miss)
-	c.sourceRef(recv, guardLabel(c, miss))
+	c.sourceRef(recv)
 }
 
 // tableCheck is genericCheck of typed code's call through a function
@@ -11525,7 +11525,7 @@ func (c *compiler) exitScalars(scalars []exitSlot, then amd64.Label) {
 		} else {
 			w = c.gpr(v, scratchA)
 		}
-		base, disp := c.slotAddr(i, false, scratchC)
+		base, disp := c.slotAddr(i, scratchC)
 		c.a.Store(base, disp, w)
 	}
 	c.a.Jmp(then)
@@ -12165,7 +12165,7 @@ func (c *compiler) test(v *ssa.Value, t target) {
 		c.codeIs(c.addr(arg(0), scratchC), v.Calls()[0], guardLabel(c, t.no))
 		c.jumpIf(t, amd64.CondE)
 	case ssa.OpLooseNullish:
-		c.looseNullish(v, c.guardFor(v), &t)
+		c.looseNullish(v, &t)
 	case ssa.OpEqTagged, ssa.OpEqWord:
 		c.eqTagged(v, c.guardFor(v), &t)
 	case ssa.OpTypeIs:
@@ -12534,13 +12534,13 @@ func (c *compiler) knownReference(v, a *ssa.Value, guard guardTo) bool {
 		c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
 		return false
 	}
-	c.sourceRef(a, guard)
+	c.sourceRef(a)
 	c.checkRefSet(scratchC)
 	return true
 }
 
 // sourceRef loads the low 32-bit engine-heap Ref of a into scratchC.
-func (c *compiler) sourceRef(a *ssa.Value, guard guardTo) {
+func (c *compiler) sourceRef(a *ssa.Value) {
 	if remat(a) {
 		c.materialize(a, scratchC)
 		c.a.MovRR32(scratchC, scratchC)
@@ -12999,7 +12999,7 @@ func (c *compiler) catchTo(k catchStub) {
 	}
 	keep := c.keepDisp(k.keep)
 	c.a.Load(scratchB, c.kvr(), keep)
-	base, disp := c.slotAddr(k.reg, false, scratchA)
+	base, disp := c.slotAddr(k.reg, scratchA)
 	c.a.Store(base, disp, scratchB)
 	c.catchJump(k)
 }
@@ -14841,8 +14841,7 @@ func (c *compiler) typeofCell(v *ssa.Value) {
 		// A primitive, never an object's reference.
 		c.a.Jmp(none)
 	} else {
-		fail := guardLabel(c, none)
-		c.sourceRef(a, fail)
+		c.sourceRef(a)
 		c.checkRefSet(scratchC)
 		c.refToPtr(scratchC, refC)
 		c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
@@ -16224,13 +16223,13 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoadSlot:
 		if isFloat(v) {
 			// Typed code's raw float64 slot, its word's bits.
-			base, disp := c.slotAddr(v.Aux, false, scratchA)
+			base, disp := c.slotAddr(v.Aux, scratchA)
 			c.a.LoadSD(xScratch0, base, disp)
 			c.setX(v, xScratch0)
 			break
 		}
 		d := c.gdst(v)
-		base, disp := c.slotAddr(v.Aux, false, d)
+		base, disp := c.slotAddr(v.Aux, d)
 		c.a.Load(d, base, disp)
 		c.setG(v, d)
 	case ssa.OpHeapLoad, ssa.OpHeapStore:
@@ -17019,7 +17018,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.MovZX8(scratchA, scratchA)
 		c.setG(v, scratchA)
 	case ssa.OpLooseNullish:
-		c.looseNullish(v, c.guardFor(v), nil)
+		c.looseNullish(v, nil)
 	case ssa.OpEqTagged, ssa.OpEqWord:
 		c.eqTagged(v, c.guardFor(v), nil)
 	case ssa.OpNot:
@@ -17250,7 +17249,7 @@ func (c *compiler) compare(v *ssa.Value) {
 
 // looseNullish is x == null: x's word is null's or undefined's, or x is an
 // object with [[IsHTMLDDA]].
-func (c *compiler) looseNullish(v *ssa.Value, guard guardTo, to *target) {
+func (c *compiler) looseNullish(v *ssa.Value, to *target) {
 	a := v.Args[0]
 	t := c.tests(to, false)
 	w := c.gpr(a, scratchB)
@@ -17274,7 +17273,7 @@ func (c *compiler) looseNullish(v *ssa.Value, guard guardTo, to *target) {
 // internalized constant it cannot compare by address; a rope of that
 // length is Go's (ssa.GoEqual) or exits, as eqTagged's two strings are.
 // It reports false for any other comparison, which eqTagged makes.
-func (c *compiler) strictConst(v *ssa.Value, guard guardTo, to *target) bool {
+func (c *compiler) strictConst(v *ssa.Value, to *target) bool {
 	if x, k, ok := v.WordConstant(); ok {
 		t := c.tests(to, true)
 		w := c.gpr(x, scratchA)
@@ -17360,7 +17359,7 @@ func (c *compiler) strictConst(v *ssa.Value, guard guardTo, to *target) bool {
 // compare numbers (+0/-0) inline, and delegate distinct-Ref Strings,
 // HeapBigInts, and loose coercions to cold paths or GoEqual.
 func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
-	if (v.Op == ssa.OpEqWord || v.Index == 1) && c.strictConst(v, guard, to) {
+	if (v.Op == ssa.OpEqWord || v.Index == 1) && c.strictConst(v, to) {
 		return
 	}
 	x, y := v.Args[0], v.Args[1]

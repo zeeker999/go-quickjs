@@ -1403,7 +1403,7 @@ func (g *armGen) jitBack() {
 	// as amd64's.
 	var after Label
 	g.contIn(&after)
-	g.callerState(1)
+	g.callerState()
 	a.Bind(after)
 	a.Load(r9, rCtx, ncRT)
 	a.Store(r9, offRtBackEdges, rBud)

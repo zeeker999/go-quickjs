@@ -824,7 +824,7 @@ func (e *emitter) emitRoutineArrayJoin() {
 	m.StoreImm(r10, heap.StringHdrSize, 0) // Units16 = RefNull
 	m.Bind(p2OutASCII)
 
-	// Store outRef in ctx.KeepWordAt(st.Keep) first!
+	// Store outRef in ctx.KeepWord(st.Keep) first!
 	e.emitStoreKeepResult(r11)
 
 	// Pop strPools[cls] or clear ss.joinOut (uint32, no Go write barrier).

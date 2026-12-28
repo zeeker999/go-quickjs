@@ -1714,7 +1714,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Bind(g.blCont)
 		var after Label
 		g.contIn(&after)
-		g.callerState(1)
+		g.callerState()
 		a.Bind(after)
 		a.JmpReg(R14)
 		g.afterTail()

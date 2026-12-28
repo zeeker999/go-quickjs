@@ -5749,7 +5749,7 @@ func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o Object) {
 	if o == r.proto.arrayCtor && pool.Room == 0 && src != nil {
 		// `new Array()`'s: the room its arrays are made with learned from
 		// the arrays of its last filling, which the pool still holds.
-		r.jitLearnArrayRoom(pool, src)
+		r.jitLearnArrayRoom(src)
 	}
 	clear(pool.Objects[:])
 	clear(pool.Refs[:])
@@ -5841,8 +5841,8 @@ func (r *Runtime) jitSampleArrays(pool *abi.ObjectPool, src *jitPoolSource, n in
 }
 
 // jitLearnArrayRoom learns the room of the arrays the next filling of
-// pool, `new Array()`'s, makes, from the samples of its last (its
-// source's samples), let go of then: the least of jitArrayRooms that
+// src's pool, `new Array()`'s, makes, from the samples of its last (src's),
+// let go of then: the least of jitArrayRooms that
 // holds the largest length any of them came to -- its elements' room
 // where they outgrew the array's own, else the last of its
 // own room's slots written, the rest left holes (jitNewArray) -- but for
@@ -5857,7 +5857,7 @@ func (r *Runtime) jitSampleArrays(pool *abi.ObjectPool, src *jitPoolSource, n in
 // short -- fewer than jitArraySamples arrays, or its samples let go of at
 // a collection (jitArraySamplesLetGo) -- or most of whose samples grew
 // past the largest room, learns nothing.
-func (r *Runtime) jitLearnArrayRoom(pool *abi.ObjectPool, src *jitPoolSource) {
+func (r *Runtime) jitLearnArrayRoom(src *jitPoolSource) {
 	made, largest := jitArrayRoomOf(src), jitArrayRooms[len(jitArrayRooms)-1]
 	most, n, far := 0, 0, 0
 	for i, a := range src.samples {

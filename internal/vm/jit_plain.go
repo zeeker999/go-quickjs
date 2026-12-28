@@ -140,7 +140,7 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 }
 
 // jitGoKept is the keep cell a call of Go ctx makes writes its result to
-// (abi.Context's GoKeep, KeepWordAt).
+// (abi.Context's GoKeep, KeepWord).
 func jitGoKept(ctx *abi.Context) *Value {
 	return jitKeepWord(ctx, ctx.GoKeep)
 }

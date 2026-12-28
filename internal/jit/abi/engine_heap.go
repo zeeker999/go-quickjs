@@ -35,14 +35,8 @@ func (w LevelWord) GoRef() bool {
 	return false
 }
 
-// KeepWordAt returns the address of keep slot slot in c.Stack using enc's
-// ValueSize (8 bytes).
-func (c *Context) KeepWordAt(slot int, enc *Encoding) *uint64 {
-	return (*uint64)(unsafe.Add(c.Stack, slot*int(enc.ValueSize)+int(enc.NumOffset)))
-}
-
-// KeepWord is KeepWordAt of the VM's own encoding, whose values are one word
-// (jitEncoding), with neither of its fields read: each leaf's call asks.
+// KeepWord returns the address of keep slot slot in c.Stack, whose values are
+// one word each: no Encoding is read, for each leaf's call asks.
 func (c *Context) KeepWord(slot uint64) *uint64 {
 	return (*uint64)(unsafe.Add(c.Stack, uintptr(slot)*unsafe.Sizeof(uint64(0))))
 }

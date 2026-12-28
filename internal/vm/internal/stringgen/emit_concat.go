@@ -564,7 +564,7 @@ func (e *emitter) emitCallRefillImm(code uint64) {
 
 // emitStoreKeepResult writes the 8-byte NaN-boxed Value (TagString | refReg)
 // into the call's keep cell, the frame's slot st.Keep past ctx.Stack
-// (abi.Context.KeepWordAt, 8 bytes per slot). Engine-heap Values hold no Go
+// (abi.Context.KeepWord, 8 bytes per slot). Engine-heap Values hold no Go
 // pointer, so no Go write barrier is needed.
 // Preserves rS and r4..r11; clobbers r0..r3.
 func (e *emitter) emitStoreKeepResult(refReg vreg) {
@@ -817,7 +817,7 @@ func (e *emitter) emitSharedSubroutines() {
 	m.MovImm(r2, 1)
 	m.JmpReg(r8)
 
-	// finishReturn: rS=ss, result already stored in ctx.KeepWordAt(st.Keep).
+	// finishReturn: rS=ss, result already stored in ctx.KeepWord(st.Keep).
 	// Nothing reads GoLast/GoOp/GoKeep/GoState of a succeeded routine call.
 	m.Bind(e.finishReturn)
 	m.Load(r2, rS, e.offSsSaveCtx)
@@ -833,7 +833,7 @@ func (e *emitter) emitSharedSubroutines() {
 	m.JmpReg(r0)
 
 	// finishLeafReturn: rS=ss, 8-byte NaN-boxed result Value already stored in
-	// ctx.KeepWordAt(st.Keep). Returns the full 8-byte Value in r8 (R11 on
+	// ctx.KeepWord(st.Keep). Returns the full 8-byte Value in r8 (R11 on
 	// amd64, R16 on arm64) per jitLeafFast ABI.
 	m.Bind(e.finishLeafReturn)
 	m.Load(r3, rS, e.offSsRt)
@@ -1729,7 +1729,7 @@ func (e *emitter) emitRoutineConcat() {
 	m.StoreImm(r10, heap.StringHdrSize, 0) // Units16 = RefNull (+4B pad)
 	m.Bind(outIsASCII)
 
-	// Store outRef into ctx.KeepWordAt(st.Keep) first, then pop strPools[cls].
+	// Store outRef into ctx.KeepWord(st.Keep) first, then pop strPools[cls].
 	e.emitStoreKeepResult(r3)
 	e.emitPopPoolRef(r9)
 
