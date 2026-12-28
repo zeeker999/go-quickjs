@@ -11,7 +11,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-	"weak"
 )
 
 // idleClocks has r's JIT see the collections and its flush find, each time
@@ -95,7 +94,7 @@ func TestJITIdleLookWaits(t *testing.T) {
 		t.Helper()
 		for range n {
 			pass(d / time.Duration(n))
-			collectCycle()
+			collectCycle(r)
 			run("0")
 		}
 	}
@@ -159,7 +158,7 @@ func TestJITIdleRoundsKeepLearned(t *testing.T) {
 		left = append(left, r.jit.shapeDeopts)
 		for range 10 {
 			pass(time.Second)
-			collectCycle()
+			collectCycle(r)
 			run("0")
 		}
 	}
@@ -198,9 +197,8 @@ func idleKeeping(t *testing.T, r *Runtime, size int) (run func(string) error) {
 
 // A script that fits its runtime's memory limit without what the sites of
 // functions keep that no longer run is not stopped for that, though no look
-// is due: the measure that finds the limit passed has them let go of
-// (jitLimitLook), and so does each after it. What the script itself holds
-// past the limit stops it as ever.
+// is due: the measure does not count what they keep, and the next collection
+// takes it. What the script itself holds past the limit stops it as ever.
 func TestJITIdleLimitLetsGo(t *testing.T) {
 	// Serial: collections, forced, between its turns.
 	const limit, size = 32 << 20, 6 << 20
@@ -218,16 +216,19 @@ func TestJITIdleLimitLetsGo(t *testing.T) {
 		if err := run(fmt.Sprintf("{ const b = new Uint8Array(%d); b[0] = 1 }", limit-size)); err != nil {
 			t.Fatalf("time %d: %v", i, err)
 		}
-		if n := siteEntries(r, "f"); n != 0 {
-			t.Fatalf("time %d: f's sites hold %d entries", i, n)
+		r.endTurn()
+		r.heap.CollectMajor()
+		// A layout alone holds nothing but names.
+		for site, c := range r.objFn(globalObject(r, "f")).closure.ic {
+			if c.shape != noShape && (c.shape.proto != 0 || c.p1 != 0 || c.p2 != 0 || c.poly != nil) {
+				t.Fatalf("time %d: site %d of f names an object after a collection", i, site)
+			}
 		}
 		if err := run("for (let i = 0; i < 4; i++) serve(); 0"); err != nil {
 			t.Fatalf("time %d: %v", i, err)
 		}
 	}
-	// In one turn, where no look comes between: what was emptied and filled
-	// again is let go of each time. The last call's buffer stays with the
-	// call caches till the turn ends.
+	// In one turn, where no look comes between.
 	if err := run(fmt.Sprintf(`
 		function big() { const b = new Uint8Array(%d); b[0] = 1 }
 		for (let i = 0; i < 3; i++) { big(); for (let j = 0; j < 4; j++) serve() }
@@ -249,7 +250,7 @@ func TestJITIdleLimitKeepsRunning(t *testing.T) {
 	jitDefaultsForTest(r)
 	testClocks(t, r)
 	var inside []int
-	r.global.setOwnRaw(r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+	r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 		r.jitLimitLook()
 		inside = append(inside, siteEntries(r, "f"), siteEntries(r, "g"))
 		return Undefined, nil
@@ -292,8 +293,9 @@ func TestJITIdleShortMemoryLooks(t *testing.T) {
 		jitDefaultsForTest(r)
 		pass := testClocks(t, r)
 		run := idleKeeping(t, r, 1<<20)
-		collectCycle()
+		collectCycle(r)
 		var m runtime.MemStats
+		// Go's alone: the process's limit is GOMEMLIMIT, which is on it.
 		runtime.ReadMemStats(&m)
 		limit := int64(8*m.Sys + 1<<30)
 		if c.process != 0 {
@@ -302,14 +304,14 @@ func TestJITIdleShortMemoryLooks(t *testing.T) {
 		debug.SetMemoryLimit(limit)
 		for range 6 {
 			pass(time.Second)
-			collectCycle()
+			collectCycle(r)
 			if err := run("0"); err != nil {
 				t.Fatal(err)
 			}
 		}
 		debug.SetMemoryLimit(was)
 		if got := siteEntries(r, "f"); (got == 0) != c.short {
-			t.Errorf("%s: f's sites hold %d entries six seconds after its last run", c.name, got)
+			countErrorf(t, "%s: f's sites hold %d entries six seconds after its last run", c.name, got)
 		}
 	}
 }
@@ -328,9 +330,9 @@ func TestJITIdleLearnedLetGo(t *testing.T) {
 	jitDefaultsForTest(r)
 	r.SetJITBackground(false)
 	each := idleClocks(t, r)
-	var refs []weak.Pointer[Object]
-	r.global.setOwnRaw(r.atoms.intern("track"), Obj(r.newNativeFunc("track", 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		refs = append(refs, weak.Make(args[0].Object()))
+	var refs []*heapWeakObj
+	r.objSetOwnRaw(r.global, r.atoms.intern("track"), Obj(r.newNativeFunc("track", 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+		refs = append(refs, watchObject(r, args[0].Object()))
 		return Undefined, nil
 	})), propDefault)
 	run := func(src string) {
@@ -360,13 +362,13 @@ func TestJITIdleLearnedLetGo(t *testing.T) {
 	}
 	for range 6 {
 		each()
-		runtime.GC()
+		collectCycle(r)
 		run("0")
 	}
-	runtime.GC()
+	r.heap.CollectMajor()
 	alive := 0
 	for _, w := range refs {
-		if w.Value() != nil {
+		if w.alive() {
 			alive++
 		}
 	}
@@ -449,7 +451,7 @@ func idleBurstsRuntime(t *testing.T, cfg Config, src string) (r *Runtime, call f
 	}
 	run(src)
 	fn, o := run("f"), run("o")
-	cl = fn.Object().fn().closure
+	cl = r.objFn(fn.Object()).closure
 	call = func() bool {
 		t.Helper()
 		if _, err := r.Call(fn, Undefined, []Value{o}); err != nil {
@@ -460,7 +462,7 @@ func idleBurstsRuntime(t *testing.T, cfg Config, src string) (r *Runtime, call f
 	return r, call, cl, func(looks int) {
 		for range looks {
 			each()
-			collectCycle()
+			collectCycle(r)
 			run("0")
 		}
 	}
@@ -637,9 +639,9 @@ func TestJITIdleManyFunctions(t *testing.T) {
 	jitRunClocksForTest(t, r)
 	r.jitTest.flushNow = func() uint64 { return tick }
 	r.jitTest.epochNow = func() uint64 { return tick }
-	var refs []weak.Pointer[Object]
-	r.global.setOwnRaw(r.atoms.intern("track"), Obj(r.newNativeFunc("track", 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
-		refs = append(refs, weak.Make(args[0].Object()))
+	var refs []*heapWeakObj
+	r.objSetOwnRaw(r.global, r.atoms.intern("track"), Obj(r.newNativeFunc("track", 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+		refs = append(refs, watchObject(r, args[0].Object()))
 		return Undefined, nil
 	})), propDefault)
 	run := func(src string) {
@@ -663,13 +665,10 @@ func TestJITIdleManyFunctions(t *testing.T) {
 		tick += jitFlushAge / 4
 		// An idleAge gone by too.
 		r.weakMapRegistry().idle.next = 0
-		for e := gcEpoch.Load(); gcEpoch.Load() == e; {
-			runtime.GC()
-			runtime.Gosched()
-		}
+		collectCycle(r)
 		run("0")
-		runtime.GC()
-		refs = slices.DeleteFunc(refs, func(w weak.Pointer[Object]) bool { return w.Value() == nil })
+		r.heap.CollectMajor()
+		refs = slices.DeleteFunc(refs, func(w *heapWeakObj) bool { return !w.alive() })
 		return len(refs)
 	}
 	rnd := rand.New(rand.NewSource(1))
@@ -693,8 +692,7 @@ func TestJITIdleManyFunctions(t *testing.T) {
 	}
 }
 
-// A look in the middle of a turn, as a script is about to pass its memory
-// limit (jitLimitLook), spares the functions that wait in the calls it was
+// A look in the middle of a turn (jitLimitLook) spares the functions that wait in the calls it was
 // made from, whichever tier runs them, and lets go of the others: chains of
 // waiting levels -- plain calls, one inlined in its caller's code, a
 // generator's step, a host function that runs a script -- each of which goes
@@ -746,7 +744,7 @@ func TestJITIdleLimitWaitingLevels(t *testing.T) {
 				testClocks(t, r)
 				looks, coded, inlined := 0, 0, 0
 				host := func(name string, f func(r *Runtime, args []Value) (Value, error)) {
-					r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(r *Runtime, _ Value, args []Value) (Value, error) {
+					r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(r *Runtime, _ Value, args []Value) (Value, error) {
 						return f(r, args)
 					})), propDefault)
 				}
@@ -757,12 +755,12 @@ func TestJITIdleLimitWaitingLevels(t *testing.T) {
 					return n
 				}
 				host("script", func(r *Runtime, args []Value) (Value, error) {
-					return r.Run(compileForTest(t, args[0].String().Go()))
+					return r.Run(compileForTest(t, r.StrCopyGo(args[0].String())))
 				})
 				host("look", func(r *Runtime, _ []Value) (Value, error) {
 					looks++
 					for _, name := range names {
-						cc := globalObject(r, name).fn().closure.closureCode
+						cc := r.objFn(globalObject(r, name)).closure.closureCode
 						if m.has(r, cc) {
 							coded++
 						}
@@ -779,13 +777,13 @@ func TestJITIdleLimitWaitingLevels(t *testing.T) {
 					if got := held(); !slices.Equal(got, was) {
 						t.Errorf("the waiting levels' sites hold %v entries after the look, %v before", got, was)
 					}
-					idle := globalObject(r, "idle").fn().closure.closureCode
+					idle := r.objFn(globalObject(r, "idle")).closure.closureCode
 					if n := siteEntries(r, "idle"); n != 0 && !idle.jitHasCode() && !r.jit.inlinedTemplates()[idle] {
 						t.Errorf("the sites of a function that does not run hold %d entries after the look", n)
 					}
 					if empty {
 						for _, name := range names {
-							globalObject(r, name).fn().closure.closureCode.sitesForget()
+							r.objFn(globalObject(r, name)).closure.closureCode.sitesForget()
 						}
 					}
 					return Undefined, nil
@@ -830,7 +828,7 @@ func TestJITIdleStressLooks(t *testing.T) {
 		jitDefaultsForTest(r)
 		r.jitStress = parseJITStress(fmt.Sprintf("looks=%d", looks))
 		held := -1
-		r.global.setOwnRaw(r.atoms.intern("held"), Obj(r.newNativeFunc("held", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("held"), Obj(r.newNativeFunc("held", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			held = siteEntries(r, "f")
 			return Undefined, nil
 		})), propDefault)

@@ -146,7 +146,6 @@ func (h heldSet) closure(cl *closure) {
 	h.add(unsafe.Pointer(unsafe.SliceData(cl.upvalues)))
 	if cl.closureCode != nil {
 		h.add(unsafe.Pointer(cl.closureCode))
-		h.add(unsafe.Pointer(cl.env))
 		h.heap(cl.reg)
 		if t := cl.regTyped; t != nil && t.typedExt().twin != cl {
 			// Linked: its typed code's closure (asmTwin).
@@ -162,26 +161,45 @@ func (h heldSet) heap(c *regCode) {
 	}
 }
 
-func (h heldSet) object(o *Object) {
-	if o == nil {
+// object adds o, an object of the engine's heap, by its address there, which
+// amd64's code knows it by, and what it holds of Go's: a function's closure.
+func (h heldSet) object(r *Runtime, o Object) {
+	if o == 0 {
 		return
 	}
-	h.add(unsafe.Pointer(o))
-	if fd := o.fn(); fd != nil {
+	h[objectAddress(r, o)] = true
+	if fd := r.objFn(o); fd != nil {
 		h.closure(fd.closure)
 	}
 }
 
-// fields adds what the pointers among v's own fields point to.
-func (h heldSet) fields(v reflect.Value) {
+func objectAddress(r *Runtime, o Object) uintptr { return r.heap.Base() + uintptr(o)<<3 }
+
+// fields adds what the pointers among v's own fields point to, and r's
+// objects.
+func (h heldSet) fields(r *Runtime, v reflect.Value) {
+	if v.Type() == reflect.TypeFor[Object]() {
+		h.object(r, Object(v.Uint()))
+		return
+	}
+	if v.Type() == reflect.TypeFor[Value]() {
+		if x := *(*Value)(v.Addr().UnsafePointer()); x.IsObject() {
+			h.object(r, x.Object())
+		}
+		return
+	}
 	switch v.Kind() {
 	case reflect.Struct:
 		for i := range v.NumField() {
-			h.fields(v.Field(i))
+			if v.Type() == reflect.TypeFor[runtimeTail]() && v.Type().Field(i).Name == "scratch" {
+				// scratchOf's cache holds nothing past its question.
+				continue
+			}
+			h.fields(r, v.Field(i))
 		}
 	case reflect.Array:
 		for i := range v.Len() {
-			h.fields(v.Index(i))
+			h.fields(r, v.Index(i))
 		}
 	case reflect.Pointer, reflect.UnsafePointer:
 		h.add(v.UnsafePointer())
@@ -203,7 +221,7 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 			h.add(unsafe.Pointer(x))
 		}
 		for _, x := range k.holders {
-			h.object(x)
+			h.object(r, x)
 		}
 		for _, x := range k.cells {
 			h.add(unsafe.Pointer(x))
@@ -251,6 +269,10 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 			return
 		}
 		b := heapBase(v)
+		object := b == 0 && abi.UntagRef(uint64(v), uint64(r.heap.Base())) != 0
+		if object {
+			b = v // of the engine's heap
+		}
 		if h[b] {
 			return
 		}
@@ -261,24 +283,25 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 			return
 		}
 		if !more && re != nil {
-			// The runtime's cells, strings, caches and symbols, and the
-			// realm's intrinsics and its modules' environments, asked for
-			// by few codes.
+			// The runtime's cells and caches and the realm's intrinsics,
+			// asked for by few codes.
 			more = true
-			h.fields(reflect.ValueOf(r).Elem())
-			h.fields(reflect.ValueOf(r.jit).Elem())
-			h.fields(reflect.ValueOf(re).Elem())
-			for _, m := range re.modules {
-				h.add(unsafe.Pointer(m.env))
-			}
-			for i := range r.atoms.entries {
-				h.add(unsafe.Pointer(r.atoms.entries[i].sym))
-			}
+			h.fields(r, reflect.ValueOf(r).Elem())
+			h.fields(r, reflect.ValueOf(r.jit).Elem())
+			h.fields(r, reflect.ValueOf(re).Elem())
 			if h[b] {
 				return
 			}
 		}
-		bad = append(bad, fmt.Sprintf("%s has %#x, of the object at %#x", where, v, b))
+		what := ""
+		if object {
+			o := Object(abi.UntagRef(uint64(v), uint64(r.heap.Base())))
+			what = ", of the engine's heap"
+			if fd := r.objFn(o); fd != nil {
+				what += fmt.Sprintf(", a function %+v", *fd)
+			}
+		}
+		bad = append(bad, fmt.Sprintf("%s has %#x, of the object at %#x%s", where, v, b, what))
 	}
 	constants, ok := jitConstants.Load(weak.Make(e.code))
 	if !ok {
@@ -308,7 +331,6 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 			for i := range t {
 				look(t[i].Callee, "a function table's Callee")
 				look(t[i].Closure, "a function table's Closure")
-				look(t[i].Upvalues, "a function table's Upvalues")
 				look(t[i].Link, "a function table's Link")
 			}
 		}

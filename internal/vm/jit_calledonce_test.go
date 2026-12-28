@@ -81,7 +81,7 @@ func calledOnceRuntime(t *testing.T, n int, look func(r *Runtime, es []*jitRegEn
 		if err != nil {
 			t.Fatal(err)
 		}
-		e := r.jit.regCache[r.jit.regKeyOfClosure(f.Object().fn().closure)]
+		e := r.jit.regCache[r.jit.regKeyOfClosure(r.objFn(f.Object()).closure)]
 		if e == nil || e.code == nil {
 			t.Fatalf("function %d has no optimized code", i)
 		}
@@ -96,8 +96,8 @@ func calledOnceRuntime(t *testing.T, n int, look func(r *Runtime, es []*jitRegEn
 }
 
 // jitGlobalClosureObject is the function the global name holds.
-func jitGlobalClosureObject(r *Runtime, name string) *Object {
-	return r.global.getOwn(r.atoms.intern(name)).value().Object()
+func jitGlobalClosureObject(r *Runtime, name string) Object {
+	return r.objGetOwn(r.global, r.atoms.intern(name)).value().Object()
 }
 
 // calledOnceWays let go of the code of functions nothing runs, each in one

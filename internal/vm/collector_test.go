@@ -246,7 +246,8 @@ func nativeStill(t testing.TB, what string, pair func()) int {
 			return attempt
 		}
 		if attempt == nativePairAttempts {
-			t.Fatalf("%s: the collector's count of cycles moved during the runs in each of %d attempts: their work cannot be compared", what, attempt)
+			countFatalf(t, "%s: the collector's count of cycles moved during the runs in each of %d attempts: their work cannot be compared", what, attempt)
+			return attempt
 		}
 		t.Logf("%s: attempt %d: the collector's count of cycles moved during the runs; running them again", what, attempt)
 		nativeSettled()

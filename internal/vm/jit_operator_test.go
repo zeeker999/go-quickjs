@@ -297,7 +297,7 @@ func TestJITOperatorAtFrameLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return v.String().Go()
+			return r.strGo(v.String())
 		}
 		run(src + "\n''")
 		for range 20 {
@@ -427,7 +427,7 @@ func TestJITOperatorOfUnlinkedCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if e := v.Object().fn().closure.jitReg; e == nil || e.code == nil || e.in != nil {
+			if e := r.objFn(v.Object()).closure.jitReg; e == nil || e.code == nil || e.in != nil {
 				t.Fatalf("valueOf has no code of its own that no link names")
 			}
 			made, calls, _ := r.JITCompareCounts()

@@ -116,6 +116,7 @@ func TestJITRegExpNativeCollectedCountedOut(t *testing.T) {
 		if host.Held() != host.Placed() {
 			t.Fatalf("patterns' code %d of %d placed before any collection", host.Held(), host.Placed())
 		}
+		r.heap.CollectMajor()
 		for i := 0; i < 200 && host.Held() == host.Placed(); i++ {
 			runtime.GC()
 			time.Sleep(time.Millisecond)
@@ -212,7 +213,7 @@ acc.join() + run(3) + wide(3)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantS := want.String().Go()
+	wantS := plain.strGo(want.String())
 	plain.Close()
 	stop := make(chan struct{})
 	go func() {
@@ -239,7 +240,7 @@ acc.join() + run(3) + wide(3)`)
 						errs <- err.Error()
 						return
 					}
-					if got := v.String().Go(); got != wantS {
+					if got := r.strGo(v.String()); got != wantS {
 						errs <- "differs: " + got
 						return
 					}
@@ -310,7 +311,7 @@ func TestJITRegExpNativeSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := regexpNativeSearchWant + ";" + regexpNativeSearchWant
-	if got := v.String().Go(); got != want {
+	if got := interp.strGo(v.String()); got != want {
 		t.Fatalf("the interpreter: %s, want Node's %s", got, want)
 	}
 	for _, marking := range []bool{false, true} {
@@ -321,7 +322,7 @@ func TestJITRegExpNativeSearch(t *testing.T) {
 		}
 		r := jitAgreesForTest(t, regexpNativeSearchSetup, "search(1)", "search(1)", "search(3)", "search(1)")
 		v, err := r.Run(compileForTest(t, "search(1)"))
-		if err != nil || v.String().Go() != regexpNativeSearchWant {
+		if err != nil || r.strGo(v.String()) != regexpNativeSearchWant {
 			t.Fatalf("marking %v: search(1) = %v %v, want Node's %s", marking, v, err, regexpNativeSearchWant)
 		}
 		ascii, wide := 0, 0
