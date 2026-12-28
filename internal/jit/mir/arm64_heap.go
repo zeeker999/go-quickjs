@@ -531,41 +531,45 @@ func (c *a64Compiler) heapElemRangeBarrier(storeRef arm64.Reg, startOff, endOff 
 	if storeRef != a64A {
 		c.a.MovRR(a64A, storeRef)
 	}
-	done, uncarded := c.a.NewLabel(), c.a.NewLabel()
+	done, carded, remember := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.refToPtr(a64B, a64A)
 	c.a.LoadU8(a64B, a64B, c.enc.HeaderFlags)
 	c.a.TstImm(a64B, uint64(c.enc.FlagCarded), false)
-	c.a.BCond(arm64.EQ, uncarded)
-	// Carded: skip only if young (ColorMask == 0).
-	c.a.TstImm(a64B, 3, false)
-	c.a.BCond(arm64.EQ, done)
-	cardSlots := int64(1) << c.enc.CardShift
-	c.a.FMovToF(a64F0, a64A)
-	if startOff < 0 {
-		c.a.MovRR(a64C, arm64.ZR)
-	} else {
-		c.a.Load(a64C, a64Ctx, startOff)
-		c.a.AndImm(a64C, a64C, ^uint64(cardSlots-1), true)
-	}
-	c.a.Load(a64B, a64Ctx, endOff)
-	c.a.FMovToF(a64F2, a64B)
-	cardLoop := c.a.NewLabel()
-	c.a.Bind(cardLoop)
-	c.a.FMovToF(a64F1, a64C)
-	c.heapElemBarrierCall()
-	c.a.FMovFromF(a64C, a64F1)
-	c.a.AddImm(a64C, a64C, cardSlots, true)
-	c.a.FMovFromF(a64B, a64F2)
-	c.a.Cmp(a64C, a64B, true)
-	c.a.BCond(arm64.HS, done)
-	c.a.FMovFromF(a64A, a64F0)
-	c.a.B(cardLoop)
-	c.a.Bind(uncarded)
+	c.a.BCond(arm64.NE, carded)
 	c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
-	c.a.BCond(arm64.NE, done)
-	c.a.MovRR(a64C, a64A)
-	c.heapRememberObj()
+	c.a.BCond(arm64.EQ, remember)
 	c.a.Bind(done)
+	c.cold = append(c.cold, func() {
+		c.a.Bind(carded)
+		// Carded: skip only if young (ColorMask == 0).
+		c.a.TstImm(a64B, 3, false)
+		c.a.BCond(arm64.EQ, done)
+		cardSlots := int64(1) << c.enc.CardShift
+		c.a.FMovToF(a64F0, a64A)
+		if startOff < 0 {
+			c.a.MovRR(a64C, arm64.ZR)
+		} else {
+			c.a.Load(a64C, a64Ctx, startOff)
+			c.a.AndImm(a64C, a64C, ^uint64(cardSlots-1), true)
+		}
+		c.a.Load(a64B, a64Ctx, endOff)
+		c.a.FMovToF(a64F2, a64B)
+		cardLoop := c.a.NewLabel()
+		c.a.Bind(cardLoop)
+		c.a.FMovToF(a64F1, a64C)
+		c.heapElemBarrierCall()
+		c.a.FMovFromF(a64C, a64F1)
+		c.a.AddImm(a64C, a64C, cardSlots, true)
+		c.a.FMovFromF(a64B, a64F2)
+		c.a.Cmp(a64C, a64B, true)
+		c.a.BCond(arm64.HS, done)
+		c.a.FMovFromF(a64A, a64F0)
+		c.a.B(cardLoop)
+		c.a.Bind(remember)
+		c.a.MovRR(a64C, a64A)
+		c.heapRememberObj()
+		c.a.B(done)
+	})
 }
 
 // heapBigUnbox unboxes a tagged EngineHeap BigInt in int64 range into v:

@@ -772,41 +772,45 @@ func (c *compiler) heapElemRangeBarrier(storeRef refReg, startOff, endOff int32)
 	if storeRef != refA {
 		c.a.MovRR(scratchA, amd64.Reg(storeRef))
 	}
-	done, uncarded := c.a.NewLabel(), c.a.NewLabel()
+	done, carded, remember := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.refToPtr(scratchB, refA)
 	c.a.LoadU8(scratchB, scratchB, c.enc.HeaderFlags)
 	c.a.TestImm(scratchB, int32(c.enc.FlagCarded), false)
-	c.a.Jcc(amd64.CondE, uncarded)
-	// Carded: skip only if young (ColorMask == 0).
-	c.a.TestImm(scratchB, 3, false)
-	c.a.Jcc(amd64.CondE, done)
-	cardSlots := int32(1) << c.enc.CardShift
-	c.a.MovQToX(xScratch0, scratchA)
-	if startOff < 0 {
-		c.a.Op(amd64.Xor, scratchC, scratchC, false)
-	} else {
-		c.a.Load(scratchC, regCtx, startOff)
-		c.a.OpImm(amd64.And, scratchC, ^(cardSlots - 1), true)
-	}
-	c.a.Load(scratchB, regCtx, endOff)
-	c.a.MovQToX(xScratch2, scratchB)
-	cardLoop := c.a.NewLabel()
-	c.a.Bind(cardLoop)
-	c.a.MovQToX(xScratch1, scratchC)
-	c.heapElemBarrierCall()
-	c.a.MovQFromX(scratchC, xScratch1)
-	c.a.OpImm(amd64.Add, scratchC, cardSlots, true)
-	c.a.MovQFromX(scratchB, xScratch2)
-	c.a.Op(amd64.Cmp, scratchC, scratchB, true)
-	c.a.Jcc(amd64.CondAE, done)
-	c.a.MovQFromX(scratchA, xScratch0)
-	c.a.Jmp(cardLoop)
-	c.a.Bind(uncarded)
+	c.a.Jcc(amd64.CondNE, carded)
 	c.a.TestImm(scratchB, int32(c.enc.FlagLogged), false)
-	c.a.Jcc(amd64.CondNE, done)
-	c.a.MovRR(scratchC, scratchA)
-	c.heapRememberObj()
+	c.a.Jcc(amd64.CondE, remember)
 	c.a.Bind(done)
+	c.cold = append(c.cold, func() {
+		c.a.Bind(carded)
+		// Carded: skip only if young (ColorMask == 0).
+		c.a.TestImm(scratchB, 3, false)
+		c.a.Jcc(amd64.CondE, done)
+		cardSlots := int32(1) << c.enc.CardShift
+		c.a.MovQToX(xScratch0, scratchA)
+		if startOff < 0 {
+			c.a.Op(amd64.Xor, scratchC, scratchC, false)
+		} else {
+			c.a.Load(scratchC, regCtx, startOff)
+			c.a.OpImm(amd64.And, scratchC, ^(cardSlots - 1), true)
+		}
+		c.a.Load(scratchB, regCtx, endOff)
+		c.a.MovQToX(xScratch2, scratchB)
+		cardLoop := c.a.NewLabel()
+		c.a.Bind(cardLoop)
+		c.a.MovQToX(xScratch1, scratchC)
+		c.heapElemBarrierCall()
+		c.a.MovQFromX(scratchC, xScratch1)
+		c.a.OpImm(amd64.Add, scratchC, cardSlots, true)
+		c.a.MovQFromX(scratchB, xScratch2)
+		c.a.Op(amd64.Cmp, scratchC, scratchB, true)
+		c.a.Jcc(amd64.CondAE, done)
+		c.a.MovQFromX(scratchA, xScratch0)
+		c.a.Jmp(cardLoop)
+		c.a.Bind(remember)
+		c.a.MovRR(scratchC, scratchA)
+		c.heapRememberObj()
+		c.a.Jmp(done)
+	})
 }
 
 // heapBigUnbox unboxes a tagged EngineHeap BigInt in int64 range into v:
