@@ -121,17 +121,23 @@ func TestJITRegExpNativeCollectedCountedOut(t *testing.T) {
 			runtime.GC()
 			time.Sleep(time.Millisecond)
 		}
-		freed := host.Placed() - host.Held()
+		placed := host.Placed()
+		heldBefore := host.Held()
+		got := r.jit.sharedBytes()
+		heldAfter := host.Held()
+		freed := placed - heldBefore
 		if freed == 0 {
 			t.Fatal("no pattern's code given back after collections")
 		}
-		want := before
 		if run {
-			want -= freed
-		}
-		if got := r.jit.sharedBytes(); got != want {
+			lo, hi := before-(placed-heldAfter), before-(placed-heldBefore)
+			if got < lo || got > hi {
+				t.Errorf("clocks run %v: the JIT holds %d bytes besides its functions', %d before, %d..%d of the patterns' code given back: want %d..%d",
+					run, got, before, placed-heldBefore, placed-heldAfter, lo, hi)
+			}
+		} else if got != before {
 			t.Errorf("clocks run %v: the JIT holds %d bytes besides its functions', %d before, %d of the patterns' code given back: want %d",
-				run, got, before, freed, want)
+				run, got, before, freed, before)
 		}
 	}
 }
