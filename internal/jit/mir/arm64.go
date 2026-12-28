@@ -3846,7 +3846,7 @@ func (c *a64Compiler) stringBytes(exit, yes, no arm64.Label) {
 
 // arrayOf finds the array a value is and checks its class, as amd64's.
 func (c *a64Compiler) arrayOf(v *ssa.Value, guard a64Guard) {
-	if !c.objectOf(v, guard) {
+	if !c.objectOf(v, a64C, guard) {
 		return
 	}
 	if v.Known {
@@ -4049,15 +4049,15 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.setBool(v, to, t, v.Const.Bits^1)
 }
 
-func (c *a64Compiler) objectOf(v *ssa.Value, guard a64Guard) bool {
+func (c *a64Compiler) objectOf(v *ssa.Value, dst arm64.Reg, guard a64Guard) bool {
 	w := c.gpr(v.Args[0], a64A)
 	if v.Known {
-		c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
+		c.a.AndImm(dst, w, 0xFFFFFFFF, true)
 		return true
 	}
 	c.heapCmpTag(w, a64B, c.enc.TagObject)
 	guard.jump(arm64.NE)
-	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
+	c.a.AndImm(dst, w, 0xFFFFFFFF, true)
 	return true
 }
 
@@ -5269,10 +5269,10 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 		// As amd64's: the shape the site knows inline, unless an earlier
 		// operation checked it (ssa.Value's Known); any other out of line.
 		p := c.gpr(v.Args[0], a64A)
-		c.refToPtr(a64D, p)
+		c.refToPtr(a64A, p)
 		if !v.Known {
 			scan := c.a.NewLabel()
-			c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
+			c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
 			if id := c.constShapeID(uintptr(v.Const.Bits)); id != 0 {
 				c.a.CmpImm(a64B, int64(id), false)
 				if !v.Megamorphic() {
@@ -5304,20 +5304,19 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 			// In the object, past ObjectHeader (ObjectRoom), as amd64's.
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
 			if c.pairedCell(v) || c.tableCell(v) {
-				c.a.AddImm(a64A, a64D, int64(c.enc.ObjectRoom), true)
+				c.a.AddImm(a64A, a64A, int64(c.enc.ObjectRoom), true)
 				c.a.Bind(found)
 				return int32(v.Index) * c.enc.ValueSize
 			}
 			if slot {
-				c.a.MovRR(a64A, a64D)
 				c.a.Bind(found)
 				return at
 			}
-			c.a.AddImm(a64A, a64D, int64(at), true)
+			c.a.AddImm(a64A, a64A, int64(at), true)
 			c.a.Bind(found)
 			return 0
 		}
-		c.heapObjPropsPtr(a64A, a64D)
+		c.heapObjPropsPtr(a64A, a64A)
 		if slot {
 			c.a.Bind(found)
 			return int32(v.Index) * c.enc.ValueSize
@@ -13647,7 +13646,7 @@ func (c *a64Compiler) elementPtr(guard a64Guard) {
 
 // indexedOf finds an array or a typed array (OpIndexedOf), as amd64's.
 func (c *a64Compiler) indexedOf(v *ssa.Value, guard a64Guard) {
-	if !c.objectOf(v, guard) {
+	if !c.objectOf(v, a64C, guard) {
 		return
 	}
 	if v.Known {
@@ -14399,8 +14398,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.setG(v, a64C)
 			break
 		}
-		if c.objectOf(v, c.guardFor(v)) {
-			c.setG(v, a64C)
+		d := c.gdst(v)
+		if c.objectOf(v, d, c.guardFor(v)) {
+			c.setG(v, d)
 		}
 	case ssa.OpInstanceOf:
 		c.instanceOf(v, c.guardFor(v), nil)
