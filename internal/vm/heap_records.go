@@ -138,22 +138,43 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 	if s.recordDead {
 		return
 	}
-	if s.side != nil && r.heap.Looking() {
-		pools := false
-		for e := s.side.rest; e != nil; e = e.next {
-			pools = pools || e.pool != nil
-		}
-		if pools || s.side.programs != nil {
-			// The sweep has more to do here than to let go of what is dead.
-			isRecordLive(heap.RecordShape, 0)
-			return
-		}
-		if s.side.info != nil && len(s.side.info.users) > 0 {
-			for _, u := range s.side.info.users {
-				if u != 0 {
-					isLive(heap.Ref(u))
+	if r.heap.Looking() {
+		if s.side != nil {
+			pools := false
+			for e := s.side.rest; e != nil; e = e.next {
+				pools = pools || e.pool != nil
+			}
+			if pools || s.side.programs != nil {
+				// The sweep has more to do here than to let go of what is dead.
+				isRecordLive(heap.RecordShape, 0)
+				return
+			}
+			if s.side.info != nil && len(s.side.info.users) > 0 {
+				for _, u := range s.side.info.users {
+					if u != 0 {
+						isLive(heap.Ref(u))
+					}
 				}
 			}
+			if s.side.rec != nil {
+				_ = s.side.rec.dead(isRecordLive)
+			}
+			if s.side.spread != nil {
+				sp := s.side.spread
+				for i := range sp.from {
+					f, to := sp.from[i], sp.to[i]
+					if f != nil || to != nil {
+						_ = f.dead(isRecordLive)
+						_ = to.dead(isRecordLive)
+					}
+				}
+			}
+		}
+		if s.next != nil {
+			_ = s.next.dead(isRecordLive)
+		}
+		for _, c := range s.more {
+			_ = c.dead(isRecordLive)
 		}
 		return
 	}
