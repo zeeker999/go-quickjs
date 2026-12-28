@@ -159,18 +159,18 @@ func (m *weakMap) room(s []weakPair, k Value) (at int, had bool) {
 	at = -1
 	i := int(weakMapHash(k)) & mask
 	for range len(s) {
-		switch s[i].key {
-		case k:
+		ek := s[i].key
+		if ek == k {
 			return i, true
-		case Value(heap.Undefined):
+		}
+		if ek == Value(heap.Undefined) {
 			if at < 0 {
 				at = i
 			}
 			return at, false
-		case Value(heap.DeletedKey):
-			if at < 0 {
-				at = i
-			}
+		}
+		if ek == Value(heap.DeletedKey) && at < 0 {
+			at = i
 		}
 		i = (i + 1) & mask
 	}
@@ -235,7 +235,7 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 	// One barrier for both: they lie on one card, whose slots are a power of
 	// two, and one that is told of a store reads all of the store or the card.
 	// Updating an existing entry with an immediate cannot add a heap reference.
-	if !had || !v.isImm() {
+	if va.Flags&heap.ColorMask != heap.ColorYoung && (!had || !v.isImm()) {
 		h.ElementBarrier(m.tbl, va, uint32(2*i))
 	}
 }
@@ -256,6 +256,7 @@ func (m *weakMap) delete(r *Runtime, k Value) bool {
 		m.size--
 	}
 	h := r.heap
+	oldTbl := va.Flags&heap.ColorMask != heap.ColorYoung
 	mask := len(s) - 1
 	hole := i
 	j := (hole + 1) & mask
@@ -282,7 +283,9 @@ func (m *weakMap) delete(r *Runtime, k Value) bool {
 		// order from home (including wrap-around).
 		if (hole-home)&mask < (j-home)&mask {
 			s[hole] = s[j]
-			h.ElementBarrier(m.tbl, va, uint32(2*hole))
+			if oldTbl {
+				h.ElementBarrier(m.tbl, va, uint32(2*hole))
+			}
 			hole = j
 		}
 		j = (j + 1) & mask
