@@ -108,7 +108,7 @@ function long(n, m) { let s = 0; for (let q = 0; q < m; q++) { s += many(n); s +
 	run(fmt.Sprintf("long(%d, %d)", n, rounds))
 	t.Logf("%d of %d rounds under native code; at most %d codes retired, %d at the last; %d flushed", native, rounds, most, end, r.jit.flushed)
 	if native < rounds/2 || r.jit.flushed < 4*n {
-		t.Fatalf("%d rounds under native code, %d codes flushed: the test no longer lets code go under a run", native, r.jit.flushed)
+		countFatalf(t, "%d rounds under native code, %d codes flushed: the test no longer lets code go under a run", native, r.jit.flushed)
 	}
 	if most > n {
 		t.Errorf("%d codes retired at once under one run, of %d functions", most, n)

@@ -49,6 +49,8 @@ type CheckRuns struct {
 	Gaps                     atomic.Uint64 // blocks given holes between their objects
 	VerifyMinor, VerifyHeap  atomic.Uint64
 	Remembered               atomic.Uint64 // minor collections that began with a look at every old object
+	Steps, StepLooks         atomic.Uint64 // marks in steps that were compared with one at a stroke, and steps after which all that was reached was looked at
+	StepsKept, StepsMore     atomic.Uint64 // the objects those marks kept, and those of them that the stroke did not find
 }
 
 // Ran are the process's. A run of tests that is to have a check prints them at
@@ -58,8 +60,8 @@ var Ran CheckRuns
 
 // String is the counts in one line, each after its check's name.
 func (c *CheckRuns) String() string {
-	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, verify-minor %d, verify-heap %d, remembered %d",
-		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load())
+	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d",
+		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load())
 }
 
 // Stress is the kind of collection a heap makes at every safepoint.
@@ -155,6 +157,18 @@ func (h *Heap) SetChecks(c Checks) {
 		h.setDue()
 	}
 	h.reconcileLimit()
+}
+
+// TracedRefsLiveCount returns the number of slots of traced references in use.
+func (h *Heap) TracedRefsLiveCount() int { return h.tracedRefs.liveCount }
+
+// SetSteps changes how h's major collections mark, for a test of a heap that
+// stands. A mark that is open is ended.
+func (h *Heap) SetSteps(m StepMode) {
+	if h.steps.on {
+		h.CollectMajor()
+	}
+	h.cfg.Steps = m
 }
 
 // Poisons reports whether h overwrites what dies (Checks' Poison), and so

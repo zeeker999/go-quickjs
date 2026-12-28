@@ -545,6 +545,8 @@ type runtimeTail struct {
 	// young are the functions' caches the next minor collection looks
 	// through (youngCaches).
 	young youngCaches
+	// filled are those filled while a mark in steps is open (filledCaches).
+	filled filledCaches
 	// cachedShapes are the shapes a major collection under way has met in
 	// the caches of the functions it reached (askCachedShapes).
 	cachedShapes []*shape

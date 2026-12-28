@@ -179,6 +179,6 @@ func (h *Heap) markSpan(span [2]uintptr) {
 	off := span[0] & BlockMask
 	blk := (*blockHeader)(unsafe.Add(h.cage.ptrAt(h.cage.refOf(span[0])), -int(off)))
 	for l, last := off>>LineShift, (off+span[1]-span[0]-1)>>LineShift; l <= last; l++ {
-		blk.lineMarks[l] = 1
+		blk.lineMarks[l] |= 1
 	}
 }

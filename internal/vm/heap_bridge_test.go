@@ -240,8 +240,10 @@ func TestCollectedInATurnThatRunsOn(t *testing.T) {
 			})
 			var got uint64
 			define("majors", func() { got = r.heap.MemoryStats().MajorGCs - at })
+			// A mark in steps ends within 11 of them here, and in 78 under the race
+			// detector, for which alone the loop is as long.
 			if _, err := r.Run(compileForTest(t, tc.heap+`
-				function spin() { let n = 0; for (let i = 0; i < 1e6; i++) n += i & 3; return n; }
+				function spin() { let n = 0; for (let i = 0; i < 3e6; i++) n += i & 3; return n; }
 				meanwhile(); spin(); majors();`)); err != nil {
 				t.Fatal(err)
 			}
@@ -301,42 +303,49 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 // whose templates' records are all that keeps them. The text lies on Go's heap
 // and the engine's counts none of it, so that it is far from its own trigger,
 // and only what Go's cycles find live shows that a collection would free much.
+// A mark in steps comes to its end by those cycles, with little allocated and
+// little time gone by.
 func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	//
 	// No cycle but those: one that marks as a run begins is not looked at
 	// (PollGoGC), and what the first seen finds live is what growth is from.
 	holdCollector(t)
-	r := newTestRuntime(t, Config{})
-	if _, err := r.Run(compileForTest(t, notSmallHeap)); err != nil {
-		t.Fatal(err)
-	}
-	r.heap.CollectMajor()
-	runtime.GC()
-	low := gopace.Live()
-	src := "function f() { /* " + strings.Repeat("a long text ", 1<<16) + " */ }\n"
-	var fns []weak.Pointer[bytecode.Function]
-	most := uint64(0)
-	majors := r.heap.MemoryStats().MajorGCs
-	for i := range 40 {
-		fn := compileForTest(t, fmt.Sprintf("%s%d", src, i))
-		fns = append(fns, weak.Make(fn))
-		if _, err := r.Run(fn); err != nil {
-			t.Fatal(err)
-		}
-		runtime.GC()
-		most = max(most, gopace.Live())
-	}
-	made := r.heap.MemoryStats().MajorGCs - majors
-	alive := 0
-	for _, fn := range fns {
-		if fn.Value() != nil {
-			alive++
-		}
-	}
-	t.Logf("%d major collections, %d of 40 programs alive, Go's heap %d to %d KB, the engine's %d KB", made, alive, low>>10, most>>10, r.heap.MemoryStats().OccupiedLineBytes>>10)
-	if made == 0 || alive > 30 {
-		t.Errorf("%d major collections, and %d of 40 dropped programs alive", made, alive)
+	for _, steps := range []bool{false, true} {
+		t.Run(fmt.Sprintf("steps=%v", steps), func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{On: steps, Small: true}}})
+			if _, err := r.Run(compileForTest(t, notSmallHeap)); err != nil {
+				t.Fatal(err)
+			}
+			r.heap.CollectMajor()
+			runtime.GC()
+			low := gopace.Live()
+			src := "function f() { /* " + strings.Repeat("a long text ", 1<<16) + " */ }\n"
+			var fns []weak.Pointer[bytecode.Function]
+			most := uint64(0)
+			majors := r.heap.MemoryStats().MajorGCs
+			for i := range 40 {
+				fn := compileForTest(t, fmt.Sprintf("%s%d", src, i))
+				fns = append(fns, weak.Make(fn))
+				if _, err := r.Run(fn); err != nil {
+					t.Fatal(err)
+				}
+				runtime.GC()
+				most = max(most, gopace.Live())
+			}
+			made := r.heap.MemoryStats().MajorGCs - majors
+			alive := 0
+			for _, fn := range fns {
+				if fn.Value() != nil {
+					alive++
+				}
+			}
+			t.Logf("%d major collections, %d of 40 programs alive, Go's heap %d to %d KB, the engine's %d KB", made, alive, low>>10, most>>10, r.heap.MemoryStats().OccupiedLineBytes>>10)
+			if made == 0 || alive > 30 {
+				t.Errorf("%d major collections, and %d of 40 dropped programs alive", made, alive)
+			}
+		})
 	}
 }
 
