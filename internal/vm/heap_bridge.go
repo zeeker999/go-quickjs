@@ -391,21 +391,52 @@ func (r *Runtime) closeHeap() {
 // read (TestHeapClosePrimitiveEquality, TestHeapBrokenHeapClose).
 func (r *Runtime) snapshotHostRoots() {
 	if r.heap != nil && !r.heapClosed && !r.heap.Broken() {
-		r.heap.SnapshotHostRoots(r.snapshotHostRoot)
+		var seen map[heap.Value]heap.ClosedValue
+		r.heap.SnapshotHostRoots(func(cell *heap.RootCell, val heap.Value) {
+			r.snapshotHostRoot(cell, val, &seen)
+		})
 	}
 }
 
 // snapshotHostRoot records on cell what a Value of val answers once the cage
 // is unmapped. It runs none of a script's code and allocates nothing in the
-// heap.
-func (r *Runtime) snapshotHostRoot(cell *heap.RootCell, val heap.Value) {
+// heap. Immutable string and BigInt payloads are memoized in seen for the
+// duration of one close so repeated host roots to the same heap value share
+// a single Go copy.
+func (r *Runtime) snapshotHostRoot(cell *heap.RootCell, val heap.Value, seen *map[heap.Value]heap.ClosedValue) {
 	v := Value(val)
 	switch {
 	case v.IsHeapBigInt():
+		if seen != nil {
+			if cv, ok := (*seen)[val]; ok {
+				cell.SetClosed(cv)
+				return
+			}
+		}
 		neg, words := r.heap.HeapBigIntParts(val.Ref())
-		cell.SetClosed(heap.ClosedValue{Kind: heap.ClosedKindBigInt, Neg: neg, Words: slices.Clone(words)})
+		cv := heap.ClosedValue{Kind: heap.ClosedKindBigInt, Neg: neg, Words: slices.Clone(words)}
+		if seen != nil {
+			if *seen == nil {
+				*seen = make(map[heap.Value]heap.ClosedValue)
+			}
+			(*seen)[val] = cv
+		}
+		cell.SetClosed(cv)
 	case v.IsString():
-		cell.SetClosed(heap.ClosedValue{Kind: heap.ClosedKindString, Text: r.heap.CopyGo(val.Ref())})
+		if seen != nil {
+			if cv, ok := (*seen)[val]; ok {
+				cell.SetClosed(cv)
+				return
+			}
+		}
+		cv := heap.ClosedValue{Kind: heap.ClosedKindString, Text: r.heap.CopyGo(val.Ref())}
+		if seen != nil {
+			if *seen == nil {
+				*seen = make(map[heap.Value]heap.ClosedValue)
+			}
+			(*seen)[val] = cv
+		}
+		cell.SetClosed(cv)
 	case val.IsSymbol():
 		cell.SetClosed(heap.ClosedValue{Kind: heap.ClosedKindSymbol})
 	case v.IsObject():
@@ -446,7 +477,7 @@ func (r *Runtime) ReleaseHostValue(cell *heap.RootCell, v Value) {
 		return
 	}
 	if !cell.Released() && !r.heapClosed && !r.heap.Broken() && (v.IsObject() || v.Kind() == KindSymbol) {
-		r.snapshotHostRoot(cell, v.HeapValue())
+		r.snapshotHostRoot(cell, v.HeapValue(), nil)
 	}
 	r.heap.ReleaseHostRoot(cell)
 }

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -504,5 +505,62 @@ func TestHeapStepsOfNurseryBounds(t *testing.T) {
 	}()
 	if !panicked {
 		t.Fatal("heapStepsOf did not panic for nursery=2147483648")
+	}
+}
+
+// TestHeapCloseSnapshotSharesImmutablePayloads verifies that closing a runtime
+// memoizes immutable string and heap BigInt snapshots by exact tagged value so
+// repeated host roots share one Go copy instead of duplicating the payload
+// once per cell.
+func TestHeapCloseSnapshotSharesImmutablePayloads(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	sv, err := r.Run(compileForTest(t, `'x'.repeat(1 << 20)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bv, err := r.Run(compileForTest(t, `(1n << 512n) + 12345n`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 64
+	strCells := make([]*heap.RootCell, n)
+	bigCells := make([]*heap.RootCell, n)
+	for i := range n {
+		strCells[i] = r.NewHostRoot(sv)
+		bigCells[i] = r.NewHostRoot(bv)
+	}
+	// Independently created equal string should still snapshot cleanly.
+	sv2, err := r.Run(compileForTest(t, `'x'.repeat(1 << 20)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherStrCell := r.NewHostRoot(sv2)
+
+	r.snapshotHostRoots()
+	r.Close()
+	r.ReleaseClosed()
+
+	wantStrData := unsafe.StringData(strCells[0].Closed().Text)
+	if len(strCells[0].Closed().Text) != 1<<20 {
+		t.Fatalf("string snapshot len = %d, want %d", len(strCells[0].Closed().Text), 1<<20)
+	}
+	for i := 1; i < n; i++ {
+		if got := unsafe.StringData(strCells[i].Closed().Text); got != wantStrData {
+			t.Fatalf("strCells[%d] did not share backing string data", i)
+		}
+	}
+	if otherStrCell.Closed().Text != strCells[0].Closed().Text {
+		t.Fatal("independent equal string snapshot mismatch")
+	}
+
+	wantWords := unsafe.SliceData(bigCells[0].Closed().Words)
+	if len(bigCells[0].Closed().Words) == 0 {
+		t.Fatal("bigInt snapshot words empty")
+	}
+	for i := 1; i < n; i++ {
+		if got := unsafe.SliceData(bigCells[i].Closed().Words); got != wantWords {
+			t.Fatalf("bigCells[%d] did not share backing BigInt words", i)
+		}
 	}
 }
