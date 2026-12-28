@@ -247,7 +247,7 @@ type core struct {
 	refTree       bool
 	// keepIvs is such a tree of the keep cells, each entry a stretch
 	// that cell spill's word is read in (colorKeeps).
-	keepIvs []refIv
+	keepIvs []keepIv
 	// placeMaps has the maps of the calls made at the last places asked for,
 	// of places, the most there are (mapAt): in pairs, a place's number and
 	// 1 plus the map's index in the table. mapBlock is where in order
@@ -4798,10 +4798,10 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 		}
 	}
 	// read is extend for a cell whose word is read from a to b.
-	c.keepIvs = c.refIvSlice(2 * nk)[:0]
+	c.keepIvs = c.keepIvSlice(2 * nk)[:0]
 	read := func(k int, a, b int32) {
 		extend(k, a, b)
-		c.keepIvs = c.appendRefIv(c.keepIvs, refIv{start: a, end: b, spill: int32(k)})
+		c.keepIvs = c.appendKeepIv(c.keepIvs, keepIv{start: a, end: b, spill: int32(k)})
 	}
 	nf := f.NumValues()
 	// cell is, by value ID, 1 plus the cell an address is of; for a cell
@@ -5306,9 +5306,9 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 		}
 	}
 	if !keepSorted {
-		slices.SortFunc(c.keepIvs, func(a, b refIv) int { return cmp.Compare(a.start, b.start) })
+		slices.SortFunc(c.keepIvs, func(a, b keepIv) int { return cmp.Compare(a.start, b.start) })
 	}
-	buildRefTree(c.keepIvs, 0, len(c.keepIvs))
+	buildKeepTree(c.keepIvs, 0, len(c.keepIvs))
 	for _, v := range writers {
 		v.Index = int(phys[v.Index])
 	}
@@ -8722,6 +8722,51 @@ func (c *core) safepointAt(p int, atBlock bool) *abi.SafepointMap {
 	return c.mapAt(p, false, func() *abi.SafepointBuilder { return c.safepointAtMode(p, false, false) })
 }
 
+// keepIv is an entry in core.keepIvs's start-sorted implicit interval tree.
+type keepIv struct {
+	start  int32
+	end    int32
+	subMax int32
+	spill  int32
+}
+
+// buildKeepTree fills subMax for the implicit binary search tree over a[lo:hi].
+func buildKeepTree(a []keepIv, lo, hi int) int32 {
+	if lo >= hi {
+		return -1
+	}
+	mid := lo + (hi-lo)/2
+	m := a[mid].end
+	if l := buildKeepTree(a, lo, mid); l > m {
+		m = l
+	}
+	if r := buildKeepTree(a, mid+1, hi); r > m {
+		m = r
+	}
+	a[mid].subMax = m
+	return m
+}
+
+// queryKeepTree calls fn for every entry in a[lo:hi] with start <= maxStart and
+// end >= minEnd.
+func queryKeepTree(a []keepIv, lo, hi int, maxStart, minEnd int32, fn func(*keepIv)) {
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if a[mid].subMax < minEnd {
+			return
+		}
+		if a[mid].start <= maxStart {
+			if a[mid].end >= minEnd {
+				fn(&a[mid])
+			}
+			queryKeepTree(a, lo, mid, maxStart, minEnd, fn)
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+}
+
 // refIv is an entry in core.refIvs's start-sorted implicit interval tree.
 // Kept pointer-free (storing v.ID instead of *ssa.Value) so it lives in the
 // workspace arena with zero Go heap allocation during warm compiles.
@@ -8913,7 +8958,7 @@ func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointBuilde
 	}
 	// The keep cells begin where the spill slots end. The one a call writes
 	// its result to is not live at the call: it holds an earlier value's word.
-	queryRefTree(c.keepIvs, 0, len(c.keepIvs), int32(p-1), int32(p), func(ri *refIv) {
+	queryKeepTree(c.keepIvs, 0, len(c.keepIvs), int32(p-1), int32(p), func(ri *keepIv) {
 		m.SetSpillLive(c.spills + int(ri.spill))
 	})
 	return m
