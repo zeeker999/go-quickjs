@@ -57,9 +57,12 @@ func TestJITForInClose(t *testing.T) {
 			t.Errorf("marking %v: rounds() = %s, want Node's %s", marking, got, forInCloseWant)
 		}
 		e := jitNativeForTest(t, r, "brk")
+		prog := compileForTest(t, "''+brk(1000)")
+		if _, err := r.Run(prog); err != nil {
+			t.Fatalf("marking %v: warmup brk(1000): %v", marking, err)
+		}
 		r.jitDrain()
 		st := e.ssaStats
-		prog := compileForTest(t, "''+brk(1000)")
 		// The count is the process's: no freezing beside it.
 		regcomp.AwaitFreezing()
 		release := holdCollectorNow(t)
