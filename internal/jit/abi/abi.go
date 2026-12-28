@@ -2103,11 +2103,21 @@ const NumConsts = 8
 
 // ConstWords are the words a context holds as constants, in Consts'
 // order: the tags native code makes most, by how many sites a corpus of
-// npm packages' code makes each at; then the write-barrier flag's address,
-// which every store and keep of a pointer reads before it writes, ten bytes
-// of instruction each as an immediate, among the code's hottest.
+// npm packages' code makes each at (with Hole in slot 2 and the object-tag-
+// adjusted CageBase in slot 6 when set for the engine heap); then the
+// write-barrier flag's address, which every store and keep of a pointer
+// reads before it writes, ten bytes of instruction each as an immediate,
+// among the code's hottest.
 func (e *Encoding) ConstWords() [NumConsts]uint64 {
-	return [NumConsts]uint64{e.TagObject, e.TagString, e.Uninitialized, NumberLimit, e.Undefined, e.True, e.False, e.WriteBarrier}
+	slot2 := e.Uninitialized
+	if e.Hole != 0 {
+		slot2 = e.Hole
+	}
+	slot6 := e.False
+	if e.CageBase != 0 {
+		slot6 = e.CageBase - e.TagObject<<3
+	}
+	return [NumConsts]uint64{e.TagObject, e.TagString, slot2, NumberLimit, e.Undefined, e.True, slot6, e.WriteBarrier}
 }
 
 // SetConsts fills c's constants from e, which the code run in c was
