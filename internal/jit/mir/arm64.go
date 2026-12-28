@@ -8900,24 +8900,38 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.movImm(a64B, c.enc.TagObject)
 	c.a.Op(arm64.Orr, a64C, a64C, a64B, true)
 	c.a.Store(c.kvr(), keep, a64C)
-	// Go-heap pointer fields of *forInObject written with storeByFlag.
-	cursor := func(field int32) {
-		c.a.Load(a64A, a64Ctx, abi.OffHost)
-		c.a.Load(a64A, a64A, c.enc.HostForInLast)
-		c.a.AddImm(a64A, a64A, int64(in+field), true)
-	}
-	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
-		c.a.MovRR32(a64B, c.gpr(x, a64B))
-		c.refToPtr(a64B, a64B)
-		c.a.LoadU32(a64B, a64B, c.enc.HeaderAux32)
-		c.heapShapePtr(a64C, a64B, a64A, slow)
-		c.a.Load(a64C, a64C, c.enc.ShapeSide)
-		c.a.Load(a64C, a64C, c.enc.SideForIn)
-		c.a.Load(a64C, a64C, f[0])
-		cursor(f[1])
-		c.storeByFlag()
-	}
+	// Fast path when not marking: a64D holds SideForIn, a64A holds HostForInLast.
+	marked := c.a.NewLabel()
+	c.movImm(a64B, c.enc.WriteBarrier)
+	c.a.LoadU8(a64B, a64B, 0)
+	c.a.Cbnz(a64B, marked, false)
+	c.a.Load(a64C, a64D, c.enc.EnumKeys)
+	c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
+	c.a.Load(a64C, a64D, c.enc.EnumAtoms)
+	c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
 	c.a.B(join)
+	c.cold = append(c.cold, func() {
+		// While the collector marks: each Go pointer word through refStore,
+		// which keeps no scratch register, reloading what it stores.
+		c.a.Bind(marked)
+		cursor := func(field int32) {
+			c.a.Load(a64A, a64Ctx, abi.OffHost)
+			c.a.Load(a64A, a64A, c.enc.HostForInLast)
+			c.a.AddImm(a64A, a64A, int64(in+field), true)
+		}
+		for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
+			c.a.MovRR32(a64B, c.gpr(x, a64B))
+			c.refToPtr(a64B, a64B)
+			c.a.LoadU32(a64B, a64B, c.enc.HeaderAux32)
+			c.heapShapePtr(a64C, a64B, a64A, slow)
+			c.a.Load(a64C, a64C, c.enc.ShapeSide)
+			c.a.Load(a64C, a64C, c.enc.SideForIn)
+			c.a.Load(a64C, a64C, f[0])
+			cursor(f[1])
+			c.ptrStore(true)
+		}
+		c.a.B(join)
+	})
 	c.cold = append(c.cold, func() { c.forInStartRecord(v, record, slow, join) })
 }
 
@@ -8993,6 +9007,18 @@ func (c *a64Compiler) forInStartRecord(v *ssa.Value, record, slow, join arm64.La
 	c.movImm(a64B, c.enc.TagObject)
 	c.a.Op(arm64.Orr, a64C, a64C, a64B, true)
 	c.a.Store(c.kvr(), keep, a64C)
+	// Fast path when not marking: a64D holds DictKeys, a64A holds HostForInLast.
+	marked := c.a.NewLabel()
+	c.movImm(a64B, c.enc.WriteBarrier)
+	c.a.LoadU8(a64B, a64B, 0)
+	c.a.Cbnz(a64B, marked, false)
+	c.a.Load(a64C, a64D, c.enc.EnumKeys)
+	c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
+	c.a.Load(a64C, a64D, c.enc.EnumAtoms)
+	c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
+	c.a.Store(a64A, in+c.enc.ForInRec, arm64.ZR)
+	c.a.B(join)
+	c.a.Bind(marked)
 	cursor := func(field int32) {
 		c.a.Load(a64A, a64Ctx, abi.OffHost)
 		c.a.Load(a64A, a64A, c.enc.HostForInLast)
@@ -9003,11 +9029,11 @@ func (c *a64Compiler) forInStartRecord(v *ssa.Value, record, slow, join arm64.La
 		c.a.Load(a64C, a64C, dk+c.enc.DictKeys)
 		c.a.Load(a64C, a64C, f[0])
 		cursor(f[1])
-		c.storeByFlag()
+		c.ptrStore(true)
 	}
 	c.movImm(a64C, 0)
 	cursor(c.enc.ForInRec)
-	c.storeByFlag()
+	c.ptrStore(true)
 	c.a.B(join)
 }
 
@@ -9056,11 +9082,8 @@ func (c *a64Compiler) forInProtos(slow arm64.Label) {
 // forInPlain is amd64's: slow unless the object at cage pointer o has no
 // elements and its prototype is its layout's. It uses C.
 func (c *a64Compiler) forInPlain(o arm64.Reg, slow arm64.Label) {
-	c.a.LoadU8(a64C, o, c.enc.ObjectFlags+1)
-	c.a.TstImm(a64C, uint64(c.enc.FlagPoly), false)
-	c.a.BCond(arm64.NE, slow)
-	c.a.LoadU8(a64C, o, c.enc.ObjectFlags)
-	c.a.TstImm(a64C, uint64(c.enc.FlagExt), false)
+	c.a.LoadU16(a64C, o, c.enc.ObjectFlags)
+	c.a.TstImm(a64C, uint64(c.enc.FlagExt)|uint64(c.enc.FlagPoly)<<8, false)
 	c.a.BCond(arm64.NE, slow)
 }
 
