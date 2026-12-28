@@ -691,7 +691,7 @@ func (c *viewChecker) outside(o *types.Func, name string, x *ast.CallExpr, args 
 	return l
 }
 
-var leaking = regexp.MustCompile(`^([^:\s]+):(\d+):\d+: leaking param(?: content)?: (\w+)( to result .*)?$`)
+var leaking = regexp.MustCompile(`^((?:[A-Za-z]:)?[^:]+):(\d+):\d+: leaking param(?: content)?: (\w+)( to result .*)?$`)
 
 // leaksOf is what the compiler says of the parameters of the package at path.
 func (c *viewChecker) leaksOf(path string) map[string]leak {

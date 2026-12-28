@@ -42,7 +42,7 @@ func (p *pkgInfo) at(pos token.Pos) string {
 	return filepath.Base(q.Filename) + ":" + strconv.Itoa(q.Line)
 }
 
-var escapes = regexp.MustCompile(`^([^:\s]+):(\d+):\d+: (?:moved to heap: (\w+)|.* escapes to heap$|(?:new\(|&)(\w+)\b.* does not escape$)`)
+var escapes = regexp.MustCompile(`^((?:[A-Za-z]:)?[^:]+):(\d+):\d+: (?:moved to heap: (\w+)|.* escapes to heap$|(?:new\(|&)(\w+)\b.* does not escape$)`)
 
 // load type-checks the package in dir, built with tags, by the standard
 // library alone: its imports are read from the export data go list names.
