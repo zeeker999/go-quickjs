@@ -330,7 +330,7 @@ jobs:
           cache: true
 
       - name: Install qemu
-        run: sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends qemu-user-static binfmt-support
+        run: sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends qemu-user
 
       - name: Run the tests
         shell: bash
@@ -358,8 +358,8 @@ jobs:
           )
           for arch in s390x ppc64le; do
             echo "== $arch"
-            GOARCH=$arch go test -exec qemu-$arch-static -count=1 -skip '^TestSmallAddressSpace$' ./internal/heap
-            GOARCH=$arch go test -exec qemu-$arch-static -count=1 -short -v -timeout 15m -run "^Test(${tests%|})$" ./internal/vm > vm.log || { grep -v '^=== \|^--- PASS\|^    --- PASS' vm.log; exit 1; }
+            GOARCH=$arch go test -exec qemu-$arch -count=1 -skip '^TestSmallAddressSpace$' ./internal/heap
+            GOARCH=$arch go test -exec qemu-$arch -count=1 -short -v -timeout 15m -run "^Test(${tests%|})$" ./internal/vm > vm.log || { grep -v '^=== \|^--- PASS\|^    --- PASS' vm.log; exit 1; }
             ran=$(grep -c '^--- PASS' vm.log)
             echo "$ran of the VM's tests passed"
             test "$ran" -ge 160 # fewer: tests renamed, which this list names
