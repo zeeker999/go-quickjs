@@ -485,3 +485,24 @@ func TestHostRealmIsOld(t *testing.T) {
 		})
 	}
 }
+
+// TestHeapStepsOfNurseryBounds verifies that heapStepsOf accepts valid
+// nursery sizes and panics cleanly instead of narrowing past math.MaxInt32.
+func TestHeapStepsOfNurseryBounds(t *testing.T) {
+	t.Parallel()
+	if got := heapStepsOf("every=2,objects=3,hold=4,nursery=64"); got.Nursery != 64 || !got.On {
+		t.Fatalf("heapStepsOf valid = %+v, want On=true Nursery=64", got)
+	}
+	var panicked bool
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		heapStepsOf("nursery=2147483648")
+	}()
+	if !panicked {
+		t.Fatal("heapStepsOf did not panic for nursery=2147483648")
+	}
+}

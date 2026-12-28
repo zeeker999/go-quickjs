@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"math/bits"
 	"os"
 	"slices"
@@ -52,6 +53,9 @@ func heapStepsOf(s string) (m heap.StepMode) {
 			panic("QJS_GC_STEPS=" + s + ": not 1, small or every=N,objects=K,hold=M,nursery=KB")
 		}
 		*to = k
+	}
+	if nursery > math.MaxInt32 {
+		panic("QJS_GC_STEPS=" + s + ": not 1, small or every=N,objects=K,hold=M,nursery=KB")
 	}
 	m.Nursery = int32(nursery)
 	return m
