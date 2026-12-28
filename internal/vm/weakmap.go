@@ -244,7 +244,7 @@ func (m *weakMap) delete(r *Runtime, k Value) bool {
 	if (!k.IsObject() && !k.IsSymbol()) || m.tbl == heap.RefNull {
 		return false
 	}
-	_, s := m.slots(r)
+	va, s := m.slots(r)
 	if len(s) == 0 {
 		return false
 	}
@@ -255,18 +255,36 @@ func (m *weakMap) delete(r *Runtime, k Value) bool {
 	if m.size > 0 {
 		m.size--
 	}
+	h := r.heap
 	mask := len(s) - 1
-	if s[(i+1)&mask].key != Value(heap.Undefined) {
-		s[i] = weakPair{Value(heap.DeletedKey), Value(heap.DeletedKey)}
-		return true
-	}
-	// A probe that comes here ends at the next slot: it may end here, and at the
-	// marks right before, which would have made each later probe longer.
+	hole := i
+	j := (hole + 1) & mask
 	for {
-		s[i] = weakPair{Value(heap.Undefined), Value(heap.Undefined)}
-		m.used--
-		if i = (i - 1) & mask; s[i].key != Value(heap.DeletedKey) {
+		jk := s[j].key
+		if jk == Value(heap.Undefined) {
+			// A probe that comes here ends at the next slot: it may end here,
+			// and at any tombstones right before.
+			for {
+				s[hole] = weakPair{Value(heap.Undefined), Value(heap.Undefined)}
+				m.used--
+				if hole = (hole - 1) & mask; s[hole].key != Value(heap.DeletedKey) {
+					return true
+				}
+			}
+		}
+		if jk == Value(heap.DeletedKey) {
+			// Cannot shift past a GC-swept tombstone whose original home is unknown.
+			s[hole] = weakPair{Value(heap.DeletedKey), Value(heap.DeletedKey)}
 			return true
 		}
+		home := int(weakMapHash(jk)) & mask
+		// Shift j back into hole when hole lies strictly before j in probe
+		// order from home (including wrap-around).
+		if (hole-home)&mask < (j-home)&mask {
+			s[hole] = s[j]
+			h.ElementBarrier(m.tbl, va, uint32(2*hole))
+			hole = j
+		}
+		j = (j + 1) & mask
 	}
 }
