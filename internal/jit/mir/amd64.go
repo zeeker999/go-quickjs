@@ -12428,9 +12428,14 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 		c.heapCmpTag(w, scratchB, c.enc.TagString)
 		c.jumpIf(it, amd64.CondE)
 	case ir.TypeBoolean:
-		is(c.enc.True)
-		c.cmpWord(w, c.enc.False)
-		c.jumpIf(it, amd64.CondE)
+		if c.enc.True>>32 == c.enc.False>>32 {
+			c.heapCmpTag(w, scratchA, c.enc.True)
+			c.jumpIf(it, amd64.CondE)
+		} else {
+			is(c.enc.True)
+			c.cmpWord(w, c.enc.False)
+			c.jumpIf(it, amd64.CondE)
+		}
 	case ir.TypeSymbol:
 		c.heapCmpTag(w, scratchB, c.enc.TagSymbol)
 		c.jumpIf(it, amd64.CondE)
@@ -12445,17 +12450,27 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 		c.heapCmpTag(w, scratchB, c.enc.TagObject)
 		c.jumpIf(it, amd64.CondE)
 	case ir.TypeUndefined, ir.TypeFunction, ir.TypeObject:
+		if c.enc.CPU.BMI2 {
+			c.a.Rorx(scratchA, w, 32)
+		} else {
+			c.a.MovRR(scratchA, w)
+			c.a.ShiftImm(amd64.Shr, scratchA, 32, true)
+		}
 		switch v.Index {
 		case ir.TypeUndefined:
-			is(c.enc.Undefined)
+			c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Undefined>>32)), false)
+			c.a.Jcc(amd64.CondE, yes)
 		case ir.TypeObject:
-			is(c.enc.Null)
+			c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Null>>32)), false)
+			c.a.Jcc(amd64.CondE, yes)
 		}
-		c.heapCmpTag(w, scratchB, c.enc.TagObject)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagObject>>32)), false)
 		c.a.Jcc(amd64.CondNE, no)
-		if c.knownReference(v, a, guard) {
-			c.refToPtr(scratchB, refC)
-			c.a.TestMem8(scratchB, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
+		if a.Shadow == nil && c.origin.At(a) < 0 {
+			c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
+		} else {
+			c.objectAddr(scratchC, w)
+			c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
 			if v.Index == ir.TypeUndefined {
 				c.jumpIf(it, amd64.CondNE)
 			} else {
@@ -12464,9 +12479,9 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 				if v.Index == ir.TypeObject {
 					fn, obj = no, yes
 				}
-				c.a.CmpMem8(scratchB, c.enc.ObjectClass, c.enc.ClassFunction)
+				c.a.CmpMem8(scratchC, c.enc.ObjectClass, c.enc.ClassFunction)
 				c.a.Jcc(amd64.CondE, fn)
-				c.a.CmpMem8(scratchB, c.enc.ObjectClass, c.enc.ClassProxy)
+				c.a.CmpMem8(scratchC, c.enc.ObjectClass, c.enc.ClassProxy)
 				guard.jump(amd64.CondE)
 				c.jumpTo(it, obj)
 			}
@@ -14889,36 +14904,63 @@ func (c *compiler) typeofCell(v *ssa.Value) {
 		at[i] = c.a.NewLabel()
 	}
 	w := c.gpr(a, scratchB)
-	c.cmpWord(w, abi.NumberLimit)
-	c.a.Jcc(amd64.CondB, at[ssa.TypeofNumber])
-	for _, k := range []struct {
-		word uint64
-		i    int
-	}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
-		{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
-		c.cmpWord(w, k.word)
-		c.a.Jcc(amd64.CondE, at[k.i])
-	}
-	c.heapCmpTag(w, scratchA, c.enc.TagString)
-	c.a.Jcc(amd64.CondE, at[ssa.TypeofString])
-	c.heapCmpTag(w, scratchA, c.enc.TagSymbol)
-	c.a.Jcc(amd64.CondE, at[ssa.TypeofSymbol])
-	c.heapCmpTag(w, scratchA, c.enc.TagHeapBigInt)
-	c.a.Jcc(amd64.CondE, at[ssa.TypeofBigInt])
 	object := c.a.NewLabel()
-	c.heapCmpTag(w, scratchA, c.enc.TagObject)
-	c.a.Jcc(amd64.CondE, object)
-	c.cmpWord(w, c.enc.ShortBigBase)
-	c.a.Jcc(amd64.CondAE, at[ssa.TypeofBigInt])
-	c.a.Jmp(none)
+	if uint64(abi.NumberLimit)&0xFFFFFFFF == 0 && c.enc.True>>32 == c.enc.False>>32 && uint32(c.enc.ShortBigBase) == 0 {
+		if c.enc.CPU.BMI2 {
+			c.a.Rorx(scratchA, w, 32)
+		} else {
+			c.a.MovRR(scratchA, w)
+			c.a.ShiftImm(amd64.Shr, scratchA, 32, true)
+		}
+		numHi := uint32(uint64(abi.NumberLimit) >> 32)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(numHi), false)
+		c.a.Jcc(amd64.CondB, at[ssa.TypeofNumber])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagString>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofString])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagObject>>32)), false)
+		c.a.Jcc(amd64.CondE, object)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Undefined>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofUndefined])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Null>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofObject])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.True>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofBoolean])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagSymbol>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofSymbol])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.ShortBigBase>>32)), false)
+		c.a.Jcc(amd64.CondAE, at[ssa.TypeofBigInt])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagHeapBigInt>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofBigInt])
+		c.a.Jmp(none)
+	} else {
+		c.cmpWord(w, abi.NumberLimit)
+		c.a.Jcc(amd64.CondB, at[ssa.TypeofNumber])
+		for _, k := range []struct {
+			word uint64
+			i    int
+		}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
+			{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
+			c.cmpWord(w, k.word)
+			c.a.Jcc(amd64.CondE, at[k.i])
+		}
+		c.heapCmpTag(w, scratchA, c.enc.TagString)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofString])
+		c.heapCmpTag(w, scratchA, c.enc.TagSymbol)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofSymbol])
+		c.heapCmpTag(w, scratchA, c.enc.TagHeapBigInt)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofBigInt])
+		c.heapCmpTag(w, scratchA, c.enc.TagObject)
+		c.a.Jcc(amd64.CondE, object)
+		c.cmpWord(w, c.enc.ShortBigBase)
+		c.a.Jcc(amd64.CondAE, at[ssa.TypeofBigInt])
+		c.a.Jmp(none)
+	}
 	c.a.Bind(object)
 	if a.Shadow == nil && c.origin.At(a) < 0 {
 		// A primitive, never an object's reference.
 		c.a.Jmp(none)
 	} else {
-		c.sourceRef(a)
-		c.checkRefSet(scratchC)
-		c.refToPtr(scratchC, refC)
+		c.objectAddr(scratchC, w)
 		c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
 		c.a.Jcc(amd64.CondNE, at[ssa.TypeofUndefined])
 		c.a.CmpMem8(scratchC, c.enc.ObjectClass, c.enc.ClassFunction)

@@ -3990,9 +3990,14 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.heapCmpTag(w, a64A, c.enc.TagString)
 		c.jumpIf(it, arm64.EQ)
 	case ir.TypeBoolean:
-		is(c.enc.True)
-		cmp(c.enc.False)
-		c.jumpIf(it, arm64.EQ)
+		if c.enc.True>>32 == c.enc.False>>32 {
+			c.heapCmpTag(w, a64A, c.enc.True)
+			c.jumpIf(it, arm64.EQ)
+		} else {
+			is(c.enc.True)
+			cmp(c.enc.False)
+			c.jumpIf(it, arm64.EQ)
+		}
 	case ir.TypeSymbol:
 		c.heapCmpTag(w, a64A, c.enc.TagSymbol)
 		c.jumpIf(it, arm64.EQ)
@@ -4007,13 +4012,19 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.heapCmpTag(w, a64A, c.enc.TagObject)
 		c.jumpIf(it, arm64.EQ)
 	case ir.TypeUndefined, ir.TypeFunction, ir.TypeObject:
+		c.a.ShiftImm(arm64.Lsr, a64A, w, 32, true)
 		switch v.Index {
 		case ir.TypeUndefined:
-			is(c.enc.Undefined)
+			c.movImm(arm64.X27, c.enc.Undefined>>32)
+			c.a.Cmp(a64A, arm64.X27, true)
+			c.a.BCond(arm64.EQ, yes)
 		case ir.TypeObject:
-			is(c.enc.Null)
+			c.movImm(arm64.X27, c.enc.Null>>32)
+			c.a.Cmp(a64A, arm64.X27, true)
+			c.a.BCond(arm64.EQ, yes)
 		}
-		c.heapCmpTag(w, a64A, c.enc.TagObject)
+		c.movImm(arm64.X27, c.enc.TagObject>>32)
+		c.a.Cmp(a64A, arm64.X27, true)
 		c.a.BCond(arm64.NE, no)
 		c.refToPtr(a64C, w)
 		c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
@@ -12619,14 +12630,17 @@ func (c *a64Compiler) power(v *ssa.Value, guard a64Guard) {
 func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 	a := v.Args[0]
 	array, have, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.heapCmpTag(c.gpr(a, a64A), a64B, c.enc.TagString)
+	w := c.gpr(a, a64A)
+	c.heapCmpTag(w, a64B, c.enc.TagString) // upper 32 bits stay in a64B
 	c.a.BCond(arm64.NE, array)
-	c.reference(a, c.enc.TagString, guard)
-	c.refToPtr(a64C, a64C)
+	c.refToPtr(a64C, w)
 	c.a.LoadU32(a64C, a64C, c.enc.StrLength)
 	c.a.B(have)
 	c.a.Bind(array)
-	c.reference(a, c.enc.TagObject, guard)
+	c.a.MovImm(arm64.X27, c.enc.TagObject>>32)
+	c.a.Cmp(a64B, arm64.X27, true)
+	guard.jump(arm64.NE)
+	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
 	c.refToPtr(a64A, a64C)
 	c.a.LoadU8(a64B, a64A, c.enc.ObjectClass)
 	if v.Index&ssa.LengthOfObject != 0 && v.IC != nil && len(v.IC.Cases) != 0 {
@@ -12957,32 +12971,70 @@ func (c *a64Compiler) typeofCell(v *ssa.Value) {
 		at[i] = c.a.NewLabel()
 	}
 	w := c.gpr(a, a64B)
-	cmp := func(word uint64) {
-		c.movImm(a64A, word)
-		c.a.Cmp(w, a64A, true)
-	}
-	cmp(abi.NumberLimit)
-	c.a.BCond(arm64.LO, at[ssa.TypeofNumber])
-	for _, k := range []struct {
-		word uint64
-		i    int
-	}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
-		{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
-		cmp(k.word)
-		c.a.BCond(arm64.EQ, at[k.i])
-	}
-	c.heapCmpTag(w, a64A, c.enc.TagString)
-	c.a.BCond(arm64.EQ, at[ssa.TypeofString])
-	c.heapCmpTag(w, a64A, c.enc.TagSymbol)
-	c.a.BCond(arm64.EQ, at[ssa.TypeofSymbol])
 	object := c.a.NewLabel()
-	c.heapCmpTag(w, a64A, c.enc.TagObject)
-	c.a.BCond(arm64.EQ, object)
-	cmp(c.enc.ShortBigBase)
-	c.a.BCond(arm64.HS, at[ssa.TypeofBigInt])
-	c.heapCmpTag(w, a64A, c.enc.TagHeapBigInt)
-	c.a.BCond(arm64.EQ, at[ssa.TypeofBigInt])
-	c.a.B(none)
+	base := uint32(abi.NumberLimit >> 32)
+	addImm := uint32(0) - base
+	heapBase := (uint32(c.enc.TagObject>>32) - base) &^ 0xFFF
+	fitsAdd := func(x uint32) bool { return x < 4096 || (x&0xFFF == 0 && x < 1<<24) }
+	if uint64(abi.NumberLimit)&0xFFFFFFFF == 0 && c.enc.True>>32 == c.enc.False>>32 && uint32(c.enc.ShortBigBase) == 0 &&
+		base != 0 && uint32(c.enc.TagObject>>32) >= base && uint32(c.enc.ShortBigBase>>32) >= base &&
+		fitsAdd(addImm) && fitsAdd(heapBase) &&
+		fitsAdd(uint32(c.enc.Undefined>>32)-base) &&
+		fitsAdd(uint32(c.enc.Null>>32)-base) &&
+		fitsAdd(uint32(c.enc.True>>32)-base) &&
+		fitsAdd(uint32(c.enc.ShortBigBase>>32)-base) &&
+		fitsAdd(uint32(c.enc.TagString>>32)-base-heapBase) &&
+		fitsAdd(uint32(c.enc.TagObject>>32)-base-heapBase) &&
+		fitsAdd(uint32(c.enc.TagSymbol>>32)-base-heapBase) &&
+		fitsAdd(uint32(c.enc.TagHeapBigInt>>32)-base-heapBase) {
+		c.a.ShiftImm(arm64.Lsr, a64A, w, 32, true)
+		c.a.AddsImm(a64A, a64A, int64(addImm), false)
+		c.a.BCond(arm64.LO, at[ssa.TypeofNumber])
+		c.a.SubsImm(a64C, a64A, int64(heapBase), false)
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagString>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofString])
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagObject>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, object)
+		c.a.CmpImm(a64A, int64(uint32(c.enc.Undefined>>32)-base), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofUndefined])
+		c.a.CmpImm(a64A, int64(uint32(c.enc.Null>>32)-base), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofObject])
+		c.a.CmpImm(a64A, int64(uint32(c.enc.True>>32)-base), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofBoolean])
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagSymbol>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofSymbol])
+		c.a.CmpImm(a64A, int64(uint32(c.enc.ShortBigBase>>32)-base), false)
+		c.a.BCond(arm64.HS, at[ssa.TypeofBigInt])
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagHeapBigInt>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofBigInt])
+		c.a.B(none)
+	} else {
+		cmp := func(word uint64) {
+			c.movImm(a64A, word)
+			c.a.Cmp(w, a64A, true)
+		}
+		cmp(abi.NumberLimit)
+		c.a.BCond(arm64.LO, at[ssa.TypeofNumber])
+		for _, k := range []struct {
+			word uint64
+			i    int
+		}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
+			{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
+			cmp(k.word)
+			c.a.BCond(arm64.EQ, at[k.i])
+		}
+		c.heapCmpTag(w, a64A, c.enc.TagString)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofString])
+		c.heapCmpTag(w, a64A, c.enc.TagSymbol)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofSymbol])
+		c.heapCmpTag(w, a64A, c.enc.TagObject)
+		c.a.BCond(arm64.EQ, object)
+		cmp(c.enc.ShortBigBase)
+		c.a.BCond(arm64.HS, at[ssa.TypeofBigInt])
+		c.heapCmpTag(w, a64A, c.enc.TagHeapBigInt)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofBigInt])
+		c.a.B(none)
+	}
 	c.a.Bind(object)
 	c.refToPtr(a64C, w)
 	c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
