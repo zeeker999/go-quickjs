@@ -4459,7 +4459,7 @@ func (c *core) allocate() error {
 			continue
 		}
 		if wideMap == nil {
-			wideMap = make([]int32, spills)
+			wideMap = c.int32s(spills)
 		}
 		mapped := wideMap[l.spill]
 		if mapped == 0 {
