@@ -389,6 +389,10 @@ type cage struct {
 }
 
 func targetCageSize(hooks *ReserveHooks) uint64 {
+	return targetCageSizeFor(hooks, hooks.liveCount())
+}
+
+func targetCageSizeFor(hooks *ReserveHooks, n int64) uint64 {
 	if is64Bit == 0 {
 		return 0
 	}
@@ -399,7 +403,6 @@ func targetCageSize(hooks *ReserveHooks) uint64 {
 	if raceMaxCageBytes > 0 && raceMaxCageBytes < maxCage {
 		maxCage = raceMaxCageBytes
 	}
-	n := hooks.liveCount()
 	if n > DefaultMaxLive {
 		per := Shared47BitPool / uint64(n)
 		per = alignDown64(per, ChunkSize)
@@ -420,6 +423,18 @@ func targetCageSize(hooks *ReserveHooks) uint64 {
 const maxCage32 = 1 << 30 << wide
 
 func newCage(hooks *ReserveHooks) (*cage, error) {
+	var want uint64
+	if is64Bit == 1 && hooks == nil {
+		// Check the kept-cage store before allocating a mappingOwner and
+		// registering its cleanup, which a cache hit immediately discards.
+		want = targetCageSizeFor(nil, liveRuntimes.Load()+1)
+		if space := hooks.addressSpace(); want > space/2 {
+			want = max(alignDown64(space/2, ChunkSize), MinCageBytes)
+		}
+		if kept := takeKeptCage(want); kept != nil {
+			return kept, nil
+		}
+	}
 	owner := newMappingOwner(hooks, hooks == nil || hooks.LiveRuntimeCount == nil)
 	c := &cage{
 		owner: owner,
@@ -461,14 +476,10 @@ func newCage(hooks *ReserveHooks) (*cage, error) {
 	// The rest of the program lives in the same address space, Go's heap and
 	// other runtimes among it: where that is small -- a limit is set on it, or
 	// a try fails -- the cage takes half of what there is, or less.
-	want := targetCageSize(hooks)
-	if space := hooks.addressSpace(); want > space/2 {
-		want = max(alignDown64(space/2, ChunkSize), MinCageBytes)
-	}
-	if hooks == nil {
-		if kept := takeKeptCage(want); kept != nil {
-			owner.close()
-			return kept, nil
+	if want == 0 {
+		want = targetCageSize(hooks)
+		if space := hooks.addressSpace(); want > space/2 {
+			want = max(alignDown64(space/2, ChunkSize), MinCageBytes)
 		}
 	}
 	minCage := MinCageBytes
