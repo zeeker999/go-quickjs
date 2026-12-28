@@ -75,7 +75,7 @@ func (c *core) keepMapAt(m *abi.SafepointMap) (*abi.SafepointMap, int32) {
 	kept.SpillWords, kept.RawSpillWords = c.ownWords(m.SpillWords), c.ownWords(m.RawSpillWords)
 	t.made = append(t.made, madeMap{hash: h, m: kept})
 	if len(t.made) > len(t.head) {
-		t.head = append(t.head[:0], make([]int32, max(2*len(t.head), 16))...)
+		t.head = make([]int32, max(2*len(t.head), 16))
 		for i := range t.made {
 			t.chain(i)
 		}
