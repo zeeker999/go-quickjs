@@ -2166,25 +2166,10 @@ func (c *core) findLazy() error {
 	homes := c.homesBegin()
 	// An int32's conversion only lazy boxes use is made by none (i32Boxed):
 	// boxUses counts such uses, allocated only when a lazy BoxF64(I32ToF64)
-	// appears, and boxCands lists the conversions it counts, each once.
+	// or constant element key appears, and boxCands lists the candidates
+	// in the workspace, each once.
 	var boxUses []int32
-	var boxBuf [16]*ssa.Value
-	boxCands := boxBuf[:0]
-	// And so a constant only element reads and writes name, as the key: a
-	// part of their instructions (constIndex), whose double a call of Go
-	// takes as its bits (keyBits).
-	key := func(v *ssa.Value) {
-		if x := v.Args[1]; x.Op == ssa.OpConstF64 {
-			if _, ok := constIndex(x); ok {
-				if boxUses == nil {
-					boxUses = c.int32s(n)
-				}
-				if boxUses[x.ID]++; boxUses[x.ID] == 1 {
-					boxCands = append(boxCands, x)
-				}
-			}
-		}
-	}
+	var boxCands []*ssa.Value
 	for _, b := range f.Blocks {
 		for i, v := range b.Values {
 			switch v.Op {
@@ -2242,12 +2227,24 @@ func (c *core) findLazy() error {
 							boxUses = c.int32s(n)
 						}
 						if boxUses[x.ID]++; boxUses[x.ID] == 1 {
-							boxCands = append(boxCands, x)
+							boxCands = c.appendValue(boxCands, x)
 						}
 					}
 				}
 			case ssa.OpElemRead, ssa.OpElemWrite, ssa.OpElemStore, ssa.OpBigElemRead, ssa.OpBigElemWrite:
-				key(v)
+				// A constant only element reads and writes name, as the key:
+				// a part of their instructions (constIndex), whose double a
+				// call of Go takes as its bits (keyBits).
+				if x := v.Args[1]; x.Op == ssa.OpConstF64 {
+					if _, ok := constIndex(x); ok {
+						if boxUses == nil {
+							boxUses = c.int32s(n)
+						}
+						if boxUses[x.ID]++; boxUses[x.ID] == 1 {
+							boxCands = c.appendValue(boxCands, x)
+						}
+					}
+				}
 			case ssa.OpConstI32:
 				// Made where it is used, as an immediate where it can be
 				// (truncInts' constants, shifts' counts); a phi's needs
