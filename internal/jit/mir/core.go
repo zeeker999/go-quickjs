@@ -8822,11 +8822,16 @@ func (c *core) eachRefIv(p, maxStart, minEnd int32, fn func(*refIv)) {
 }
 
 // buildRefIvs collects all non-lazy engine-heap reference intervals into c.refIvs
-// sorted by their starts, allocated from the workspace arena.
+// directly from the start-sorted non-float scan order, allocated from the
+// workspace arena.
 func (c *core) buildRefIvs() {
 	c.refIvsBuilt = true
+	ord := c.scanSt.ord[:c.scanSt.n-c.scanSt.floats]
+	if len(ord) == 0 {
+		return
+	}
 	n := 0
-	for _, iv := range c.ivs {
+	for _, iv := range ord {
 		x := iv.v
 		if x == nil {
 			continue
@@ -8847,7 +8852,7 @@ func (c *core) buildRefIvs() {
 		return
 	}
 	out := c.refIvSlice(n)[:0]
-	for _, iv := range c.ivs {
+	for _, iv := range ord {
 		x := iv.v
 		if x == nil {
 			continue
@@ -8882,22 +8887,13 @@ func (c *core) buildRefIvs() {
 			isRaw: isRaw,
 		})
 	}
-	// By their starts, the places being few: a count of each start's, then
-	// each entry to its own.
-	at := c.int32s(c.places + 1)
-	for i := range out {
-		at[out[i].start+1]++
+	if c.opts.PoisonSpills || c.opts.CheckAllocations {
+		for i := 1; i < len(out); i++ {
+			if out[i].start < out[i-1].start {
+				panic(&AllocationError{fmt.Sprintf("refIvs out of order at %d: %d < %d", i, out[i].start, out[i-1].start)})
+			}
+		}
 	}
-	for i := 1; i < len(at); i++ {
-		at[i] += at[i-1]
-	}
-	sorted := c.refIvSlice(len(out))
-	for i := range out {
-		k := &at[out[i].start]
-		sorted[*k] = out[i]
-		*k++
-	}
-	out = sorted
 	c.refIvs = out
 }
 
