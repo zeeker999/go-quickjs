@@ -98,3 +98,55 @@ func TestWeakMapKeyEntriesInOrder(t *testing.T) {
 	}
 	check("cleared")
 }
+
+// TestWeakMapSetRehashFailureNoPanic verifies that weakMap.set returns safely
+// without panicking with index -1 when a saturated table cannot be rehashed
+// due to an engine-heap allocation failure.
+func TestWeakMapSetRehashFailureNoPanic(t *testing.T) {
+	t.Parallel()
+	var refuse bool
+	hooks := &heap.ReserveHooks{
+		MaxCageBytes: 32 << 20,
+		Commit: func([]byte) error {
+			if refuse {
+				return heap.ErrMemoryLimit
+			}
+			return nil
+		},
+	}
+	r := newTestRuntime(t, Config{HeapHooks: hooks})
+	defer r.Close()
+
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+
+	mo, m := newTestWeakMap(r)
+	r.heap.PinRef(heap.Ref(mo))
+	// Allocate a table large enough that growing it requires a new LOS commit
+	// (which refuse = true rejects), then fill every slot with tombstones so
+	// room() returns -1 if rehash fails.
+	m.rehash(r, 2048)
+	_, s := m.slots(r)
+	if len(s) != 2048 {
+		t.Fatalf("weakMap initial cap = %d, want 2048", len(s))
+	}
+	// Fill every slot with a distinct live key so room() returns -1 and
+	// rehash must grow past the current 2048-entry LOS table, hitting refuse.
+	for i := range 2048 {
+		ko := r.newObj(0, ClassObject)
+		r.heap.StoreElem(m.tbl, uint32(2*i), Obj(ko).HeapValue())
+		r.heap.StoreElem(m.tbl, uint32(2*i+1), Undefined.HeapValue())
+	}
+	m.used = 2048
+	m.size = 2048
+
+	k := Obj(r.newObj(0, ClassObject))
+	r.heap.PinValue(k.HeapValue())
+
+	prev := r.heap.OnExhausted
+	r.heap.OnExhausted = nil
+	defer func() { r.heap.OnExhausted = prev }()
+	refuse = true
+	m.set(r, k, Int(1))
+	refuse = false
+}

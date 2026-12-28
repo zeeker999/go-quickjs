@@ -73,8 +73,9 @@ func (m *weakMap) capEntries(h *heap.Heap) uint32 {
 }
 
 // rehash allocates a fresh KindEphemeronTable of newCap (key, value) entries,
-// copying live entries and dropping DeletedKey tombstones.
-func (m *weakMap) rehash(r *Runtime, newCap uint32) {
+// copying live entries and dropping DeletedKey tombstones. Returns false if
+// allocation fails.
+func (m *weakMap) rehash(r *Runtime, newCap uint32) bool {
 	if newCap < 8 {
 		newCap = 8
 	}
@@ -83,7 +84,7 @@ func (m *weakMap) rehash(r *Runtime, newCap uint32) {
 
 	newTbl, err := h.AllocValueArray(heap.KindEphemeronTable, newCap*2)
 	if err != nil {
-		return
+		return false
 	}
 	va := h.ValueArrayHeader(newTbl)
 	va.InitLen = newCap * 2
@@ -117,6 +118,7 @@ func (m *weakMap) rehash(r *Runtime, newCap uint32) {
 	if m.owner != 0 {
 		h.ObjectBarrier(heap.Ref(m.owner))
 	}
+	return true
 }
 
 // weakPair is a key and its value, which lie side by side in the table.
@@ -132,23 +134,26 @@ func (m *weakMap) slots(r *Runtime) (*heap.ValueArrayHeader, []weakPair) {
 // find is where in the pairs s, of some room, the key k is, or -1.
 func (m *weakMap) find(s []weakPair, k Value) int {
 	mask := len(s) - 1
-	for i := int(weakMapHash(k)) & mask; uint(i) < uint(len(s)); i = (i + 1) & mask {
+	i := int(weakMapHash(k)) & mask
+	for range len(s) {
 		if at := s[i].key; at == k {
 			return i
 		} else if at == Value(heap.Undefined) {
 			break
 		}
+		i = (i + 1) & mask
 	}
 	return -1
 }
 
 // room is where in the pairs s the key k is, or else, had false, where it is
 // to go: the first of its probe with the mark of a key that was there, or the
-// free one that ends the probe.
+// free one that ends the probe. Returns -1 if no slot is free.
 func (m *weakMap) room(s []weakPair, k Value) (at int, had bool) {
 	mask := len(s) - 1
 	at = -1
-	for i := int(weakMapHash(k)) & mask; uint(i) < uint(len(s)); i = (i + 1) & mask {
+	i := int(weakMapHash(k)) & mask
+	for range len(s) {
 		switch s[i].key {
 		case k:
 			return i, true
@@ -162,8 +167,9 @@ func (m *weakMap) room(s []weakPair, k Value) (at int, had bool) {
 				at = i
 			}
 		}
+		i = (i + 1) & mask
 	}
-	return at, false // never: the mask is of the length, a power of two
+	return at, false
 }
 
 func (m *weakMap) get(r *Runtime, k Value) (Value, bool) {
@@ -200,13 +206,18 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 		for int(newCap) < 3*(live+1) {
 			newCap <<= 1
 		}
-		m.rehash(r, newCap)
+		if !m.rehash(r, newCap) {
+			return
+		}
 		if m.capEntries(h) == 0 {
 			return
 		}
 		va, s = m.slots(r)
 	}
 	i, had := m.room(s, k)
+	if i < 0 {
+		return
+	}
 	e := &s[i]
 	if !had {
 		if e.key == Value(heap.Undefined) {
