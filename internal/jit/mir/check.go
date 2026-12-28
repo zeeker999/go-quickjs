@@ -325,9 +325,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 		for _, v := range s.All() {
 			if x := bigKept(v); x != nil {
 				add(x)
-				if c.isLazy(v) {
-					continue
-				}
+				continue
 			}
 			if c.isLazy(v) || remat(v) {
 				if x := i32Boxed(v); x != nil {

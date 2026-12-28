@@ -3581,11 +3581,9 @@ func (c *core) allocate() error {
 				}
 			}
 			if x := bigKept(v); x != nil {
-				// Its exits make it of the BigInt it boxes (exitBig).
+				// Its exits make it of the BigInt it boxes (exitBig / bigRebox).
 				add(x)
-				if c.isLazy(v) {
-					continue
-				}
+				continue
 			}
 			if c.isLazy(v) || remat(v) {
 				if x := i32Boxed(v); x != nil {
@@ -3704,9 +3702,7 @@ func (c *core) allocate() error {
 			}
 			if x := bigKept(v); x != nil {
 				useAsk(x, a)
-				if c.isLazy(v) {
-					continue
-				}
+				continue
 			}
 			if c.isLazy(v) || remat(v) {
 				if x := i32Boxed(v); x != nil {
