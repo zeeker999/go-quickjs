@@ -2049,6 +2049,89 @@ func (h *Heap) ReplaceExternBuilderBuf(ref Ref, newBuf []byte) {
 	es.ByteLen = uint32(len(newBuf))
 }
 
+// AllocExternPrefix allocates a 32-byte KindExternString backed by a mutable
+// Go []byte slice whose live text occupies buf[start:], leaving start bytes of
+// headroom before DataPtr for backward prepends. While StrFlagBuilding and
+// StrFlagPrefix are set, Header.Aux32 holds start (free headroom bytes).
+func (h *Heap) AllocExternPrefix(buf []byte, start int, utf16Len uint32, flags uint16) (Ref, error) {
+	ref, err := h.AllocImmix(ExternStringSize, KindExternString)
+	if err != nil {
+		return RefNull, err
+	}
+	es := (*ExternStringObj)(h.cage.ptrAt(ref))
+	es.Aux16 = flags | StrFlagBuilding | StrFlagPrefix
+	es.Aux32 = uint32(start)
+	es.Length = utf16Len
+	es.ByteLen = uint32(len(buf) - start)
+	es.Units16 = RefNull
+	es.DataPtr = uint64(uintptr(unsafe.Pointer(&buf[start])))
+	h.AttachExtern(ref, buf, uint64(cap(buf)))
+	return ref, nil
+}
+
+// AllocConsPrefix allocates a KindConsString prefix builder whose Left is a
+// fresh KindExternString prefix head backed by buf[start:] and whose Right is
+// right.
+func (h *Heap) AllocConsPrefix(buf []byte, start int, pLen uint32, pFlags uint16, right Ref, sLen, sBytes uint32, sFlags uint16) (Ref, error) {
+	hRef, err := h.AllocExternPrefix(buf, start, pLen, pFlags)
+	if err != nil {
+		return RefNull, err
+	}
+	flags := (pFlags & StrFlagStartsLow) | (sFlags & StrFlagEndsHigh) |
+		(pFlags & sFlags & StrFlagASCII) | StrFlagBuilding | StrFlagPrefix
+	return h.AllocConsStringFlags(hRef, right, pLen+sLen, uint32(len(buf)-start)+sBytes, flags)
+}
+
+// ExternPrefixBuf returns the backing []byte slice and start offset of a
+// KindExternString prefix builder.
+func (h *Heap) ExternPrefixBuf(ref Ref) ([]byte, int, bool) {
+	ptr := h.cage.ptrAt(ref)
+	if (*Header)(ptr).Kind != KindExternString {
+		return nil, 0, false
+	}
+	es := (*ExternStringObj)(ptr)
+	b, ok := h.externs.get(es.Extern).([]byte)
+	if !ok {
+		return nil, 0, false
+	}
+	start := int(es.Aux32)
+	if start < 0 || start+int(es.ByteLen) != len(b) {
+		return nil, 0, false
+	}
+	return b, start, true
+}
+
+// PrependExternPrefix copies pView directly into the headroom before DataPtr
+// of a KindExternString prefix builder, decrementing Aux32 and advancing
+// ByteLen. Caller must ensure uint32(len(pView)) <= Aux32.
+func (h *Heap) PrependExternPrefix(ref Ref, pView string) {
+	es := (*ExternStringObj)(h.cage.ptrAt(ref))
+	n := uint32(len(pView))
+	buf, ok := h.externs.get(es.Extern).([]byte)
+	if !ok {
+		panic("heap: prefix builder missing byte backing")
+	}
+	start := int(es.Aux32) - int(n)
+	copy(buf[start:], pView)
+	es.Aux32 = uint32(start)
+	es.DataPtr = uint64(uintptr(unsafe.Pointer(&buf[start])))
+	es.ByteLen += n
+}
+
+// ReplaceExternPrefixBuf swaps the backing []byte slice of a KindExternString
+// prefix builder after growth, updating externTable's accounting, DataPtr,
+// Aux32 (headroom start), and ByteLen.
+func (h *Heap) ReplaceExternPrefixBuf(ref Ref, newBuf []byte, start int) {
+	es := (*ExternStringObj)(h.cage.ptrAt(ref))
+	if s := h.externs.slot(es.Extern); s != nil {
+		s.Data = newBuf
+		h.externs.updateBytes(s, uint64(cap(newBuf)))
+	}
+	es.DataPtr = uint64(uintptr(unsafe.Pointer(&newBuf[start])))
+	es.Aux32 = uint32(start)
+	es.ByteLen = uint32(len(newBuf) - start)
+}
+
 // SetInlineProp stores val into inline slot idx of an Object/Array/Exotic,
 // initializing any skipped slots in [Valn, idx) to Undefined so recycled-hole
 // bytes are never exposed to the collector, advancing Valn when needed,
