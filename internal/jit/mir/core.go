@@ -8719,7 +8719,7 @@ func (c *core) safepointAt(p int, atBlock bool) *abi.SafepointMap {
 	if atBlock {
 		return c.keepMap(c.safepointAtMode(p, true, false))
 	}
-	return c.mapAt(p, false, func() *abi.SafepointMap { return c.safepointAtMode(p, false, false) })
+	return c.mapAt(p, false, func() *abi.SafepointBuilder { return c.safepointAtMode(p, false, false) })
 }
 
 // refIv is an entry in core.refIvs's start-sorted implicit interval tree.
@@ -8899,7 +8899,7 @@ func (c *core) buildRefIvs() {
 
 // safepointAtMode is safepointAt, past p where across is set, in the map that
 // newMap gives.
-func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointMap {
+func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointBuilder {
 	if p < 0 || c.vpos == nil {
 		// No place of the allocation's: finishCalls refuses the call.
 		return nil
@@ -8921,7 +8921,7 @@ func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointMap {
 
 // mapValues names in m, the map of place p, the registers and the spill slots
 // of the values live there.
-func (c *core) mapValues(m *abi.SafepointMap, p int, atBlock, across bool) {
+func (c *core) mapValues(m *abi.SafepointBuilder, p int, atBlock, across bool) {
 	cur := c.blockAtPos(p)
 	var note *mapNote
 	if c.opts.PoisonSpills {
@@ -9002,11 +9002,11 @@ func (c *core) safepointForSaves(v *ssa.Value) *abi.SafepointMap {
 	if v == nil || v.ID >= len(c.vpos) {
 		return c.keepMap(c.savesMap(v))
 	}
-	return c.mapAt(c.vpos[v.ID], true, func() *abi.SafepointMap { return c.savesMap(v) })
+	return c.mapAt(c.vpos[v.ID], true, func() *abi.SafepointBuilder { return c.savesMap(v) })
 }
 
 // savesMap is safepointForSaves, in the map that newMap gives.
-func (c *core) savesMap(v *ssa.Value) *abi.SafepointMap {
+func (c *core) savesMap(v *ssa.Value) *abi.SafepointBuilder {
 	p := c.safePos
 	if v != nil && v.ID < len(c.vpos) && c.vpos[v.ID] >= 0 {
 		p = c.vpos[v.ID]
