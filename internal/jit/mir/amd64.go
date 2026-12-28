@@ -12523,9 +12523,10 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 				if v.Index == ir.TypeObject {
 					fn, obj = no, yes
 				}
-				c.a.CmpMem8(scratchC, c.enc.ObjectClass, c.enc.ClassFunction)
+				c.a.LoadU8(scratchA, scratchC, c.enc.ObjectClass)
+				c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassFunction), false)
 				c.a.Jcc(amd64.CondE, fn)
-				c.a.CmpMem8(scratchC, c.enc.ObjectClass, c.enc.ClassProxy)
+				c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassProxy), false)
 				guard.jump(amd64.CondE)
 				c.jumpTo(it, obj)
 			}
@@ -17472,7 +17473,11 @@ func (c *compiler) strictConst(v *ssa.Value, to *target) bool {
 		return true
 	}
 	w := c.gpr(x, scratchA)
-	c.heapCmpTag(w, scratchB, c.enc.TagString)
+	tmp := scratchA
+	if w == scratchA {
+		tmp = scratchB
+	}
+	c.heapCmpTag(w, tmp, c.enc.TagString)
 	c.a.Jcc(amd64.CondNE, no)
 	// Most comparisons end at the length, asked for before the string's
 	// address is made: a switch compares with each of its cases.

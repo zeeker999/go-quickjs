@@ -4006,19 +4006,13 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.heapCmpTag(w, a64A, c.enc.TagObject)
 		c.jumpIf(it, arm64.EQ)
 	case ir.TypeUndefined, ir.TypeFunction, ir.TypeObject:
-		c.a.ShiftImm(arm64.Lsr, a64A, w, 32, true)
 		switch v.Index {
 		case ir.TypeUndefined:
-			c.movImm(arm64.X27, c.enc.Undefined>>32)
-			c.a.Cmp(a64A, arm64.X27, true)
-			c.a.BCond(arm64.EQ, yes)
+			is(c.enc.Undefined)
 		case ir.TypeObject:
-			c.movImm(arm64.X27, c.enc.Null>>32)
-			c.a.Cmp(a64A, arm64.X27, true)
-			c.a.BCond(arm64.EQ, yes)
+			is(c.enc.Null)
 		}
-		c.movImm(arm64.X27, c.enc.TagObject>>32)
-		c.a.Cmp(a64A, arm64.X27, true)
+		c.heapCmpTag(w, a64A, c.enc.TagObject)
 		c.a.BCond(arm64.NE, no)
 		c.refToPtr(a64C, w)
 		c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
