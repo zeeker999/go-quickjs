@@ -9875,6 +9875,12 @@ func (c *compiler) awaitReady(v *ssa.Value, guard guardTo) {
 	c.a.Load(scratchB, regCtx, abi.OffJobCount)
 	c.a.CmpMem(scratchA, scratchB, 0, true)
 	guard.jump(amd64.CondNE)
+	if c.heapNoRef(v.Args[0]) {
+		d := c.gdst(v)
+		c.a.Op(amd64.Xor, d, d, false)
+		c.setG(v, d)
+		return
+	}
 	c.heapCmpTag(c.gpr(v.Args[0], scratchB), scratchB, c.enc.TagObject)
 	c.a.Setcc(amd64.CondE, scratchA)
 	c.a.MovZX8(scratchA, scratchA)

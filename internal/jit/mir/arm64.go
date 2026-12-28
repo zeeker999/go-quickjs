@@ -11892,6 +11892,12 @@ func (c *a64Compiler) awaitReady(v *ssa.Value, guard a64Guard) {
 	c.a.Load(a64B, a64B, 0)
 	c.a.Cmp(a64A, a64B, true)
 	guard.jump(arm64.NE)
+	if c.heapNoRef(v.Args[0]) {
+		d := c.gdst(v)
+		c.movImm(d, 0)
+		c.setG(v, d)
+		return
+	}
 	w := c.gpr(v.Args[0], a64B)
 	c.heapCmpTag(w, a64A, c.enc.TagObject)
 	d := c.gdst(v)
