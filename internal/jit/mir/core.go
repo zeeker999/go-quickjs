@@ -3889,7 +3889,7 @@ func (c *core) allocate() error {
 				kv = append(kv, v)
 				if keeps {
 					for _, a := range v.Args {
-						if a.Type == ssa.Source || a.Type == ssa.Ptr {
+						if trackedSource(a) {
 							c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), a)
 						}
 					}
@@ -3941,18 +3941,15 @@ func (c *core) allocate() error {
 			}
 			args := v.Args
 			if v.Op == ssa.OpKept && len(args) > 0 && isKeepCell(args[0]) {
-				if keeps {
-					c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), args[0])
-				}
 				args = args[1:]
 			}
 			isJoinCheck := v.Op == ssa.OpJoinCheck
 			for ai, a := range args {
 				if keeps {
-					if a.Type == ssa.Source || a.Type == ssa.Ptr {
+					if trackedSource(a) {
 						c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), a)
 					}
-					if isJoinCheck && a.Shadow != nil {
+					if isJoinCheck && a.Shadow != nil && trackedSource(a.Shadow) {
 						// The check reads it from there (joinCheck).
 						c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), a.Shadow)
 					}
@@ -5319,6 +5316,22 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	return nil
 }
 
+// trackedSource reports whether a is an ssa.Source value that colorKeeps may
+// ask sourceReads about: a source phi, or a held cell whose holder may come
+// from a keep cell.
+func trackedSource(a *ssa.Value) bool {
+	if a.Type != ssa.Source {
+		return false
+	}
+	switch a.Op {
+	case ssa.OpPhi:
+		return true
+	case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell, ssa.OpUpvalueCell:
+		return keepHeld(a)
+	}
+	return false
+}
+
 // sourceReads is, by value ID, the last place an operation reads what a
 // source -- a cell's address -- is the address of, or math.MaxInt32 where one
 // does in another block than the source's, at a block's end or through a phi;
@@ -5331,7 +5344,7 @@ func (c *core) sourceReads(pos []int) []int32 {
 	}
 	var todo []*ssa.Value // the phis read, whose arguments are then
 	use := func(x *ssa.Value, b *ssa.Block, p int) {
-		if x == nil || x.Type != ssa.Source && x.Type != ssa.Ptr || reads[x.ID] == math.MaxInt32 {
+		if x == nil || x.Type != ssa.Source || reads[x.ID] == math.MaxInt32 {
 			return
 		}
 		to := int32(math.MaxInt32)
