@@ -419,3 +419,90 @@ func TestFetchKeepsItsFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestHeapHostPromiseSecondSettlement verifies that once a host Promise has
+// been settled through Resolve, Reject, or RejectError, subsequent calls do
+// nothing—even after GC reclaims and reuses the original resolver slots—and
+// that a thenable whose getter re-enters settlement leaves the first result
+// intact.
+func TestHeapHostPromiseSecondSettlement(t *testing.T) {
+	t.Parallel()
+	r := quickjs.New()
+	defer r.Close()
+	ctx := context.Background()
+
+	// Bulk reuse check across repeated settlement and GC reuse.
+	var first, second []*quickjs.Promise
+	for range 1000 {
+		p := r.NewPromise()
+		if err := p.Resolve(42); err != nil {
+			t.Fatal(err)
+		}
+		first = append(first, p)
+	}
+	r.GC()
+	for range 1000 {
+		second = append(second, r.NewPromise())
+	}
+	for i, p := range first {
+		if err := p.Resolve(1000 + i); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Reject(2000 + i); err != nil {
+			t.Fatal(err)
+		}
+		p.RejectError(errors.New("late"))
+	}
+	for i, p := range second {
+		if v, err := p.Value().Await(ctx); !errors.Is(err, quickjs.ErrNeverSettles) {
+			t.Fatalf("second[%d] settled with %v, %v; want ErrNeverSettles", i, v, err)
+		}
+	}
+
+	// Mixed orders and RejectError.
+	p1 := r.NewPromise()
+	if err := p1.Resolve("first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p1.Resolve("second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p1.Reject("nope"); err != nil {
+		t.Fatal(err)
+	}
+	p1.RejectError(errors.New("nope"))
+	if v, err := p1.Value().Await(ctx); err != nil || v.String() != "first" {
+		t.Fatalf("p1 = %v, %v; want first, nil", v, err)
+	}
+
+	p2 := r.NewPromise()
+	if err := p2.Reject("err1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p2.Reject("err2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p2.Resolve("ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p2.Value().Await(ctx); err == nil || !strings.Contains(err.Error(), "err1") {
+		t.Fatalf("p2 err = %v, want err1", err)
+	}
+
+	// Thenable whose getter re-enters settlement while the first Resolve runs.
+	p3 := r.NewPromise()
+	if err := r.Set("reenter", func() {
+		_ = p3.Resolve("inner-resolve")
+		_ = p3.Reject("inner-reject")
+		p3.RejectError(errors.New("inner-error"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	thenable := mustEval(t, r, `({ get then() { reenter(); return function(res) { res("outer"); }; } })`)
+	if err := p3.Resolve(thenable); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := p3.Value().Await(ctx); err != nil || v.String() != "outer" {
+		t.Fatalf("p3 = %v, %v; want outer, nil", v, err)
+	}
+}

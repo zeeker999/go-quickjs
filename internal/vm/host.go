@@ -242,6 +242,7 @@ type HostPromise struct {
 	promiseRoot *heap.RootCell
 	resolveRoot *heap.RootCell
 	rejectRoot  *heap.RootCell
+	used        bool
 }
 
 // NewHostPromise returns a pending promise and the means to settle it.
@@ -271,6 +272,8 @@ func (h *HostPromise) settled() {
 		h.rt.ReleaseHostRoot(h.rejectRoot)
 		h.rejectRoot = nil
 	}
+	h.resolve = 0
+	h.reject = 0
 }
 
 // Value is the promise itself, which is what a host hands back to script.
@@ -279,21 +282,32 @@ func (h *HostPromise) Value() Value { return Obj(h.promise) }
 // Resolve settles the promise with a value. A thenable is adopted, so
 // resolving with another promise makes this one follow it.
 func (h *HostPromise) Resolve(v Value) {
+	if h.used {
+		return
+	}
+	h.used = true
 	defer h.rt.hostLeave(h.rt.frameDepth)
+	defer h.settled()
 	_, _ = h.rt.callObject(h.resolve, Undefined, []Value{v}, Undefined)
-	h.settled()
 }
 
 // Reject settles the promise with a reason.
 func (h *HostPromise) Reject(v Value) {
+	if h.used {
+		return
+	}
+	h.used = true
 	defer h.rt.hostLeave(h.rt.frameDepth)
+	defer h.settled()
 	_, _ = h.rt.callObject(h.reject, Undefined, []Value{v}, Undefined)
-	h.settled()
 }
 
 // RejectError rejects with an Error carrying the message of a Go error, which
 // is what a host operation that failed usually has to offer.
 func (h *HostPromise) RejectError(err error) {
+	if h.used {
+		return
+	}
 	h.Reject(h.rt.NewError("Error", err.Error()))
 }
 
