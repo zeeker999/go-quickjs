@@ -447,7 +447,7 @@ anchor DD 0x020 runtime.mallocScanTable
 anchor DF 0x010 runtime.gcphase
 
 config linux/amd64 plain
-anchor A  0x00f40 @0x6a8f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
+anchor A  0x00f40 @0x6a9f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor AN 0x00e80 @0x6ade80 github.com/go-quickjs/go-quickjs/internal/vm.(*atomTable).names
 anchor I  0x00700 @0x6af700 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).bigParts
 anchor E  0x00b40 @0x6beb40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).firstElem
@@ -763,7 +763,7 @@ anchor DD 0x020 runtime.mallocScanTable
 anchor DF 0x01c runtime.gcphase
 
 config linux/amd64 wasm
-anchor A  0x00f40 @0x6a9f40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
+anchor A  0x00f40 @0x6aaf40 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor AN 0x00e80 @0x6aee80 github.com/go-quickjs/go-quickjs/internal/vm.(*atomTable).names
 anchor I  0x00700 @0x6b0700 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).bigParts
 anchor E  0x00b40 @0x6bfb40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).firstElem
