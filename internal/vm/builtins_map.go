@@ -96,6 +96,11 @@ func (m *jsMap) entryVal(j int) Value {
 	return Value(*m.rt.refs.Slot(m.entriesRef, uint32(2*j+1)))
 }
 
+func (m *jsMap) entryPair(j int) (Value, Value) {
+	p := (*[2]Value)(unsafe.Pointer(m.rt.refs.Slot(m.entriesRef, uint32(2*j))))
+	return p[0], p[1]
+}
+
 func (m *jsMap) entryDeleted(j int) bool {
 	return m.entryKey(j).sameBits(deletedKey)
 }
@@ -339,7 +344,7 @@ func (m *jsMap) fillEntry(j int, k, v Value, h, slot uint32) {
 	}
 	pair := (*[2]Value)(unsafe.Add(unsafe.Pointer(hdr), heap.ValueArrayHdrSize+uintptr(at)*heap.ValueSize))
 	pair[0], pair[1] = k, v
-	if !k.isImm() || !v.isImm() {
+	if hdr.Flags&heap.ColorMask != heap.ColorYoung && (!k.isImm() || !v.isImm()) {
 		m.rt.heap.ElementBarrier(m.entriesRef, hdr, at) // the two lie on one card
 	}
 	if j < len(m.seqs) {
@@ -379,16 +384,17 @@ func (m *jsMap) rebuild() {
 		// The index will accept n/2 entries before its next growth.
 		// Reserve that many together to avoid copying the ordered list
 		// again while filling the new index.
+		m.index = make([]mapSlot, n)
 		if m.entriesCap < n/2 {
 			m.growEntries(n / 2)
+		} else {
+			m.rt.payloadResized(m.owner, m)
 		}
-		m.index = make([]mapSlot, n)
 		for _, s := range old {
 			if s.at != 0 {
 				m.place(s.hash, int(s.at-1))
 			}
 		}
-		m.rt.payloadResized(m.owner, m)
 		return
 	}
 	if n == len(m.index) {
@@ -397,8 +403,11 @@ func (m *jsMap) rebuild() {
 		m.index = make([]mapSlot, n)
 		m.rt.payloadResized(m.owner, m)
 	}
-	for j := 0; j < m.entriesLen; j++ {
-		m.place(m.hashAt(j), j)
+	if m.entriesRef != heap.RefNull {
+		_, slots := m.entriesHdrSlots()
+		for j := 0; j < m.entriesLen; j++ {
+			m.place(keyHash(m.rt, slots[2*j]), j)
+		}
 	}
 }
 
@@ -464,7 +473,7 @@ func (m *jsMap) set(r *Runtime, k, v Value) {
 		// Re-setting an existing key updates the value and keeps its position.
 		hdr, slots := m.entriesHdrSlots()
 		slots[2*j+1] = v
-		if !v.isImm() {
+		if hdr.Flags&heap.ColorMask != heap.ColorYoung && !v.isImm() {
 			m.rt.heap.ElementBarrier(m.entriesRef, hdr, uint32(2*j+1))
 		}
 		return
@@ -490,8 +499,8 @@ func (m *jsMap) delete(k Value) bool {
 	// Tombstone rather than remove, so that an iteration in progress keeps its
 	// position in the entry list. Neither deletedKey nor Undefined is a heap
 	// reference, so writing directly does not dirty a card.
-	*m.rt.heap.ValueArraySlotPtr(m.entriesRef, uint32(2*j)) = deletedKey.HeapValue()
-	*m.rt.heap.ValueArraySlotPtr(m.entriesRef, uint32(2*j+1)) = Undefined.HeapValue()
+	p := (*[2]Value)(unsafe.Pointer(m.rt.heap.ValueArraySlotPtr(m.entriesRef, uint32(2*j))))
+	p[0], p[1] = deletedKey, Undefined
 	m.size--
 	if dead := m.entriesLen - m.size; dead >= 16 && dead > m.size {
 		m.rebuild()
@@ -778,7 +787,8 @@ func (r *Runtime) initMapBuiltins() {
 		// requires the iteration to visit, or delete them.
 		var c mapCursor
 		for i := m.next(&c); i >= 0; i = m.next(&c) {
-			argv[0], argv[1], argv[2] = m.entryVal(i), m.entryKey(i), this
+			k, val := m.entryPair(i)
+			argv[0], argv[1], argv[2] = val, k, this
 			if _, err := rt.callDirect(cb, arg(args, 1), argv[:]); err != nil {
 				return Undefined, err
 			}
@@ -877,7 +887,8 @@ func (r *Runtime) initSetBuiltins() {
 		var argv [3]Value
 		var c mapCursor
 		for i := m.next(&c); i >= 0; i = m.next(&c) {
-			argv[0], argv[1], argv[2] = m.entryVal(i), m.entryKey(i), this
+			k, val := m.entryPair(i)
+			argv[0], argv[1], argv[2] = val, k, this
 			if _, err := rt.callDirect(cb, arg(args, 1), argv[:]); err != nil {
 				return Undefined, err
 			}
@@ -1124,7 +1135,7 @@ func (r *Runtime) mapIterStep(d *mapIterData) (Value, bool) {
 		d.done = true
 		return Undefined, false
 	}
-	k, v := d.m.entryKey(i), d.m.entryVal(i)
+	k, v := d.m.entryPair(i)
 	switch d.kind {
 	case mapIterKeys:
 		return k, true
@@ -1231,6 +1242,82 @@ func seedSet[_ any](r *Runtime, o Object, src Value, adder Object) error {
 // each occupied bucket is a distinct value, and collisions only lower the
 // count, so the table and the entries are made at once at the tier
 // ordinary growth must reach for them (jsMap's rebuild), never past it.
+// seedCache caches the entries header, slot slice, age flag, and seqs slice
+// across a bulk constructor seeding pass so per-entry probes avoid repeated
+// ValueArray header lookups and InitLen/seqs header stores.
+type seedCache struct {
+	m     *jsMap
+	hdr   *heap.ValueArrayHeader
+	slots []Value
+	seqs  []uint64
+	old   bool
+}
+
+func (sc *seedCache) refresh() {
+	if sc.m.entriesRef == heap.RefNull {
+		sc.hdr, sc.slots, sc.seqs, sc.old = nil, nil, nil, false
+		return
+	}
+	sc.hdr, sc.slots = sc.m.entriesHdrSlots()
+	sc.old = sc.hdr.Flags&heap.ColorMask != heap.ColorYoung
+	sc.seqs = sc.m.seqs[:sc.m.entriesCap]
+}
+
+func (sc *seedCache) flush() {
+	if sc.hdr != nil {
+		sc.hdr.InitLen = uint32(2 * sc.m.entriesLen)
+		sc.m.seqs = sc.seqs[:sc.m.entriesLen]
+	}
+}
+
+func (sc *seedCache) put(k, v Value, h uint32, replace bool) {
+	m := sc.m
+	if sc.hdr == nil {
+		m.add(k, v, h, 0)
+		sc.refresh()
+		return
+	}
+	mask := uint32(len(m.index) - 1)
+	slot := h & mask
+	for {
+		s := m.index[slot]
+		if s.at == 0 {
+			break
+		}
+		if s.hash == h {
+			j := int(s.at - 1)
+			stored := sc.slots[2*j]
+			if stored.sameBits(k) || equalKeyContent(m.rt, stored, k) {
+				if replace {
+					sc.slots[2*j+1] = v
+					if sc.old && !v.isImm() {
+						m.rt.heap.ElementBarrier(m.entriesRef, sc.hdr, uint32(2*j+1))
+					}
+				}
+				return
+			}
+		}
+		slot = (slot + 1) & mask
+	}
+	j := m.entriesLen
+	if j == m.entriesCap || j >= len(m.index)/2 {
+		sc.flush()
+		m.add(k, v, h, slot)
+		sc.refresh()
+		return
+	}
+	m.seq++
+	sc.slots[2*j] = k
+	sc.slots[2*j+1] = v
+	if sc.old && (!k.isImm() || !v.isImm()) {
+		m.rt.heap.ElementBarrier(m.entriesRef, sc.hdr, uint32(2*j))
+	}
+	sc.seqs[j] = m.seq
+	m.index[slot] = mapSlot{hash: h, at: int32(j + 1)}
+	m.entriesLen = j + 1
+	m.size++
+}
+
 func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 	var hashes [128]uint32
 	var occupied [4]uint64
@@ -1245,15 +1332,18 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 		occupied[h>>6&3] |= 1 << (h & 63)
 	}
 	reservePrefix[struct{}](m, occupied)
+	sc := seedCache{m: m}
+	sc.refresh()
 	for i, v := range elems[:n] {
 		v = canonicalKey(v)
-		seedEntry[struct{}](m, v, v, hashes[i], false)
+		sc.put(v, v, hashes[i], false)
 	}
 	for n < len(elems) && !isHole(elems[n]) {
 		v := canonicalKey(elems[n])
-		seedEntry[struct{}](m, v, v, keyHash(m.rt, v), false)
+		sc.put(v, v, keyHash(m.rt, v), false)
 		n++
 	}
+	sc.flush()
 	return n
 }
 
@@ -1280,7 +1370,7 @@ func seedEntry[_ any](m *jsMap, k, v Value, h uint32, replace bool) {
 			if stored.sameBits(k) || equalKeyContent(m.rt, stored, k) {
 				if replace {
 					slots[2*j+1] = v
-					if !v.isImm() {
+					if hdr.Flags&heap.ColorMask != heap.ColorYoung && !v.isImm() {
 						m.rt.heap.ElementBarrier(m.entriesRef, hdr, uint32(2*j+1))
 					}
 				}
@@ -1354,8 +1444,10 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 		occupied[h>>6&3] |= 1 << (h & 63)
 	}
 	reservePrefix[struct{}](m, occupied)
+	sc := seedCache{m: m}
+	sc.refresh()
 	for i := range n {
-		seedEntry[struct{}](m, pairs[i][0], pairs[i][1], hashes[i], true)
+		sc.put(pairs[i][0], pairs[i][1], hashes[i], true)
 	}
 	for n < len(elems) {
 		e := m.rt.denseEntry(elems[n])
@@ -1363,9 +1455,10 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 			break
 		}
 		k := canonicalKey(e[0])
-		seedEntry[struct{}](m, k, e[1], keyHash(m.rt, k), true)
+		sc.put(k, e[1], keyHash(m.rt, k), true)
 		n++
 	}
+	sc.flush()
 	return n
 }
 
