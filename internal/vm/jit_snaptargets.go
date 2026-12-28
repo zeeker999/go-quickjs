@@ -293,7 +293,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 					if jitRegCallKind(e) && e.cl != nil {
 						t.target(s, r, 0, e.cl, e.cl.reg, argc)
 					}
-				} else if method && argc >= 1 && e.callee != 0 && e.kind&^regCallMarks == regCallNative {
+				} else if method && e.callee != 0 && e.kind&^regCallMarks == regCallNative {
 					if fd := r.objFn(e.callee); fd != nil && fd.elemOp == elemPush {
 						pushes = true
 					}
