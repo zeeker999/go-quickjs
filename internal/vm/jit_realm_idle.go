@@ -113,6 +113,9 @@ func (r *Runtime) jitIdleLook(k *idleKeep) {
 		return
 	}
 	k.next = now + idleAge
+	if s != nil && s.inFlight() {
+		r.jitDrain()
+	}
 	live, idle := k.seen[:0], false
 	for _, x := range k.seen {
 		cc := x.cc.Value()
