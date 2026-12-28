@@ -506,3 +506,44 @@ func TestHeapHostPromiseSecondSettlement(t *testing.T) {
 		t.Fatalf("p3 = %v, %v; want outer, nil", v, err)
 	}
 }
+
+// TestHeapFinalizationQueuedDuringCleanup verifies that cells queued by a GC
+// triggered inside another cleanup callback stay traced in their registry
+// until delivery starts, rather than being pruned by the first drain's
+// pruneRegistries().
+func TestHeapFinalizationQueuedDuringCleanup(t *testing.T) {
+	t.Parallel()
+	r := quickjs.New()
+	defer r.Close()
+	if err := r.Set("collect", r.GC); err != nil {
+		t.Fatal(err)
+	}
+	mustEval(t, r, `
+		var log = [], tgt = {}, fr = new FinalizationRegistry(x => {
+			log.push(x.n);
+			if (x.n === 1) { tgt = null; collect(); }
+		});
+		fr.register({}, { n: 1 });
+		for (let i = 0; i < 1000; i++) fr.register(tgt, { n: 2 });
+		0
+	`)
+	r.GC()
+	if err := r.RunJobs(); err != nil {
+		t.Fatalf("first RunJobs: %v", err)
+	}
+	r.GC()
+	keep := make([]quickjs.Value, 3000)
+	for i := range keep {
+		keep[i] = r.NewObject()
+		if err := keep[i].Set("n", 99); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.RunJobs(); err != nil {
+		t.Fatalf("second RunJobs: %v", err)
+	}
+	if got := mustEval(t, r, "JSON.stringify([log.length, ...new Set(log)])").String(); got != "[1001,1,2]" {
+		t.Fatalf("log = %s, want [1001,1,2]", got)
+	}
+	runtime.KeepAlive(keep)
+}

@@ -104,11 +104,11 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 				continue
 			}
 			for _, c := range d.cells {
-				if c.unregistered || c.done {
+				if c.unregistered || c.queued {
 					continue
 				}
 				if c.target.IsHeapRef() && !isLive(c.target.HeapValue().Ref()) {
-					c.done = true
+					c.queued = true
 					c.target = Undefined
 					c.token = Undefined
 					c.hasTok = false

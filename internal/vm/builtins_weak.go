@@ -19,7 +19,7 @@ type finalizationCell struct {
 	token        Value
 	hasTok       bool
 	unregistered bool
-	done         bool
+	queued       bool
 }
 
 // finalizationData is a FinalizationRegistry's state.
@@ -164,6 +164,9 @@ func (r *Runtime) initWeakRefBuiltins() {
 		for _, c := range d.cells {
 			if c.hasTok && !c.token.IsUndefined() && rt.StrictEquals(c.token, token) {
 				c.unregistered = true
+				c.held = Undefined
+				c.token = Undefined
+				c.hasTok = false
 				removed = true
 				continue
 			}
@@ -194,7 +197,7 @@ func (r *Runtime) pruneRegistries() {
 		}
 		live := d.cells[:0]
 		for _, c := range d.cells {
-			if c.done || c.unregistered {
+			if c.unregistered {
 				continue
 			}
 			live = append(live, c)
