@@ -741,6 +741,7 @@ func armEmitWith(g *armGen) (*block, error) {
 			a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
 			a.NewLabel(), a.NewLabel(), a.NewLabel()
 		loadDenseElems(rS, rC, rD, r9, objSharedElems, typed)
+		a.Cbz(rD, typed, false)
 		a.Cmp(r8, r9, false)
 		a.BCond(HS, tryAppend)
 		a.AddLsl(rT, rC, r8, 3)
@@ -774,7 +775,6 @@ func armEmitWith(g *armGen) (*block, error) {
 			a.B(doStore)
 
 			a.Bind(tryAppend)
-			a.Cbz(rD, typed, false)
 			a.Cmp(r8, r9, false)
 			a.BCond(NE, g.exit)
 			a.AddImm(rK, rC, -int64(heapValueArrayHdrSize), true)

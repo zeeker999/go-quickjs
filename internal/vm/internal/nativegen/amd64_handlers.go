@@ -785,9 +785,11 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 			a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
 			a.NewLabel(), a.NewLabel(), a.NewLabel()
 		mayHaveElems(RSI, R9, objSharedElems, typed)
+		a.LoadU32(RDX, RSI, offArrElems)
+		a.Op(Test, RDX, RDX, false)
+		a.Jcc(CondE, typed)
 		a.CmpMem(R8, RSI, offArrLen, false)
 		a.Jcc(CondAE, tryAppend)
-		a.LoadU32(RDX, RSI, offArrElems)
 		a.Load(RCX, RDI, ncCageBase)
 		a.LeaIdx(RCX, RCX, RDX, 8, 0)
 		a.LoadIdx(R9, RCX, R8, 8, 0)
@@ -824,9 +826,6 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 			a.Jmp(doStore)
 
 			a.Bind(tryAppend)
-			a.LoadU32(RDX, RSI, offArrElems)
-			a.Op(Test, RDX, RDX, false)
-			a.Jcc(CondE, typed)
 			a.CmpMem(R8, RSI, offArrLen, false)
 			a.Jcc(CondNE, g.exit)
 			a.Load(RCX, RDI, ncCageBase)
