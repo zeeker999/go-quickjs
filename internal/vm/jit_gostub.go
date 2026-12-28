@@ -218,10 +218,10 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 // threw to the frame's handler (abi.GoCaught); Fail bytes past, where it
 // did not otherwise.
 func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok, rare bool) uintptr {
-	if !ok || rare || ctx.ViewOf != 0 {
+	if !ok || rare {
 		return jitStubDoneSlow(ctx, st, back, ok)
 	}
-	ctx.GoStatus = 0
+	ctx.GoStatus, ctx.GoLast = 0, 0
 	return back
 }
 
@@ -262,13 +262,13 @@ func jitStubDoneSlow(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok boo
 // (jitStubDone).
 func jitStubEnd(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) uintptr {
 	if ok {
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 		return back
 	}
 	if ctx.GoStatus == abi.GoCaught {
 		// What it threw is the frame's handler's (abi.GoCallState's
 		// Catch), asked only of a call Go did not make.
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 		return back + uintptr(int64(st.Catch))
 	}
 	return back + uintptr(int64(st.Fail))

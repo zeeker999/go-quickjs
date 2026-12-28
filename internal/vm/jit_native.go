@@ -3447,12 +3447,14 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 		h(r, jitWalkExit)
 	}
 	if ctx.ExitKind == abi.ExitReturn {
+		ctx.GoLast = 0
 		if jitLevelOf(ctx).Code()&abi.CodeKept != 0 || (ctx.In != 0 && ctx.Ins().Kept.Valid != 0) {
 			jitHeaderGone(ctx)
 		}
 		return 0, 0, ret, true, nil, false
 	}
 	next, pc, v, done, err, native = r.jitRegLeftOn(f, c, e, wb, ctx, ret)
+	ctx.GoLast = 0
 	// The header its exit kept, read here up to the frame's being whole
 	// for the interpreter, gone with the stretch: Go's next entry of the
 	// code makes the header anew. Not deferred: a panic's way out finds the

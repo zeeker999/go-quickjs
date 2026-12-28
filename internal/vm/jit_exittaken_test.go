@@ -27,7 +27,7 @@ func init() {
 		if f, ok := jitTopCalls.Load(r); ok {
 			f.(func(*abi.Context))(run)
 		}
-		if in := run.GoState != 0 && jitGoCallStateOf(run).Inline != 0; run.ExitKind == abi.ExitReturn && !in && !jitGoInline(run) {
+		if call := jitGoCallStateOf(run); run.ExitKind == abi.ExitReturn && (call == nil || call.Inline == 0) {
 			return 1
 		}
 		return st

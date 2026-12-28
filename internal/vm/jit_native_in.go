@@ -718,12 +718,12 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	}
 	switch {
 	case ok:
-		lv.GoStatus = 0
+		lv.GoStatus, lv.GoLast = 0, 0
 	case lv.GoStatus == abi.GoCaught && lv.GoLast != 0:
 		// The frame's handler's: on at the call's continuation there.
 		gs := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&lv.GoLast)))
 		lv.GoSite += uintptr(int64(gs.Catch))
-		lv.GoStatus = 0
+		lv.GoStatus, lv.GoLast = 0, 0
 	case fail != 0:
 		lv.GoSite += uintptr(int64(fail))
 	}
@@ -909,7 +909,7 @@ func (r *Runtime) jitLinkInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8,
 	n.topOK = 0
 	back := ctx.Ins().InLinkRet
 	ctx.Ins().InLinkRet = 0
-	ctx.GoState, ctx.GoStatus, ctx.FrameMap = 0, 0, 0
+	ctx.GoState, ctx.GoLast, ctx.GoStatus, ctx.FrameMap = 0, 0, 0, 0
 	if root := int(ctx.Ins().InRunAt) - 1; uint64(ctx.Ins().InShared) != js.ssaSharedGen && root >= 0 && root < len(js.regRuns) {
 		r.jitShareContexts(root, js.regRuns[root].f)
 	}

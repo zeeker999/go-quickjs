@@ -580,7 +580,7 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 func jitViewEnded(v *abi.Context) {
 	jitLevelOf(v).SetLive(0)
 	v.ViewOf = 0
-	v.FrameMap, v.GoState, v.CallState = 0, 0, 0
+	v.FrameMap, v.GoState, v.GoLast, v.CallState = 0, 0, 0, 0
 	v.Ret = 0
 	v.This, v.RetValue, v.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	v.GenSent = abi.GoArg{}

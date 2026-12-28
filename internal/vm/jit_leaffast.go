@@ -136,7 +136,7 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ok, host = jitHostCall(ctx), true
 	}
 	if ok && view == nil && (host || r == nil || r.jit == nil || r.jit.viewRunsUp == 0 || ctx.ViewOf != 0) {
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 		c2.C2Give()
 		return back
 	}
@@ -147,13 +147,13 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	to := back
 	switch {
 	case ok:
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 	case ctx.GoStatus == abi.GoCaught:
 		// What it threw is the frame's handler's: on at the call's
 		// continuation there (abi.GoCallState's Catch). Asked only of a
 		// call Go did not make, so that the calls it makes pay nothing
 		// for it.
-		ctx.GoStatus = 0
+		ctx.GoStatus, ctx.GoLast = 0, 0
 		to = back + uintptr(int64(st.Catch))
 	default:
 		to = back + uintptr(int64(fail))
