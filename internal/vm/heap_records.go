@@ -148,6 +148,14 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 			isRecordLive(heap.RecordShape, 0)
 			return
 		}
+		if s.side.info != nil && len(s.side.info.users) > 0 {
+			for _, u := range s.side.info.users {
+				if u != 0 {
+					isLive(heap.Ref(u))
+				}
+			}
+		}
+		return
 	}
 	if s.side != nil && s.side.info != nil && len(s.side.info.users) > 0 {
 		users := s.side.info.users
