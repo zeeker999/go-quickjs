@@ -234,7 +234,10 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 	e.val = v
 	// One barrier for both: they lie on one card, whose slots are a power of
 	// two, and one that is told of a store reads all of the store or the card.
-	h.ElementBarrier(m.tbl, va, uint32(2*i))
+	// Updating an existing entry with an immediate cannot add a heap reference.
+	if !had || !v.isImm() {
+		h.ElementBarrier(m.tbl, va, uint32(2*i))
+	}
 }
 
 func (m *weakMap) delete(r *Runtime, k Value) bool {
