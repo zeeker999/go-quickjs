@@ -417,7 +417,7 @@ const lookRecords = 32
 // list of the runtime's (SweepFilled). The last step passes by the clean ones.
 func (h *Heap) lookAhead(most time.Duration) bool {
 	m := &h.steps
-	start := time.Now()
+	start := h.stepNow()
 	h.busy = true
 	h.beginStep()
 	v := &Visitor{h: h, isMajor: true, stepping: true}
@@ -454,7 +454,7 @@ func (h *Heap) lookRecords(start time.Time, most time.Duration) bool {
 			s.looked = true
 			s.count()
 		}
-		if n++; test != 0 && n > test || test == 0 && n%lookRecords == 0 && time.Since(start) >= most {
+		if n++; test != 0 && n > test || test == 0 && n%lookRecords == 0 && h.stepNow().Sub(start) >= most {
 			return false
 		}
 	}
