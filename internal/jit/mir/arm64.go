@@ -2053,6 +2053,9 @@ func (c *a64Compiler) runCold(i int) {
 		var notStr arm64.Label
 		if it.flags != 0 {
 			notStr = c.a.NewLabel()
+			c.a.Op(arm64.Eor, a64C, wx, wy, true)
+			c.a.ShiftImm(arm64.Lsr, a64C, a64C, 32, true)
+			c.a.Cbnz(a64C, it.l3, true)
 			c.heapCmpTag(wx, a64C, c.enc.TagString)
 			c.a.BCond(arm64.NE, notStr)
 		}
@@ -3753,13 +3756,20 @@ func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.a.Bind(differ)
 	if v.Op == ssa.OpEqWord || v.Index == 1 {
 		// Strict === of unequal 64-bit words: equal only for +0/-0
-		// ((wx|wy)<<1 == 0) or two distinct-Ref Strings or HeapBigInts
-		// (same upper 32-bit tag, checked out of line).
+		// ((wx|wy)<<1 == 0) or two distinct-Ref Strings or HeapBigInts.
+		// All numbers, oddballs, and TagObject values are strictly below
+		// TagString, so only >= TagString jumps to the cold same-tag check.
 		sameTag := c.a.NewLabel()
 		c.addCold(a64Cold{kind: a64ColdEqStringUnits, v: v, l0: sameTag, l1: exit, l2: yes, l3: no, flags: 1})
-		c.a.Op(arm64.Eor, a64C, wx, wy, true)
-		c.a.ShiftImm(arm64.Lsr, a64C, a64C, 32, true)
-		c.a.Cbz(a64C, sameTag, true)
+		if c.enc.TagString < c.enc.TagHeapBigInt {
+			c.movImm(a64C, c.enc.TagString)
+			c.a.Cmp(wx, a64C, true)
+			c.a.BCond(arm64.HS, sameTag)
+		} else {
+			c.a.Op(arm64.Eor, a64C, wx, wy, true)
+			c.a.ShiftImm(arm64.Lsr, a64C, a64C, 32, true)
+			c.a.Cbz(a64C, sameTag, true)
+		}
 		c.a.Op(arm64.Orr, a64C, wx, wy, true)
 		c.a.Op(arm64.Adds, arm64.ZR, a64C, a64C, true)
 		c.jumpIf(t, arm64.EQ)
