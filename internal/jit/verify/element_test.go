@@ -99,8 +99,11 @@ func elementAccess(code []byte, read bool) (n int, err error) {
 		switch {
 		case in.Op == x86asm.LEA:
 			return n, fmt.Errorf("an address made: %v", in)
-		case in.Op == x86asm.JAE && last.Op == x86asm.CMP:
+		case (in.Op == x86asm.JAE || in.Op == x86asm.JBE) && last.Op == x86asm.CMP:
 			if at == loaded {
+				if in.Op != x86asm.JAE {
+					return n, fmt.Errorf("unexpected comparison jump after load: %v", in)
+				}
 				if r, ok := last.Args[0].(x86asm.Reg); !ok || r != value {
 					return n, fmt.Errorf("what is compared after the load is not what was loaded: %v", last)
 				}

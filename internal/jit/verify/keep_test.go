@@ -438,7 +438,7 @@ func TestPropertyReturnLoads(t *testing.T) {
 			var gotVal bool
 			for _, ins := range stretch(mc, i) {
 				disp, ok := ins.Args[1].(x86asm.Mem)
-				if !ok || ins.Op != x86asm.MOV || disp.Base != x86asm.RCX || disp.Disp < 8 {
+				if !ok || ins.Op != x86asm.MOV || disp.Base != x86asm.RAX || disp.Disp < 8 {
 					continue
 				}
 				if ins.Args[0] == x86asm.RAX && disp.Disp%8 == 0 {
