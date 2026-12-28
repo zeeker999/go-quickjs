@@ -12,6 +12,7 @@ const StrFlagBuilding = 1 << 3
 // Offsets of the engine-heap Context fields for mir/baseline emitters.
 const (
 	OffCageBase       = int32(unsafe.Offsetof(Context{}.CageBase))
+	OffObjCageBase    = int32(unsafe.Offsetof(Context{}.ObjCageBase))
 	OffAllocCursor    = int32(unsafe.Offsetof(Context{}.AllocCursor))
 	OffAllocLimit     = int32(unsafe.Offsetof(Context{}.AllocLimit))
 	OffRememberObj    = int32(unsafe.Offsetof(Context{}.RememberObj))
@@ -160,11 +161,11 @@ func (m *SafepointMap) extraWords() (spill, raw []uint64) {
 // SafepointBuilder is a reusable mutable builder for constructing compact
 // SafepointMap values.
 type SafepointBuilder struct {
-	RegMask      uint32
-	RawRefMask   uint32
-	SpillMask    uint64
-	RawSpillMask uint64
-	SpillWords   []uint64
+	RegMask       uint32
+	RawRefMask    uint32
+	SpillMask     uint64
+	RawSpillMask  uint64
+	SpillWords    []uint64
 	RawSpillWords []uint64
 }
 

@@ -51,8 +51,8 @@ func (c *compiler) valueToPtr(dst, val amd64.Reg) {
 // objectAddr puts in dst the address of the object word is, a Value's whole
 // word whose tag the code has checked: the tag, shifted out of the sum as the
 // reference is shifted to its address, comes off with the cage's base in one
-// constant. dst may be word's register; it uses scratchB then, and touches
-// the flags.
+// constant (Context.ObjCageBase). dst may be word's register; it touches the
+// flags.
 func (c *compiler) objectAddr(dst, word amd64.Reg) {
 	if c.enc.CheckRefs {
 		// As checkRef: no other tag, and no reference 0.
@@ -74,14 +74,12 @@ func (c *compiler) objectAddr(dst, word amd64.Reg) {
 		c.valueToPtr(dst, word)
 		return
 	}
-	base := c.enc.CageBase - c.enc.TagObject<<3
 	if dst == word {
 		c.a.ShiftImm(amd64.Shl, dst, 3, true)
-		c.movImm(scratchB, base)
-		c.a.Op(amd64.Add, dst, scratchB, true)
+		c.a.AddMem(dst, regCtx, abi.OffObjCageBase)
 		return
 	}
-	c.movImm(dst, base)
+	c.a.Load(dst, regCtx, abi.OffObjCageBase)
 	c.a.LeaIdx(dst, dst, word, 8, 0)
 }
 
