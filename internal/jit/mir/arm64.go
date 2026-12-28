@@ -14837,8 +14837,12 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			fail.jump(arm64.NE)
 			c.elementPtr(fail)
 		}
-		c.boxF64(c.fpr(arg(2), a64F0), a64B)
-		c.a.Store(a64A, c.enc.NumOffset, a64B)
+		if x := arg(2); exactF64(x) {
+			c.a.StoreF(a64A, c.enc.NumOffset, c.fpr(x, a64F0))
+		} else {
+			c.boxF64(c.fpr(x, a64F0), a64B)
+			c.a.Store(a64A, c.enc.NumOffset, a64B)
+		}
 		c.a.Bind(done)
 	case ssa.OpBoxF64:
 		d := c.gdst(v)

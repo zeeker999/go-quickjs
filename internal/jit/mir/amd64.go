@@ -16153,16 +16153,13 @@ func (c *compiler) freshCell(array *ssa.Value, fail guardTo) {
 	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	fail.jump(amd64.CondE)
 	c.refToPtr(scratchB, refB)
-	c.a.LoadU32(scratchC, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
-	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+	c.a.CmpMem(scratchA, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
 	fail.jump(amd64.CondAE)
-	c.a.Lea(scratchC, scratchA, 1)
-	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
-	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	p = c.addr(array, scratchB)
-	c.a.Store32(p, c.enc.ArrLen, scratchC)
-	c.a.Store32(p, c.enc.ArrArrayLen, scratchC)
+	c.a.Lea(scratchA, scratchA, 1)
+	c.a.Store32(p, c.enc.ArrLen, scratchA)
+	c.a.Store32(p, c.enc.ArrArrayLen, scratchA)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, -8)
 }
 
 // guardFor is a guard of v's for code that may keep it: a jump to the stub
@@ -16952,15 +16949,23 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// The new cell holds a hole: writing the number's word is all,
 			// as for an existing numeric element.
 			c.freshCell(arg(0), fail)
-			c.boxF64(c.xmm(arg(2), xScratch0), scratchB)
-			c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+			if x := arg(2); exactF64(x) {
+				c.a.StoreSD(scratchA, c.enc.NumOffset, c.xmm(x, xScratch0))
+			} else {
+				c.boxF64(c.xmm(x, xScratch0), scratchB)
+				c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+			}
 		} else {
 			// Shared elements (FlagShared) are Go's to copy before the store.
 			p := c.addr(arg(0), scratchC)
 			c.a.TestMem8(p, c.enc.ObjectFlags, c.enc.FlagShared)
 			fail.jump(amd64.CondNE)
 			at := c.elementPtr(p, arg(1), fail)
-			c.boxF64(c.xmm(arg(2), xScratch0), scratchB)
+			if x := arg(2); exactF64(x) {
+				c.a.MovQFromX(scratchB, c.xmm(x, xScratch0))
+			} else {
+				c.boxF64(c.xmm(x, xScratch0), scratchB)
+			}
 			c.elementStore(at)
 		}
 		c.a.Bind(done)
