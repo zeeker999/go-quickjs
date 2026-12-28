@@ -1700,11 +1700,11 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		d := c.fdst(it.v)
 		if d != a64F0 {
-			c.typedRead(it.v, it.l1, false, d)
+			c.typedRead(it.v, it.l1, false, false, d)
 			break
 		}
 		fromTyped := c.a.NewLabel()
-		c.typedRead(it.v, fromTyped, false, a64F0)
+		c.typedRead(it.v, fromTyped, false, false, a64F0)
 		c.a.Bind(fromTyped)
 		c.setF(it.v, a64F0)
 		c.a.B(it.l1)
@@ -1760,7 +1760,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		again := c.a.NewLabel()
 		c.a.Bind(again)
-		c.typedWrite(it.v, it.l1, it.l2, again, false, false)
+		c.typedWrite(it.v, it.l1, it.l2, again, false, false, false)
 	case a64ColdElemStoreTyped:
 		// A typed array's element: a number stored natively, as amd64's.
 		x := it.v.Args[2]
@@ -1778,7 +1778,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Cmp(tw, a64B, true)
 		c.a.BCond(arm64.HS, it.l2)
 		c.a.FMovToF(a64F2, tw)
-		c.typedWrite(it.v, it.l1, it.l2, again, true, false)
+		c.typedWrite(it.v, it.l1, it.l2, again, true, false, false)
 	case a64ColdElemStoreBarrier:
 		// As amd64's: the element's address in a64A.
 		c.a.Bind(it.l0)
@@ -13629,8 +13629,8 @@ func (c *a64Compiler) typedArrayPtr(array *ssa.Value, typed arm64.Label) {
 // a number compiled for a typed array's element type, from OpIndexedOf,
 // is an Array, as amd64's. It uses B.
 func (c *a64Compiler) arrayClass(of *ssa.Value, array arm64.Label) {
-	c.refToPtr(a64B, c.gpr(of, a64B))
-	c.a.LoadU8(a64B, a64B, c.enc.ObjectClass)
+	c.refToPtr(a64C, c.gpr(of, a64C))
+	c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
 	c.a.CmpImm(a64B, int64(c.enc.ClassArray), false)
 	c.a.BCond(arm64.EQ, array)
 }
@@ -13649,7 +13649,7 @@ func (c *a64Compiler) typedClass(array *ssa.Value, fail a64Guard) {
 // store, with the byte after it. It uses A, B, C, D and F1. Once Go has
 // made the view's copy anew, it starts again at again, if not nil, as
 // amd64's.
-func (c *a64Compiler) typedElement(array, key *ssa.Value, store bool, fail a64Guard, again *arm64.Label) {
+func (c *a64Compiler) typedElement(array, key *ssa.Value, store, havePtr bool, fail a64Guard, again *arm64.Label) {
 	if c.enc.TypedEpoch == 0 {
 		// An encoding with no typed arrays.
 		if to, ok := fail.label(); ok {
@@ -13659,13 +13659,30 @@ func (c *a64Compiler) typedElement(array, key *ssa.Value, store bool, fail a64Gu
 	}
 	stale := c.a.NewLabel()
 	var retry arm64.Label
-	if again != nil {
-		retry = *again
+	if havePtr {
+		body := c.a.NewLabel()
+		if again != nil {
+			retry = *again
+		} else {
+			retry = c.a.NewLabel()
+		}
+		c.cold = append(c.cold, func() {
+			c.a.Bind(retry)
+			c.refToPtr(a64C, c.gpr(array, a64C))
+			c.a.B(body)
+		})
+		c.a.Bind(body)
+		c.a.Load(a64C, a64C, c.enc.ObjectData)
+		c.a.Load(a64C, a64C, c.enc.ExternSlotData+8)
 	} else {
-		retry = c.a.NewLabel()
-		c.a.Bind(retry)
+		if again != nil {
+			retry = *again
+		} else {
+			retry = c.a.NewLabel()
+			c.a.Bind(retry)
+		}
+		c.heapExoticData(a64C, c.gpr(array, a64C))
 	}
-	c.heapExoticData(a64C, c.gpr(array, a64C))
 	c.typedView(a64C, a64B, a64D, stale, fail)
 	// The key an integer -- FCMP of NaN is unordered, not equal -- below
 	// the length, compared unsigned.
@@ -13869,15 +13886,17 @@ func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm
 
 // typedRead reads a typed array's element into d, as amd64's: inline
 // for the one element type its site met, if hot.
-func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot bool, d arm64.FReg) {
+func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot, havePtr bool, d arm64.FReg) {
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	slow := stub
 	if c.enc.CallGo != 0 {
 		slow = c.a.NewLabel()
 	}
 	again := c.a.NewLabel()
-	c.a.Bind(again)
-	c.typedElement(v.Args[0], v.Args[1], false, a64GuardLabel(c, slow), &again)
+	if !havePtr {
+		c.a.Bind(again)
+	}
+	c.typedElement(v.Args[0], v.Args[1], false, havePtr, a64GuardLabel(c, slow), &again)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
 		c.typedReadGeneric(v, done, slow, again, stub, d)
@@ -13983,9 +14002,9 @@ func (c *a64Compiler) typedWriteGeneric(v *ssa.Value, done, slow, again arm64.La
 // The value is in F2 if inF2, else where fpr finds v's value operand;
 // again is where the store may start again, F2 made again there by the
 // caller where inF2.
-func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, inF2, hot bool) {
+func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, inF2, hot, havePtr bool) {
 	fail := a64GuardLabel(c, slow)
-	c.typedElement(v.Args[0], v.Args[1], true, fail, &again)
+	c.typedElement(v.Args[0], v.Args[1], true, havePtr, fail, &again)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
 		c.typedWriteGeneric(v, done, slow, again, inF2)
@@ -14776,7 +14795,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
 			c.arrayClass(arg(0), typed)
-			c.typedRead(v, done, true, a64F0)
+			c.typedRead(v, done, true, true, a64F0)
 			c.a.Bind(done)
 			c.addCold(a64Cold{kind: a64ColdElemReadArray, l0: typed, l1: done, v: v})
 			c.setF(v, a64F0)
@@ -14822,8 +14841,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			// inline, an Array's out of line.
 			again := c.a.NewLabel()
 			c.arrayClass(arg(0), typed)
-			c.a.Bind(again)
-			c.typedWrite(v, done, slow, again, false, true)
+			c.typedWrite(v, done, slow, again, false, true, true)
 			c.addCold(a64Cold{kind: a64ColdElemWriteArray, l0: typed, l1: done, l2: slow, v: v})
 			c.a.Bind(done)
 			break
