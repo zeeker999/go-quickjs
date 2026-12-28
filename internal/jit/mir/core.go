@@ -2164,12 +2164,9 @@ func (c *core) findLazy() error {
 	// The registers past the parameters the code reads in memory, found in
 	// the same walk (layRegHomes).
 	homes := c.homesBegin()
-	// An int32's conversion only lazy boxes use is made by none (i32Boxed):
-	// boxUses counts such uses, allocated only when a lazy BoxF64(I32ToF64)
-	// or constant element key appears, and boxCands lists the candidates
-	// in the workspace, each once.
-	var boxUses []int32
-	var boxCands []*ssa.Value
+	// An int32's conversion or constant element key that only lazy boxes or
+	// element accesses use is made by none (i32Boxed, constIndex): decrement
+	// uses directly and mark the value lazy once no other use remains.
 	for _, b := range f.Blocks {
 		for i, v := range b.Values {
 			switch v.Op {
@@ -2223,11 +2220,8 @@ func (c *core) findLazy() error {
 				if flags[v.ID]&lazyUsed == 0 {
 					c.lazy[v.ID] = true
 					if x := v.Args[0]; x.Op == ssa.OpI32ToF64 {
-						if boxUses == nil {
-							boxUses = c.int32s(n)
-						}
-						if boxUses[x.ID]++; boxUses[x.ID] == 1 {
-							boxCands = c.appendValue(boxCands, x)
+						if uses[x.ID]--; uses[x.ID] == 0 {
+							c.lazy[x.ID] = true
 						}
 					}
 				}
@@ -2237,11 +2231,8 @@ func (c *core) findLazy() error {
 				// call of Go takes as its bits (keyBits).
 				if x := v.Args[1]; x.Op == ssa.OpConstF64 {
 					if _, ok := constIndex(x); ok {
-						if boxUses == nil {
-							boxUses = c.int32s(n)
-						}
-						if boxUses[x.ID]++; boxUses[x.ID] == 1 {
-							boxCands = c.appendValue(boxCands, x)
+						if uses[x.ID]--; uses[x.ID] == 0 {
+							c.lazy[x.ID] = true
 						}
 					}
 				}
@@ -2269,11 +2260,6 @@ func (c *core) findLazy() error {
 			case ssa.OpCall, ssa.OpTailSelf, ssa.OpAwaitReady:
 				c.noteHeaderOp(v)
 			}
-		}
-	}
-	for _, x := range boxCands {
-		if boxUses[x.ID] == uses[x.ID] {
-			c.lazy[x.ID] = true
 		}
 	}
 	c.layRegHomes(homes)
