@@ -3875,10 +3875,20 @@ func (c *a64Compiler) arrayOf(v *ssa.Value, guard a64Guard) {
 }
 
 // instanceOf is amd64's: whether its value has the object its second
-// argument is among its prototypes (OpInstanceOf). It uses A, B and C.
+// argument is among its prototypes (OpInstanceOf). It uses A, B, C, D and X27.
 func (c *a64Compiler) instanceOf(v *ssa.Value, guard a64Guard, to *a64Target) {
 	a := v.Args[0]
-	no, loop := c.a.NewLabel(), c.a.NewLabel()
+	if a.Shadow == nil && c.origin.At(a) < 0 {
+		// A primitive, never an instance.
+		if to != nil {
+			c.jumpTo(*to, to.no)
+			return
+		}
+		c.movImm(a64B, 0)
+		c.setG(v, a64B)
+		return
+	}
+	no, yes, have, loop := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	if to != nil {
 		no = to.no
 	}
@@ -3888,16 +3898,38 @@ func (c *a64Compiler) instanceOf(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
 	c.a.CmpImm(a64C, 0, true)
 	guard.jump(arm64.EQ)
-	p := c.gpr(v.Args[1], a64A)
-	c.a.Bind(loop)
 	c.refToPtr(a64B, a64C)
-	c.a.LoadU8(a64B, a64B, c.enc.ObjectClass)
-	c.a.CmpImm(a64B, int64(c.enc.ClassProxy), false)
+	p := c.gpr(v.Args[1], a64A)
+	c.a.Load(arm64.X27, a64Ctx, abi.OffShapeTable)
+	c.a.Bind(loop)
+	c.a.LoadU8(a64C, a64B, c.enc.ObjectClass)
+	c.a.CmpImm(a64C, int64(c.enc.ClassProxy), false)
 	guard.jump(arm64.EQ)
-	c.loadProto(a64C, a64C)
+	if c.enc.FlagPoly != 0 {
+		poly := c.a.NewLabel()
+		c.a.LoadU8(a64C, a64B, c.enc.ObjectFlags+1)
+		c.a.TstImm(a64C, uint64(c.enc.FlagPoly), false)
+		c.a.BCond(arm64.NE, poly)
+		c.cold = append(c.cold, func() {
+			// Slot 0 holds Obj(proto) or Null (whose low 32 bits are 0 == RefNull).
+			c.a.Bind(poly)
+			c.heapObjPropsPtr(a64C, a64B)
+			c.a.LoadU32(a64C, a64C, 0)
+			c.a.B(have)
+		})
+	}
+	c.a.LoadU32(a64C, a64B, c.enc.HeaderAux32)
+	c.a.AddLsl(a64D, arm64.X27, a64C, 3)
+	c.a.Load(a64C, a64D, 0)
 	c.a.Cbz(a64C, no, true)
+	c.a.LoadU32(a64C, a64C, c.enc.ShapeProto)
+	c.a.Bind(have)
 	c.a.Cmp(a64C, p, false) // the references, the value's low 32 bits
-	c.a.BCond(arm64.NE, loop)
+	c.a.BCond(arm64.EQ, yes)
+	c.a.Cbz(a64C, no, false)
+	c.refToPtr(a64B, a64C)
+	c.a.B(loop)
+	c.a.Bind(yes)
 	if to != nil {
 		c.jumpTo(*to, to.yes)
 		return
