@@ -50,7 +50,7 @@ func (c *cage) keep() bool {
 	keptCages.Lock()
 	full := len(keptCages.cages) >= maxKeptCages
 	keptCages.Unlock()
-	if full || c.hooks.decommit(c.mem[c.stackFloor:]) != nil {
+	if full || osDecommit(c.mem[c.stackFloor:]) != nil {
 		return false
 	}
 	clear(ch.mem[:used])
@@ -64,12 +64,12 @@ func (c *cage) keep() bool {
 		chunkReady:   true,
 	}
 	k.start()
-	k.owner.set.count(false)
 	keptCages.Lock()
 	defer keptCages.Unlock()
 	if len(keptCages.cages) >= maxKeptCages {
 		return false
 	}
+	k.owner.set.count(false)
 	keptCages.cages = append(keptCages.cages, keptCage{cage: k})
 	if !keptCages.aging {
 		keptCages.aging = true
