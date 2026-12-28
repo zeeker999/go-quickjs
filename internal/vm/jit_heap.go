@@ -706,43 +706,36 @@ func sweepPropSeenWeak(seen *propSeen, isMajor bool, isLive func(heap.Ref) bool,
 		seen.entries[i] = propCache{}
 	}
 	seen.n = uint8(n)
-	if len(seen.deep) > 0 {
-		kept := seen.deep[:0]
-		for _, d := range seen.deep {
-			if sweepJITDeadShape(d.from, isMajor, isRecordLive) || sweepJITDeadShape(d.next, isMajor, isRecordLive) || sweepJITDeadObj(d.proto, isLive) {
-				changed = true
-				continue
-			}
-			kept = append(kept, d)
+	// A snapshot's copy of the site shares these with it, which a worker reads
+	// (jitCopyCaches).
+	var c bool
+	seen.deep, c = sweptApart(seen.deep, func(d *jitDeepSeen) bool {
+		return sweepJITDeadShape(d.from, isMajor, isRecordLive) || sweepJITDeadShape(d.next, isMajor, isRecordLive) || sweepJITDeadObj(d.proto, isLive)
+	})
+	changed = changed || c
+	seen.reads, c = sweptApart(seen.reads, func(d *jitDeepRead) bool { return sweepJITDeepReadDead(d, isMajor, isLive, isRecordLive) })
+	changed = changed || c
+	seen.accessors, c = sweptApart(seen.accessors, func(a *jitAccessorCase) bool { return sweepJITAccessorDead(a, isMajor, isLive, isRecordLive) })
+	return changed || c
+}
+
+// sweptApart is l without what dead says is, and whether that was any: in an
+// array of its own then, with nothing written into l's, which others may read.
+func sweptApart[T any](l []T, dead func(*T) bool) ([]T, bool) {
+	for i := range l {
+		if !dead(&l[i]) {
+			continue
 		}
-		clear(seen.deep[len(kept):])
-		seen.deep = kept
-	}
-	if len(seen.reads) > 0 {
-		kept := seen.reads[:0]
-		for i := range seen.reads {
-			if sweepJITDeepReadDead(&seen.reads[i], isMajor, isLive, isRecordLive) {
-				changed = true
-				continue
+		var kept []T
+		kept = append(kept, l[:i]...)
+		for j := i + 1; j < len(l); j++ {
+			if !dead(&l[j]) {
+				kept = append(kept, l[j])
 			}
-			kept = append(kept, seen.reads[i])
 		}
-		clear(seen.reads[len(kept):])
-		seen.reads = kept
+		return kept, true
 	}
-	if len(seen.accessors) > 0 {
-		kept := seen.accessors[:0]
-		for i := range seen.accessors {
-			if sweepJITAccessorDead(&seen.accessors[i], isMajor, isLive, isRecordLive) {
-				changed = true
-				continue
-			}
-			kept = append(kept, seen.accessors[i])
-		}
-		clear(seen.accessors[len(kept):])
-		seen.accessors = kept
-	}
-	return changed
+	return l, false
 }
 
 // sweepJITLearnedPropWeak evicts dead shapes and engine-heap objects from l's
@@ -886,15 +879,7 @@ func sweepJITLearnedPropWeak(l *jitLearned, isMajor bool, isLive func(heap.Ref) 
 		}
 	}
 	if isMajor && len(l.stepResults) > 0 {
-		kept := l.stepResults[:0]
-		for _, sr := range l.stepResults {
-			if sweepJITDeadShape(sr.shape, isMajor, isRecordLive) {
-				continue
-			}
-			kept = append(kept, sr)
-		}
-		clear(l.stepResults[len(kept):])
-		l.stepResults = kept
+		l.stepResults, _ = sweptApart(l.stepResults, func(x *jitStepResult) bool { return sweepJITDeadShape(x.shape, isMajor, isRecordLive) })
 	}
 }
 
