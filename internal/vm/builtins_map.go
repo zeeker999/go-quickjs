@@ -83,6 +83,11 @@ type jsMap struct {
 
 func newJSMap(rt *Runtime) *jsMap { return &jsMap{rt: rt} }
 
+func (m *jsMap) entriesHdrSlots() (*heap.ValueArrayHeader, []Value) {
+	hdr := (*heap.ValueArrayHeader)(m.rt.refs.Ptr(m.entriesRef))
+	return hdr, unsafe.Slice((*Value)(unsafe.Add(unsafe.Pointer(hdr), heap.ValueArrayHdrSize)), 2*m.entriesCap)
+}
+
 func (m *jsMap) entryKey(j int) Value {
 	return Value(*m.rt.refs.Slot(m.entriesRef, uint32(2*j)))
 }
@@ -259,6 +264,7 @@ func (m *jsMap) find(k Value, h uint32) (int, uint32) {
 		return -1, 0
 	}
 	mask := uint32(len(m.index) - 1)
+	var slots []Value
 	for i := h & mask; ; i = (i + 1) & mask {
 		s := m.index[i]
 		if s.at == 0 {
@@ -267,8 +273,11 @@ func (m *jsMap) find(k Value, h uint32) (int, uint32) {
 		if s.hash != h {
 			continue
 		}
+		if slots == nil {
+			_, slots = m.entriesHdrSlots()
+		}
 		j := int(s.at - 1)
-		stored := m.entryKey(j)
+		stored := slots[2*j]
 		if stored.sameBits(k) || equalKeyContent(m.rt, stored, k) {
 			// A deleted entry's key matches nothing.
 			return j, 0
@@ -453,7 +462,11 @@ func (m *jsMap) set(r *Runtime, k, v Value) {
 	j, slot := m.find(k, h)
 	if j >= 0 {
 		// Re-setting an existing key updates the value and keeps its position.
-		r.heap.StoreElem(m.entriesRef, uint32(2*j+1), v.HeapValue())
+		hdr, slots := m.entriesHdrSlots()
+		slots[2*j+1] = v
+		if !v.isImm() {
+			m.rt.heap.ElementBarrier(m.entriesRef, hdr, uint32(2*j+1))
+		}
 		return
 	}
 	m.add(k, v, h, slot)
@@ -1251,17 +1264,25 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 func seedEntry[_ any](m *jsMap, k, v Value, h uint32, replace bool) {
 	mask := uint32(len(m.index) - 1)
 	slot := h & mask
+	var hdr *heap.ValueArrayHeader
+	var slots []Value
 	for {
 		s := m.index[slot]
 		if s.at == 0 {
 			break
 		}
 		if s.hash == h {
+			if slots == nil {
+				hdr, slots = m.entriesHdrSlots()
+			}
 			j := int(s.at - 1)
-			stored := m.entryKey(j)
+			stored := slots[2*j]
 			if stored.sameBits(k) || equalKeyContent(m.rt, stored, k) {
 				if replace {
-					m.rt.heap.StoreElem(m.entriesRef, uint32(2*j+1), v.HeapValue())
+					slots[2*j+1] = v
+					if !v.isImm() {
+						m.rt.heap.ElementBarrier(m.entriesRef, hdr, uint32(2*j+1))
+					}
 				}
 				return
 			}
@@ -1317,6 +1338,7 @@ func (r *Runtime) denseEntry(item Value) []Value {
 // key changes the value at its original position.
 func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 	var hashes [128]uint32
+	var pairs [128][2]Value
 	var occupied [4]uint64
 	n := min(len(elems), len(hashes))
 	for i, item := range elems[:n] {
@@ -1325,15 +1347,15 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 			n = i
 			break
 		}
-		h := keyHash(m.rt, canonicalKey(e[0]))
+		k := canonicalKey(e[0])
+		h := keyHash(m.rt, k)
 		hashes[i] = h
+		pairs[i] = [2]Value{k, e[1]}
 		occupied[h>>6&3] |= 1 << (h & 63)
 	}
 	reservePrefix[struct{}](m, occupied)
-	for i, item := range elems[:n] {
-		e := m.rt.headElems(m.rt.head(item.Object()))
-		k := canonicalKey(e[0])
-		seedEntry[struct{}](m, k, e[1], hashes[i], true)
+	for i := range n {
+		seedEntry[struct{}](m, pairs[i][0], pairs[i][1], hashes[i], true)
 	}
 	for n < len(elems) {
 		e := m.rt.denseEntry(elems[n])
