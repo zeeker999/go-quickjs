@@ -2066,8 +2066,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.stringBytes(it.l1, it.l2, it.l3)
 		if it.flags != 0 {
 			c.a.Bind(notStr)
-			c.a.MovImm(a64D, c.enc.TagHeapBigInt>>32)
-			c.a.Cmp(a64C, a64D, true)
+			c.heapCmpShiftedTag(wx, a64C, c.enc.TagString, c.enc.TagHeapBigInt)
 			c.a.BCond(arm64.EQ, it.l1)
 			c.a.B(it.l3)
 		}
@@ -12631,8 +12630,7 @@ func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 	c.a.LoadU32(a64C, a64C, c.enc.StrLength)
 	c.a.B(have)
 	c.a.Bind(array)
-	c.a.MovImm(arm64.X27, c.enc.TagObject>>32)
-	c.a.Cmp(a64B, arm64.X27, true)
+	c.heapCmpShiftedTag(w, a64B, c.enc.TagString, c.enc.TagObject)
 	guard.jump(arm64.NE)
 	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
 	c.refToPtr(a64A, a64C)
