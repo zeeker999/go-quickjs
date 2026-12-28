@@ -10585,6 +10585,63 @@ func (c *compiler) push(v *ssa.Value) {
 		}
 		return
 	}
+	if len(xs) > 1 {
+		anyRef := false
+		for _, x := range xs {
+			if !c.plainStore(x) {
+				anyRef = true
+				break
+			}
+		}
+		if !have {
+			c.receiverAddr(recv, true, guardTo{})
+		}
+		c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
+		c.a.Lea32(scratchA, scratchB, int32(len(xs)))
+		c.a.Store32(scratchC, c.enc.ArrLen, scratchA)
+		c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchA)
+		if anyRef {
+			c.a.Store(regCtx, abi.OffNumberTemps+8, scratchB)
+			c.a.Store(regCtx, abi.OffNumberTemps+16, scratchA)
+		} else if !dropped {
+			c.a.Store(regCtx, abi.OffNumberTemps+16, scratchA)
+		}
+		c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+		if anyRef {
+			c.a.Lea(scratchA, scratchC, -c.enc.ValueArrayHdrSize/8)
+			c.a.Store(regCtx, abi.OffNumberTemps, scratchA)
+		}
+		c.refToPtr(scratchC, refC)
+		if anyRef {
+			c.a.Load(scratchA, regCtx, abi.OffNumberTemps+16)
+		}
+		c.a.Store32(scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+		c.a.LeaIdx(scratchC, scratchC, scratchB, 8, 0)
+		c.a.Store(regCtx, abi.OffNumberTemps+24, scratchC)
+		for k, x := range xs {
+			w := scratchA
+			if remat(x) && !c.held(x, v) {
+				c.materialize(x, w)
+			} else {
+				w = c.gpr(x, w)
+			}
+			c.a.Load(scratchC, regCtx, abi.OffNumberTemps+24)
+			c.a.Store(scratchC, int32(k)*8, w)
+			if c.plainStore(x) {
+				c.checkPlain(x, w)
+			}
+		}
+		if !dropped {
+			c.a.Load(scratchA, regCtx, abi.OffNumberTemps+16)
+			c.a.Cvtsi2sd(xScratch2, scratchA, true)
+			c.a.StoreSD(c.kvr(), at, xScratch2)
+		}
+		if anyRef {
+			c.a.Load(scratchA, regCtx, abi.OffNumberTemps)
+			c.heapElemRangeBarrier(refA, abi.OffNumberTemps+8, abi.OffNumberTemps+16)
+		}
+		return
+	}
 	for k, x := range xs {
 		// A value made in more registers than one is made first, kept in
 		// xScratch0; it uses neither scratchC nor xScratch2.

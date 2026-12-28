@@ -7091,6 +7091,61 @@ func (c *a64Compiler) push(v *ssa.Value) {
 		}
 		return
 	}
+	if len(xs) > 1 {
+		anyRef := false
+		for _, x := range xs {
+			if !c.plainStore(x) {
+				anyRef = true
+				break
+			}
+		}
+		if !haveRecv {
+			c.sourceRef(recv)
+		}
+		c.refToPtr(a64C, a64C)
+		c.a.LoadU32(a64B, a64C, c.enc.ArrLen)
+		c.a.AddImm(a64A, a64B, int64(len(xs)), true)
+		c.a.Store32(a64C, c.enc.ArrLen, a64A)
+		c.a.Store32(a64C, c.enc.ArrArrayLen, a64A)
+		c.a.LoadU32(a64C, a64C, c.enc.ArrElems)
+		if anyRef {
+			c.a.AddImm(a64D, a64C, -int64(c.enc.ValueArrayHdrSize/8), true)
+			c.a.Store(a64Ctx, abi.OffNumberTemps, a64D)
+			c.a.Store(a64Ctx, abi.OffNumberTemps+8, a64B)
+			c.a.Store(a64Ctx, abi.OffNumberTemps+16, a64A)
+		} else if !dropped {
+			c.a.Store(a64Ctx, abi.OffNumberTemps+16, a64A)
+		}
+		c.refToPtr(a64C, a64C)
+		c.a.Store32(a64C, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, a64A)
+		c.a.AddLsl(a64C, a64C, a64B, 3)
+		c.a.Store(a64Ctx, abi.OffNumberTemps+24, a64C)
+		for k, x := range xs {
+			var w arm64.Reg
+			if remat(x) && !c.held(x, v) {
+				c.materialize(x, a64A)
+				w = a64A
+			} else {
+				w = c.gpr(x, a64A)
+			}
+			c.a.Load(a64C, a64Ctx, abi.OffNumberTemps+24)
+			c.a.Store(a64C, int32(k)*8, w)
+			if c.plainStore(x) {
+				c.checkPlain(x, w)
+			}
+		}
+		if !dropped {
+			c.a.Load(a64A, a64Ctx, abi.OffNumberTemps+16)
+			c.a.Scvtf(a64F0, a64A, true)
+			c.a.FMovFromF(a64A, a64F0)
+			c.a.Store(c.kvr(), at, a64A)
+		}
+		if anyRef {
+			c.a.Load(a64A, a64Ctx, abi.OffNumberTemps)
+			c.heapElemRangeBarrier(a64A, abi.OffNumberTemps+8, abi.OffNumberTemps+16)
+		}
+		return
+	}
 	for k, x := range xs {
 		if k == 0 && haveRecv {
 			// pushGuards left the receiver's Object Ref in a64C.
