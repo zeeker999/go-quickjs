@@ -50,6 +50,7 @@ package gopace
 
 import (
 	"math"
+	"math/bits"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -290,8 +291,9 @@ func samples() []metrics.Sample {
 func (h *Heap) settle() bool {
 	r := samples()
 	metrics.Read(r)
+	total, rel := r[4].Value.Uint64(), r[5].Value.Uint64()
 	g := figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
-		r[4].Value.Uint64() - r[5].Value.Uint64(), r[6].Value.Uint64(), time.Now().UnixNano() < rested.Load()}
+		total - min(total, rel), r[6].Value.Uint64(), time.Now().UnixNano() < rested.Load()}
 	pace.held, pace.grown, pace.all = 0, 0, 0
 	for _, o := range pace.heaps {
 		n := o.holds.Load()
@@ -343,6 +345,23 @@ func (h *Heap) settle() bool {
 	return near
 }
 
+func addSat64(a, b uint64) uint64 {
+	s, c := bits.Add64(a, b, 0)
+	if c != 0 {
+		return math.MaxUint64
+	}
+	return s
+}
+
+func mulPercent64(a, pct uint64) uint64 {
+	hi, lo := bits.Mul64(a, pct)
+	if hi >= 100 {
+		return math.MaxUint64
+	}
+	q, _ := bits.Div64(hi, lo, 100)
+	return q
+}
+
 // look reports, at Go's figures g, whether a cycle of the memory as a whole is
 // over, none of Go's, and whether Go's collector is due a cycle for what has
 // been dropped, or may have been.
@@ -353,8 +372,8 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	p.dropped += p.told
 	p.told = 0
 	since := g.objects - min(g.objects, g.live) // allocated since Go's last cycle
-	p.near = g.memory+p.all >= g.limit-g.limit/16
-	if p.near && !g.tired && since+p.grown >= g.limit/16 {
+	p.near = addSat64(g.memory, p.all) >= g.limit-g.limit/16
+	if p.near && !g.tired && addSat64(since, p.grown) >= g.limit/16 {
 		due = true
 	}
 	p.soon = false
@@ -362,20 +381,20 @@ func (p *pacer) look(g figures) (whole, due bool) {
 		p.waiting = due
 		return false, due
 	}
-	least := goMinHeap * g.percent / 100
-	goal := max(g.live+g.live*g.percent/100, least)
+	least := mulPercent64(goMinHeap, g.percent)
+	goal := max(addSat64(g.live, mulPercent64(g.live, g.percent)), least)
 	p.soon = since >= (goal-min(goal, g.live))*soonAt/4
-	if p.alloc+g.objects-min(g.objects, p.objects) >= max((g.live+p.inUse)*g.percent/100, least) {
+	if addSat64(p.alloc, g.objects-min(g.objects, p.objects)) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
 		p.alloc, p.objects = 0, g.objects
 		whole = true
 	}
 	if p.grown != 0 {
-		due = due || since+p.grown >= max((g.live+p.held)*g.percent/100, least)
+		due = due || addSat64(since, p.grown) >= max(mulPercent64(addSat64(g.live, p.held), g.percent), least)
 	}
 	p.waiting = due
 	if p.dropped != 0 {
 		left := g.live - min(g.live, p.dropped)
-		due = due || g.objects >= max(left+left*g.percent/100, least)
+		due = due || g.objects >= max(addSat64(left, mulPercent64(left, g.percent)), least)
 	}
 	return whole, due
 }

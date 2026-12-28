@@ -274,6 +274,36 @@ func TestSoon(t *testing.T) {
 	}
 }
 
+// TestPacerOverflow guards addSat64, mulPercent64, and pacer.look against
+// uint64 wrap for extreme GOGC values and near-MaxUint64 memory figures.
+func TestPacerOverflow(t *testing.T) {
+	t.Parallel()
+	if got := addSat64(math.MaxUint64-5, 10); got != math.MaxUint64 {
+		t.Fatalf("addSat64 wrapped to %d", got)
+	}
+	if got := mulPercent64(100*mb, math.MaxUint64-1); got != math.MaxUint64 {
+		t.Fatalf("mulPercent64 wrapped to %d", got)
+	}
+	if got := mulPercent64(100*mb, 50); got != 50*mb {
+		t.Fatalf("mulPercent64(100MB, 50) = %d, want %d", got, 50*mb)
+	}
+	// Extreme percent must not wrap the goal below live and trigger a cycle.
+	for _, pct := range []uint64{math.MaxUint64 - 1, math.MaxUint64 / 2} {
+		p := pacer{cycles: 1, objects: 10 * mb, dropped: 5 * mb, grown: 5 * mb}
+		g := figuresOf(1, 10*mb, 10*mb, pct)
+		if whole, due := p.look(g); whole || due || p.soon {
+			t.Fatalf("pct=%d: whole=%v due=%v soon=%v, want all false", pct, whole, due, p.soon)
+		}
+	}
+	// Huge g.memory + p.all must saturate to near=true without wrapping below limit.
+	p := pacer{cycles: 1, objects: 10 * mb, all: math.MaxUint64 - 10}
+	g := limited(figuresOf(1, 10*mb, 10*mb, 100), 100)
+	p.look(g)
+	if !p.near {
+		t.Fatal("saturated g.memory + p.all did not set p.near")
+	}
+}
+
 // BenchmarkLook is what a look at Go's figures costs the script's thread.
 func BenchmarkLook(b *testing.B) {
 	h := NewHeap()
