@@ -50,6 +50,9 @@ func (r *Runtime) strFreeze(v Value) {
 // strAppendRopes consecutive prepends it allocates a KindConsString whose Left
 // is a mutable KindExternString prefix head that grows backward in place.
 func (r *Runtime) prependString(p, s String) (String, error) {
+	if r.meter == nil && p != s && r.heap.TryPrependPrefixASCII(heap.Ref(p), heap.Ref(s), maxStringLength) {
+		return s, nil
+	}
 	pRef, sRef := heap.Ref(p), heap.Ref(s)
 	pLen, pBytes, pFlags := r.heap.StringMeta(pRef)
 	sLen, sBytes, sFlags := r.heap.StringMeta(sRef)

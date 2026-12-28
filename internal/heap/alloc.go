@@ -2042,7 +2042,9 @@ func (h *Heap) ReplaceExternBuilderBuf(ref Ref, newBuf []byte) {
 	es := (*ExternStringObj)(h.cage.ptrAt(ref))
 	if s := h.externs.slot(es.Extern); s != nil {
 		s.Data = newBuf
-		h.externs.updateBytes(s, uint64(cap(newBuf)))
+		if delta := h.externs.updateBytes(s, uint64(cap(newBuf))); delta > 0 {
+			h.externGrew(uint64(delta))
+		}
 	}
 	es.DataPtr = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(newBuf))))
 	es.Aux32 = uint32(cap(newBuf))
@@ -2118,6 +2120,62 @@ func (h *Heap) PrependExternPrefix(ref Ref, pView string) {
 	es.ByteLen += n
 }
 
+// TryPrependPrefixASCII is the fast path for prepending a non-empty
+// FlatASCIIString onto an active ASCII prefix builder when headroom suffices.
+func (h *Heap) TryPrependPrefixASCII(pRef, sRef Ref, maxLen uint32) bool {
+	sPtr := h.cage.ptrAt(sRef)
+	sh := (*StringHeader)(sPtr)
+	const prefixMask = StrFlagBuilding | StrFlagPrefix
+	if sh.Aux16&prefixMask != prefixMask {
+		return false
+	}
+	pPtr := h.cage.ptrAt(pRef)
+	ph := (*StringHeader)(pPtr)
+	if ph.Kind != KindFlatASCIIString || ph.ByteLen == 0 {
+		return false
+	}
+	pLen := ph.ByteLen
+	if uint64(pLen)+uint64(sh.Length) > uint64(maxLen) {
+		return false
+	}
+	var hPtr unsafe.Pointer
+	switch sh.Kind {
+	case KindExternString:
+		hPtr = sPtr
+	case KindConsString:
+		left := (*ConsStringObj)(sPtr).Left
+		if left == RefNull {
+			return false
+		}
+		hPtr = h.cage.ptrAt(left)
+		if (*Header)(hPtr).Kind != KindExternString {
+			return false
+		}
+	default:
+		return false
+	}
+	es := (*ExternStringObj)(hPtr)
+	if es.Aux16&StrFlagASCII == 0 || pLen > es.Aux32 {
+		return false
+	}
+	buf, ok := h.externs.get(es.Extern).([]byte)
+	if !ok {
+		return false
+	}
+	start := int(es.Aux32) - int(pLen)
+	src := (*[maxTextBytes]byte)(unsafe.Add(pPtr, StringHdrSize))[:pLen:pLen]
+	copy(buf[start:], src)
+	es.Aux32 = uint32(start)
+	es.DataPtr = uint64(uintptr(unsafe.Pointer(&buf[start])))
+	es.ByteLen += pLen
+	es.Length += pLen
+	if hPtr != sPtr {
+		sh.ByteLen += pLen
+		sh.Length += pLen
+	}
+	return true
+}
+
 // ReplaceExternPrefixBuf swaps the backing []byte slice of a KindExternString
 // prefix builder after growth, updating externTable's accounting, DataPtr,
 // Aux32 (headroom start), and ByteLen.
@@ -2125,7 +2183,9 @@ func (h *Heap) ReplaceExternPrefixBuf(ref Ref, newBuf []byte, start int) {
 	es := (*ExternStringObj)(h.cage.ptrAt(ref))
 	if s := h.externs.slot(es.Extern); s != nil {
 		s.Data = newBuf
-		h.externs.updateBytes(s, uint64(cap(newBuf)))
+		if delta := h.externs.updateBytes(s, uint64(cap(newBuf))); delta > 0 {
+			h.externGrew(uint64(delta))
+		}
 	}
 	es.DataPtr = uint64(uintptr(unsafe.Pointer(&newBuf[start])))
 	es.Aux32 = uint32(start)
