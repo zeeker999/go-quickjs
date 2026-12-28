@@ -547,3 +547,80 @@ func TestHeapFinalizationQueuedDuringCleanup(t *testing.T) {
 	}
 	runtime.KeepAlive(keep)
 }
+
+// TestHeapFinalizationUnregisterQueuedToken verifies that a live unregister
+// token remains able to cancel a cell whose target died and was queued for
+// delivery, that shared tokens cancel all matching queued cells, that a dead
+// token on a queued cell is cleared without suppressing delivery, and that a
+// queued cell can be unregistered from inside another callback.
+func TestHeapFinalizationUnregisterQueuedToken(t *testing.T) {
+	t.Parallel()
+	r := quickjs.New()
+	defer r.Close()
+	if err := r.Set("collect", r.GC); err != nil {
+		t.Fatal(err)
+	}
+
+	// Single queued cell with live token.
+	mustEval(t, r, `
+		var log = [], token = {}, fr = new FinalizationRegistry(x => log.push(x));
+		fr.register({}, 42, token);
+		fr.register({}, 43, token);
+		0
+	`)
+	r.GC()
+	if got := mustEval(t, r, "fr.unregister(token)").String(); got != "true" {
+		t.Fatalf("first unregister = %s, want true", got)
+	}
+	if got := mustEval(t, r, "fr.unregister(token)").String(); got != "false" {
+		t.Fatalf("second unregister = %s, want false", got)
+	}
+	if err := r.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustEval(t, r, "JSON.stringify(log)").String(); got != "[]" {
+		t.Fatalf("log = %s, want []", got)
+	}
+
+	// Token that dies while its cell is queued still delivers the cleanup.
+	mustEval(t, r, `
+		var log2 = [], tok2 = {}, fr2 = new FinalizationRegistry(x => log2.push(x));
+		fr2.register({}, 99, tok2);
+		0
+	`)
+	r.GC()
+	mustEval(t, r, "tok2 = null; 0")
+	r.GC()
+	if err := r.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustEval(t, r, "JSON.stringify(log2)").String(); got != "[99]" {
+		t.Fatalf("log2 = %s, want [99]", got)
+	}
+
+	// Unregistering a newly queued cell from inside a first cleanup callback.
+	mustEval(t, r, `
+		var log3 = [], tgt3 = {}, tok3 = {}, cancelled = false;
+		var fr3 = new FinalizationRegistry(x => {
+			log3.push(x);
+			if (x === 1) {
+				tgt3 = null;
+				collect();
+				cancelled = fr3.unregister(tok3);
+			}
+		});
+		fr3.register({}, 1);
+		fr3.register(tgt3, 2, tok3);
+		0
+	`)
+	r.GC()
+	if err := r.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustEval(t, r, "JSON.stringify([cancelled, log3])").String(); got != "[true,[1]]" {
+		t.Fatalf("nested unregister = %s, want [true,[1]]", got)
+	}
+}

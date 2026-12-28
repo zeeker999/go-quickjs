@@ -104,19 +104,16 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 				continue
 			}
 			for _, c := range d.cells {
-				if c.unregistered || c.queued {
+				if c.unregistered {
 					continue
 				}
-				if c.target.IsHeapRef() && !isLive(c.target.HeapValue().Ref()) {
+				if !c.queued && c.target.IsHeapRef() && !isLive(c.target.HeapValue().Ref()) {
 					c.queued = true
 					c.target = Undefined
-					c.token = Undefined
-					c.hasTok = false
 					r.pendingCleanups = append(r.pendingCleanups, pendingCleanup{
 						registry: o,
 						cell:     c,
 					})
-					continue
 				}
 				if c.hasTok && c.token.IsHeapRef() && !isLive(c.token.HeapValue().Ref()) {
 					c.token = Undefined
@@ -334,6 +331,8 @@ func (r *Runtime) runCleanups() {
 		}
 		held := c.held
 		c.held = Undefined
+		c.token = Undefined
+		c.hasTok = false
 		c.unregistered = true
 		d, ok := r.objData(p.registry).(*finalizationData)
 		if !ok || !r.isCallable(d.cleanup) {
