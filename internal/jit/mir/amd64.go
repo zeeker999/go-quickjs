@@ -3573,24 +3573,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			guard.jump(amd64.CondA)
 		}
 	}
-	// The callee is one of the functions, which has native code. A call
-	// through Function.prototype.call is made of its one function, its
-	// operands written where the callee has them (directOperand).
-	if callee == nil {
-		c.movImm(scratchC, uint64(site.Callee))
-	} else {
-		if site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
-			c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
-			return
-		}
-		w := c.gpr(callee, scratchA)
-		c.heapCmpTag(w, scratchB, c.enc.TagObject)
-		guard.jump(amd64.CondNE)
-		c.a.MovRR32(scratchC, w)
-	}
-	checked := c.a.NewLabel()
-	var grow amd64.Label
-	growUsed := false
 	// Past its sites, any other function, through its link
 	// (genericCheck), from the root's frame or an inlined one's, its
 	// callee's the next context (nextCtx) -- one left out at a call in
@@ -3601,6 +3583,28 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// code's (genWindowForward).
 	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
+	monoTagCmp := callee != nil && len(sites) == 1 && !gen && sites[0].ByCode == 0 && !sites[0].Super && sites[0].Via == 0 &&
+		sites[0].Parent == 0 && sites[0].Pool == 0 && !sites[0].Alloc && !sites[0].Receiver && !sites[0].ArrowThis && sites[0].Callee != 0
+	// The callee is one of the functions, which has native code. A call
+	// through Function.prototype.call is made of its one function, its
+	// operands written where the callee has them (directOperand).
+	if callee == nil {
+		c.movImm(scratchC, uint64(site.Callee))
+	} else {
+		if site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
+			c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
+			return
+		}
+		if !monoTagCmp {
+			w := c.gpr(callee, scratchA)
+			c.heapCmpTag(w, scratchB, c.enc.TagObject)
+			guard.jump(amd64.CondNE)
+			c.a.MovRR32(scratchC, w)
+		}
+	}
+	checked := c.a.NewLabel()
+	var grow amd64.Label
+	growUsed := false
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
 		c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
@@ -3674,7 +3678,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if t.Via != 0 {
 			want = t.Via
 		}
-		if t.ByCode != 0 {
+		if monoTagCmp {
+			w := c.gpr(callee, scratchA)
+			c.cmpWord(w, c.enc.TagObject|uint64(uint32(want)))
+			c.a.Jcc(amd64.CondNE, next)
+		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
 		} else if !(t.Super && len(sites) == 1) {
 			c.cmpWord(scratchC, uint64(want))
@@ -10677,6 +10685,30 @@ func (c *compiler) push(v *ssa.Value) {
 		// xScratch0; it uses neither scratchC nor xScratch2.
 		boxed := remat(x) && !c.held(x, v)
 		early := c.isLazy(x) && x.Op == ssa.OpToInt32 || boxed && x.Op == ssa.OpBoxBool
+		if have && len(xs) == 1 && !early && !boxed {
+			// pushGuards -> roomFor left scratchC=arrPtr, scratchA=oldLen, scratchB=elemsPtr.
+			c.a.OpImm(amd64.Add, scratchA, 1, false)
+			c.a.Store32(scratchC, c.enc.ArrLen, scratchA)
+			c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchA)
+			c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+			result := !dropped
+			if result {
+				c.a.Cvtsi2sd(xScratch2, scratchA, true)
+			}
+			c.a.MovRR(scratchC, scratchB)     // elemsPtr for StoreIdx & appendBarrier
+			c.a.Lea32(scratchB, scratchA, -1) // oldLen for StoreIdx & appendBarrier
+			w := c.gpr(x, scratchA)
+			c.a.StoreIdx(scratchC, scratchB, 8, 0, w)
+			if result {
+				c.a.StoreSD(c.kvr(), at, xScratch2)
+			}
+			if c.plainStore(x) {
+				c.checkPlain(x, w)
+			} else {
+				c.appendBarrier(w)
+			}
+			return
+		}
 		if early {
 			c.materialize(x, scratchA)
 			c.a.MovQToX(xScratch0, scratchA)
