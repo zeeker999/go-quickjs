@@ -37,6 +37,9 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 //     grew is out of it at the tree's next sweep after they are collected
 //     (sweepShapes).
 
+// realmNames is room for every intrinsic prototype a realm names.
+const realmNames = 128
+
 // namedIntrinsic is an intrinsic prototype and the name it is known by in
 // every realm.
 type namedIntrinsic struct {
@@ -68,7 +71,7 @@ func newRealm(r *Runtime) *Realm {
 		templateCache: make(map[uintptr]*templateSites),
 		// Room for every intrinsic prototype a realm names, so that recording
 		// them is one allocation rather than one per doubling.
-		names: make([]namedIntrinsic, 0, 128),
+		names: make([]namedIntrinsic, 0, realmNames),
 	}
 	r.registerRealmRecord(re)
 	return re

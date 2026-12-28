@@ -743,6 +743,7 @@ func (rec *realmRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) bool
 func (rec *realmRecord) KillRecord() {
 	id := rec.id
 	if re := rec.re; re != nil {
+		rec.rt.heap.RecordFreed(realmBytes)
 		re.recordDead = true
 		re.recordID = 0
 		rec.re = nil
@@ -1520,6 +1521,9 @@ func (r *Runtime) attachCodeRecord(cc *closureCode, rc *regCode) uint32 {
 	return id
 }
 
+// realmBytes is what a realm takes itself, without its objects' payloads and
+// its layouts, which are counted for themselves.
+const realmBytes = uint64(unsafe.Sizeof(Realm{})) + realmNames*uint64(unsafe.Sizeof(namedIntrinsic{}))
 
 //go:noinline
 func (r *Runtime) registerRealmRecord(re *Realm) uint32 {
@@ -1540,6 +1544,7 @@ func (r *Runtime) registerRealmRecord(re *Realm) uint32 {
 		r.realmTable = grown
 	}
 	r.realmTable[id] = re
+	r.heap.RecordGrew(realmBytes)
 	return id
 }
 
