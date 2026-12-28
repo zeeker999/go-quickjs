@@ -37,7 +37,7 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o Object, l *jsonLayout) 
 		inner = e.margin(e.depth)
 	}
 	h := e.rt.head(o)
-	shapeID := h.Aux32
+	s := e.rt.headShape(h)
 	start := len(buf)
 	buf = append(buf, '{')
 	buf = append(buf, inner...)
@@ -65,7 +65,7 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o Object, l *jsonLayout) 
 		}
 		var val Value
 		var err error
-		if k.data && h.Aux32 == shapeID {
+		if k.data && e.rt.headShape(h) == s {
 			val = e.rt.headVal(h, int32(k.slot))
 		} else if val, err = e.rt.getProp(o, k.atom, v); err != nil {
 			return buf, err
