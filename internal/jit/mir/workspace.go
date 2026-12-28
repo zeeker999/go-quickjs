@@ -105,6 +105,7 @@ type Workspace struct {
 	goCallsBuf []*abi.GoCallState
 	callsBuf   []*abi.CallState
 	cellsBuf   []uintptr
+	toldBuf    []*ssa.Value
 	// findRehomes' tables: rehomesBuf its plans by block ID (core's
 	// rehomes), cleared at RewindAt; rehomePinned the
 	// list of the header being looked at, which its
@@ -270,7 +271,7 @@ func (w *Workspace) Bytes() int {
 	n += (len(w.amd64.stubs) + len(w.arm64.stubs)) * int(unsafe.Sizeof(stubKey{})+unsafe.Sizeof(amd64.Label(0)))
 	n += len(w.exitWords) * 12
 	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
-	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.rehomesBuf) + capBytes(w.rehomePinned) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.slotNodes)
+	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.toldBuf) + capBytes(w.rehomesBuf) + capBytes(w.rehomePinned) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.slotNodes)
 	n += w.callShare.bytes() + w.calls.maps.bytes()
 	return n
 }
@@ -329,6 +330,11 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.callsBuf = w.callsBuf[:0]
 	w.callShare.release()
 	w.calls.maps.release()
+	if c := w.core.told; cap(c) > cap(w.toldBuf) {
+		w.toldBuf = c[:0]
+	}
+	clear(w.toldBuf[:cap(w.toldBuf)])
+	w.toldBuf = w.toldBuf[:0]
 	w.core, w.amd64.c, w.arm64.c = core{}, compiler{}, a64Compiler{}
 	// The scratch tables -- the move schedule's, the uses', the groups',
 	// the exit descriptions' and the assemblers' -- go once they hold more
@@ -356,7 +362,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		w.exitInlHeadBuf, w.exitInlRunsBuf = nil, nil
 		w.exitKidsBuf = nil
 		w.exitInlinesBuf = nil
-		w.goCallsBuf, w.callsBuf, w.cellsBuf = nil, nil, nil
+		w.goCallsBuf, w.callsBuf, w.cellsBuf, w.toldBuf = nil, nil, nil, nil
 		w.rehomesBuf, w.rehomePinned, w.rehomeStack, w.rehomeSlots = nil, nil, nil, nil
 		w.slotNodes = nil
 		w.rangesBuf, w.rangesUsed = nil, 0

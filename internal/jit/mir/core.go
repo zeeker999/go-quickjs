@@ -1345,7 +1345,7 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, regs reg
 		// The lists of the calls' states and of the cells are built in
 		// the workspace's buffers, which finishExits copies out.
 		*c = core{f: f, enc: enc, opts: opts, registerFile: regs, ws: w, sched: &w.sched, cs: &w.calls,
-			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
+			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0], told: w.toldBuf[:0]}
 		c.cs.records = c.cs.records[:0]
 		c.cs.out = c.cs.out[:0]
 		c.cs.ranges = c.cs.ranges[:0]
