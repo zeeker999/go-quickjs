@@ -86,30 +86,35 @@ func (m *weakMap) rehash(r *Runtime, newCap uint32) bool {
 	if err != nil {
 		return false
 	}
-	va := h.ValueArrayHeader(newTbl)
-	va.InitLen = newCap * 2
-	for i := uint32(0); i < newCap*2; i++ {
-		*h.ValueArraySlotPtr(newTbl, i) = heap.Undefined
+	newVa := h.ValueArrayHeader(newTbl)
+	newVa.InitLen = newCap * 2
+	_, newSlots := r.refs.Slots(newTbl)
+	for i := range newSlots {
+		newSlots[i] = heap.Undefined
 	}
 
 	mask := newCap - 1
 	live := 0
 	if oldTbl != heap.RefNull {
-		oldCap := h.ValueArrayHeader(oldTbl).InitLen / 2
+		_, oldSlots := r.refs.Slots(oldTbl)
+		oldCap := uint32(len(oldSlots)) / 2
 		for i := uint32(0); i < oldCap; i++ {
-			k := *h.ValueArraySlotPtr(oldTbl, 2*i)
+			k := oldSlots[2*i]
 			if k == heap.Undefined || k == heap.DeletedKey {
 				continue
 			}
-			val := *h.ValueArraySlotPtr(oldTbl, 2*i+1)
+			val := oldSlots[2*i+1]
 			slot := weakMapHash(Value(k)) & mask
-			for *h.ValueArraySlotPtr(newTbl, 2*slot) != heap.Undefined {
+			for newSlots[2*slot] != heap.Undefined {
 				slot = (slot + 1) & mask
 			}
-			h.StoreElem(newTbl, 2*slot, k)
-			h.StoreElem(newTbl, 2*slot+1, val)
+			newSlots[2*slot] = k
+			newSlots[2*slot+1] = val
 			live++
 		}
+	}
+	if newVa.Flags&heap.ColorMask != heap.ColorYoung {
+		h.StoreElemRange(newTbl, 0, newCap*2)
 	}
 
 	m.tbl = newTbl
