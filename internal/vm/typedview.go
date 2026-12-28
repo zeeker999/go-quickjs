@@ -30,6 +30,11 @@ func (t *typedArrayData) cacheView(epoch uint64) {
 		t.tracking && b.block != nil
 	t.noLength = t.gone || t.ownLength
 	t.epoch = epoch
+	if heap.BigEndian && elemInfos[t.kind].size > 1 {
+		// A buffer's elements are little-endian, and who goes by this copy
+		// reads them as the machine's: it never holds.
+		t.epoch = 0
+	}
 }
 
 // ownLengthAdded notes on o, a typed array, that it is given a property of
