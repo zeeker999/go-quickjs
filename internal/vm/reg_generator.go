@@ -89,8 +89,7 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 	var g *generator
 	var vals []Value
 	if fastProto != 0 {
-		shapeID := r.layoutNumber(r.rootFor(ClassGenerator, fastProto))
-		gobj, g, vals = genAllocShaped(r, n-from+kept, room, shapeID)
+		gobj, g, vals = genAllocShaped(r, n-from+kept, room, r.rootFor(ClassGenerator, fastProto))
 	} else {
 		gobj, g, vals = genAlloc(r, n-from+kept, room)
 	}

@@ -170,7 +170,7 @@ func (r *Runtime) jitFillGens(pool *abi.ObjectPool) {
 	proto := p.value().Object()
 	if c != nil && c.fn.Generator && !c.fn.HasDirectEval && fd.extra == nil && !fd.arrow &&
 		c.rc != nil && len(c.rc.Code) > 1 && regAt(c.code, 1).Op() == bytecode.REndParams {
-		shapeID := r.layoutNumber(r.rootFor(ClassGenerator, proto))
+		shape := r.rootFor(ClassGenerator, proto)
 		n, from := int(c.numRegs), int(c.genFrom)
 		room := genPlainKind
 		if cl.genLoops {
@@ -178,7 +178,7 @@ func (r *Runtime) jitFillGens(pool *abi.ObjectPool) {
 		}
 		initEnd := 2 + int(c.params) + int(c.inits)
 		for i := range int(pool.Size) {
-			gobj, g, vals := genAllocShaped(r, n-from, room, shapeID)
+			gobj, g, vals := genAllocShaped(r, n-from, room, shape)
 			if from == 0 {
 				vals[0], vals[1] = Obj(o), Undefined
 			}
