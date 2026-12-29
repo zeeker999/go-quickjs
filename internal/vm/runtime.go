@@ -568,6 +568,9 @@ type runtimeTail struct {
 	// keyStringsNew are the atoms whose keyStrings were made since the last
 	// collection. The others' strings are old, and what a minor one keeps.
 	keyStringsNew []Atom
+	// stressEdge and stressCalls track back edges and call-counter polls
+	// between heap.Heap.SafepointAfter calls under Checks.Stress.
+	stressEdge, stressCalls int
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

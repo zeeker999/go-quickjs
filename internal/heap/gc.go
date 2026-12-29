@@ -284,7 +284,14 @@ func (h *Heap) quietNext(inUse uint64) {
 // Safepoint checks for deferred GC work, background Go GC completions, or
 // Checks.Stress. Calling Safepoint inside a noGC critical section panics.
 // Returns immediately if the heap is closed.
-func (h *Heap) Safepoint() {
+func (h *Heap) Safepoint() { h.safepoint(0, true) }
+
+// SafepointAfter is Safepoint for a runtime poll that may fire sooner than
+// OnDue asked; under Checks.Stress it accumulates steps until dueIn elapses
+// while always running real collection triggers immediately.
+func (h *Heap) SafepointAfter(steps int) { h.safepoint(steps, false) }
+
+func (h *Heap) safepoint(steps int, force bool) {
 	if h.closed {
 		return
 	}
@@ -298,6 +305,17 @@ func (h *Heap) Safepoint() {
 		h.DrainHostRootCleanups()
 	}
 	if h.cfg.Stress != 0 {
+		if !force && !h.gcDue && !h.majorDue && !h.markDue && !h.quietDue && !h.stepDue() {
+			if steps < 1 {
+				steps = 1
+			}
+			h.stressSteps += steps
+			if need := h.dueIn(); h.stressSteps < need {
+				h.askStressIn(need - h.stressSteps)
+				return
+			}
+		}
+		h.stressSteps = 0
 		h.stressed++
 		if h.majorDue || h.markDue || h.cfg.Stress == StressMajor {
 			if !h.majorDue && !h.markDue {
@@ -309,7 +327,7 @@ func (h *Heap) Safepoint() {
 			h.CollectMinor()
 		}
 		// The next safepoint is wanted too.
-		h.setDue()
+		h.askStress()
 		return
 	}
 	if h.quietDue {

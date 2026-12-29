@@ -223,6 +223,7 @@ type Heap struct {
 	goStack          goStack                     // the scans of the goroutine's stack (gostack.go)
 	spans            spanSet                     // where the objects lie, while dead ones are poisoned or the stack is scanned
 	stressed         int                         // the collections Checks.Stress made
+	stressSteps      int                         // safepoint steps seen since the last Checks.Stress collection
 	asked            int                         // the calls of Due under Checks.Stress
 	OnDue            func(within int)            // brings the runtime's next Safepoint about, a collection being due, within so many back edges, and calls
 	OnAfterMinor     func(MemoryStats)           // optional observer right after a minor GC
@@ -324,6 +325,8 @@ func (h *Heap) leaveNoGCReconcile() {
 	h.reconcileLimit()
 	if h.gcDue {
 		h.setDue()
+	} else if h.cfg.Stress != 0 {
+		h.askStress()
 	}
 }
 
@@ -337,6 +340,20 @@ func (h *Heap) setDue() {
 		h.noGCReconcile = true
 	} else if h.OnDue != nil {
 		h.OnDue(h.dueIn())
+	}
+}
+
+// askStress asks the runtime for the next Checks.Stress safepoint within the
+// remaining dueIn budget.
+func (h *Heap) askStress() {
+	h.askStressIn(max(h.dueIn()-h.stressSteps, 1))
+}
+
+func (h *Heap) askStressIn(within int) {
+	if h.noGC > 0 {
+		h.noGCReconcile = true
+	} else if h.OnDue != nil {
+		h.OnDue(within)
 	}
 }
 

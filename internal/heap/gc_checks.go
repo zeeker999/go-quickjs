@@ -84,7 +84,7 @@ const stressWhole = 500
 // (spaceSpent), a script has not a thousand more of them.
 func (h *Heap) dueIn() int {
 	switch {
-	case h.cfg.Stress == 0, h.majorDue:
+	case h.cfg.Stress == 0, h.gcDue, h.majorDue, h.markDue:
 		return 1
 	case h.cfg.Every != 0:
 		return h.cfg.Every
@@ -97,14 +97,24 @@ func (h *Heap) Checked() bool { return h.cfg.Checks != (Checks{}) }
 
 // Due reports whether a Safepoint would collect, or let go of what the host
 // dropped, for a caller whose safepoints are not brought about (OnDue). In a
-// heap under Checks' Stress it does so each Every times it is asked, and where a
-// major one is due without it.
+// heap under Checks' Stress it honors dueIn and returns true immediately for
+// any real collection trigger.
 func (h *Heap) Due() bool {
-	if h.cfg.Stress != 0 && h.cfg.Every > 1 {
-		h.asked++
-		return h.asked%h.cfg.Every == 0 || h.majorDue
+	if h.gcDue || h.majorDue || h.markDue || h.quietDue || h.stepDue() || h.bgGoGCDone.Load() {
+		return true
 	}
-	return h.gcDue || h.majorDue || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
+	if h.cfg.Stress != 0 {
+		n := h.dueIn()
+		if n <= 1 {
+			return true
+		}
+		h.asked++
+		if h.asked%n == 0 {
+			h.stressSteps = n
+			return true
+		}
+	}
+	return false
 }
 
 // OfGos is how much of Go's heap is h's memory, where it is taken from there
@@ -129,7 +139,7 @@ func (h *Heap) OfGos() uint64 {
 // Asked reports whether a Safepoint would collect, or let go of what the host
 // dropped, now. Unlike Due it counts nothing.
 func (h *Heap) Asked() bool {
-	return h.gcDue || h.majorDue || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
+	return h.gcDue || h.majorDue || h.markDue || h.quietDue || h.stepDue() || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
 }
 
 // AskAgain says that the runtime could not collect at a safepoint: in a heap
@@ -137,7 +147,7 @@ func (h *Heap) Asked() bool {
 // allocation asks.
 func (h *Heap) AskAgain() {
 	if h.cfg.Stress != 0 {
-		h.setDue()
+		h.askStress()
 	}
 }
 
@@ -146,6 +156,7 @@ func (h *Heap) AskAgain() {
 func (h *Heap) SetChecks(c Checks) {
 	h.reconcileConsumed()
 	h.cfg.Checks = c
+	h.stressSteps = 0
 	h.gapped = h.gapped || c.Gaps && h.goStack.on
 	if !h.lists() {
 		h.spans = spanSet{fresh: h.spans.fresh}
@@ -154,7 +165,7 @@ func (h *Heap) SetChecks(c Checks) {
 		h.spans.fresh = nil
 	}
 	if c.Stress != 0 {
-		h.setDue()
+		h.askStress()
 	}
 	h.reconcileLimit()
 }

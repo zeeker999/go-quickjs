@@ -181,6 +181,10 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	h.TraceFilled = r.traceFilledCaches
 	h.SweepFilled = r.sweepFilledCaches
 	h.OnDue = r.collectSoon
+	r.stressEdge, r.stressCalls = r.edgeClock(), r.interruptCounter
+	if checks.Stress != 0 {
+		h.AskAgain()
+	}
 	h.OnExhausted = func() { panic(ErrMemoryLimit) }
 	h.InFrame = func() bool { return r.frameDepth > 0 }
 	h.StackAtom = r.visitStackAtom
@@ -264,7 +268,7 @@ func (r *Runtime) PollGoGC() {
 			return
 		}
 	}
-	r.heap.Safepoint()
+	r.heap.SafepointAfter(1)
 	r.heap.ClearStack()
 }
 
@@ -295,6 +299,7 @@ func (r *Runtime) collectSoon(within int) {
 	}
 	r.setBackEdges(min(r.backEdges, within))
 	r.interruptCounter = min(r.interruptCounter, within)
+	r.stressCalls = r.interruptCounter
 }
 
 // safepointGC runs an engine-heap collection if due. Must ONLY be called at
@@ -315,7 +320,18 @@ func (r *Runtime) safepointGC() {
 		r.heap.AskAgain()
 		return
 	}
-	r.heap.Safepoint()
+	now := r.edgeClock()
+	steps := r.stressEdge - now
+	if steps < 1 {
+		if r.interruptCounter == interruptCheckInterval && r.stressCalls > 0 {
+			steps = r.stressCalls
+		} else {
+			steps = 1
+		}
+	}
+	r.stressEdge = now
+	r.stressCalls = r.interruptCounter
+	r.heap.SafepointAfter(steps)
 	r.heap.ClearStack()
 }
 
