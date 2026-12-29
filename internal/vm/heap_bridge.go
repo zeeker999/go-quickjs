@@ -172,6 +172,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	r.heap, r.refs = h, h.Refs()
 	r.armGoGCCanary()
 	h.TraceRoots = r.traceHeapRoots
+	h.OnOverdue = r.overdue
 	h.TraceLast = func(v *heap.Visitor, mark func()) {
 		r.traceJITKeptTemplates(v, mark)
 		r.keepCachedShapes(v, mark, true)
@@ -302,6 +303,7 @@ func (r *Runtime) collectSoon(within int) {
 	if r.stopped != nil {
 		return
 	}
+	r.asked = true
 	r.setBackEdges(min(r.backEdges, within))
 	ran := r.stressCallsRan()
 	r.callsWithin(within)
@@ -329,6 +331,7 @@ func (r *Runtime) fillCalls(n int) {
 	r.callsHeld = 0
 	if n > 1 && r.gcWanted() {
 		r.callsHeld, n = n, 1
+		r.askedPolls++
 	}
 	r.interruptCounter = n
 }
@@ -397,6 +400,40 @@ func (r *Runtime) callSafepoint(o Object, this Value, args []Value, newTarget Va
 	r.argStack = r.argStack[:i]
 }
 
+// Of what a heap that poisons may allocate after it asked for a collection and
+// before one is made (overdue): overduePolled where a check has come that was at
+// no safepoint, and overdueMost whatever came.
+const (
+	overduePolled = 32 << 20
+	overdueMost   = 512 << 20
+)
+
+// overdue is told by the allocations of a heap that poisons (heap.Heap.OnOverdue)
+// that what it asked for has not been made, since bytes allocated meanwhile. It
+// panics where the request was lost, a counter filled without a look at it; and
+// where so much was allocated that the checks that came should have made it. Until
+// a check comes, straight code or a built-in's own work goes on, and that has no
+// place for a collection (overdueMost). Where the goroutine's stack is not read
+// none may be made (heap_noscan.go).
+func (r *Runtime) overdue(since uint64) {
+	if !r.asked || r.stopped != nil || !r.heap.ScansStack() {
+		return
+	}
+	why := ""
+	switch {
+	case (r.interruptCounter > 1 || r.backEdges > 1) && !r.heap.Stressed():
+		why = "its request was lost"
+	case r.askedPolls > 1 && since > overduePolled:
+		why = "checks came at no safepoint"
+	case since > overdueMost:
+		why = "no check came"
+	default:
+		return
+	}
+	panic(fmt.Sprintf("vm: %d KB allocated since the heap asked for a collection: %s (%d checks; the next is %d calls or %d back edges on)",
+		since>>10, why, r.askedPolls, r.interruptCounter, r.backEdges))
+}
+
 // stressRan is how many back edges or calls, whichever were more, the runtime
 // has run since it was last asked, for a heap under Checks' Stress: a poll may
 // come sooner than the heap asked for it (collectSoon), as one of the JIT's
@@ -440,6 +477,7 @@ func (r *Runtime) safepointGC() {
 	} else {
 		r.heap.Safepoint()
 	}
+	r.asked, r.askedPolls = false, 0
 	if r.callsHeld|r.edgesHeld != 0 {
 		r.fillsHeld()
 	}

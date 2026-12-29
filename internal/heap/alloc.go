@@ -236,6 +236,7 @@ type Heap struct {
 	stressSteps      int                         // safepoint steps seen since the last Checks.Stress collection
 	asked            int                         // the calls of Due under Checks.Stress
 	OnDue            func(within int)            // brings the runtime's next Safepoint about, a collection being due, within so many back edges, and calls
+	OnOverdue        func(since uint64)          // in a heap that poisons, told by an allocation that a collection has been due since an earlier one, and none made for since bytes
 	OnAfterMinor     func(MemoryStats)           // optional observer right after a minor GC
 	OnAfterMajor     func(MemoryStats)           // optional observer right after a major GC
 	OnExhausted      func()                      // an allocation found no memory at all (spaceSpent): need not return
@@ -358,7 +359,7 @@ func (h *Heap) leaveNoGCReconcile() {
 	h.noGCReconcile = false
 	h.reconcileLimit()
 	if h.wants() {
-		h.setDue()
+		h.askNow()
 	} else if h.cfg.Stress != 0 {
 		h.askStress()
 	}
@@ -369,6 +370,13 @@ func (h *Heap) leaveNoGCReconcile() {
 // allocation made meanwhile asks again, so that a safepoint passed where the
 // runtime could not collect costs only the bytes up to the next.
 func (h *Heap) setDue() {
+	if h.gcDue && h.cfg.Poison && h.noGC == 0 && h.OnOverdue != nil {
+		h.OnOverdue(h.allocSinceMinor)
+	}
+	h.askNow()
+}
+
+func (h *Heap) askNow() {
 	h.gcDue = true
 	if h.noGC > 0 {
 		h.noGCReconcile = true

@@ -254,6 +254,76 @@ func TestRequestStands(t *testing.T) {
 	}
 }
 
+// TestOverdueSaid: a heap that poisons says that the collection it asked for
+// is not made, where a counter was filled whatever it wanted, and where checks
+// come that are at no safepoint; not of a built-in's own work, nor where none
+// may be made.
+func TestOverdueSaid(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, want string
+		cfg        Config
+		do         func(r *Runtime)
+	}{
+		{"asked", "", Config{}, func(r *Runtime) {}},
+		{"filled", "its request was lost", Config{}, func(r *Runtime) {
+			r.interruptCounter = interruptCheckInterval
+			r.setBackEdges(backEdgeCheckInterval)
+		}},
+		{"own work", "", Config{}, func(r *Runtime) {
+			for i := 0; i < 1000; i++ {
+				if err := r.tick(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{"checks", "checks came at no safepoint", Config{}, func(r *Runtime) {
+			for i := 0; i < 1000; i++ {
+				if err := r.checkInterrupt(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{"no check", "no check came", Config{}, func(r *Runtime) {}},
+		{"stack not read", "", Config{test: &testConfig{noStackScan: true}}, func(r *Runtime) {
+			for i := 0; i < 1000; i++ {
+				if err := r.checkInterrupt(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, c.cfg)
+			r.heap.SetChecks(heap.Checks{Poison: true})
+			r.heap.CollectMajor()
+			said := ""
+			defer func() {
+				if e := recover(); e != nil {
+					said = fmt.Sprint(e)
+				}
+				if c.want == "" && said != "" || !strings.Contains(said, c.want) {
+					t.Errorf("said %q, want %q", said, c.want)
+				}
+			}()
+			alloc := func(mb int) {
+				for ; mb > 0; mb-- {
+					if _, err := r.heap.AllocValueArray(heap.KindValueArray, 1<<17); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			alloc(6)
+			c.do(r)
+			alloc(40)
+			if c.name == "no check" {
+				r.overdue(overdueMost + 1)
+			}
+		})
+	}
+}
+
 // TestStandingRequestChecks: while the heap's request stands a built-in's own
 // work is checked as often as at other times, and a host's stop at once.
 func TestStandingRequestChecks(t *testing.T) {

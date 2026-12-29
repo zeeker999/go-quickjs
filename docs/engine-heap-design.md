@@ -2932,7 +2932,11 @@ and `QJS_GC_GAPS` only set the process's defaults, read once.
    `0xDEAD_B00F_DEAD_B00F` each line a collection frees and each object it
    finds dead on a line that stays for a live neighbor. The heap keeps the
    stretches it allocated and the objects still alive (`spanSet`) to know
-   where the dead ones lie, which nothing else in it says.
+   where the dead ones lie, which nothing else in it says. Such a heap also
+   says, at each allocation past the trigger, that what it asked for has not
+   been made (`OnOverdue`), and the runtime panics where a counter was filled
+   without a look at the request, or where checks came and none was a safepoint
+   for 32 MB (`Runtime.overdue`).
 3. **The minor verifier** (`QJS_GC_VERIFY_MINOR`): after a minor collection has
    marked, and before it clears a weak entry or frees anything, trace
    everything from the roots with a visited set of its own, ignoring marks and

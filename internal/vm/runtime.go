@@ -584,6 +584,11 @@ type runtimeTail struct {
 	// have once a safepoint has made the collection the heap wants, 0 where
 	// nothing is held back (fillCalls).
 	callsHeld, edgesHeld int
+	// asked says that the heap asked for a collection and neither a safepoint
+	// nor a stop has been since, and askedPolls how many checks at no safepoint
+	// have, but for those of a built-in's own work (overdue).
+	asked      bool
+	askedPolls int
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1605,7 +1610,7 @@ func (r *Runtime) checkInterrupt() error {
 // stops at its first tick, rather than running on until the counter has
 // run down again.
 func (r *Runtime) stop(err error) error {
-	r.stopped, r.interruptCounter = err, 0
+	r.stopped, r.interruptCounter, r.asked = err, 0, false
 	return err
 }
 
@@ -1901,7 +1906,9 @@ func (r *Runtime) checkInterruptWithin() error {
 	if jitBuilt {
 		r.jitBreakHold(true)
 	}
+	polls := r.askedPolls
 	err := r.checkInterruptNow()
+	r.askedPolls = polls
 	if jitBuilt {
 		r.jitBreakHold(false)
 	}

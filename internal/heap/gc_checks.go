@@ -21,7 +21,8 @@ type Checks struct {
 	Every int
 	// Poison overwrites every object a collection finds dead, and every line
 	// it frees, so that what a reference no root held leads to is no object.
-	// Stress does too.
+	// Stress does too. Its heap also says at each allocation past the trigger
+	// that the collection asked for before has not been made (OnOverdue).
 	Poison bool
 	// Gaps has the blocks filled in the gaps between their objects from the
 	// first collection on, whatever is alive in them (gapsWanted).
