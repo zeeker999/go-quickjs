@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -38,12 +39,20 @@ var PoisonSpills bool
 const poisonedSlots = 256
 
 // SpillPoison is the word that the code of number self has in spill slot i
-// before it writes the slot: a reference to a string in the last 8 KB of the
-// largest heap, where none begins. It is another code's or slot's seldom: a
-// frame's register that nothing has written holds what the stack held, which
-// may be such a word, and the code may copy it to a slot of its own.
+// before it writes the slot: a reference to an object, a string, a symbol or a
+// BigInt past heap.RefsEnd, where none is in a heap of any size, so that nothing
+// is kept for it. (A 32-bit system, where a reference is an address, has no JIT.)
+// No two slots of a runtime's code have one, up to 16,384 codes with code at
+// once: a frame's register that nothing has written holds what the stack held,
+// which is often such a word of another code's, and code entered where a function
+// goes on copies it to a slot of its own, which it has then written.
 func SpillPoison(self uint64, i int) uint64 {
-	return 0xfff9_0100_ffff_fc01 + (self*389+uint64(i))%997
+	return heap.TagObject + self>>12%4<<40 + uint64(heap.RefsEnd) + self%(1<<12)<<8 + uint64(i)
+}
+
+// IsSpillPoison reports whether word is SpillPoison's of any code's slot.
+func IsSpillPoison(word uint64) bool {
+	return word>>40-heap.TagObject>>40 < 4 && word<<24>>24 >= uint64(heap.RefsEnd)
 }
 
 // AllocationError is what a failed check of an allocation, or of a
