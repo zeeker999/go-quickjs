@@ -305,7 +305,7 @@ func TestSpanSetListAllSortedAfterPoison(t *testing.T) {
 				t.Fatalf("round %d: objectOf(dead %#x) = %#x, want 0", round, ref, got)
 			}
 		}
-		if got := h.spans.objectOf(uintptr(1) << 40); got != 0 {
+		if got := h.spans.objectOf(^uintptr(0) &^ 7); got != 0 {
 			t.Fatalf("round %d: objectOf(out-of-bounds) = %#x, want 0", round, got)
 		}
 	}
