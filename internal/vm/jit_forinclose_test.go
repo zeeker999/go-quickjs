@@ -68,6 +68,7 @@ func TestJITForInClose(t *testing.T) {
 		// The count is the process's: no freezing beside it.
 		regcomp.AwaitFreezing()
 		release := holdCollectorNow(t)
+		r.PollGoGC()
 		m0 := figuresOf(r)
 		v, err = r.Run(prog)
 		m1 := m0.since(t, r, few)
