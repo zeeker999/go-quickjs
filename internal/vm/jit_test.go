@@ -1753,7 +1753,7 @@ func jitRuntimeForTest(t *testing.T, cfg Config) *Runtime {
 func jitDefaultsForTest(r *Runtime) {
 	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 	r.jitStress = jitStressConfig{}
-	r.interruptCounter = interruptCheckInterval
+	r.fillCalls(interruptCheckInterval)
 }
 
 // jitOtherGuards is how many guards failed in r's code but the map checks
