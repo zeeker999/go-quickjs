@@ -255,6 +255,7 @@ type Heap struct {
 	givenBack  struct{ made, onGo uint64 }
 	idleAt     uint64
 	idleWanted bool
+	GoMarks    func() bool // whether Go's collector marks now, if it can be known
 
 	profiles []*Profile // those under way, nil for none
 	// payloadsAt is what the bytes allocated since the last collection are

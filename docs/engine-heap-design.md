@@ -2434,6 +2434,10 @@ drops each result would keep them all. So the engine looks after it:
    starts a Go collection on a goroutine of its own, one at a time in the
    process, and what that found is freed at the next safepoint. A WebAssembly
    memory is such memory: it is unmapped only when Go finds it unreachable.
+   The slots are never looked through while Go marks: a weak pointer read then
+   keeps its cell for that cycle, and a host that called `Runtime.GC` within
+   each of Go's marks would keep all it dropped
+   (`TestDroppedGoThoughCollectedInEachMark`).
 2. **It looks at each cycle of Go's,** whoever asked for it, as the host comes
    in again (`PollGoGC`). The slots are looked through, and what they alone
    held is garbage as any other. Whether that is collected at once goes by the

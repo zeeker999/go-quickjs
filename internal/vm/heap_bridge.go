@@ -192,6 +192,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		h.AskAgain()
 	}
 	h.OnExhausted = func() { panic(ErrMemoryLimit) }
+	h.GoMarks = func() bool { return nativeWB.enabled }
 	h.InFrame = func() bool { return r.frameDepth > 0 || r.atCall || r.uses != 0 }
 	h.StackAtom = r.visitStackAtom
 	h.OnMajorStart = func() {
