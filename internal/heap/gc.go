@@ -441,7 +441,7 @@ func (h *Heap) visit(ref Ref, v *Visitor) {
 		if err := h.CheckRef(ref); err != nil {
 			panic(err)
 		}
-		if h.steps.known != nil && !h.steps.known[ref] {
+		if h.steps.known != nil && !h.steps.known.has(ref) {
 			h.steps.unknown(h, ref)
 		}
 	}
@@ -1524,7 +1524,7 @@ func (h *Heap) collectMinor() {
 
 	poison := h.poisons()
 	if h.lists() {
-		h.poisonDead()
+		h.poisonDead(false)
 	}
 	h.endGoStack()
 	decommittedAny := false
@@ -1990,7 +1990,7 @@ func (h *Heap) collectMajor() {
 
 	poison := h.poisons()
 	if h.lists() {
-		h.poisonDead()
+		h.poisonDead(true)
 	}
 	h.endGoStack()
 	// Keep a warm reserve of empty blocks committed across major cycles where
