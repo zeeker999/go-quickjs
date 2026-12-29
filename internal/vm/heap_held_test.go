@@ -197,3 +197,70 @@ func TestCallFromGoKeepsVariables(t *testing.T) {
 		runtime.KeepAlive(root)
 	}
 }
+
+// TestNestedRuntimesKeepVariables: a runtime that is called by a function of
+// another's, on one goroutine, finds in the stack what its own Go code holds in
+// variables below the other's frames, whether a frame of its own runs there or
+// only a use.
+func TestNestedRuntimesKeepVariables(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		made := func() *Runtime {
+			return newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: kind, Every: 1, Poison: true}}})
+		}
+		a, b := made(), made()
+		if !b.heap.ScansStack() {
+			t.Skip("no collection is made there where the goroutine's stack is not read")
+		}
+		keys, err := b.Run(compileForTest(t, "Object.keys"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := b.NewHostRoot(keys)
+		define := func(r *Runtime, name string, f func() error) {
+			fn := r.NewFunction(name, 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, f() })
+			if err := r.SetProp(Obj(r.Global()), r.Intern(name), fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		define(a, "inner", func() error {
+			_, err := b.Call(keys, Undefined, []Value{Obj(b.NewObject())})
+			return err
+		})
+		script := compileForTest(t, "[1, 2, 3].forEach(() => { inner() })")
+		n := 0
+		held := func() error {
+			n++
+			text := fmt.Sprint("held below another runtime ", n)
+			s := Str(b.newString(text))
+			before := b.heap.MemoryStats()
+			if _, err := a.Run(script); err != nil {
+				return err
+			}
+			if after := b.heap.MemoryStats(); after.MinorGCs+after.MajorGCs == before.MinorGCs+before.MajorGCs {
+				t.Fatal("no collection was made: the test tests nothing")
+			}
+			if got := b.StrCopyGo(s.String()); got != text {
+				t.Fatalf("the string held in a variable is %q, want %q", got, text)
+			}
+			return nil
+		}
+		func() { // with no frame of b's
+			b.BeginUse()
+			defer b.EndUse()
+			for range 5 {
+				if err := held(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}()
+		define(b, "outer", held)
+		if _, err := b.Run(compileForTest(t, "[1, 2, 3, 4, 5].map(outer)")); err != nil {
+			t.Fatal(err)
+		}
+		if n != 10 {
+			t.Errorf("%d strings held, want 10", n)
+		}
+		runtime.KeepAlive(root)
+	}
+}
