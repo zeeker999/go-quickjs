@@ -161,6 +161,7 @@ var jitEncoding = abi.Encoding{
 	EnumAtoms:          int32(unsafe.Offsetof(forInKeys{}.atoms)),
 	ForInAtoms:         int32(unsafe.Offsetof(forInState{}.atoms)),
 	HostForInLast:      int32(unsafe.Offsetof(Runtime{}.forInLast)),
+	ForInSpare:         uint16(unsafe.Offsetof(forInObject{}.spare)),
 	HostDictKeys:       int32(unsafe.Offsetof(Runtime{}.dictKeys)),
 	DictShape:          int32(unsafe.Offsetof(dictKeys{}.shape)),
 	DictKeys:           int32(unsafe.Offsetof(dictKeys{}.keys)),

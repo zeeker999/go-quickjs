@@ -2576,6 +2576,7 @@ type Encoding struct {
 	ObjectData                                    int32
 	IterState                                     int32
 	ClassCursor                                   uint8
+	ForInSpare                                    uint16
 	IterDone, IterArr, IterIdx                    int32
 	IterForIn                                     int32
 	ForInState, ForInKeys, ForInObj, ForInShapeID int32
@@ -2605,7 +2606,8 @@ type Encoding struct {
 	// again where the chain goes on past it, and its validity cell at
 	// ChainCell, valid while its byte at CellValid is not 0. The runtime's
 	// last for...in cursor, which the next loop takes once it is done, is at
-	// HostForInLast (0 where native code makes none).
+	// HostForInLast (0 where native code makes none), and that one's spare,
+	// which it takes where the last is not done, ForInSpare bytes into it.
 	// An ordinary object with a record of its index keys of one word, of a
 	// shared layout, has its keys where the runtime keeps the last such
 	// keys a loop asked for (the VM's dictKeys, at HostDictKeys): the

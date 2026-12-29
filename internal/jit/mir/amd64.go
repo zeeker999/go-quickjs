@@ -7643,6 +7643,8 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	x := v.Args[0]
 	in := c.enc.IterState + c.enc.ForInState
 	keep := c.keepDisp(v.Index)
+	again, taken := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(again)
 	w := c.gpr(x, scratchA)
 	c.heapCmpTag(w, scratchC, c.enc.TagObject)
 	c.a.Jcc(amd64.CondNE, slow)
@@ -7674,38 +7676,55 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.CmpMem8(scratchA, c.enc.IterState+c.enc.IterDone, 0)
-	c.a.Jcc(amd64.CondE, slow)
-	// Used again: not done, at its first key, of no index, the keys'
-	// length and capacity, its length again where the names walked alone end
-	// (layoutEnd); then the object Ref (uint32) and Go pointer words.
+	c.forInSpare(slow, again, taken)
+	c.a.Bind(taken)
+	// Used again: not done, at its first key, walking the object. The last
+	// loop over an object of this layout has left the rest as it is to be,
+	// and nothing of it is written again: a loop that is left early, or of
+	// few keys, is little else. Keys that are the cursor's by their address
+	// are the layout's (the VM's shapeKeys), an allocation of its own that
+	// never changes, and whoever gave the cursor them gave it their count,
+	// no index's and no record's with them. Other keys, or none, whose
+	// address says nothing, are written out of line.
 	c.a.MovImm(scratchC, 0)
 	c.a.Store8(scratchA, c.enc.IterState+c.enc.IterDone, scratchC)
 	c.a.StoreImm(scratchA, c.enc.IterState+c.enc.IterIdx, 0)
-	c.a.StoreImm(scratchA, in+c.enc.ForInIndexKeys, 0)
-	c.a.StoreImm(scratchA, in+c.enc.ForInRecKeys, 0)
-	c.a.MovQFromX(scratchB, xScratch0)
-	for _, word := range []int32{8, 16} {
-		c.a.Load(scratchC, scratchB, c.enc.EnumKeys+word)
-		c.a.Store(scratchA, in+c.enc.ForInKeys+word, scratchC)
-		if word == 8 {
-			c.a.Store(scratchA, in+c.enc.ForInLayoutEnd, scratchC)
-		}
-	}
-	// Cursor Object Ref (forInObject.obj at offset 0) boxed as TagObject in keep.
+	// The cursor's Object, forInObject's first field, boxed as TagObject.
 	c.a.LoadU32(scratchC, scratchA, 0)
 	c.a.OpMem(amd64.Or, scratchC, regCtx, abi.OffConsts, true)
 	c.a.Store(c.kvr(), keep, scratchC)
 	c.forInObject(x, in)
-	marked := c.a.NewLabel()
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.markingLoaded(scratchC)
-	c.a.Jcc(amd64.CondNE, marked)
+	c.a.MovQFromX(scratchB, xScratch0)
+	other := c.a.NewLabel()
 	c.a.Load(scratchC, scratchB, c.enc.EnumKeys)
-	c.a.Store(scratchA, in+c.enc.ForInKeys, scratchC)
-	c.a.Load(scratchC, scratchB, c.enc.EnumAtoms)
-	c.a.Store(scratchA, in+c.enc.ForInAtoms, scratchC)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, other)
+	c.a.CmpMem(scratchC, scratchA, in+c.enc.ForInKeys, true)
+	c.a.Jcc(amd64.CondNE, other)
 	c.a.Jmp(join)
 	c.addColdFunc(func() {
+		// The keys' length and capacity, its length again where the names
+		// walked alone end (layoutEnd), no index's and no record's; then the
+		// Go pointer words.
+		c.a.Bind(other)
+		c.a.StoreImm(scratchA, in+c.enc.ForInIndexKeys, 0)
+		c.a.StoreImm(scratchA, in+c.enc.ForInRecKeys, 0)
+		for _, word := range []int32{8, 16} {
+			c.a.Load(scratchC, scratchB, c.enc.EnumKeys+word)
+			c.a.Store(scratchA, in+c.enc.ForInKeys+word, scratchC)
+			if word == 8 {
+				c.a.Store(scratchA, in+c.enc.ForInLayoutEnd, scratchC)
+			}
+		}
+		marked := c.a.NewLabel()
+		c.movImm(scratchC, c.enc.WriteBarrier)
+		c.markingLoaded(scratchC)
+		c.a.Jcc(amd64.CondNE, marked)
+		c.a.Load(scratchC, scratchB, c.enc.EnumKeys)
+		c.a.Store(scratchA, in+c.enc.ForInKeys, scratchC)
+		c.a.Load(scratchC, scratchB, c.enc.EnumAtoms)
+		c.a.Store(scratchA, in+c.enc.ForInAtoms, scratchC)
+		c.a.Jmp(join)
 		// While the collector marks: each Go pointer word through storeRef,
 		// which keeps no scratch register, what it stores found again.
 		c.a.Bind(marked)
@@ -7727,6 +7746,38 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 		c.a.Jmp(join)
 	})
 	c.addColdFunc(func() { c.forInStartRecord(v, record, slow, join) })
+}
+
+// forInSpare has a start take the spare of the runtime's last cursor, in
+// scratchA, where that one's loop still runs, as the flags say (ZF): done, it
+// is the last from then on, as the VM's newForInObject takes it, and in
+// scratchA at taken. While Go's collector marks the pointer goes through its
+// write barrier and the start is made over from again, where the last is done.
+// It uses scratchB and scratchC.
+func (c *compiler) forInSpare(slow, again, taken amd64.Label) {
+	busy := c.a.NewLabel()
+	c.a.Jcc(amd64.CondE, busy)
+	c.addColdFunc(func() {
+		c.a.Bind(busy)
+		c.a.Load(scratchC, scratchA, int32(c.enc.ForInSpare))
+		c.a.Op(amd64.Test, scratchC, scratchC, true)
+		c.a.Jcc(amd64.CondE, slow)
+		c.a.CmpMem8(scratchC, c.enc.IterState+c.enc.IterDone, 0)
+		c.a.Jcc(amd64.CondE, slow)
+		marked := c.a.NewLabel()
+		c.movImm(scratchB, c.enc.WriteBarrier)
+		c.markingLoaded(scratchB)
+		c.a.Jcc(amd64.CondNE, marked)
+		c.a.Load(scratchB, regCtx, abi.OffHost)
+		c.a.Store(scratchB, c.enc.HostForInLast, scratchC)
+		c.a.MovRR(scratchA, scratchC)
+		c.a.Jmp(taken)
+		c.a.Bind(marked)
+		c.a.Load(scratchA, regCtx, abi.OffHost)
+		c.a.Lea(scratchA, scratchA, c.enc.HostForInLast)
+		c.refStore()
+		c.a.Jmp(again)
+	})
 }
 
 // forInStartRecord is forInStart's start over an ordinary object of a

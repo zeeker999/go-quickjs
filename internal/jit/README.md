@@ -4636,9 +4636,12 @@ where the chain ends there, so that a chain of one or two is looked at
 without its objects' layouts, each found by its number in the table of
 layouts at the end of three loads that wait for one another; a longer one is
 walked by its layouts. The cursor is the runtime's last (`forInLast`), done,
-taken again as the VM's `newForInObject` takes it: not done, at its first
+or, where the last's loop is under way, as the loop around this one is, its
+spare (`forInObject.spare`), out of line (mir's `forInSpare`), taken again as
+the VM's `newForInObject` takes it: not done, at its first
 key, walking the object's keys, its object and its layout, written to the
-call's keep cell. A cursor's state is Go's memory, whose slices and layout are
+call's keep cell. Keys that are the cursor's already, by their address, are
+not written again, nor what goes with them. A cursor's state is Go's memory, whose slices and layout are
 Go pointers: they go through Go's write barrier while Go's collector marks.
 So is a start over an ordinary object with a record of
 its index keys of one word, of a shared layout, whose keys the runtime
@@ -4653,7 +4656,7 @@ cursor where that is still the loop's (mir's `forInState`), not through the
 cursor's object, its record outside the heap and that one's payload; where
 a loop inside has taken the last cursor's place, or a collection has let it
 go, they go that way, out of line.
-Anything else -- another object, a cursor still in use, a layout no loop
+Anything else -- another object, both cursors still in use, a layout no loop
 has walked, a record kept for another layout or word, an ordElems record,
 a loose layout -- is the call of Go it had been
 (`jitForInPlain`), which makes the keys a layout keeps. The start had been

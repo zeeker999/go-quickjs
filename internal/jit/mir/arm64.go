@@ -9061,6 +9061,8 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	x := v.Args[0]
 	in := c.enc.IterState + c.enc.ForInState
 	keep := c.keepDisp(v.Index)
+	again, taken := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(again)
 	w := c.gpr(x, a64A)
 	c.heapExtractRef(a64B, w, a64C, c.enc.TagObject, slow)
 	c.refToPtr(a64D, a64B)
@@ -9088,18 +9090,33 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.a.Load(a64A, a64A, c.enc.HostForInLast)
 	c.a.Cbz(a64A, slow, true)
 	c.a.LoadU8(a64C, a64A, c.enc.IterState+c.enc.IterDone)
-	c.a.Cbz(a64C, slow, false)
+	busy := c.a.NewLabel()
+	c.a.Cbz(a64C, busy, false)
+	c.addColdFunc(func() {
+		// Its loop runs still: its spare, as amd64's forInSpare. D and F0
+		// stay as they are.
+		c.a.Bind(busy)
+		c.a.Load(a64C, a64A, int32(c.enc.ForInSpare))
+		c.a.Cbz(a64C, slow, true)
+		c.a.LoadU8(a64B, a64C, c.enc.IterState+c.enc.IterDone)
+		c.a.Cbz(a64B, slow, false)
+		marked := c.a.NewLabel()
+		c.movImm(a64B, c.enc.WriteBarrier)
+		c.a.LoadU8(a64B, a64B, 0)
+		c.a.Cbnz(a64B, marked, false)
+		c.a.Load(a64B, a64Ctx, abi.OffHost)
+		c.a.Store(a64B, c.enc.HostForInLast, a64C)
+		c.a.MovRR(a64A, a64C)
+		c.a.B(taken)
+		c.a.Bind(marked)
+		c.a.Load(a64A, a64Ctx, abi.OffHost)
+		c.a.AddImm(a64A, a64A, int64(c.enc.HostForInLast), true)
+		c.ptrStore(true)
+		c.a.B(again)
+	})
+	c.a.Bind(taken)
 	c.a.Store8(a64A, c.enc.IterState+c.enc.IterDone, arm64.ZR)
 	c.a.Store(a64A, c.enc.IterState+c.enc.IterIdx, arm64.ZR)
-	c.a.Store(a64A, in+c.enc.ForInIndexKeys, arm64.ZR)
-	c.a.Store(a64A, in+c.enc.ForInRecKeys, arm64.ZR)
-	for _, word := range []int32{8, 16} {
-		c.a.Load(a64C, a64D, c.enc.EnumKeys+word)
-		c.a.Store(a64A, in+c.enc.ForInKeys+word, a64C)
-		if word == 8 {
-			c.a.Store(a64A, in+c.enc.ForInLayoutEnd, a64C)
-		}
-	}
 	c.a.FMovFromF(a64B, a64F0)
 	c.a.Store32(a64A, in+c.enc.ForInObj, a64B)
 	c.refToPtr(a64B, a64B)
@@ -9110,17 +9127,35 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.movImm(a64B, c.enc.TagObject)
 	c.a.Op(arm64.Orr, a64C, a64C, a64B, true)
 	c.a.Store(c.kvr(), keep, a64C)
-	// Fast path when not marking: a64D holds SideForIn, a64A holds HostForInLast.
-	marked := c.a.NewLabel()
-	c.movImm(a64B, c.enc.WriteBarrier)
-	c.a.LoadU8(a64B, a64B, 0)
-	c.a.Cbnz(a64B, marked, false)
+	// As amd64's: the keys the last loop left, or others, out of line.
+	other := c.a.NewLabel()
 	c.a.Load(a64C, a64D, c.enc.EnumKeys)
-	c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
-	c.a.Load(a64C, a64D, c.enc.EnumAtoms)
-	c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
+	c.a.Cbz(a64C, other, true)
+	c.a.Load(a64B, a64A, in+c.enc.ForInKeys)
+	c.a.Cmp(a64C, a64B, true)
+	c.a.BCond(arm64.NE, other)
 	c.a.B(join)
 	c.addColdFunc(func() {
+		c.a.Bind(other)
+		c.a.Store(a64A, in+c.enc.ForInIndexKeys, arm64.ZR)
+		c.a.Store(a64A, in+c.enc.ForInRecKeys, arm64.ZR)
+		for _, word := range []int32{8, 16} {
+			c.a.Load(a64C, a64D, c.enc.EnumKeys+word)
+			c.a.Store(a64A, in+c.enc.ForInKeys+word, a64C)
+			if word == 8 {
+				c.a.Store(a64A, in+c.enc.ForInLayoutEnd, a64C)
+			}
+		}
+		// Not marking: D holds the keys (SideForIn), A the cursor.
+		marked := c.a.NewLabel()
+		c.movImm(a64B, c.enc.WriteBarrier)
+		c.a.LoadU8(a64B, a64B, 0)
+		c.a.Cbnz(a64B, marked, false)
+		c.a.Load(a64C, a64D, c.enc.EnumKeys)
+		c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
+		c.a.Load(a64C, a64D, c.enc.EnumAtoms)
+		c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
+		c.a.B(join)
 		// While the collector marks: each Go pointer word through refStore,
 		// which keeps no scratch register, reloading what it stores.
 		c.a.Bind(marked)
