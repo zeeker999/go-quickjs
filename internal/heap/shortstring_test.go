@@ -29,7 +29,9 @@ func TestStringsAtTheCursorsEnd(t *testing.T) {
 			v.VisitRef(k.ref)
 		}
 	}
-	text := func(ref Ref, n int) []byte { return unsafe.Slice((*byte)(h.cage.ptrAt(ref+StringHdrSize/8)), n) }
+	text := func(ref Ref, n int) []byte {
+		return unsafe.Slice((*byte)(unsafe.Add(h.cage.ptrAt(ref), StringHdrSize)), n)
+	}
 	// The header's word as the way that is not the cursor's writes it.
 	old, err := h.allocDynamicNoZero(StringHdrSize+8, KindFlatASCIIString)
 	if err != nil {
