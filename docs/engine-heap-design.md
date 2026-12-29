@@ -1612,7 +1612,8 @@ held in is closed. A built-in's scope is that of its call: every call of one,
 from any tier, goes through `Runtime.callNative`
 (`TestBuiltinsRunInOnePlace`). Anything else opens a scope and closes it on
 every way out (`openHeld`, `closeHeld`); a host package does so by
-`OpenHeld` and `CloseHeld`.
+`OpenHeld` and `CloseHeld`. The public package holds collections off instead
+while it converts a value of the host's to script (`startMaking`).
 
 Arguments are kept by who makes the call, on the value stack or the argument
 stack, never in a slice made for it.
