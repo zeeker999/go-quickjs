@@ -46,8 +46,9 @@ func (h *Heap) noteMade() {
 	}
 }
 
-// IdleWanted reports, once, that the heap has allocated enough for CollectIdle to
-// be worth it once its runtime is left alone (IdleWorth).
+// IdleWanted reports, once, as the first call since the heap was made or IdleOver
+// ends, that its runtime is to be looked at, and once more where the heap has
+// allocated enough for CollectIdle to be worth it soon (IdleSoon).
 func (h *Heap) IdleWanted() bool {
 	w := h.idleWanted
 	h.idleWanted = false
@@ -57,8 +58,20 @@ func (h *Heap) IdleWanted() bool {
 // WantIdle has IdleWanted report now, whatever was allocated.
 func (h *Heap) WantIdle() { h.idleWanted = true }
 
-// IdleOver has IdleWanted report the next time.
+// IdleSoon reports whether the heap has allocated enough for that.
+func (h *Heap) IdleSoon() bool { return h.SinceGivenBack() >= idleLeast }
+
+// CalledSince reports whether a call of the host's has begun since it was last
+// asked.
+func (h *Heap) CalledSince() bool {
+	c := h.called
+	h.called = false
+	return c
+}
+
+// IdleOver has IdleWanted report the next times.
 func (h *Heap) IdleOver() {
+	h.idleWanted = true
 	h.idleAt = h.TotalAllocatedBytes() + idleLeast
 	if since := h.SinceGivenBack(); since < idleLeast {
 		h.idleAt -= since

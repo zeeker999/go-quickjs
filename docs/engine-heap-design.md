@@ -1947,10 +1947,18 @@ that have not touched theirs since the last look, which then lose it
 goroutine ([idle.go](../internal/vm/idle.go)), while [no call is in
 it](#a-collection-while-the-host-is-away). Past a megabyte allocated since memory was
 last given back the heap asks to be looked at (`Heap.IdleWanted`), as the call ends, and
-a timer is set; there is none for a runtime that asks for nothing. It is looked at every
-eight seconds until it has allocated less than a megabyte between two looks, no call
-being in it at the second, and collected then if what it has allocated is an eighth of
-what it has in use, too. After that it is left alone until it asks again.
+a timer is set. It is looked at every eight seconds until it has allocated less than a
+megabyte between two looks, no call being in it at the second, and collected then if
+what it has allocated is an eighth of what it has in use, too.
+
+A call that allocates next to nothing may let go of much: of an array that an earlier
+call made. So the first call after a collection asks for looks as well, half a minute
+apart, and the runtime is collected at the fourth in a row before which nobody has
+called: two to two and a half minutes after the last call, as Go's collector runs where
+it has not for two minutes. After that there is no timer until the next call
+(`TestIdleAfterLittle`). A look at a runtime that is called more often finds a flag set
+and takes 2 µs; the collection, with 200 MB alive, 70 ms of another goroutine's, in
+steps of two. Closing the runtime stops its timer.
 
 `CollectIdle` marks [in steps](#marking-in-steps), whether or not scripts' collections
 do, of about two milliseconds each; a small heap, whose whole collection is no longer

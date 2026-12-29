@@ -555,6 +555,7 @@ func (r *Runtime) closeHeap() {
 		return
 	}
 	r.heapClosed = true
+	r.stopLooks()
 	r.stack = nil
 	r.heapStack = nil
 	if r.heap != nil {

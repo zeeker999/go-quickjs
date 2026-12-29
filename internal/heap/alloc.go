@@ -255,6 +255,7 @@ type Heap struct {
 	idleAt     uint64
 	idleWanted bool
 	GoMarks    func() bool // whether Go's collector marks now, if it can be known
+	called     bool        // a call of the host's has begun (CalledSince)
 
 	profiles []*Profile // those under way, nil for none
 	// payloadsAt is what the bytes allocated since the last collection are
@@ -289,6 +290,7 @@ func New(cfg Config) (*Heap, error) {
 		tracedRefs:   newTracedRefTable(),
 		minorTrigger: cfg.MinorTrigger,
 		idleAt:       idleLeast,
+		idleWanted:   true,
 		payloadsAt:   cfg.MinorTrigger,
 		majorEnd:     time.Now(),
 		turnTime:     turnFirst,
@@ -2418,7 +2420,10 @@ func (h *Heap) tellHeld() {
 
 // Entered tells that a host's call into the heap's runtime begins: what the
 // heap comes to hold until Left is held by someone.
-func (h *Heap) Entered() { h.goPace.Entered() }
+func (h *Heap) Entered() {
+	h.called = true
+	h.goPace.Entered()
+}
 
 // Left is Entered's end.
 func (h *Heap) Left() { h.goPace.Left() }
