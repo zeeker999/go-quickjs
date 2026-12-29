@@ -2044,8 +2044,12 @@ out so that what changes moves as little of the rest as it can.
   `init` replaces their table entries; `reg_tables.go`, which sorts after
   every such file, then makes the native exit table from the whole
   tables.
-- **The native block is laid out in `handlerOps`' order,** and what came
-  later goes last, so that it moves no handler before it. A path an early
+- **The native block is laid out in `handlerOps`' order:** the handlers
+  programs spend their time in first, by use, so that a loop's lie near one
+  another (docs/optimizing.md, "The order of the native handlers"), then the
+  others, what came later last, so that it moves no handler before it. The
+  emitters lay the bodies out once they know them all (`inOrder`), so the
+  source's order is by topic and any handler may go to another's label. A path an early
   handler takes rarely -- `get_index` by a key string, a tail call past
   `tailCallDepth`, a generator's step, a for-in's step -- is laid after the
   last handler, reached by a jump (amd64's `nativeGen.late`): laid in
