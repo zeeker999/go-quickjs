@@ -264,11 +264,12 @@ func jitGoCallsForTest(t *testing.T, quirks bool, src, f string) int {
 		}
 		return n
 	}
-	before := calls()
+	before, ran := calls(), jitRanForTest(t, r)
 	v, err := r.Run(compileForTest(t, "''+loop(1000)"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	ran()
 	if got, want := r.strGo(v.String()), fmt.Sprint(1000*999/2+2000); got != want {
 		t.Fatalf("loop(1000) = %s, want %s", got, want)
 	}
