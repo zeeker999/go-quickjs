@@ -66,6 +66,27 @@ func TestTurnLeavesNoLargeGarbage(t *testing.T) {
 	})
 }
 
+// TestTurnMeasuresAnew: a collection that took far too long by chance, as on a busy
+// machine, has no later turn leave its garbage: what a collection takes is learned
+// from those that the script's own growth makes.
+func TestTurnMeasuresAnew(t *testing.T) {
+	t.Parallel()
+	eachTurnGarbage(t, func(t *testing.T, steps bool) {
+		r := newTurnGarbage(t, 0, steps)
+		r.call(growsAnArray)
+		r.takes = 20 * time.Millisecond
+		r.heap.CollectMajor()
+		r.takes = 0
+		for i := range 5 {
+			r.heap.AgeForTest(time.Minute)
+			r.call(growsAnArray)
+			if left := r.large(); left >= 8<<20 {
+				countErrorf(t, "%d MB of large objects are in use after call %d", left>>20, i)
+			}
+		}
+	})
+}
+
 // TestTurnRefusesALongCollection: where a collection takes longer than a turn's end
 // may, the garbage stays for then, and goes once the runtime is left alone, also
 // where a mark was open already as it died.
@@ -85,7 +106,8 @@ func TestTurnRefusesALongCollection(t *testing.T) {
 				r.heap.Safepoint()
 			}
 			if !r.heap.MarkOpen() {
-				t.Fatal("no mark is open")
+				countErrorf(t, "no mark is open")
+				return
 			}
 		}
 		r.heap.AgeForTest(time.Hour) // there is time enough to spend
