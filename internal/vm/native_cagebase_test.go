@@ -42,12 +42,16 @@ func init() {
 	entries := slices.Concat(plain[:256], feedback[:256], typed[:256],
 		bl[blHandlerBase:][:256], typedBL[blTypedHandlerBase:][:256])
 	a := new(amd64.Asm)
-	at := make([]amd64.Label, len(entries))
-	for i, to := range entries {
+	at := map[uintptr]amd64.Label{} // one for a handler, which several tables name
+	for _, to := range entries {
+		if _, ok := at[to]; ok {
+			continue
+		}
 		ok, word := a.NewLabel(), a.NewLabel()
 		a.Align(16)
-		at[i] = a.NewLabel()
-		a.Bind(at[i])
+		l := a.NewLabel()
+		at[to] = l
+		a.Bind(l)
 		a.CmpMem(amd64.R14, amd64.RDI, int32(unsafe.Offsetof(nativeCtx{}.cageBase)), true)
 		a.Jcc(amd64.CondE, ok)
 		a.Ud2()
@@ -64,8 +68,8 @@ func init() {
 	if cageCheckCode, err = jit.PlaceRaw(jit.NewArena(), code); err != nil {
 		panic(err)
 	}
-	for i, l := range at {
-		p := cageCheckCode.Base() + uintptr(a.Offset(l))
+	for i, to := range entries {
+		p := cageCheckCode.Base() + uintptr(a.Offset(at[to]))
 		if entries[i] == nativeExitAddr {
 			p = nativeExitAddr // by which Go tells an operation of no handler
 		}
@@ -85,7 +89,7 @@ func init() {
 	addr := func(t *[words]uintptr) uintptr { return uintptr(unsafe.Pointer(t)) }
 	// The interpreter's tables name the baseline ones and the other way
 	// round, each in the slot by the handlers' base.
-	feedback[blHandlerBase-1], bl[blHandlerBase+256] = addr(bl), addr(feedback)
+	feedback[blHandlerBase-1], bl[blHandlerBase-1], bl[blHandlerBase+256] = addr(bl), addr(bl), addr(feedback)
 	typedBL[blTypedHandlerBase+256] = addr(typed)
 	nativePlain.addr, nativeFeedback.addr, nativeTyped.addr = addr(plain), addr(feedback), addr(typed)
 	nativeBaselineTable, nativeTypedBaselineTable = addr(bl), addr(typedBL)
@@ -107,7 +111,7 @@ func TestNativeCageBase(t *testing.T) {
 	if !regNativeDefault {
 		t.Skip("no native handlers")
 	}
-	cmd := exec.Command(os.Args[0], "-test.short", "-test.count=1", "-test.skip=^TestBaseline(Typed)?Tables$", // of the tables themselves
+	cmd := exec.Command(os.Args[0], "-test.short", "-test.count=1",
 		"-test.run=^(TestRegNative|TestNative|TestBaseline|TestJITBridge|TestJITTyped|TestJITGenerator|TestJITDifferentialRandom)")
 	cmd.Env = append(os.Environ(), cageCheckEnv+"=1")
 	out, err := cmd.CombinedOutput()
