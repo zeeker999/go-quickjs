@@ -121,6 +121,11 @@ type jitScanLevel struct {
 // of the runs they are made from, each stretch's from its top down, until
 // visit returns false.
 func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
+	if regRunWalkCheck != nil {
+		prev := r.jit.regCalls.runsSorted
+		regRunWalkCheck(r.jit)
+		defer func() { r.jit.regCalls.runsSorted = prev }()
+	}
 	r.jitRegLevelTops(func(t jitRegTop) bool { return r.jitScanStretch(t, visit) })
 }
 

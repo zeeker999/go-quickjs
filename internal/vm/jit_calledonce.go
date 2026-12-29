@@ -22,6 +22,7 @@ package vm
 type regCallsLook struct {
 	under, known bool
 	levelsKnown  bool
+	runsSorted   bool
 	called       jitCalled
 	levels       map[uint64]int
 	// read counts the levels walked and the runs asked for their windows,
@@ -37,9 +38,14 @@ var (
 	regLevelsCheck func(s *jitState, e *jitRegEntry, n int)
 )
 
-// regRunCheck, set in the verifier's build and by the package's tests,
-// panics unless is says whether any run under way has its window at wb.
-var regRunCheck func(s *jitState, wb int, is bool)
+// regRunWalkCheck, set in the verifier's build and by the package's tests,
+// checks once per jitScanLevels walk that active s.regRuns have strictly
+// increasing windows. regRunCheck panics unless is says whether any run under
+// way has its window at wb (starting from at when known).
+var (
+	regRunWalkCheck func(s *jitState)
+	regRunCheck     func(s *jitState, wb, at int, is bool)
+)
 
 // regLookBegin begins a look, which regLookEnd ends however the look does,
 // given what this answers: false under another look, which ends itself.
@@ -132,13 +138,13 @@ func (s *jitState) regRunDownTo(wb, at int) (bool, int) {
 		s.regCalls.read++
 		if run := &s.regRuns[at]; run.f != nil && run.wb <= wb {
 			if regRunCheck != nil {
-				regRunCheck(s, wb, run.wb == wb)
+				regRunCheck(s, wb, at, run.wb == wb)
 			}
 			return run.wb == wb, at
 		}
 	}
 	if regRunCheck != nil {
-		regRunCheck(s, wb, false)
+		regRunCheck(s, wb, -1, false)
 	}
 	return false, at
 }
