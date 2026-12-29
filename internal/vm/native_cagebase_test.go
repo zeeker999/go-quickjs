@@ -111,7 +111,9 @@ func TestNativeCageBase(t *testing.T) {
 	if !regNativeDefault {
 		t.Skip("no native handlers")
 	}
-	cmd := exec.Command(os.Args[0], "-test.short", "-test.count=1",
+	// Not the baseline compiler's allocations, of which a build with checkptr
+	// has some: its code never runs.
+	cmd := exec.Command(os.Args[0], "-test.short", "-test.count=1", "-test.skip=^TestBaselineCompileOffHeap$",
 		"-test.run=^(TestRegNative|TestNative|TestBaseline|TestJITBridge|TestJITTyped|TestJITGenerator|TestJITDifferentialRandom)")
 	cmd.Env = append(os.Environ(), cageCheckEnv+"=1")
 	out, err := cmd.CombinedOutput()
