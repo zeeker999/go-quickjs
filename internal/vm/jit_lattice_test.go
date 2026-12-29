@@ -758,6 +758,7 @@ func TestJITLatticeStepPartnerBaseline(t *testing.T) {
 	}
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
 			if marking {
 				jitMarkingForTest(t)
 			}
