@@ -74,6 +74,7 @@ TestJITFinallyScope 15 own
 TestJITFrameSlotsUnderALimit 15
 TestJITParkedPoolsOfInlinedCallees 15 own
 TestJITCompilesOnceForManySites 15
+TestCallbacksCollect 15
 TestArrayRoomRandom 14
 TestJITCellsBack 14 own
 TestJITCodeIsOfItsFunctionsRealm 14
@@ -102,6 +103,7 @@ TestJITLiteralsUpvalueAddsPushes 10
 TestJITOperandOrder 10
 TestJITSpillMoreCompiles 10 own
 TestNumberFormattingMatchesExactDigits 10
+TestEveryBuiltinAsCallbackCollects 10
 TestBridgeTailKeptArguments 9
 TestJITCapturedBindingsFoundAgain 9 own
 TestJITCompareKeepsOperands 9 own

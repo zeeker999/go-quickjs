@@ -13,104 +13,172 @@ import (
 // that calls a function of the script's or the engine's for each of N turns,
 // which lets go of some 100 bytes of values and more at each. big(i) lets go of
 // 2 KB and has a built-in count its own work after that.
-var callbackCases = []struct{ name, before, src string }{
-	{"loop", "", `for (let i = 0; i < N; i++) kept = {a: i, b: [i, i, i]}`},
-	{"forEach", "", `turns.forEach(x => { kept = {a: x, b: [x, x, x]} })`},
-	{"forEach, built-in", "", `few.forEach(big)`},
-	{"forEach, bound", "", `turns.forEach(function (x) { kept = {a: x, b: [x, x, x]} }.bind({}))`},
-	{"forEach, generic", "", `Array.prototype.forEach.call(like, x => { kept = {a: x, b: [x, x, x]} })`},
-	{"map", "", `turns.map(x => { kept = {a: x, b: [x, x, x]}; return 1 })`},
-	{"map, built-in", "", `few.map(x => (big(x), 1))`},
-	{"filter", "", `turns.filter(x => { kept = {a: x, b: [x, x, x]}; return false })`},
-	{"some", "", `turns.some(x => { kept = {a: x, b: [x, x, x]}; return false })`},
-	{"every", "", `turns.every(x => { kept = {a: x, b: [x, x, x]}; return true })`},
-	{"find", "", `turns.find(x => { kept = {a: x, b: [x, x, x]}; return false })`},
-	{"findLastIndex", "", `turns.findLastIndex(x => { kept = {a: x, b: [x, x, x]}; return false })`},
-	{"reduce", "", `turns.reduce((s, x) => { kept = {a: x, b: [x, x, x]}; return s }, 0)`},
-	{"reduceRight", "", `turns.reduceRight((s, x) => { kept = {a: x, b: [x, x, x]}; return s }, 0)`},
-	{"flatMap", "", `turns.flatMap(x => { kept = {a: x, b: [x, x, x]}; return [] })`},
-	{"sort", "", `mixed.sort((x, y) => { kept = {a: x, b: [x, y, x]}; return x - y })`},
-	{"sort, built-in", "", `mixed.slice(0, 2000).sort((x, y) => (big(x), x - y))`},
-	{"toSorted", "", `mixed.toSorted((x, y) => { kept = {a: x, b: [x, y, x]}; return x - y })`},
-	{"sort, toString", `const a = few.map(i => ({toString() { kept = [i, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]; return "s" + i }}))`, `a.sort()`},
-	{"join, toString", "", `const o = {toString() { kept = {a: 1, b: [1, 2, 3]}; return "s" }}; turns.map(x => o).join()`},
-	{"from, length", "", `Array.from({length: N}, (_, i) => { kept = {a: i, b: [i, i, i]}; return 1 })`},
-	{"from, array", "", `Array.from(turns, (_, i) => { kept = {a: i, b: [i, i, i]}; return 1 })`},
-	{"from, next", "", `Array.from({[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: 1, b: [i, i]} }} }})`},
-	{"from, generator", "", `Array.from(function* () { for (let i = 0; i < N; i++) { kept = {a: i, b: [i, i, i]}; yield 1 } }())`},
-	{"spread, next", "", `[...{[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: 1, b: [i, i]} }} }}]`},
-	{"new Map, next", "", `new Map({[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: [1, {}]} }} }})`},
-	{"destructured, next", "", `const [a, ...rest] = {[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: 1, b: [i, i]} }} }}`},
-	{"typed forEach", "", `new Uint8Array(N).forEach(x => { kept = {a: x, b: [x, x, x]} })`},
-	{"typed map", "", `new Float64Array(N).map(x => { kept = {a: x, b: [x, x, x]}; return 1 })`},
-	{"typed sort", `const a = Int32Array.from(mixed)`, `a.sort((x, y) => { kept = {a: x, b: [x, y, x]}; return x - y })`},
-	{"typed from", "", `Uint8Array.from(turns, x => { kept = {a: x, b: [x, x, x]}; return x })`},
-	{"Map forEach", `const m = new Map(turns.map((x, i) => [i, x]));`, `m.forEach(x => { kept = {a: x, b: [x, x, x]} })`},
-	{"Set forEach", `const m = new Set(turns.map((x, i) => i));`, `m.forEach(x => { kept = {a: x, b: [x, x, x]} })`},
-	{"Object.groupBy", "", `Object.groupBy(turns, x => { kept = {a: x, b: [x, x, x]}; return "g" })`},
-	{"Map.groupBy", "", `Map.groupBy(turns, x => { kept = {a: x, b: [x, x, x]}; return "g" })`},
-	{"iterator forEach", "", `turns.values().forEach(x => { kept = {a: x, b: [x, x, x]} })`},
-	{"iterator helpers", "", `turns.values().map(x => { kept = {a: x, b: [x, x, x]}; return x }).filter(x => { kept = [x, {}]; return false }).toArray()`},
-	{"iterator reduce", "", `turns.values().reduce((s, x) => { kept = {a: x, b: [x, x, x]}; return s })`},
-	{"replace", "", `"x".repeat(N).replace(/x/g, x => { kept = {a: x, b: [x, x, x]}; return "" })`},
-	{"replaceAll", "", `"x".repeat(N).replaceAll("x", x => { kept = {a: x, b: [x, x, x]}; return "" })`},
-	{"replace, built-in", "", `"x".repeat(16000).replace(/x/g, x => (big(1), ""))`},
-	{"replace, long", "", `for (let i = 0; i < 20; i++) kept = "xy".repeat(200000).replace(/x/g, "y")`},
-	{"JSON reviver", "", `JSON.parse("[" + "1,".repeat(N) + "1]", (k, x) => { kept = {a: x, b: [x, x, x]}; return x })`},
-	{"JSON replacer", "", `JSON.stringify(turns, (k, x) => { kept = {a: x, b: [x, x, x]}; return x })`},
-	{"JSON toJSON", `const o = {toJSON() { kept = {a: 1, b: [1, 2, 3]}; return 1 }}, a = turns.map(x => o)`, `JSON.stringify(a)`},
-	{"getters, assign", `const o = {}; for (let i = 0; i < 1000; i++) Object.defineProperty(o, "k" + i, {enumerable: true, get() { kept = big(i); return 1 }});`, `for (let k = 0; k < 8; k++) Object.assign({}, o)`},
-	{"setters, assign", `const o = {}, p = {}; for (let i = 0; i < 1000; i++) { o["k" + i] = i; Object.defineProperty(p, "k" + i, {set(x) { big(x) }}) }`, `for (let k = 0; k < 8; k++) Object.assign(p, o)`},
-	{"Proxy traps", "", `Array.prototype.indexOf.call(new Proxy(turns, {has(t, k) { kept = {a: k, b: [1, 2, 3]}; return true }, get(t, k) { return k === "length" ? N / 2 : 1 }}), 2)`},
-	{"valueOf, Math.max", "", `const o = {valueOf() { kept = {a: 1, b: [1, 2, 3]}; return 1 }}; for (let k = 0; k < N / 1000; k++) Math.max(...new Array(1000).fill(o))`},
-	{"Reflect.construct", "", `turns.forEach(x => { Reflect.construct(C, [x]) }); few.forEach(x => Reflect.construct(Array, all))`},
-	{"class fields", "", `turns.forEach(function (x) { new C(x) })`},
-	{"native, Object", "", `Array.from({length: N * 2}, Object).length = 0`},
-	{"native, JSON.parse", `const a = new Array(N).fill('{"a": 1, "b": [1, 2, 3], "c": {"d": [1, 2]}}')`, `a.some(x => (JSON.parse(x), false)); a.forEach(JSON.parse.bind(null, a[0]))`},
-	{"native, slice", "", `few.forEach(Array.prototype.slice.bind(all, 0))`},
-	{"native, entries", `const o = Object.fromEntries(all.map((x, i) => ["k" + i, x])), a = few.map(x => o)`, `a.forEach(Object.entries)`},
-	{"native, from", "", `Array.from({length: 16000}, Array.from.bind(null, all))`},
-	{"native, concat", `const a = few.map(x => all)`, `a.reduce((x, y) => 0 || y.concat(y), all); a.map(Array.prototype.concat.bind(all, all))`},
-	{"native, getter", `const k = {}; for (const x of few) Object.defineProperty(k, "k" + x, {enumerable: true, get: Array.prototype.slice.bind(all, 0)})`, `Object.assign({}, k)`},
-	{"leaf, String", halves, `for (let k = 0; k < 4; k++) a.map(String)`},
-	{"leaf, BigInt", halves, `const b = turns.map((x, i) => 2 ** 70 + i * 2 ** 30); for (let k = 0; k < 4; k++) b.forEach(BigInt)`},
-	{"leaf, repeat", "", `few.map(String.prototype.repeat, "x"); Array.from(few, String.prototype.padStart, "x")`},
-	{"leaf, concat", halves, `for (let k = 0; k < 4; k++) Array.from(a, String.prototype.concat, "a string of some length, ")`},
-	{"leaf, own", halves, `for (let k = 0; k < 4; k++) a.forEach(x => String(x))`},
-	{"leaf, own map", halves, `for (let k = 0; k < 4; k++) a.map(x => String(x))`},
-	{"leaf, own find", halves, `for (let k = 0; k < 4; k++) a.find(x => String(x) === "no")`},
-	{"leaf, toString", halves, `const o = {toString() { return String(a[0]) + a[1] }}, l = turns.map(x => o); for (let k = 0; k < 4; k++) l.join()`},
-	{"leaf, getter", `let n = 0; const l = turns.map(x => ({get a() { return String(n += 1.5) }}))`, `for (let k = 0; k < 4; k++) l.forEach(Object.values)`},
-	{"leaf, sort", halves, `const l = a.slice(0, 30000).reverse(); l.sort((x, y) => (String(x + y), x - y)); for (let k = 0; k < 10; k++) l.slice().sort((x, y) => String(x + y) ? y - x : 0)`},
-	{"native, called straight", "", strings.Repeat("kept = all.slice(); ", 12000)},
-	{"native, split", "", `turns.forEach(String.prototype.split.bind("a,b,c,d,e,f,g,h", ","))`},
-	{"recursion", "", `for (let k = 0; k < 8; k++) (function down(n) { kept = new Array(1000).fill(n); if (n) down(n - 1); if (n % 2) kept = {} })(500)`},
-	{"jobs", "", `let p = Promise.resolve(), i = 0; (function next() { kept = {a: i, b: [i, i, i]}; if (i++ < N) p.then(next) })()`},
-	{"await", "", `(async function () { for (let i = 0; i < N; i++) { kept = {a: i, b: [i, i, i]}; await 1 } })()`},
-	{"await, all", "", `Promise.all(few.map(async x => { big(x); await 1; big(x) }))`},
-	{"for await", "", `(async function () { for await (const x of turns) kept = {a: x, b: [x, x, x]} })()`},
-	{"async generator", "", `(async function () { for await (const x of async function* () { for (let i = 0; i < N; i++) { kept = {a: i, b: [i, i, i]}; yield i } }()) ; })()`},
-	{"fromAsync", "", `Array.fromAsync(turns, x => { kept = {a: x, b: [x, x, x]}; return x })`},
-	{"finally, thrown", "", `turns.forEach(x => { try { throw {a: x, b: [x, x, x]} } catch (e) { kept = e } })`},
-	{"concat", "", `for (let i = 0; i < 4000; i++) kept = few.slice(0, 500).concat([i])`},
-	{"tagged", "", `const t = (s, ...v) => { kept = {v} }; turns.forEach(x => t` + "`${x},${x},${x}`" + `)`},
+//
+// piece is the most a case allocates at once besides, and more than callWorth:
+// the list of N results it makes, or a call's own, which grows by half; the copy of a list; a text.
+var callbackCases = []struct {
+	name, before, src string
+	piece             uint64
+}{
+	{"loop", "", `for (let i = 0; i < N; i++) kept = {a: i, b: [i, i, i]}`, 0},
+	{"forEach", "", `turns.forEach(x => { kept = {a: x, b: [x, x, x]} })`, 0},
+	{"forEach, built-in", "", `few.forEach(big)`, 0},
+	{"forEach, bound", "", `turns.forEach(function (x) { kept = {a: x, b: [x, x, x]} }.bind({}))`, 0},
+	{"forEach, generic", "", `Array.prototype.forEach.call(like, x => { kept = {a: x, b: [x, x, x]} })`, 0},
+	{"map", "", `turns.map(x => { kept = {a: x, b: [x, x, x]}; return 1 })`, callbackList},
+	{"map, built-in", "", `few.map(x => (big(x), 1))`, 0},
+	{"filter", "", `turns.filter(x => { kept = {a: x, b: [x, x, x]}; return false })`, 0},
+	{"some", "", `turns.some(x => { kept = {a: x, b: [x, x, x]}; return false })`, 0},
+	{"every", "", `turns.every(x => { kept = {a: x, b: [x, x, x]}; return true })`, 0},
+	{"find", "", `turns.find(x => { kept = {a: x, b: [x, x, x]}; return false })`, 0},
+	{"findLastIndex", "", `turns.findLastIndex(x => { kept = {a: x, b: [x, x, x]}; return false })`, 0},
+	{"reduce", "", `turns.reduce((s, x) => { kept = {a: x, b: [x, x, x]}; return s }, 0)`, 0},
+	{"reduceRight", "", `turns.reduceRight((s, x) => { kept = {a: x, b: [x, x, x]}; return s }, 0)`, 0},
+	{"flatMap", "", `turns.flatMap(x => { kept = {a: x, b: [x, x, x]}; return [] })`, 0},
+	{"sort", "", `mixed.sort((x, y) => { kept = {a: x, b: [x, y, x]}; return x - y })`, 0},
+	{"sort, built-in", "", `mixed.slice(0, 2000).sort((x, y) => (big(x), x - y))`, 0},
+	{"toSorted", "", `mixed.toSorted((x, y) => { kept = {a: x, b: [x, y, x]}; return x - y })`, 0},
+	{"sort, toString", `const a = few.map(i => ({toString() { kept = [i, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]; return "s" + i }}))`, `a.sort()`, 0},
+	{"join, toString", "", `const o = {toString() { kept = {a: 1, b: [1, 2, 3]}; return "s" }}; turns.map(x => o).join()`, callbackList},
+	{"from, length", "", `Array.from({length: N}, (_, i) => { kept = {a: i, b: [i, i, i]}; return 1 })`, callbackList},
+	{"from, array", "", `Array.from(turns, (_, i) => { kept = {a: i, b: [i, i, i]}; return 1 })`, callbackList},
+	{"from, next", "", `Array.from({[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: 1, b: [i, i]} }} }})`, callbackList},
+	{"from, generator", "", `Array.from(function* () { for (let i = 0; i < N; i++) { kept = {a: i, b: [i, i, i]}; yield 1 } }())`, callbackList},
+	{"spread, next", "", `[...{[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: 1, b: [i, i]} }} }}]`, callbackList},
+	{"new Map, next", "", `new Map({[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: [1, {}]} }} }})`, callbackList},
+	{"destructured, next", "", `const [a, ...rest] = {[Symbol.iterator]() { let i = 0; return {next() { return {done: ++i > N, value: 1, b: [i, i]} }} }}`, callbackList},
+	{"typed forEach", "", `new Uint8Array(N).forEach(x => { kept = {a: x, b: [x, x, x]} })`, 0},
+	{"typed map", "", `new Float64Array(N).map(x => { kept = {a: x, b: [x, x, x]}; return 1 })`, callbackList},
+	{"typed sort", `const a = Int32Array.from(mixed)`, `a.sort((x, y) => { kept = {a: x, b: [x, y, x]}; return x - y })`, 0},
+	{"typed from", "", `Uint8Array.from(turns, x => { kept = {a: x, b: [x, x, x]}; return x })`, callbackList},
+	{"Map forEach", `const m = new Map(turns.map((x, i) => [i, x]));`, `m.forEach(x => { kept = {a: x, b: [x, x, x]} })`, 0},
+	{"Set forEach", `const m = new Set(turns.map((x, i) => i));`, `m.forEach(x => { kept = {a: x, b: [x, x, x]} })`, 0},
+	{"Object.groupBy", "", `Object.groupBy(turns, x => { kept = {a: x, b: [x, x, x]}; return "g" })`, callbackList},
+	{"Map.groupBy", "", `Map.groupBy(turns, x => { kept = {a: x, b: [x, x, x]}; return "g" })`, callbackList},
+	{"iterator forEach", "", `turns.values().forEach(x => { kept = {a: x, b: [x, x, x]} })`, 0},
+	{"iterator helpers", "", `turns.values().map(x => { kept = {a: x, b: [x, x, x]}; return x }).filter(x => { kept = [x, {}]; return false }).toArray()`, 0},
+	{"iterator reduce", "", `turns.values().reduce((s, x) => { kept = {a: x, b: [x, x, x]}; return s })`, 0},
+	{"replace", "", `"x".repeat(N).replace(/x/g, x => { kept = {a: x, b: [x, x, x]}; return "" })`, 0},
+	{"replaceAll", "", `"x".repeat(N).replaceAll("x", x => { kept = {a: x, b: [x, x, x]}; return "" })`, 0},
+	{"replace, built-in", "", `"x".repeat(2000).replace(/x/g, x => (big(1), ""))`, 0},
+	{"replace, long", "", `for (let i = 0; i < 20; i++) kept = "xy".repeat(200000).replace(/x/g, "y")`, 800 << 10},
+	{"JSON reviver", "", `JSON.parse("[" + "1,".repeat(N) + "1]", (k, x) => { kept = {a: x, b: [x, x, x]}; return x })`, callbackList},
+	{"JSON replacer", "", `JSON.stringify(turns, (k, x) => { kept = {a: x, b: [x, x, x]}; return x })`, callbackList},
+	{"JSON toJSON", `const o = {toJSON() { kept = {a: 1, b: [1, 2, 3]}; return 1 }}, a = turns.map(x => o)`, `JSON.stringify(a)`, callbackList},
+	{"getters, assign", `const o = {}; for (let i = 0; i < 1000; i++) Object.defineProperty(o, "k" + i, {enumerable: true, get() { kept = big(i); return 1 }});`, `for (let k = 0; k < 8; k++) Object.assign({}, o)`, 0},
+	{"setters, assign", `const o = {}, p = {}; for (let i = 0; i < 1000; i++) { o["k" + i] = i; Object.defineProperty(p, "k" + i, {set(x) { big(x) }}) }`, `for (let k = 0; k < 8; k++) Object.assign(p, o)`, 0},
+	{"Proxy traps", "", `Array.prototype.indexOf.call(new Proxy(turns, {has(t, k) { kept = {a: k, b: [1, 2, 3]}; return true }, get(t, k) { return k === "length" ? N / 2 : 1 }}), 2)`, 0},
+	{"valueOf, Math.max", "", `const o = {valueOf() { kept = {a: 1, b: [1, 2, 3]}; return 1 }}; for (let k = 0; k < N / 1000; k++) Math.max(...new Array(1000).fill(o))`, 0},
+	{"Reflect.construct", "", `turns.forEach(x => { Reflect.construct(C, [x]) }); few.forEach(x => Reflect.construct(Array, all))`, 0},
+	{"class fields", "", `turns.forEach(function (x) { new C(x) })`, 0},
+	{"native, Object", "", `for (let k = 0; k < 4; k++) Array.from({length: N}, Object)`, callbackList},
+	{"native, JSON.parse", `const a = new Array(N).fill('{"a": 1, "b": [1, 2, 3], "c": {"d": [1, 2]}}')`, `a.some(x => (JSON.parse(x), false)); a.forEach(JSON.parse.bind(null, a[0]))`, 0},
+	{"native, slice", "", `few.forEach(Array.prototype.slice.bind(all, 0))`, 0},
+	{"native, entries", `const o = Object.fromEntries(all.map((x, i) => ["k" + i, x])), a = few.map(x => o)`, `a.forEach(Object.entries)`, 0},
+	{"native, from", "", `Array.from({length: 16000}, Array.from.bind(null, all))`, 0},
+	{"native, concat", `const a = few.map(x => all)`, `a.reduce((x, y) => 0 || y.concat(y), all); a.map(Array.prototype.concat.bind(all, all))`, 0},
+	{"native, getter", `const k = {}; for (const x of few) Object.defineProperty(k, "k" + x, {enumerable: true, get: Array.prototype.slice.bind(all, 0)})`, `Object.assign({}, k)`, callbackList},
+	{"leaf, String", halves, `for (let k = 0; k < 4; k++) a.map(String)`, callbackList},
+	{"leaf, BigInt", halves, `const b = turns.map((x, i) => 2 ** 70 + i * 2 ** 30); for (let k = 0; k < 4; k++) b.forEach(BigInt)`, 0},
+	{"leaf, repeat", "", `few.map(String.prototype.repeat, "x"); Array.from(few, String.prototype.padStart, "x")`, 0},
+	{"leaf, concat", halves, `for (let k = 0; k < 4; k++) Array.from(a, String.prototype.concat, "a string of some length, ")`, callbackList},
+	{"leaf, own", halves, `for (let k = 0; k < 4; k++) a.forEach(x => String(x))`, 0},
+	{"leaf, own map", halves, `for (let k = 0; k < 4; k++) a.map(x => String(x))`, callbackList},
+	{"leaf, own find", halves, `for (let k = 0; k < 4; k++) a.find(x => String(x) === "no")`, 0},
+	{"leaf, toString", halves, `const o = {toString() { return String(a[0]) + a[1] }}, l = turns.map(x => o); for (let k = 0; k < 12; k++) l.join()`, callbackList},
+	{"leaf, getter", `let n = 0; const l = turns.map(x => ({get a() { return String(n += 1.5) }}))`, `for (let k = 0; k < 4; k++) l.forEach(Object.values)`, 0},
+	{"leaf, sort", halves, `const l = a.slice(0, 30000).reverse(); l.sort((x, y) => (String(x + y), x - y)); for (let k = 0; k < 10; k++) l.slice().sort((x, y) => String(x + y) ? y - x : 0)`, callbackList},
+	{"native, called straight", "", strings.Repeat("kept = all.slice(); ", 12000), 0},
+	{"native, split", "", `turns.forEach(String.prototype.split.bind("a,b,c,d,e,f,g,h", ","))`, 0},
+	{"recursion", "", `for (let k = 0; k < 8; k++) (function down(n) { kept = new Array(1000).fill(n); if (n) down(n - 1); if (n % 2) kept = {} })(500)`, 0},
+	{"jobs", "", `let p = Promise.resolve(), i = 0; (function next() { kept = {a: i, b: [i, i, i]}; if (i++ < N) p.then(next) })()`, 0},
+	{"await", "", `(async function () { for (let i = 0; i < N; i++) { kept = {a: i, b: [i, i, i]}; await 1 } })()`, 0},
+	{"await, all", "", `Promise.all(few.map(async x => { big(x); await 1; big(x) }))`, 0},
+	{"for await", "", `(async function () { for await (const x of turns) kept = {a: x, b: [x, x, x]} })()`, 0},
+	{"async generator", "", `(async function () { for await (const x of async function* () { for (let i = 0; i < N; i++) { kept = {a: i, b: [i, i, i]}; yield i } }()) ; })()`, 0},
+	{"fromAsync", "", `Array.fromAsync(turns, x => { kept = {a: x, b: [x, x, x]}; return x })`, callbackList},
+	{"finally, thrown", "", `turns.forEach(x => { try { throw {a: x, b: [x, x, x]} } catch (e) { kept = e } })`, 0},
+	{"concat", "", `for (let i = 0; i < 4000; i++) kept = few.slice(0, 500).concat([i])`, 0},
+	{"tagged", "", `const t = (s, ...v) => { kept = {v} }; turns.forEach(x => t` + "`${x},${x},${x}`" + `)`, 0},
 }
 
 // halves is an array of numbers whose text no cache has.
 const halves = "const a = turns.map((x, i) => i + 0.5)"
 
+const (
+	callbackN = 20000
+	// callbackNursery is how much is allocated until a collection is due.
+	callbackNursery = 256 << 10
+	// callbackList is the most a list of callbackN elements allocates as it
+	// grows, to half as many again as it has.
+	callbackList = 12 * callbackN
+	// callWorth is what may be allocated from where the heap asks for a
+	// collection until the next call: the values of one turn, and what native
+	// code takes of a block of 32 KB before it asks.
+	callWorth = 64 << 10
+)
+
+// waits counts what a heap allocates from where it asks for a collection until
+// that is made.
+type waits struct {
+	h     *heap.Heap
+	at    uint64 // where the one that is due was asked for, 0 for none
+	most  uint64
+	asked int
+
+	due          func(int)
+	major, minor func()
+}
+
+func watchWaits(h *heap.Heap) *waits {
+	w := &waits{h: h, due: h.OnDue, major: h.OnMajorStart, minor: h.OnBeforeMinor}
+	h.OnDue = func(within int) {
+		if w.at == 0 {
+			w.at = h.TotalAllocatedBytes()
+			w.asked++
+		}
+		w.due(within)
+	}
+	h.OnMajorStart = func() { w.met(); w.major() }
+	h.OnBeforeMinor = func() {
+		w.met()
+		if w.minor != nil {
+			w.minor()
+		}
+	}
+	return w
+}
+
+// end is met at the script's end, and has w count no more.
+func (w *waits) end() {
+	w.met()
+	w.h.OnDue, w.h.OnMajorStart, w.h.OnBeforeMinor = w.due, w.major, w.minor
+}
+
+// met says that a collection is made.
+func (w *waits) met() {
+	if w.at != 0 {
+		w.most = max(w.most, w.h.TotalAllocatedBytes()-w.at)
+		w.at = 0
+	}
+}
+
 // TestCallbacksCollect: while a built-in calls a function of the script's again
 // and again, whatever the built-in and however its calls are made, and while
-// it counts work of its own in between, no more is allocated from one
-// collection to the next than what brings one, a call's worth more. A callback
-// that called nothing and had no loop made no collection at all, for the
-// check its call counted toward had filled the counter by which the heap asks:
-// an array of 60,000 elements, 160 kB let go of at each, came to 9.6 GB.
+// it counts work of its own in between, a collection that the heap asks for is
+// made at the next call: no more is allocated meanwhile than that call's worth,
+// or the one piece that asked. A callback that called nothing and had no loop
+// made no collection at all, for the check its call counted toward had filled the
+// counter by which the heap asks: an array of 60,000 elements, 160 kB let go of
+// at each, came to 9.6 GB.
+//
+// How much is allocated from one collection to the next is the heap's affair,
+// which asks later where much of it stays alive, or the stack is deep.
 func TestCallbacksCollect(t *testing.T) {
 	t.Parallel()
 	const setup = `
-		var kept, N = 200000;
-		const turns = new Array(N).fill(1), few = Array.from({length: 16000}, (_, i) => i), like = {length: N};
+		var kept, N = 20000;
+		const turns = new Array(N).fill(1), few = Array.from({length: 2000}, (_, i) => i), like = {length: N};
 		for (let i = 0; i < N; i++) like[i] = i;
 		const mixed = Array.from({length: 9000}, (_, i) => (i * 7919) % 9001);
 		const all = new Array(200).fill(7);
@@ -133,8 +201,10 @@ func TestCallbacksCollect(t *testing.T) {
 				if cfg.test != nil {
 					test = *cfg.test
 				}
-				// Its own heap makes no collection but those it is due.
+				// Its own heap makes no collection but those it is due, and
+				// is due one each 256 KB.
 				test.heapChecks = &heap.Checks{}
+				test.heapSteps = &heap.StepMode{Nursery: callbackNursery >> 10}
 				cfg.test = &test
 				r := newTestRuntime(t, cfg)
 				if !r.heap.ScansStack() {
@@ -143,22 +213,8 @@ func TestCallbacksCollect(t *testing.T) {
 				if _, err := r.Run(compileForTest(t, setup+"\n;"+c.before)); err != nil {
 					t.Fatal(err)
 				}
-				r.heap.CollectMajor()
-				from, size := r.heap.TotalAllocatedBytes(), r.heap.MemoryStats().CommittedHeapBytes
-				last, most, made := from, uint64(0), 0
-				see := func() {
-					now := r.heap.TotalAllocatedBytes()
-					most, last = max(most, now-last), now
-				}
-				major, minor := r.heap.OnMajorStart, r.heap.OnBeforeMinor
-				r.heap.OnMajorStart = func() { made++; see(); major() }
-				r.heap.OnBeforeMinor = func() {
-					made++
-					see()
-					if minor != nil {
-						minor()
-					}
-				}
+				r.heap.CollectAll()
+				from, w := r.heap.TotalAllocatedBytes(), watchWaits(r.heap)
 				_, err := r.Run(compileForTest(t, "{"+c.src+"}"))
 				if err == nil {
 					err = r.runMicrotasks()
@@ -166,27 +222,22 @@ func TestCallbacksCollect(t *testing.T) {
 				if err != nil {
 					t.Errorf("%s: %v", c.name, err)
 				}
-				see()
-				all := r.heap.TotalAllocatedBytes() - from
-				if all < 10<<20 {
-					t.Errorf("%s: %.1f MB allocated: the case tests nothing", c.name, float64(all)/(1<<20))
+				w.end()
+				all, most := r.heap.TotalAllocatedBytes()-from, callWorth+c.piece
+				if w.asked == 0 || all < callbackNursery+3*most/2 {
+					t.Errorf("%s: %d KB allocated, %d collections asked for: the case tests nothing", c.name, all>>10, w.asked)
 				}
-				if most > callbacksMost {
-					t.Errorf("%s: %.1f MB allocated from one collection to the next, of %.1f, %d made", c.name, float64(most)/(1<<20), float64(all)/(1<<20), made)
+				if w.most > most {
+					t.Errorf("%s: %d KB allocated from where a collection was asked for until it was made, of %d, want at most %d", c.name, w.most>>10, all>>10, most>>10)
 				}
 				if testing.Verbose() {
-					fmt.Printf("%-10s %-26s %6.1f of %6.1f MB, %d collections, committed %.1f %.1f\n", m.name, c.name, float64(most)/(1<<20), float64(all)/(1<<20), made, float64(size)/(1<<20), float64(r.heap.MemoryStats().CommittedHeapBytes)/(1<<20))
+					t.Logf("%s: %d KB waited, of %d, %d collections asked for", c.name, w.most>>10, all>>10, w.asked)
 				}
 				r.Close()
 			}
 		})
 	}
 }
-
-// callbacksMost is what a heap may allocate between two collections in
-// TestCallbacksCollect: twice its nursery, and what one call of a built-in's may
-// take besides, which collects nowhere in its own work.
-const callbacksMost = 2*4<<20 + 1<<20
 
 // TestRequestStands: what the heap asked for stands through checks that are at
 // no safepoint, whatever they count, and through a section without collections;

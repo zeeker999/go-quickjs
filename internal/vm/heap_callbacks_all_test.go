@@ -8,15 +8,15 @@ import (
 )
 
 // TestEveryBuiltinAsCallbackCollects: whichever built-in, getter or setter of
-// the globals' is a built-in's callback, whatever it is called on, no more is
-// allocated from one collection to the next than what brings one. Some are
+// the globals' is a built-in's callback, whatever it is called on, a collection
+// that the heap asks for is made at the next call (TestCallbacksCollect). Some are
 // applied without a call counted or a frame pushed (mathCall, pureElemOp, the
 // native leaves), and nothing of them came to a safepoint: a map by String let go
 // of nothing until its end.
 func TestEveryBuiltinAsCallbackCollects(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
-		t.Skip("some minutes of a CPU")
+		t.Skip("some 10 s of a CPU")
 	}
 	const setup = `
 		// Those wait, format a text of a locale's, slowly, or move all of a list
@@ -36,9 +36,9 @@ func TestEveryBuiltinAsCallbackCollects(t *testing.T) {
 			const p = Object.getPrototypeOf(o)
 			if (p && !seen.has(p)) { seen.add(p); walk(p, path + ".__proto__") }
 		})(globalThis, "")
-		const n = 200000
+		const n = 20000
 		const values = {
-			numbers: Array.from({length: 5 * n}, (_, i) => i % 50 + (i + 1) / 2 ** 20), // of a small size, each of a text of its own
+			numbers: Array.from({length: n}, (_, i) => i % 50 + (i + 1) / 2 ** 20), // of a small size, each of a text of its own
 			texts: Array.from({length: n}, (_, i) => "text " + i),
 			bigints: Array.from({length: n}, (_, i) => 2n ** 70n + BigInt(i)),
 			objects: Array.from({length: n}, (_, i) => ({i})),
@@ -52,20 +52,23 @@ func TestEveryBuiltinAsCallbackCollects(t *testing.T) {
 		}
 		// Array.from gives its callback a value and its index, not the list.
 		const from = Array.from, slice = Array.prototype.slice, call = Function.prototype.call.bind(Function.prototype.call)
+		const kinds = Object.values(values)
 		function probe(i, self, vals, m) {
-			try { from(call(slice, values[vals], 0, m), list[i][1], selves[self]()); return true } catch (e) { return false }
+			try { from(call(slice, kinds[vals], 0, m), list[i][1], self()); return true } catch (e) { return false }
 		}
 		list.length`
 	const (
 		first = 64
-		whole = 50 << 20
+		whole = 8 << 20
 	)
 	const shards = 8
 	for shard := range shards {
 		t.Run(fmt.Sprint(shard), func(t *testing.T) {
 			t.Parallel()
-			r := newTestRuntime(t, Config{}.withNative(true))
-			r.heap.SetChecks(heap.Checks{Poison: true})
+			// Due a collection each 256 KB.
+			r := newTestRuntime(t, Config{test: &testConfig{
+				heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{Nursery: callbackNursery >> 10},
+			}}.withNative(true))
 			if !r.heap.ScansStack() {
 				t.Skip("callbacks let go of nothing where the goroutine's stack is not read (KI-118)")
 			}
@@ -80,56 +83,69 @@ func TestEveryBuiltinAsCallbackCollects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			last, most := uint64(0), uint64(0)
-			see := func() {
-				now := r.heap.TotalAllocatedBytes()
-				most, last = max(most, now-last), now
+			fn, err := run("probe")
+			if err != nil {
+				t.Fatal(err)
 			}
-			major, minor := r.heap.OnMajorStart, r.heap.OnBeforeMinor
-			r.heap.OnMajorStart = func() { see(); major() }
-			r.heap.OnBeforeMinor = func() {
-				see()
-				if minor != nil {
-					minor()
+			names, selves := []string{"undefined", "text", "number", "array", "object", "regexp", "map", "set", "date", "bytes", "bigint", "func", "buffer", "error", "symbol"}, map[string]Value{} // the script's selves has them
+			for _, self := range names {
+				if selves[self], err = run("selves." + self); err != nil {
+					t.Fatal(err)
 				}
+			}
+			probe := func(i int, self string, vals int, n uint64) (Value, error) {
+				v, err := r.call(fn, Undefined, []Value{Int(i), selves[self], Int(vals), Int(int(n))})
+				if err == nil {
+					err = r.runMicrotasks()
+				}
+				return v, err
 			}
 			asked := 0
 			for i := shard; i < int(n.Number()); i += shards {
 				numbers, others := 0, 0
-				for _, self := range []string{"undefined", "text", "number", "array", "object", "regexp", "map", "set", "date", "bytes", "bigint", "func", "buffer", "error", "symbol"} {
-					for _, vals := range []string{"numbers", "texts", "bigints", "objects"} {
+				for _, self := range names {
+					for vals, kind := range []string{"numbers", "texts", "bigints", "objects"} {
 						before := r.heap.TotalAllocatedBytes()
-						if numbers == 2 && vals == "numbers" || others == 1 && vals != "numbers" {
+						if numbers == 1 && vals == 0 || others == 1 && vals != 0 {
 							continue // enough
 						}
-						if ok, err := run(fmt.Sprintf("probe(%d, %q, %q, %d)", i, self, vals, first)); err != nil || ok != True {
+						if ok, err := probe(i, self, vals, first); err != nil || ok != True {
 							continue // it throws
 						}
 						each := (r.heap.TotalAllocatedBytes() - before) / first
-						n := uint64(200000)
-						if vals == "numbers" {
-							n *= 5
+						// The most at once: two calls' worth, the list of the
+						// results as it grows by half, and the list, the Map or the
+						// Set it is called on, whose table doubles.
+						n := min(20000, whole/max(each, 1))
+						most := callWorth + 2*each + 12*n
+						switch self {
+						case "array":
+							most += 12 * n
+						case "map", "set":
+							most += 32 * n
 						}
-						if n = min(n, whole/max(each, 1)); n*each < whole/2 {
-							continue
+						if n*each < callbackNursery+3*most/2 {
+							continue // it allocates too little to tell
 						}
-						if vals == "numbers" {
+						if vals == 0 {
 							numbers++
 						} else {
 							others++
 						}
-						r.heap.CollectMajor()
-						last, most = r.heap.TotalAllocatedBytes(), 0
-						if _, err := run(fmt.Sprintf("probe(%d, %q, %q, %d)", i, self, vals, n)); err != nil {
-							t.Errorf("list[%d] on %s, of %s: %v", i, self, vals, err)
-							continue
+						r.heap.CollectAll()
+						w := watchWaits(r.heap)
+						ok, err := probe(i, self, vals, n)
+						w.end()
+						if err != nil {
+							t.Errorf("list[%d] on %s, of %s: %v", i, self, kind, err)
 						}
-						see()
+						if err != nil || ok != True {
+							continue // it throws, further on
+						}
 						asked++
-						// The list of a million results doubles at once.
-						if most > callbacksMost+2*each+12<<20 {
+						if w.asked == 0 || w.most > most {
 							name, _ := run(fmt.Sprintf("list[%d][0]", i))
-							t.Errorf("%s on %s, of %s: %d KB allocated from one collection to the next, of %d, %d bytes a call", r.describe(name), self, vals, most>>10, n*each>>10, each)
+							t.Errorf("%s on %s, of %s: %d collections asked for, %d KB allocated until one was made, of %d, want at most %d", r.describe(name), self, kind, w.asked, w.most>>10, n*each>>10, most>>10)
 						}
 					}
 				}
