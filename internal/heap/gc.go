@@ -2124,18 +2124,12 @@ func (h *Heap) collectMajor() {
 	}
 	behind := uint64(0)
 	if inSteps {
-		// What has died behind the mark, which kept it, is in use and was not
-		// found to be dead. About as much has as came to be old meanwhile, where
-		// the program's own data stay as large as they are: when the next
-		// collection is due goes by what would be left without, as far as an eighth.
-		behind = min(h.steps.grewBy(wasInUse), h.inUse()/8)
+		behind = h.steps.diedBehind(wasInUse, h.lastInUse(), h.inUse())
 	}
 	h.noteDied(wasInUse, h.lastInUse(), h.inUse()-behind)
 	h.lastMajorLiveBytes = v.liveBytes
 	h.stats.LastMajorLiveCount = v.liveCount
-	h.lastMajorInUse = h.inUse() - behind
-	h.lastMajorRecords = h.recordBytes
-	h.lastMajorOnGo = h.onGo()
+	h.noteLeft(behind)
 	h.hostRoots.held, h.hostRoots.dropped = builtRoot{majors: h.stats.MajorGCs + 1}, 0
 	h.goLiveLow = 0
 	h.smallAllocSinceGC = 0

@@ -163,3 +163,24 @@ func (h *Heap) nextMajor() uint64 {
 	}
 	return due
 }
+
+// noteLeft notes after a major collection what is in use, by which the next ones
+// are due, but for behind of it, which is thought to be dead and kept
+// (diedBehind). All that sets those sizes goes through here. An estimate that is
+// more than what there is would have them wrap round, and no major collection be
+// made any more: a heap that is checked panics for that, and for a due size that
+// no rule of nextMajor's comes to.
+func (h *Heap) noteLeft(behind uint64) {
+	inUse := h.inUse()
+	if behind > inUse && h.poisons() {
+		panic(fmt.Sprintf("heap: %d bytes are thought to have died behind a mark that left %d in use", behind, inUse))
+	}
+	h.lastMajorInUse = inUse - min(behind, inUse)
+	h.lastMajorRecords = h.recordBytes
+	h.lastMajorOnGo = h.onGo()
+	if h.poisons() {
+		if due, most := h.nextMajor(), 4*h.lastInUse()+h.lastMajorLiveBytes+h.cfg.MajorMinBytes; due > most {
+			panic(fmt.Sprintf("heap: the next major collection is due at %d bytes in use, with %d now: %d at most", due, inUse, most))
+		}
+	}
+}

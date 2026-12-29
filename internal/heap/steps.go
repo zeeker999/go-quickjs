@@ -607,6 +607,26 @@ func (h *Heap) afterMinor() {
 // was opened.
 func (m *stepMark) grewBy(was uint64) uint64 { return was - min(was, m.from) }
 
+// diedBehind is how much of what a mark in steps left in use, now, is thought to
+// have died behind it, which kept it: the heap, with was in use before the sweep,
+// is not found to have been without that. When the next collection is due goes by
+// what would be left without.
+//
+// About as much has died as came to be old meanwhile, where the program's own data
+// stay as large as they are, but not where it loads: up to an eighth of the heap is
+// taken for that whatever the program does. More is where as much of what had come
+// before, since the collection that left last, was found dead. A mark that the
+// program outran keeps half of what is in use that way: taken for alive, that put
+// the next one off until as much again had come, and the heap grew without end.
+func (m *stepMark) diedBehind(was, last, now uint64) uint64 {
+	grew := m.grewBy(was)
+	behind := min(grew, now/8)
+	if came, died := m.from-min(m.from, last), was-min(was, now); came != 0 {
+		behind = max(behind, uint64(float64(grew)*min(1, float64(died)/float64(came))))
+	}
+	return min(behind, now) // what came meanwhile and nothing reached, the sweep has freed
+}
+
 // stepOn makes a step and, once the list is empty, has the roots read again, and
 // the goroutine's stack and the tables of weak keys with them, until such a round
 // finds little, or not much less than the one before: what a stale word names, or

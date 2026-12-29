@@ -2284,7 +2284,12 @@ not know that its time is up, and a collection would be thought to take nothing
   Opened when the cycle was half of the way off, not a quarter, there were more
   of both.
 - What came to be old while the mark was open is taken for what died behind it,
-  as far as an eighth of the heap, and does not put the next one off.
+  as far as an eighth of the heap, and does not put the next one off. More is
+  where the mark found much dead: as large a part as of what had come before it
+  (`diedBehind`, `TestDiedBehind`). A mark that the program outruns, as on a slow
+  machine, leaves up to a third of what is in use so. Taken for alive, that had
+  put off each mark until as much again had come, and use grew by twice what
+  lived with every one.
 - Between two turns, where nothing need be allocated, a step is made once four
   times as long has passed as the last took. A mark that Go's cycles ask for
   (`AfterGoCycle`) has a step as long as may be after each of them, whatever the

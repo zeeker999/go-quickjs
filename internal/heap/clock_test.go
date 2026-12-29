@@ -194,3 +194,62 @@ func TestRoundsGoByWhatTheyFind(t *testing.T) {
 	}
 	t.Errorf("the roots were read %d times at the least, want 3", least)
 }
+
+// TestDiedBehind: of what came to be old while a mark in steps was open as large a
+// part is thought to have died as of what had come before it, and an eighth of the
+// heap at the least, if as much came.
+func TestDiedBehind(t *testing.T) {
+	t.Parallel()
+	const mb = 1 << 20
+	for _, tc := range []struct {
+		name                       string
+		from, was, last, now, want uint64
+	}{
+		{"nothing came", 100 * mb, 100 * mb, 50 * mb, 60 * mb, 0},
+		{"little came, all of it dead", 100 * mb, 104 * mb, 50 * mb, 54 * mb, 4 * mb},
+		{"much came, all of it dead", 100 * mb, 150 * mb, 50 * mb, 100 * mb, 50 * mb},
+		{"half of it", 100 * mb, 150 * mb, 50 * mb, 125 * mb, 25 * mb},
+		{"a program that loads", 100 * mb, 150 * mb, 50 * mb, 150 * mb, 150 * mb / 8},
+		{"more died than came before", 100 * mb, 150 * mb, 50 * mb, 60 * mb, 50 * mb},
+		{"the heap had not grown", 50 * mb, 90 * mb, 60 * mb, 80 * mb, 10 * mb},
+		{"more came than is left", 4 * mb, 5 * mb, mb / 8, mb / 4, mb / 4},
+		{"nothing is left", 4 * mb, 5 * mb, 0, 0, 0},
+	} {
+		if got := (&stepMark{from: tc.from}).diedBehind(tc.was, tc.last, tc.now); got != tc.want {
+			t.Errorf("%s: %d KB, want %d", tc.name, got>>10, tc.want>>10)
+		}
+	}
+}
+
+// TestNoteLeft: an estimate that is more than what is in use has no size wrap round.
+// A heap that is checked panics for it.
+func TestNoteLeft(t *testing.T) {
+	t.Parallel()
+	for _, poison := range []bool{false, true} {
+		h, err := New(Config{Checks: Checks{Poison: poison}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		if _, err := h.AllocRawArray(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+		in := h.inUse()
+		for _, tc := range []struct{ behind, left uint64 }{{0, in}, {in / 4, in - in/4}, {in, 0}} {
+			if h.noteLeft(tc.behind); h.lastMajorInUse != tc.left {
+				t.Errorf("%d of %d bytes thought dead: %d are left, want %d", tc.behind, in, h.lastMajorInUse, tc.left)
+			}
+		}
+		panicked := func() (p any) {
+			defer func() { p = recover() }()
+			h.noteLeft(in + 1)
+			return nil
+		}()
+		if (panicked != nil) != poison {
+			t.Errorf("poison %v: one byte more thought dead than there is: panic %v", poison, panicked)
+		}
+		if h.lastMajorInUse != 0 || h.nextMajor() > 4*in+h.cfg.MajorMinBytes {
+			t.Errorf("poison %v: then %d are left, and the next is due at %d", poison, h.lastMajorInUse, h.nextMajor())
+		}
+	}
+}
