@@ -683,6 +683,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			return nil, off, nil
 		}
 	}
+	c.makeMaps()
 	if c.ways != nil {
 		c.waysIn(entries, callAt, lazyAt, resumeAt, genAt, tailAt)
 		c.checkWays()
@@ -4325,7 +4326,7 @@ func (c *a64Compiler) goSavingKeep(op uint64, keep int, stub *arm64.Label) {
 
 // goCallingLive is amd64's.
 func (c *a64Compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub arm64.Label) {
-	st.Safepoint = c.safepointForSaves(v)
+	c.askSaves(&st.Safepoint, v, nil)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
 		if sv.float {
@@ -4452,7 +4453,7 @@ func (c *a64Compiler) goLive(v *ssa.Value, op uint64, stub arm64.Label) {
 		return
 	}
 	st, _ := c.goState(op, 0, nil, nil)
-	st.Safepoint = c.safepointForSaves(v)
+	c.askSaves(&st.Safepoint, v, nil)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
 		if sv.float {
@@ -4522,7 +4523,7 @@ func (c *a64Compiler) liveCall(target uint64) {
 func (c *a64Compiler) goCalling(st *abi.GoCallState, stub *arm64.Label) {
 	st.Saved = true
 	c.checkPlaced()
-	st.Safepoint = c.safepointAt(c.safePos, c.safeAtBlock)
+	c.askMap(&st.Safepoint, c.safePos, c.safeAtBlock)
 	if !c.callingUsed {
 		c.calling, c.callingUsed = c.a.NewLabel(), true
 	}
@@ -6571,7 +6572,7 @@ type a64LinkIn struct {
 // linkCont is amd64's.
 func (c *a64Compiler) linkCont(lk *a64LinkIn, st *abi.CallState) {
 	lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
-	lk.gs.Safepoint = st.Safepoint
+	c.askSame(&lk.gs.Safepoint, &st.Safepoint)
 	for i := range c.conts {
 		if k := &c.conts[i]; k.cont == lk.back && k.cont != k.lazy {
 			k.link = lk.gs
@@ -8098,7 +8099,7 @@ func (c *a64Compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.V
 			c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 		}
 	}
-	st.Safepoint = c.safepointForSaves(v)
+	c.askSaves(&st.Safepoint, v, nil)
 	for _, sv := range c.savesOf(v) {
 		switch {
 		case sv.frame != 0:
@@ -12529,7 +12530,7 @@ func (c *a64Compiler) mathCall(v *ssa.Value) {
 	if c.enc.GoFast != 0 {
 		// As amd64's: what lives across it saved, through GoFast.
 		st, _ := c.goState(uint64(v.Index), 0, nil, nil)
-		st.Safepoint = c.safepointForSaves(v)
+		c.askSaves(&st.Safepoint, v, nil)
 		saves := c.savesOf(v)
 		for _, sv := range saves {
 			switch {

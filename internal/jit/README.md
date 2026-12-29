@@ -5115,7 +5115,12 @@ is refused (`finishCalls`), as where one is laid past the blocks at no place
 of the function's: a cold path has one, its own (`runCold`, `addColdFunc`).
 The calls that fill a pool, or make the object of an iterator's result, have
 none (`callGo`, `checkUnmapped`): nothing collects in them, as an allocation
-does not. In the tests' builds the code writes a word that
+does not. The maps are made together once the code is laid and
+the places of its calls are known (`makeMaps`), each of the one before by what
+begins or ends to live between the two; a value that lives over no call is left
+out at once. A look at every live value at each call had made n calls with n
+values alive n² steps; the tests' builds compare each map with one made so
+(`checkMap`). In the tests' builds the code writes a word that
 is no reference to its spill slots at each way in (`PoisonSpills`), on which
 a map that names a slot not written yet fails; and each compile checks its code
 for such a map, or a load of such a slot, following the jumps and the stores

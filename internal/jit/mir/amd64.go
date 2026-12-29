@@ -935,6 +935,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			return nil, off, nil
 		}
 	}
+	c.makeMaps()
 	if c.ways != nil {
 		c.waysIn(entries, callAt, lazyAt, resumeAt, genAt, tailAt)
 		c.checkWays()
@@ -4287,7 +4288,7 @@ func (c *compiler) linkCont(lk *amd64LinkIn, st *abi.CallState) {
 	lk.gs, _ = c.goState(goCallWord(lk.site), lk.v.Index, lk.v, nil)
 	// The level waits for the callee as it does for a native one: the same
 	// is live in its frame, in the same slots.
-	lk.gs.Safepoint = st.Safepoint
+	c.askSame(&lk.gs.Safepoint, &st.Safepoint)
 	for i := range c.conts {
 		if k := &c.conts[i]; k.cont == lk.back && k.cont != k.lazy {
 			k.link = lk.gs
@@ -5346,7 +5347,7 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 			c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 		}
 	}
-	st.Safepoint = c.safepointForSaves(v)
+	c.askSaves(&st.Safepoint, v, nil)
 	for _, sv := range c.savesOf(v) {
 		switch {
 		case sv.frame != 0:
@@ -12947,7 +12948,7 @@ func (c *compiler) goSavingKeep(op uint64, keep int, stub *amd64.Label) {
 func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 	st.Saved = true
 	c.checkPlaced()
-	st.Safepoint = c.safepointAt(c.safePos, c.safeAtBlock)
+	c.askMap(&st.Safepoint, c.safePos, c.safeAtBlock)
 	if !c.callingUsed {
 		c.calling, c.callingUsed = c.a.NewLabel(), true
 	}
@@ -12983,7 +12984,7 @@ func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 // restored here, through the routine such calls share (goLive), which
 // saves nothing. Refused, it goes to stub once it has restored them.
 func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.Label) {
-	st.Safepoint = c.safepointForSaves(v)
+	c.askSaves(&st.Safepoint, v, nil)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
 		if sv.float {
@@ -13191,7 +13192,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 		return
 	}
 	st, _ := c.goState(op, 0, nil, nil)
-	st.Safepoint = c.safepointForSaves(v)
+	c.askSaves(&st.Safepoint, v, nil)
 	saves := c.savesOf(v)
 	for _, sv := range saves {
 		if sv.float {
@@ -14387,7 +14388,7 @@ func (c *compiler) mathCall(v *ssa.Value) {
 		// through the VM's routine for calls of Go, as a call's: no
 		// refusal, Go always answering.
 		st, _ := c.goState(uint64(v.Index), 0, nil, nil)
-		st.Safepoint = c.safepointForSaves(v)
+		c.askSaves(&st.Safepoint, v, nil)
 		saves := c.savesOf(v)
 		for _, sv := range saves {
 			switch {

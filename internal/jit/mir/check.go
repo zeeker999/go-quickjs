@@ -672,6 +672,65 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 	return iv, real, liveAt, liveInSpan, wanted
 }
 
+// checkMap checks m, the map of what is live at place p, against one made by a
+// look at every reference and keep cell, and notes what it names, for checkMaps.
+func (c *core) checkMap(m *abi.SafepointBuilder, p int, atBlock, across bool) {
+	cur := c.blockAtPos(p)
+	var note *mapNote
+	if c.opts.PoisonSpills {
+		note = c.noteMap(cur, p)
+	}
+	maxStart, minEnd := int32(p-1), int32(p)
+	if across {
+		minEnd = int32(p + 1)
+	} else if atBlock {
+		maxStart = int32(p)
+	}
+	var want abi.SafepointBuilder
+	for i := range c.ivs {
+		iv := &c.ivs[i]
+		x := iv.v
+		if x == nil || x.Type != ssa.Tagged && (x.Type != ssa.Ptr || !isRawHeapRef(x)) || int32(iv.start) > maxStart || int32(iv.end) < minEnd {
+			continue
+		}
+		at, by, ok := c.refAt(x)
+		if !ok || !c.wantedAt(x, cur, p, across) {
+			continue
+		}
+		switch raw := by == refRaw; {
+		case at >= slotsAt && raw:
+			want.SetRawSpill(int(at - slotsAt))
+		case at >= slotsAt:
+			want.SetSpillLive(int(at - slotsAt))
+		default:
+			want.RegMask |= 1 << at
+			if raw {
+				want.RawRefMask |= 1 << at
+			}
+		}
+		if note != nil {
+			note.ids = append(note.ids, int32(x.ID))
+			if at < slotsAt {
+				note.inReg = append(note.inReg, int32(x.ID))
+			}
+		}
+	}
+	if c.wantedRef != nil {
+		c.checkSafepoint(&want, p, across)
+	}
+	for i := range c.keepIvs {
+		if ki := &c.keepIvs[i]; ki.start < int32(p) && ki.end >= int32(p) {
+			want.SetSpillLive(c.spills + int(ki.spill))
+		}
+	}
+	m.Trim()
+	want.Trim()
+	if m.RegMask != want.RegMask || m.RawRefMask != want.RawRefMask || m.SpillMask != want.SpillMask || m.RawSpillMask != want.RawSpillMask ||
+		!slices.Equal(m.SpillWords, want.SpillWords) || !slices.Equal(m.RawSpillWords, want.RawSpillWords) {
+		panic(&AllocationError{fmt.Sprintf("the map of what is live at %d (at the block %v, past it %v) of %v is %+v, want %+v", p, atBlock, across, cur, *m, want)})
+	}
+}
+
 // checkSafepoint checks m, the map made of place p, against one made value by
 // value from the reference's liveness (refIntervals): each reference in a
 // location that is read at p or later (past it where past is set) is named,
