@@ -16,6 +16,7 @@ import (
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -467,6 +468,9 @@ type jitTestConfig struct {
 	// function's caches that its next check compares with
 	// (jitRegTierMark), with the function, after it has.
 	markTaken func(cl *closure)
+	// looked, where set, is called as a look ahead is about to have the caches of a
+	// template let go of what it found dead, with what it asks.
+	looked func(cc *closureCode, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool)
 	// typedViewMade, if set, is called at each view's copy jitTypedView
 	// makes.
 	typedViewMade func()

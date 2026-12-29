@@ -198,6 +198,13 @@ func (cc *closureCode) sweepJITApartWeak(isLive func(heap.Ref) bool, isRecordLiv
 	s.young.looking = was
 }
 
+// jitLooked calls the test's looked, if any.
+func (cc *closureCode) jitLooked(isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
+	if h := cc.recordRT.jitTest.looked; h != nil {
+		h(cc, isLive, isRecordLive)
+	}
+}
+
 // sweepJITCallsWeak is sweepJITWeak's for the call feedback.
 func (cc *closureCode) sweepJITCallsWeak(isLive func(heap.Ref) bool) {
 	isLive32 := func(id uint32) bool { return isLive(heap.Ref(id)) }

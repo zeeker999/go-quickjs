@@ -428,6 +428,7 @@ func (rec *templateRecord) SweepRecordAhead(isLive func(heap.Ref) bool, isRecord
 	if cc.someFn != 0 && !isLive(heap.Ref(cc.someFn)) {
 		cc.someFn = 0
 	}
+	cc.jitLooked(isLive, isRecordLive)
 	cc.sweepCaches(true, isLive, isRecordLive)
 	cc.sweepJITCallsWeak(isLive)
 	cc.sweepJITApartWeak(isLive, isRecordLive)

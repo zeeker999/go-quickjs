@@ -186,6 +186,7 @@ func (*Runtime) traceJITKeptTemplates(_ *heap.Visitor, mark func())             
 func (*Runtime) jitDrainRest(*restLayout)                                                       {}
 func (*Runtime) jitMajorStarts()                                                                {}
 func (*Runtime) traceJITFilled(*heap.Visitor, func(*shape))                                     {}
+func (*closureCode) jitLooked(func(heap.Ref) bool, func(heap.RecordTable, uint32) bool)         {}
 func (*closureCode) sweepJITCallsWeak(func(heap.Ref) bool)                                      {}
 func (*closureCode) sweepJITApartWeak(func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) {}
 func (*closureCode) jitApart() bool                                                             { return false }
