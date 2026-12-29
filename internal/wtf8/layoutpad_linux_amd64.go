@@ -6,4 +6,4 @@ package wtf8
 
 // The layout lock's lever for linux/amd64 plain (internal/vm/layoutlock.txt): its
 // pad's byte stores, -1 for the pad left out.
-const layoutPadNXA = 223
+const layoutPadNXA = 104
