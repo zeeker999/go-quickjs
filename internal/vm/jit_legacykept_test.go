@@ -124,16 +124,22 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 	`
 	// The whole of it is some 90 s of CPU. A short run has each pair of a call and a
 	// callee in one of the three modes, all three for each call and each callee, and
-	// so has one under the collector's stress, which takes ten times as long.
-	some := testing.Short() || !countsJudged()
+	// so has one under the collector's stress, which takes ten times as long. Where
+	// each compile and each call of Go is checked at length (quickjs_verify) a pair
+	// is also in one of the two orders of calls alone, so that each call and each
+	// callee has the six of a mode and an order.
+	some := testing.Short() || !countsJudged() || verifyShapes
 	for i, call := range legacyKeptCalls {
-		for _, first := range []struct{ name, src string }{
+		for l, first := range []struct{ name, src string }{
 			{"", "function run(a, b) { return f(a, b) }"},
 			{"/longerFirst", "function run(a, b) { g(a, S1, S2, S1, S2); return f(a, b) + (g.call(o, a, S1, S2, S1, S2) ? f(a, b) : '') }"},
 		} {
 			t.Run(call.name+first.name, func(t *testing.T) {
 				t.Parallel()
 				for j, g := range legacyKeptCallees {
+					if verifyShapes && l != (i+j/3)%2 {
+						continue
+					}
 					t.Run(g.name, func(t *testing.T) {
 						t.Parallel()
 						for k, s := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
