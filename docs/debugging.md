@@ -148,6 +148,61 @@ It takes 1.1 to 1.5 times as long as it would otherwise, and with any
 breakpoint set, 1.1 to 1.9 times. A closure keeps more of its surroundings
 alive, since a debugger may show any of them.
 
+## Memory
+
+Go's heap profile does not see a script's objects, strings and closures: they
+lie in a heap of the engine's own. A runtime made `WithHeapProfileRate` samples
+what its scripts allocate, with a debugger or without, in the interpreter and in
+the JIT's code:
+
+```go
+rt := quickjs.New(quickjs.WithHeapProfileRate(512 << 10)) // a sample in 512 KB, as Go's own
+...
+rt.GC() // what is dead now is in use no more
+f, err := os.Create("heap.pprof")
+if err != nil {
+	return err
+}
+defer f.Close()
+if err := rt.WriteHeapProfile(f); err != nil {
+	return err
+}
+```
+
+`go tool pprof heap.pprof` shows it as it shows Go's: what is in use
+(`-sample_index=inuse_space`, which it starts with, or `inuse_objects`) and all
+that was allocated since the runtime was made (`alloc_space`,
+`alloc_objects`), by function, script and line. The figures are estimates from
+the samples. An object is `(host)`'s if the host made it while no script ran;
+where a profile has met more than 4,096 stacks, those with nothing in use any
+more are counted together as `(other stacks)`.
+
+`WriteHeapProfile` is called on the runtime's goroutine, as every method is. In
+a runtime made without a rate it returns an error that says so, and writes
+nothing, also while a DevTools client samples the runtime.
+
+At one sample in 512 KB a script that does nothing but allocate takes 1% longer.
+The rate can be as low as 1, where every object is sampled, for a test or a small
+program.
+
+What is exact:
+
+- **Functions** are, those of built-ins and those the JIT has inlined included.
+  In the JIT's code alone a built-in such as `forEach`, whose loop the JIT has
+  made a part of its caller, is not named: its callback is its caller's, and so is
+  what it allocates. Two things more are booked by less: a string made of a
+  number, where the code makes some in several functions inlined in one, and a
+  BigInt of more than 50 bits that the code had kept as a machine word, are
+  the function's that the others are inlined in.
+- **A line** is that of the instruction that allocates, or of the last one
+  before it that can throw: the engine keeps no place for one that cannot. An
+  array literal of constants is on the line of the call before it, say. On a
+  processor other than amd64 and arm64 the interpreter notes fewer places, and a
+  literal may be on the line its function begins on. Where the JIT inlined one
+  function by several calls, a caller has the line it begins on.
+- **The JIT makes objects ahead,** up to 128 of a kind at once, and they count
+  as they are made.
+
 ## What it supports
 
 | | |
