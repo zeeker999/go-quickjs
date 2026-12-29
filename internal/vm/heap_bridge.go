@@ -407,8 +407,9 @@ func (r *Runtime) callSafepoint(o Object, this Value, args []Value, newTarget Va
 }
 
 // Of what a heap that poisons may allocate after it asked for a collection and
-// before one is made (overdue): overduePolled where a check has come that was at
-// no safepoint, and overdueMost whatever came.
+// before one is made (overdue), but for its largest piece, which is had in one step
+// and may be a string as long as any: overduePolled where a check has come that was
+// at no safepoint, and overdueMost whatever came.
 const (
 	overduePolled = 32 << 20
 	overdueMost   = 512 << 20
@@ -425,13 +426,18 @@ func (r *Runtime) overdue(since uint64) {
 	if !r.asked || r.stopped != nil || !r.heap.ScansStack() {
 		return
 	}
-	why := ""
+	if since < r.overdueAt {
+		r.overdueAt, r.overduePiece = 0, 0 // one was made meanwhile
+	}
+	r.overduePiece = max(r.overduePiece, since-r.overdueAt)
+	r.overdueAt = since
+	why, more := "", since-r.overduePiece
 	switch {
 	case (r.interruptCounter > 1 || r.backEdges > 1) && !r.heap.Stressed():
 		why = "its request was lost"
-	case r.askedPolls > 1 && since > overduePolled:
+	case r.askedPolls > 1 && more > overduePolled:
 		why = "checks came at no safepoint"
-	case since > overdueMost:
+	case more > overdueMost:
 		why = "no check came"
 	default:
 		return

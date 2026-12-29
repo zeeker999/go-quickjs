@@ -595,6 +595,9 @@ type runtimeTail struct {
 	// uses counts the BeginUse under way, whose callers may hold references in
 	// variables while no frame runs.
 	uses int
+	// overdueAt is what had been allocated as overdue was last told, and
+	// overduePiece the most between two times of those since a collection.
+	overdueAt, overduePiece uint64
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

@@ -336,6 +336,7 @@ func TestOverdueSaid(t *testing.T) {
 			}
 		}},
 		{"no check", "no check came", Config{}, func(r *Runtime) {}},
+		{"one piece", "", Config{}, func(r *Runtime) {}},
 		{"stack not read", "", Config{test: &testConfig{noStackScan: true}}, func(r *Runtime) {
 			for i := 0; i < 1000; i++ {
 				if err := r.checkInterrupt(); err != nil {
@@ -368,8 +369,14 @@ func TestOverdueSaid(t *testing.T) {
 			alloc(6)
 			c.do(r)
 			alloc(40)
-			if c.name == "no check" {
-				r.overdue(overdueMost + 1)
+			switch from := r.overdueAt; c.name {
+			case "no check":
+				for made := uint64(0); made <= overdueMost+64<<20; made += 32 << 20 {
+					r.overdue(from + made)
+				}
+			case "one piece": // a string as long as any, and a little after it
+				r.overdue(from + 2*overdueMost)
+				r.overdue(from + 2*overdueMost + 1<<20)
 			}
 		})
 	}
