@@ -43,6 +43,7 @@ type ahead struct {
 // aheadWay is which way one kind of collection marks: a minor one finds
 // objects just made, which may be in the caches still, a major one the old.
 type aheadWay struct {
+	_     [0]func()
 	took  [2]float64 // what an object takes, in ns, marked one by one and ahead
 	on    bool
 	left  int // the stretches until the other way is tried

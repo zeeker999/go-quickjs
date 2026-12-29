@@ -205,7 +205,7 @@ func TestAheadChosen(t *testing.T) {
 	if *asked < 100 || !h.ahead.ways[1].on {
 		t.Errorf("the clock is read %d times, and major collections mark ahead: %v; want that, by 200 stretches", *asked, h.ahead.ways[1].on)
 	}
-	if h.ahead.ways[0] != (aheadWay{}) {
+	if w := &h.ahead.ways[0]; w.took != [2]float64{} || w.on || w.left != 0 || w.tries != 0 {
 		t.Errorf("a major collection has a say in how minor ones mark: %+v", h.ahead.ways[0])
 	}
 	*cost = [2]time.Duration{1, 2}
