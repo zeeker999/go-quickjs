@@ -1398,7 +1398,12 @@ func (r *Runtime) toPromiseErr(v Value) (Object, error) {
 func (r *Runtime) runAsync(g *generator) Value {
 	result := r.newPromise()
 	*g.promiseOf() = result
+	// Nothing else has the generator until it awaits: no script is given it,
+	// and no job resumes it yet (regGenRun).
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinRef(heap.Ref(g.self))
 	r.stepAsync(g, Undefined, resumeNext)
+	r.heap.CloseHandleScope(sc)
 	return Obj(result)
 }
 
