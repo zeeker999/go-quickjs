@@ -729,3 +729,123 @@ func TestStepsNursery(t *testing.T) {
 		}
 	}
 }
+
+// aheadRecord is a record that lets go of what it names weakly at a look ahead.
+type aheadRecord struct {
+	testShapeRecord
+	ahead int
+}
+
+func (r *aheadRecord) SweepRecordAhead(isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool) {
+	r.ahead++
+	r.testShapeRecord.SweepRecordWeak(true, isLive, isRecordLive)
+}
+
+// What a record names that a mark in steps has not reached is let go of at the look
+// ahead, where the record offers that, and the last step passes it by. Any other
+// record is left to the last step.
+func TestLookAheadSweeps(t *testing.T) {
+	t.Parallel()
+	h, _ := stepsHeap(t, StepMode{})
+	ahead, other := &aheadRecord{}, &testShapeRecord{}
+	ids := []uint32{h.RegisterRecord(RecordTemplate, ahead), h.RegisterRecord(RecordTemplate, other)}
+	h.TraceRoots = func(v *Visitor) {
+		for _, id := range ids {
+			v.VisitRecord(RecordTemplate, id)
+		}
+	}
+	func() {
+		scope := h.OpenHandleScope()
+		defer h.CloseHandleScope(scope)
+		dead := stepsArray(t, h, KindValueArray, 4)
+		h.PinValue(ObjectValue(dead))
+		h.minorOnly()
+		ahead.weakCache, other.weakCache = dead, dead
+	}()
+	h.markOpened()
+	for !h.stepOn(time.Hour) {
+	}
+	if ahead.ahead != 1 || ahead.weakCache != RefNull || other.weakCache == RefNull {
+		t.Errorf("after the look: swept %d times, names %#x, the other %#x", ahead.ahead, ahead.weakCache, other.weakCache)
+	}
+	was := h.Steps()
+	h.minorOnly()
+	h.lastStep()
+	if s := h.Steps(); s.Passed != was.Passed+1 || s.Swept != was.Swept+1 {
+		t.Errorf("the last step passed by %d records and swept %d, want 1 and 1", s.Passed-was.Passed, s.Swept-was.Swept)
+	}
+	if other.weakCache != RefNull {
+		t.Error("the other record names what died")
+	}
+}
+
+// The payloads' owners are looked at ahead: of the old ones the last step asks those
+// that the mark had not reached, and those that came to be old, or got a payload,
+// since. The payloads of the dead are gone, and one that nobody listed is found.
+func TestLookAheadAtPayloads(t *testing.T) {
+	t.Parallel()
+	for _, plant := range []bool{false, true} {
+		h, root := stepsHeap(t, StepMode{})
+		n := uint32(0)
+		owner := func(keep, payload bool) Ref {
+			o, err := h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if payload {
+				h.AttachExtern(o, new([4]uint64), 32)
+			}
+			if keep {
+				h.StoreElem(root, n, ObjectValue(o))
+				n++
+			}
+			return o
+		}
+		var late Ref
+		func() {
+			scope := h.OpenHandleScope()
+			defer h.CloseHandleScope(scope)
+			for i := range 60 {
+				h.PinRef(owner(i%3 == 0, true))
+			}
+			late = owner(true, false)
+			h.minorOnly()
+		}()
+		h.markOpened()
+		for !h.stepOn(time.Hour) {
+		}
+		if m := &h.steps; len(m.externs) != 40 || m.lookExtern != 60 {
+			t.Fatalf("the look has been at %d owners and lists %d, want 60 and 40", m.lookExtern, len(m.externs))
+		}
+		h.AttachExtern(late, new([4]uint64), 32)
+		owner(true, true)
+		owner(false, true)
+		if plant {
+			h.steps.externs = h.steps.externs[1:]
+		}
+		found := func() (found any) {
+			defer func() { found = recover() }()
+			h.minorOnly()
+			h.lastStep()
+			return nil
+		}()
+		if plant {
+			if s, _ := found.(string); !strings.Contains(s, "whose payload dies") {
+				t.Errorf("the planted fault is not found: %v", found)
+			}
+			h.EndCollections()
+			continue
+		}
+		if found != nil {
+			t.Fatal(found)
+		}
+		if got := len(h.oldExterns); got != 22 {
+			t.Errorf("%d owners of payloads are left, want 22", got)
+		}
+		for _, o := range h.oldExterns {
+			if h.externOf(o, h.Header(o)) == nil {
+				t.Errorf("%s has lost its payload", h.nameObject(o))
+			}
+		}
+	}
+}

@@ -38,12 +38,16 @@ import (
 // (TraceFilled). One thing changes with no word, and is read again by that: the
 // graphs of WebAssembly's objects (Visitor.WalksFrom).
 type stepMark struct {
-	on         bool
-	hold       bool // the minor collection under way makes no step
-	ahead      bool // the look ahead is done (lookAhead)
-	lookTable  int  // where it is: a table of lookedTables, and the record in it
-	lookAt     int
-	lookPart   bool // it is at the runtime's own (LookPart)
+	on        bool
+	hold      bool // the minor collection under way makes no step
+	ahead     bool // the look ahead is done (lookAhead)
+	lookTable int  // where it is: a table of lookedTables, and the record in it
+	lookAt    int
+	lookPart  bool // it is at the runtime's own (LookPart)
+	// lookExtern is where it is in oldExterns, and externs are the places there of
+	// the payloads' owners that the mark had not reached.
+	lookExtern int
+	externs    []int32
 	looking    bool // the look ahead has begun, and the roots are not read again before the last step
 	ready      bool // the last step comes after the next minor collection
 	rounds     int  // how often the roots have been read since the list was empty
@@ -260,7 +264,7 @@ func (h *Heap) openMark() {
 	m.stats.Opened++
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
 	m.before, m.round, m.alloc = 0, 0, 0
-	m.lookTable, m.lookAt, m.lookPart = 0, 0, false
+	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
 	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()

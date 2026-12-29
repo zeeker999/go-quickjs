@@ -181,15 +181,17 @@ func (*Realm) traceJIT(*Runtime, *heap.Visitor)       {}
 func (*closureCode) traceJIT(*Runtime, *heap.Visitor) {}
 func (*closureCode) sweepJITWeak(bool, func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) {
 }
-func (*Runtime) traceJITRoots(*heap.Visitor)                        {}
-func (*Runtime) traceJITKeptTemplates(_ *heap.Visitor, mark func()) { mark() }
-func (*Runtime) jitDrainRest(*restLayout)                           {}
-func (*Runtime) jitMajorStarts()                                    {}
-func (*Runtime) traceJITFilled(*heap.Visitor, func(*shape))         {}
-func (*closureCode) jitApart() bool                                 { return false }
-func (*Runtime) jitLookPart(*heap.Visitor, bool) bool               { return false }
-func (*Runtime) sweepJITWeak(bool, func(heap.Ref) bool)             {}
-func (*Runtime) checkJITListed()                                    {}
+func (*Runtime) traceJITRoots(*heap.Visitor)                                                    {}
+func (*Runtime) traceJITKeptTemplates(_ *heap.Visitor, mark func())                             { mark() }
+func (*Runtime) jitDrainRest(*restLayout)                                                       {}
+func (*Runtime) jitMajorStarts()                                                                {}
+func (*Runtime) traceJITFilled(*heap.Visitor, func(*shape))                                     {}
+func (*closureCode) sweepJITCallsWeak(func(heap.Ref) bool)                                      {}
+func (*closureCode) sweepJITApartWeak(func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) {}
+func (*closureCode) jitApart() bool                                                             { return false }
+func (*Runtime) jitLookPart(*heap.Visitor, bool) bool                                           { return false }
+func (*Runtime) sweepJITWeak(bool, func(heap.Ref) bool)                                         {}
+func (*Runtime) checkJITListed()                                                                {}
 
 // The register tier's hooks (jit_tier.go), which jitBuilt's false
 // compiles out.

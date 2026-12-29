@@ -486,6 +486,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		s.dropRegFor(key, old, e)
 	}
 	s.regCache[key] = e
+	s.unitMade(key, unitCode)
 	e.cached = true
 	s.regHeld += e.bytes
 	s.regPoolsTaken(e)

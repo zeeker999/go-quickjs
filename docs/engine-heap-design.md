@@ -2245,6 +2245,31 @@ which no record has (`shape.dead`, `recordGone`). The JIT's code, what each
 function learned and its parked pools are looked at each by itself in the same way
 (`jitLookPart`), with the number of the major collection as the mark of a clean one.
 
+A template that names what is not reached is swept there and then, and is mostly
+clean after it: a cache may forget what turns out to live, at the cost of learning
+it again (`AheadSweeper`, `TestLookAheadSweeps`). A layout is not. What it names is
+a transition, which another of the same key would replace.
+
+The owners of payloads are looked at for the stack's sake: a word of it may point
+into a payload of which no reference to the owner is left (`scanOwners`). There may
+be tens of thousands, and nearly all are reached by then. The look lists those that
+are not (`lookExterns`), and the last step asks no others but the ones that came
+since, there and as it lets payloads go (`TestLookAheadAtPayloads`).
+
+The last step does not walk what the JIT has either, some thousands of functions'.
+The look lists what it left (`jitLook.left`): code and learning that is not clean,
+of a function or a realm that is gone, or that keeps a template which the mark had
+not reached (`traceJITKeptTemplates`). The last step goes over that list and over
+what was told of since (`TestLastStepPassesByTheJITs`), and asks of all that came under
+a key since whether its function and its realm live (`unitMade`). Code parked or put back
+after the look has it go over everything (`lookAgain`).
+
+Two tables of the runtime's are looked at in the same way (`lookPart`): of the
+string constants the last step asks those the mark had not reached, and those made
+since (`TestLookAheadAtConstants`). The weak transitions to layouts that are gone are
+taken out at the look alone. Whoever follows one asks whether its layout is alive,
+so that one whose layout dies in the last step may stay until the next.
+
 What makes one that is clean unclean again:
 
 | Written | Told by |
@@ -2263,7 +2288,8 @@ what they grow by until the last step left to the next count.
 
 A heap that knows its objects asks the clean ones once more in the last step, and
 panics, with the record's name, where one names what is dead: a write of a kind
-above that told of nothing.
+above that told of nothing. What the JIT has it asks all of once the last step has
+swept (`checkJITSwept`).
 
 **Pace** ([steppace.go](../internal/heap/steppace.go)). What a mark in steps
 costs is not its steps but what dies behind it: the longer it is open, the more

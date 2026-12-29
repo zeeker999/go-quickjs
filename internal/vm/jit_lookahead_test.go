@@ -3,11 +3,14 @@
 package vm
 
 import (
+	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -135,7 +138,7 @@ func TestLookAheadKeepsNoLearning(t *testing.T) {
 		}
 	}
 	had := len(r.jit.regLearned)
-	for n := 0; len(r.jit.look.learned) < 20; n++ {
+	for n := 0; len(r.jit.look.units) < 20; n++ {
 		if n == 20_000 {
 			t.Fatalf("no look ahead at what %d functions learned: a test of nothing", had)
 		}
@@ -150,5 +153,117 @@ func TestLookAheadKeepsNoLearning(t *testing.T) {
 	}
 	if n := len(r.jit.regLearned); n != 0 {
 		t.Errorf("the JIT keeps what %d functions of %d learned, all let go of", n, had)
+	}
+}
+
+// The last step goes over what the look ahead at the JIT's state left and what was
+// told of since, not over all there is; and a name of what has died, written with no
+// word to anyone, is found once it has swept.
+func TestLastStepPassesByTheJITs(t *testing.T) {
+	t.Parallel()
+	for _, plant := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plant %v", plant), func(t *testing.T) {
+			t.Parallel()
+			r := lookRuntime(t, true, heap.StepMode{On: true, Every: 1, Objects: 100000, Hold: 8})
+			noGoCycles(t, r)
+			r.SetJITBackground(false)
+			r.SetJITWarmUp(1, 1)
+			stressRun(t, r, "String(sites(5000) + churn(20))")
+			v, err := r.Run(compileForTest(t, "({nobody: 1})"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dead, cell := v.Object(), r.NewHostRoot(v)
+			for s := r.heap.Steps(); s.Finished == 0 || s.Opened != s.Finished; s = r.heap.Steps() {
+				r.heap.CollectMinor()
+			}
+			r.heap.ReleaseHostRoot(cell)
+			s := r.jit
+			for n := 0; s.look.done == 0; n++ {
+				if n == 1000 {
+					t.Fatal("no look ahead ends")
+				}
+				r.heap.CollectMinor()
+			}
+			all := len(s.regCache) + len(s.regParked) + len(s.regLearned)
+			if all < 10 || len(s.look.left) > all/2 {
+				t.Errorf("the look leaves %d of %d to the last step", len(s.look.left), all)
+			}
+			if plant {
+				planted := false
+				for key, e := range s.regCache {
+					if left := slices.ContainsFunc(s.look.left, func(l jitLeft) bool { return l.key == key }); !left && len(e.targets) != 0 {
+						e.targets[0].obj.obj, e.clean, planted = dead, 0, true
+						break
+					}
+				}
+				if !planted {
+					t.Skip("no code passed by has a target")
+				}
+			}
+			found := func() (found string) {
+				defer func() {
+					if p := recover(); p != nil {
+						found = fmt.Sprint(p)
+						r.heap.EndCollections()
+					}
+				}()
+				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+					r.heap.CollectMinor()
+				}
+				return ""
+			}()
+			if plant != strings.Contains(found, "a major collection leaves the code") {
+				t.Errorf("planted %v, found %q", plant, found)
+			}
+		})
+	}
+}
+
+// What is compiled and learned after the look goes with its realm all the same: what
+// the code names, of which the last step is told, need not keep that. The keys here
+// are of a realm that is dead; in what scripts could be made to do, the realm of
+// code that has run since was reached.
+func TestLastStepAsksForNewRealms(t *testing.T) {
+	t.Parallel()
+	for _, during := range []bool{false, true} { // the look is still under way
+		t.Run(fmt.Sprintf("during %v", during), func(t *testing.T) {
+			t.Parallel()
+			r := lookRuntime(t, true, heap.StepMode{On: true, Every: 1, Objects: 20, Hold: 100000})
+			noGoCycles(t, r)
+			r.SetJITBackground(false)
+			r.SetJITWarmUp(1, 1)
+			stressRun(t, r, "String(sites(200))")
+			r.heap.CollectMajor()
+			s := r.jit
+			for n := 0; during && len(s.look.units) == 0 || !during && (s.look.done == 0 || s.look.done != s.majorTraceGen); n++ {
+				if n == 100_000 {
+					t.Fatal("no look ahead comes so far")
+				}
+				r.heap.CollectMinor()
+			}
+			gen, dead := s.majorTraceGen, &Realm{recordDead: true}
+			defer runtime.KeepAlive(dead)
+			var of jitKey
+			for key := range s.regCache {
+				of = jitKey{Pointer: key.Pointer, realm: weak.Make(dead)}
+			}
+			life := s.regLearnedAdopt(of, &jitEntry{jitLearned: &jitLearned{}})
+			r.jitRegCached(nil, of, &jitRegEntry{key: of, life: life, hostOnly: true})
+			for n := 0; s.look.done != gen; n++ {
+				if n == 100_000 {
+					t.Fatal("the look does not end")
+				}
+				r.heap.CollectMinor()
+			}
+			if s.regCache[of] == nil || s.regLearned[of] == nil {
+				t.Fatal("the code or the learning is gone before the last step: a test of nothing")
+			}
+			// The last step first, after which all that is left is asked (checkJITSwept).
+			r.heap.CollectMajor()
+			if s.regCache[of] != nil || s.regLearned[of] != nil {
+				t.Error("the code or the learning of a dead realm is left")
+			}
+		})
 	}
 }

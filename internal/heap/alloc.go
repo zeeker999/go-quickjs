@@ -155,6 +155,7 @@ type Heap struct {
 	// Record tables (shapes, templates, realms, modules, compiled code).
 	records           [numRecordTables]recordTableState
 	touchedRecords    []recordRef
+	deadRecords       []recordRef // sweepRecordsMajor's, empty between two
 	recordWorklist    []recordRef
 	recordMarkGen     uint32
 	recordMajorActive bool

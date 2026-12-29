@@ -1999,25 +1999,7 @@ func (h *Heap) collectMajor() {
 	}
 	h.recordMajorActive = false
 
-	// Release dead externs across both young and old lists.
-	liveExterns := h.oldExterns[:0]
-	for _, ref := range h.oldExterns {
-		if h.isLiveMajor(ref) {
-			liveExterns = append(liveExterns, ref)
-		} else {
-			h.dropExtern(ref)
-		}
-	}
-	for _, e := range h.youngExterns {
-		ref := e.owner
-		if h.isLiveMajor(ref) {
-			liveExterns = append(liveExterns, ref)
-		} else {
-			h.dropExtern(ref)
-		}
-	}
-	h.oldExterns = liveExterns
-	h.youngExterns, h.replacedExterns = h.youngExterns[:0], h.replacedExterns[:0]
+	h.sweepExterns()
 
 	// Release dead LOS spans across both young and old lists, and keep as many
 	// of them committed as are likely wanted.

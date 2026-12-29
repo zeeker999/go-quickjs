@@ -402,9 +402,9 @@ func (rec *templateRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) b
 	if cc == nil || cc.recordDead {
 		return
 	}
-	if h := rec.rt.heap; h.Looking() && h.MarkOpen() && (rec.tree != 0 || cc.jitApart()) {
-		// The last step is to be here itself, whatever it names by then.
-		isRecordLive(heap.RecordShape, 0)
+	gone := isMajor && rec.tree != 0 && rec.cl != nil && rec.cl.fn.Reg.EvalAST() == 0 // let go of by its age
+	if h := rec.rt.heap; gone && h.Looking() && h.MarkOpen() {
+		isRecordLive(heap.RecordShape, 0) // it has something to do here
 		return
 	}
 	if cc.someFn != 0 && !isLive(heap.Ref(cc.someFn)) {
@@ -412,8 +412,27 @@ func (rec *templateRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) b
 	}
 	cc.sweepCaches(isMajor, isLive, isRecordLive)
 	cc.sweepJITWeak(isMajor, isLive, isRecordLive)
-	if isMajor && rec.tree != 0 && rec.cl != nil && rec.cl.fn.Reg.EvalAST() == 0 {
-		rec.treeGone() // let go of by its age
+	if gone {
+		rec.treeGone()
+	}
+}
+
+// SweepRecordAhead forgets what the sites' caches, call feedback and code that the
+// JIT's cache does not list name that no mark has reached yet. What that lists is
+// looked at apart (jitLookPart).
+func (rec *templateRecord) SweepRecordAhead(isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
+	cc := rec.cc
+	if cc == nil || cc.recordDead {
+		return
+	}
+	if cc.someFn != 0 && !isLive(heap.Ref(cc.someFn)) {
+		cc.someFn = 0
+	}
+	cc.sweepCaches(true, isLive, isRecordLive)
+	cc.sweepJITCallsWeak(isLive)
+	cc.sweepJITApartWeak(isLive, isRecordLive)
+	if rec.tree != 0 && rec.cl != nil && rec.cl.fn.Reg.EvalAST() == 0 {
+		rec.treeGone()
 	}
 }
 
