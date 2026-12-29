@@ -568,9 +568,10 @@ type runtimeTail struct {
 	// keyStringsNew are the atoms whose keyStrings were made since the last
 	// collection. The others' strings are old, and what a minor one keeps.
 	keyStringsNew []Atom
-	// stressEdge and stressCalls track back edges and call-counter polls
-	// between heap.Heap.SafepointAfter calls under Checks.Stress.
-	stressEdge, stressCalls int
+	// stressEdge, stressCalls, and stressCallsRan track back edges and
+	// call-counter polls between heap.Heap.SafepointAfter calls under
+	// Checks.Stress.
+	stressEdge, stressCalls, stressCallsRan int
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1889,6 +1890,12 @@ func (r *Runtime) checkInterruptWithin() error {
 // put a branch on nativeDrive's loop, which is layout-locked hot code,
 // for no measured gain.
 func (r *Runtime) checkInterruptNow() error {
+	if r.interruptCounter <= 0 {
+		if r.stressCalls > 0 {
+			r.stressCallsRan += r.stressCalls - r.interruptCounter
+		}
+		r.stressCalls = interruptCheckInterval
+	}
 	r.interruptCounter = interruptCheckInterval
 	if jitBuilt {
 		// The templates whose baseline budget the handlers spent (blDue),

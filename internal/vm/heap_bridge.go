@@ -321,16 +321,14 @@ func (r *Runtime) safepointGC() {
 		return
 	}
 	now := r.edgeClock()
-	steps := r.stressEdge - now
-	if steps < 1 {
-		if r.interruptCounter == interruptCheckInterval && r.stressCalls > 0 {
-			steps = r.stressCalls
-		} else {
-			steps = 1
-		}
-	}
+	edges := max(r.stressEdge-now, 0)
+	calls := r.stressCallsRan
 	r.stressEdge = now
-	r.stressCalls = r.interruptCounter
+	r.stressCallsRan = 0
+	steps := max(edges, calls)
+	if steps < 1 {
+		steps = 1
+	}
 	r.heap.SafepointAfter(steps)
 	r.heap.ClearStack()
 }
