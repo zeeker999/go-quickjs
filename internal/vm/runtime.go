@@ -1749,7 +1749,7 @@ func (r *Runtime) ReleaseClosed() {
 		r.releaseDue = true
 		return
 	}
-	r.take()
+	r.takeToClose()
 	defer r.giveUp()
 	r.releaseClosed()
 }

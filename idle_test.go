@@ -135,7 +135,7 @@ func TestIdleRuntimeIsCollected(t *testing.T) {
 		}
 		time.Sleep(time.Minute)
 		after := hostaccess.VM(rt).HeapStats()
-		if n := after.GivenBack - before.GivenBack; n != 1 || after.CommittedHeapBytes > before.CommittedHeapBytes*3/4 {
+		if n := after.GivenBack - before.GivenBack; n != 1 || after.CommittedHeapBytes > before.CommittedHeapBytes*3/4 && before.OccupiedLineBytes > 4<<20 { // of a heap under stress it is gone before
 			t.Errorf("collected %d times in a minute, %d KB committed of %d", n, after.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
 		}
 	})

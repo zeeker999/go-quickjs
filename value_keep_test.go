@@ -3,6 +3,7 @@ package quickjs_test
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -57,6 +58,12 @@ func TestReadsOfValuesKeepThem(t *testing.T) {
 	reads := 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		// An older Go does not read a file that only a newer one builds.
+		if ok, err := build.Default.MatchFile(".", name); err != nil {
+			t.Fatal(err)
+		} else if !ok {
 			continue
 		}
 		f, err := parser.ParseFile(fset, name, nil, 0)

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,7 @@ const (
 	useNone = iota
 	useHost
 	useIdle
+	useBroken // nobody, and a collection has panicked: idleState.broke
 )
 
 // idleState is what a runtime is collected by where its host leaves it alone.
@@ -68,6 +70,9 @@ type idleState struct {
 	// rest is set while the runtime has no timer: it has the runtime looked at once
 	// more, where values are found dropped (OnDropped).
 	rest atomic.Pointer[func()]
+	// broke is the panic that ended a collection, which the host's next call is to
+	// be told (idleBroke).
+	broke *Unwound
 	// after, where a test sets it, calls f once d has gone by, in place of
 	// time.AfterFunc. clock counts the times it was set, so that what was to look
 	// by an earlier one does nothing.
@@ -84,23 +89,62 @@ var idleSlots = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/4))
 // take has the host have the runtime.
 func (r *Runtime) take() {
 	if !r.idle.use.CompareAndSwap(useNone, useHost) {
-		r.awaitUse()
+		r.awaitUse(true)
+	}
+}
+
+// takeToClose is take for who closes the runtime, whom a panic of a collection's
+// is no matter of any more.
+func (r *Runtime) takeToClose() {
+	if !r.idle.use.CompareAndSwap(useNone, useHost) {
+		r.awaitUse(false)
 	}
 }
 
 // awaitUse is take where another has the runtime. That is a collection, which gives
 // way; or it is a host that calls from two goroutines at once, which it may not:
-// that one goes on as ever.
+// that one goes on as ever. Or a collection has panicked, which the call panics with
+// if tell is set.
 //
 //go:noinline
-func (r *Runtime) awaitUse() {
+func (r *Runtime) awaitUse(tell bool) {
 	d := &r.idle
 	d.wanted.Store(true)
+	defer d.wanted.Store(false)
 	for !d.use.CompareAndSwap(useNone, useHost) && d.use.Load() != useHost {
+		if d.use.CompareAndSwap(useBroken, useHost) {
+			r.idleBroke(tell)
+			return
+		}
 		d.mu.Lock()
 		d.mu.Unlock() //nolint:staticcheck // it waits for the collection's step
 	}
-	d.wanted.Store(false)
+}
+
+// idleBroke is the first call into the runtime since a collection of lookIdle's
+// panicked, on the host's goroutine, which has just taken the runtime. The
+// runtime is left as by a panic within a call (EntryGuard.exit): it runs no more
+// script. The call then panics with the same value, if tell is set and the panic was
+// not that of a heap that had no memory left, after which the runtime is closed and
+// no more.
+//
+// Such a panic is a fault of the engine's: a collection makes no object, and so does
+// not run out of memory itself.
+func (r *Runtime) idleBroke(tell bool) {
+	u := r.idle.broke
+	r.idle.broke = nil
+	r.entryDepth++
+	r.left = true
+	r.unwoundBy(u)
+	r.entryDepth--
+	if !tell || u.Value == any(ErrMemoryLimit) && r.heap.Exhausted() {
+		return
+	}
+	if r.releaseDue {
+		r.releaseClosed()
+	}
+	r.giveUp()
+	panic(u.Value)
 }
 
 // giveUp is the end of what take began.
@@ -117,7 +161,15 @@ func (r *Runtime) BeginUse() {
 	r.entryDepth++
 }
 
-// EndUse is the end of what BeginUse began.
+// BeginClose is BeginUse for the call that closes the runtime.
+func (r *Runtime) BeginClose() {
+	if r.entryDepth == 0 {
+		r.takeToClose()
+	}
+	r.entryDepth++
+}
+
+// EndUse is the end of what BeginUse or BeginClose began.
 func (r *Runtime) EndUse() {
 	if r.entryDepth--; r.entryDepth == 0 {
 		if r.releaseDue {
@@ -166,7 +218,11 @@ func (r *Runtime) droppedAtRest() {
 
 // lookIdle looks whether the runtime is idle, and collects it if so. It returns
 // when to look again, or 0 where the runtime is to ask first, or dropped to be called.
-func (r *Runtime) lookIdle(clock uint32, dropped *func()) time.Duration {
+//
+// A panic of the collection's ends neither the process, as it would on this goroutine,
+// nor passes unseen: the host's next call is told (idleBroke). A loop that waits is
+// woken for it.
+func (r *Runtime) lookIdle(clock uint32, dropped *func()) (next time.Duration) {
 	idleSlots <- struct{}{}
 	defer func() { <-idleSlots }()
 	d := &r.idle
@@ -175,11 +231,26 @@ func (r *Runtime) lookIdle(clock uint32, dropped *func()) time.Duration {
 	if !d.use.CompareAndSwap(useNone, useIdle) {
 		return idleAfter // the host is in it: it is not idle
 	}
-	defer d.use.Store(useNone)
+	defer func() {
+		p := recover()
+		if p == nil {
+			d.use.Store(useNone)
+			return
+		}
+		u, ok := p.(*Unwound)
+		if !ok {
+			u = &Unwound{Value: p, Stack: debug.Stack()}
+		}
+		next, d.broke = 0, u
+		d.rest.Store(nil)
+		r.heap.EndCollections()
+		d.use.Store(useBroken)
+		r.hostJobs.wake()
+	}()
 	if d.clock != clock {
 		return 0
 	}
-	next := r.collectIdle()
+	next = r.collectIdle()
 	if next == 0 && !r.heapClosed {
 		if d.rest.Store(dropped); r.heap.DroppedWaits() {
 			r.droppedAtRest() // which came just now, and found nothing to call

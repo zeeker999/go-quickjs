@@ -116,6 +116,12 @@ host's and no script runs on that goroutine: the callbacks of a
 `FinalizationRegistry` wait, as others' work does, for the runtime's own to run its
 jobs, and a loop is woken for them.
 
+A panic there, which is a bug of the engine's, does not end the process. A loop is
+woken for it, and the host's next call into that runtime has it, as a panic of the
+call's own: a script and `Runtime.Try` return an error of `ErrInternal` with its value
+and stack, another method panics, and the runtime is closed from then on. `Close`
+returns as ever, and other runtimes go on.
+
 Call `Runtime.GC` where that is too long to wait: as one of many runtimes goes back
 into a pool that is to stay small, or before the process is measured or frozen. The
 next call takes fresh memory from the system, so that it is not for between two

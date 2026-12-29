@@ -673,12 +673,22 @@ func New(opts ...Option) *Runtime {
 // method, Close is for the runtime's own goroutine; a host that must end a
 // runtime from another cancels the context it runs under.
 func (r *Runtime) Close() error {
+	rt := r.rt
+	if rt != nil {
+		// To the end, though a hook of the host's panics: what an idle collection
+		// tells of would run here, on its goroutine, once the jobs are closed.
+		rt.BeginClose()
+		defer func() {
+			rt.ReleaseClosed()
+			r.rt = nil
+			rt.EndUse()
+		}()
+	}
 	r.closed = true
 	if r.unwatch != nil {
 		r.unwatch()
 		r.unwatch = nil
 	}
-	rt := r.rt
 	if rt != nil {
 		if rt.Running() {
 			rt.Halt(ErrClosed)
@@ -697,12 +707,6 @@ func (r *Runtime) Close() error {
 	}
 	hooks := r.onClose
 	r.onClose = nil
-	defer func() { // though a hook of the host's panics
-		if rt != nil {
-			rt.ReleaseClosed()
-		}
-		r.rt = nil
-	}()
 	for i := len(hooks) - 1; i >= 0; i-- {
 		if hooks[i] != nil {
 			(*hooks[i])()

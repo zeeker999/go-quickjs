@@ -1935,8 +1935,19 @@ are left to Go's own time.
 **What it sets off** is the host's to run. The callbacks of a `FinalizationRegistry` are
 queued, and who waits for the runtime's jobs is woken (`HostJobsReady`). The timer has
 the runtime by a weak pointer, so that it keeps none alive, and does nothing for one
-that has closed; a call of `Close` waits for the step under way as others do
-(`TestIdle*` in packages vm, gopace and quickjs, `TestCollectIdle*`).
+that has closed. `Close` has the runtime to itself from its beginning to its end
+(`BeginClose`): a step that went on beside it could find a sequence of the host's
+dropped once the queue of its jobs is closed, and run the sequence's end itself
+(`TestCloseWaitsForACollection`, `TestIdle*` in packages vm, gopace and quickjs, `TestCollectIdle*`).
+
+A panic of the collection's is kept, with its stack, and the heap is not collected any
+more. The word says so (`useBroken`), so that the host's next call finds it where it
+takes the runtime (`idleBroke`): it leaves the runtime as a panic within a call does, and
+panics with the same value on its own goroutine. The runtime's context is cancelled then
+and not before, or a loop that waits would end without a word; it is woken instead. A
+collection makes no object, so that it does not run out of memory of itself; were it to,
+the runtime would be closed, and nothing panic (`TestIdlePanicIsTheHosts`,
+`TestIdleOutOfMemory`).
 
 What the two do, alone and together, on a Ryzen Threadripper PRO 9985WX, in megabytes the
 process has: 200 runtimes with the standard library, made on eight CPUs with other work

@@ -2,11 +2,14 @@ package stdlib_test
 
 import (
 	"context"
+	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/stdlib"
 )
@@ -61,5 +64,26 @@ func TestLibraryBesideACollection(t *testing.T) {
 	}
 	if v, err := rt.Get("done"); err != nil || v.Int() != 5 {
 		t.Errorf("done %v, %v; want 5", v, err)
+	}
+}
+
+// A loop that waits is told of a panic of the collection made meanwhile: its Run returns
+// it, as it does one of a callback's.
+func TestIdlePanicEndsALoop(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	l := stdlib.NewLoop(rt)
+	if err := stdlib.Install(rt, stdlib.Config{Loop: l}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Eval("setTimeout(() => {}, 1e8)"); err != nil {
+		t.Fatal(err)
+	}
+	v := hostaccess.VM(rt)
+	v.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { panic("a fault of the collector's") })
+	v.IdleClock(func(_ time.Duration, f func()) { time.AfterFunc(20*time.Millisecond, f) }, true)
+	if err := l.Run(t.Context()); !errors.Is(err, quickjs.ErrInternal) || !strings.Contains(err.Error(), "a fault of the collector's") {
+		t.Errorf("the loop ends with %v", err)
 	}
 }

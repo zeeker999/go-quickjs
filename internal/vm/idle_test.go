@@ -168,10 +168,11 @@ func TestIdleNotWithinACall(t *testing.T) {
 		c := newIdleTestClock(r)
 		looks := 0
 		look := func(where string) {
-			had := r.heap.MemoryStats()
+			// The script's own collections may have left a mark open.
+			had, open, steps := r.heap.MemoryStats(), r.heap.MarkOpen(), r.heap.Steps()
 			c.asked()
 			c.pass()
-			if got := r.heap.MemoryStats(); got.MajorGCs != had.MajorGCs || got.MinorGCs != had.MinorGCs || r.heap.MarkOpen() {
+			if got := r.heap.MemoryStats(); got.MajorGCs != had.MajorGCs || got.MinorGCs != had.MinorGCs || r.heap.MarkOpen() != open || r.heap.Steps() != steps {
 				t.Errorf("JIT %v: collected %s", jit, where)
 			}
 			if got := c.asked(); !slices.Equal(got, []time.Duration{idleAfter}) {
@@ -230,7 +231,8 @@ func TestIdleNotWithinACall(t *testing.T) {
 // in, and the rest is made later.
 func TestIdleGivesWay(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{}}})
+	// By the look's steps alone: neither the script's nor a stress's.
+	r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{}}})
 	c := newIdleTestClock(r)
 	c.run(t, r, `globalThis.kept = []; for (let i = 0; i < 300000; i++) kept.push({ i });`+idleTestGarbage)
 	had := r.heap.MemoryStats()

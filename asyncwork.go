@@ -150,13 +150,16 @@ func (r *Runtime) RunJobsContext(ctx context.Context) error {
 		rt.SetContext(ctx)
 		r.watchStop()
 	}
-	set(ctx)
-	defer func() {
-		if !r.closed {
-			set(prev)
-		}
-	}()
-	return r.RunJobs()
+	_, err := r.guarded(func() (Value, error) {
+		set(ctx)
+		defer func() {
+			if !r.closed {
+				set(prev)
+			}
+		}()
+		return Value{}, r.RunJobs()
+	})
+	return err
 }
 
 // AbortOn stops whatever the runtime runs once done is closed -- a script, a
