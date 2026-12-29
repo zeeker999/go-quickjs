@@ -3,6 +3,8 @@ package vm
 import (
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // instanceOfChangesSrc tests constructors instanceof remembers
@@ -315,7 +317,7 @@ func TestInstanceOfSitesHoldTheirState(t *testing.T) {
 		mode := map[bool]string{true: "handlers", false: "table"}[native]
 		t.Run(mode+"/a layout collected", func(t *testing.T) {
 			t.Parallel()
-			r, run, cc := start(t, native, `
+			const src = `
 				function site(v, c) { if (v instanceof c) return 1; return 0 }
 				(function () {
 					// A layout lives as long as its prototype, here one of its own.
@@ -324,8 +326,10 @@ func TestInstanceOfSitesHoldTheirState(t *testing.T) {
 					class C extends P {}
 					var v = new C, n = 0;
 					for (var i = 0; i < 300; i++) n += site(v, C);
+					globalThis.held = C; // against a collection before its time
 					return n;
-				})()`)
+				})()`
+			r, run, cc := start(t, native, src)
 			kept := func() (at int) {
 				at = -1
 				for i := range cc.ic {
@@ -340,13 +344,19 @@ func TestInstanceOfSitesHoldTheirState(t *testing.T) {
 				}
 				return at
 			}
+			// Two cycles of Go's, which other tests start, let go of what the sites
+			// of a function hold that has not run between them (idleLook).
+			for range 20 {
+				if kept() >= 0 {
+					break
+				}
+				r, run, cc = start(t, native, src)
+			}
 			if kept() < 0 {
 				countFatalf(t, "no site keeps a prototype slot")
 			}
-			// What the turn has left on the stack, and the constructors the
-			// runtime itself remembers until its next poll, keep the class.
-			r.endTurn()
-			clear(r.ctorsKnown[:])
+			run("held = null")
+			r.endTurn() // what the runs have left on the stack keeps the class
 			r.GC()
 			if at := kept(); at >= 0 {
 				t.Errorf("site %d keeps a slot of a layout collected", at)
@@ -396,5 +406,53 @@ func TestInstanceOfSitesHoldTheirState(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestInstanceOfKeepsNoConstructor: the constructors instanceof remembers
+// (ctorsKnown) keep neither a class nor its realm. A runtime that is idle after
+// it has tested against one, whose host collects, was left with both until it
+// ran again.
+func TestInstanceOfKeepsNoConstructor(t *testing.T) {
+	t.Parallel()
+	for name, native := range map[string]bool{"handlers": true, "table": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{test: &testConfig{native: switchOf(native), heapChecks: &heap.Checks{Poison: true}}})
+			defer r.Close()
+			const src = `(function () { class C {} var v = new C, n = 0; for (var i = 0; i < 100; i++) if (v instanceof C) n++; return globalThis.C = C })()`
+			run := func(re *Realm) heap.Ref {
+				v, err := r.RunIn(re, compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				e := r.ctorsKnown[instanceOfSlot(v.Object())]
+				if e.ctor != v.Object() {
+					countErrorf(t, "the class is not remembered: the test shows nothing")
+				}
+				return heap.Ref(v.Object())
+			}
+			re := r.NewRealm()
+			root := r.heap.NewHostRoot(heap.ObjectValue(heap.Ref(re.global)))
+			c := run(re)
+			r.endTurn()
+			r.GC()
+			if re.recordDead || r.heap.Poisoned(c) {
+				t.Fatal("a realm the host holds, or its class, was collected")
+			}
+			c = run(re)
+			r.endTurn()
+			r.heap.ReleaseHostRoot(root)
+			r.GC()
+			if !r.heap.Poisoned(c) {
+				t.Error("the class is alive")
+			}
+			if !re.recordDead {
+				t.Error("its realm is alive")
+			}
+			if r.ctorsKnown != [instanceOfEntries]instanceOfEntry{} {
+				t.Errorf("remembered still: %+v", r.ctorsKnown)
+			}
+		})
 	}
 }
