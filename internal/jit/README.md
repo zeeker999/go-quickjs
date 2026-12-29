@@ -3022,7 +3022,11 @@ are the facts' walk's (`loopForest`, ssa's `loops.go`), by dominance; a
 loop whose header does not dominate all of it, an entry inside it, keeps
 its values, and so does each loop around it. Guards, reads, boxes and
 cells stay: what of them is invariant leaves the loop by its peeled
-iteration. Func's `Hoisted` counts the values moved.
+iteration. But the cells of captured bindings that an innermost loop uses at
+every turn are found before it, two at most (`hoistCells`), where nothing in
+it calls, which alone moves a cell or closes it: each is three loads, one of
+what the other read, which stood before the store of every turn of a loop
+that sums into a captured variable. Func's `Hoisted` counts the values moved.
 
 **Compiler panics are refusals.** The lowering, the build and the backend
 recover a panic into a refusal, and the function runs in the interpreter.
