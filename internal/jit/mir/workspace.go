@@ -131,7 +131,7 @@ type Workspace struct {
 		budgetStubs map[budgetStub]amd64.Label
 		budgetReal  map[amd64.Label]amd64.Label
 		stubFor     []stub
-		cold        []func()
+		cold        []coldEntry
 		coldItems   []amd64Cold
 		coldBudget  []int
 		pool        []poolConst
@@ -164,7 +164,7 @@ type Workspace struct {
 		budgetStubs map[budgetStub]arm64.Label
 		budgetReal  map[arm64.Label]arm64.Label
 		stubFor     []a64Stub
-		cold        []func()
+		cold        []coldEntry
 		coldItems   []a64Cold
 		coldBudget  []int
 		goFails     []a64GoFail
@@ -220,7 +220,7 @@ type callScratch struct {
 }
 
 // clearFuncs empties fs, dropping the closures it held, for reuse.
-func clearFuncs(fs []func()) []func() {
+func clearFuncs(fs []coldEntry) []coldEntry {
 	clear(fs)
 	return fs[:0]
 }

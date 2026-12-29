@@ -3471,7 +3471,7 @@ func (c *core) allocate() error {
 				r.slot |= slotFloat
 			}
 		}
-		end[b.ID] = count
+		end[b.ID] = count // endPos
 		c.places = count + 1
 		count++
 	}
@@ -8716,6 +8716,27 @@ func (c *core) blockAtPos(p int) *ssa.Block {
 	c.mapBlock = lo
 	return c.order[lo]
 }
+
+// coldEntry is a cold path (addCold, addColdFunc): one that is a closure, with
+// the place it was appended at and what exitView was there, or, where fn is nil,
+// the next of the emitter's items.
+type coldEntry struct {
+	fn            func()
+	pos           int32
+	atBlock, view bool
+}
+
+// lay emits p, a closure, as at its place.
+func (c *core) lay(p coldEntry) {
+	pos, atBlock, view := c.safePos, c.safeAtBlock, c.exitView
+	c.safePos, c.safeAtBlock, c.exitView = int(p.pos), p.atBlock, p.view
+	p.fn()
+	c.safePos, c.safeAtBlock, c.exitView = pos, atBlock, view
+}
+
+// endPos is the place past the values of block b, where its control is read, and
+// its edges start.
+func (c *core) endPos(b *ssa.Block) int { return c.bstart[b.ID] + 1 + len(b.Values) }
 
 // safepointAt builds the SafepointMap of live engine-heap references (tagged
 // Values and raw 32-bit Refs) in registers and spill slots at linear-scan

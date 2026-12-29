@@ -5111,7 +5111,11 @@ live value or a live untagged object, and the collector visits those alone:
 any other that reads as a reference is a dead value's, and a collection
 makes it `undefined` (`traceActiveStack`). So the code clears no spill slot
 at its entry. No call, a poll among them, is laid without a map: the compile
-is refused (`finishCalls`). In the tests' builds the code writes a word that
+is refused (`finishCalls`), as where one is laid past the blocks at no place
+of the function's: a cold path has one, its own (`runCold`, `addColdFunc`).
+The calls that fill a pool, or make the object of an iterator's result, have
+none (`callGo`, `checkUnmapped`): nothing collects in them, as an allocation
+does not. In the tests' builds the code writes a word that
 is no reference to its spill slots at each way in (`PoisonSpills`), on which
 a map that names a slot not written yet fails. A raw integer of 64 bits, whose word could read as a
 reference, is spilled as two halves in two slots

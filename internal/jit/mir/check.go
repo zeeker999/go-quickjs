@@ -705,6 +705,30 @@ func (c *core) checkSafepoint(m *abi.SafepointBuilder, p int, past bool) {
 	}
 }
 
+// checks reports whether the compile is one of the tests', or of a run that is
+// to find a miscompile where it is made.
+func (c *core) checks() bool { return c.opts.CheckAllocations || c.opts.PoisonSpills }
+
+// checkPlaced panics, in a compile that checks, if a call of Go is laid at no
+// place (safePos): past the blocks only a cold path has one, its own (runCold,
+// addColdFunc). Without the checks finishCalls refuses the compile, the call
+// having no map.
+func (c *core) checkPlaced() {
+	if c.safePos < 0 && c.checks() {
+		panic(&AllocationError{"a call of Go is laid at no place of the function's"})
+	}
+}
+
+// checkUnmapped panics, in a compile that checks, if op, an operation that Go is
+// called for with no map of what is live (callGo), is another than those that run
+// nothing which collects: they fill a pool and make an object of two values, and
+// an allocation does not collect.
+func (c *core) checkUnmapped(op uint64) {
+	if o := ssa.GoOp(op & 0xff); o != ssa.GoRefill && o != ssa.GoIterResult && c.checks() {
+		panic(&AllocationError{fmt.Sprintf("a call of Go, operation %d, is laid with no map, and may collect", o)})
+	}
+}
+
 // checkRecordsLive panics unless the map of native call st names every spill
 // slot and keep cell that one of its records is read from: a collection while
 // the callee runs clears the others, and Go would make the caller's frame of
