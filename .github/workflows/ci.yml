@@ -944,6 +944,21 @@ jobs:
         shell: bash
         run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt${{ matrix.times }} -title "marks held open, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 35m ./internal/vm
 
+      # The packages around the engine, whose Go code calls into it while it
+      # holds references in variables, which a collection at that call has to
+      # find on the goroutine's stack: the engine's own tests have few such
+      # callers. The root package's tests run in as many processes as the
+      # runner has CPUs, with a budget in the seconds of a times' file of
+      # their own, 15 % more than they took when it was set; the other
+      # packages' take a minute.
+      - name: Test the packages around the engine
+        if: ${{ !cancelled() && matrix.build == 'interpreter' }}
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
+          "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/root-held-times.txt -budget 560 -title "marks held open, the root package" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 15m .
+          "$RUNNER_TEMP/testslow" -title "marks held open, the other packages" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 10m ./stdlib ./wasm/wasmjs ./inspector ./cmd/qjs
+
       - name: Upload the tests' events
         if: always()
         uses: actions/upload-artifact@v4
