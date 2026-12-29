@@ -280,3 +280,121 @@ func TestInstanceOfAtWarmSites(t *testing.T) {
 		})
 	}
 }
+
+// TestInstanceOfSitesHoldTheirState holds what the handlers of instanceof ask
+// of a site no more, since its state answers it: one that keeps a prototype
+// slot has the number of a layout, which a collection takes with it; one of a
+// global that is current has its place in the table of sites, emptied where it
+// is and never taken away, and a slot its holder has, or is Go's.
+func TestInstanceOfSitesHoldTheirState(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, native bool, src string) (*Runtime, func(string) string, *closureCode) {
+		r := newTestRuntime(t, nativeConfig(native))
+		t.Cleanup(r.Close)
+		run := func(src string) string {
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				return err.Error()
+			}
+			s, err := r.toString(v)
+			if err != nil {
+				return err.Error()
+			}
+			return r.strGo(s)
+		}
+		if got := run(src); got != "300" {
+			t.Fatalf("warm: %s", got)
+		}
+		v, err := r.Run(compileForTest(t, "site"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, run, r.objFn(v.Object()).closure.closureCode
+	}
+	for _, native := range []bool{true, false} {
+		mode := map[bool]string{true: "handlers", false: "table"}[native]
+		t.Run(mode+"/a layout collected", func(t *testing.T) {
+			t.Parallel()
+			r, run, cc := start(t, native, `
+				function site(v, c) { if (v instanceof c) return 1; return 0 }
+				(function () {
+					// A layout lives as long as its prototype, here one of its own.
+					function P() {}
+					Object.defineProperty(P, Symbol.hasInstance, { value: Function.prototype[Symbol.hasInstance] });
+					class C extends P {}
+					var v = new C, n = 0;
+					for (var i = 0; i < 300; i++) n += site(v, C);
+					return n;
+				})()`)
+			kept := func() (at int) {
+				at = -1
+				for i := range cc.ic {
+					c := &cc.ic[i]
+					if c.instanceProto == 0 || c.instanceProto == siteOwnNames {
+						continue
+					}
+					at = i
+					if c.shapeID == 0 || c.shape == noShape || c.shapeID != c.shape.recordID {
+						t.Errorf("site %d keeps slot %d and the layout number %d", i, c.instanceProto, c.shapeID)
+					}
+				}
+				return at
+			}
+			if kept() < 0 {
+				countFatalf(t, "no site keeps a prototype slot")
+			}
+			// What the turn has left on the stack, and the constructors the
+			// runtime itself remembers until its next poll, keep the class.
+			r.endTurn()
+			clear(r.ctorsKnown[:])
+			r.GC()
+			if at := kept(); at >= 0 {
+				t.Errorf("site %d keeps a slot of a layout collected", at)
+			}
+			if got := run(`class D {} D.other = 1; [site(new D, D), site({}, D), site(new D, Object)].join()`); got != "1,0,1" {
+				t.Errorf("after: %s", got)
+			}
+		})
+		const global = `
+			globalThis.G = class {}; var v = new G;
+			function site(v) { if (v instanceof G) return 1; return 0 }
+			(function () { var n = 0; for (var i = 0; i < 300; i++) n += site(v); return n })()`
+		for _, c := range []struct {
+			name, src, want string
+			change          func(r *Runtime, cc *closureCode, site int)
+		}{
+			{"the holder grows", `for (var i = 0; i < 400; i++) globalThis["g" + i] = i; [site(v), site({}), (G = Array, site(v)), site([])].join()`, "1,0,0,1", nil},
+			{"the holder shrinks", `var a = [site(v)]; delete globalThis.G; try { site(v) } catch (e) { a.push(e.name) } a.join()`, "1,ReferenceError", nil},
+			{"a slot below 0", `[site(v), site({})].join()`, "1,0", func(r *Runtime, cc *closureCode, site int) { cc.ic[site].idx = -1 }},
+			{"a slot past the holder's", `[site(v), site({})].join()`, "1,0", func(r *Runtime, cc *closureCode, site int) { cc.ic[site].idx = 1 << 20 }},
+			{"emptied", `[site(v), site({})].join()`, "1,0", func(r *Runtime, cc *closureCode, site int) { cc.forgetCaches() }},
+		} {
+			t.Run(mode+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				r, run, cc := start(t, native, global)
+				site := -1
+				current := func() {
+					for i, ep := range cc.regEpochs {
+						if ep != 0 {
+							site = i
+							if i >= len(cc.ic) {
+								t.Fatalf("site %d is current, of %d", i, len(cc.ic))
+							}
+						}
+					}
+				}
+				current()
+				if site < 0 {
+					countSkipf(t, "no site of a global is current")
+				}
+				if c.change != nil {
+					c.change(r, cc, site)
+					current()
+				}
+				if got := run(c.src); got != c.want {
+					t.Errorf("%s, want %s", got, c.want)
+				}
+			})
+		}
+	}
+}
