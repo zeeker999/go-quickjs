@@ -869,6 +869,15 @@ runtimes' clocks itself (`jitTestSwitch`'s `epochNow`, `flushNow`) or
 lets a runtime's run (`jitRunClocksForTest`). `QUICKJS_TEST_FAST_CLOCKS=1`
 runs the clocks it lets run fast.
 
+**The idle collection's clock.** A runtime that no call is in is collected some seconds
+later, on another goroutine
+([engine-heap-design.md](engine-heap-design.md#what-a-heap-keeps-when-nobody-calls-it)). A
+test that collects by the heap, or reads its figures, makes no call for that, and would do
+so at the same time. So the vm tests' runtimes are never looked at (`newTestRuntime`), and
+the other packages' tests take the heap from `apitest.Heap`, which stops the looks. A test
+about them gives its runtime a clock (`Runtime.IdleClock`): one it moves by hand, or an
+eager one, which has the runtime collected without a pause.
+
 ### Running them as CI does: testslow
 
 CI runs internal/vm's tests through `internal/cmd/testslow`, which builds

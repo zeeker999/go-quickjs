@@ -12,7 +12,8 @@ func (r *Runtime) enterHost(audited bool) (vm.EntryGuard, bool) {
 	return r.rt.EnterEntry(audited, r.closeBroken), true
 }
 
-// enterHost begins a guarded host entry for a Value method on v's runtime.
+// enterHost begins a guarded host entry for a Value method on v's runtime, and keeps v
+// until it has (keep).
 func (v Value) enterHost(audited bool) (vm.EntryGuard, *Runtime, bool) {
 	if v.rt == nil || v.root != nil && v.root.Released() {
 		return vm.EntryGuard{}, nil, false
@@ -22,7 +23,11 @@ func (v Value) enterHost(audited bool) (vm.EntryGuard, *Runtime, bool) {
 		if host.closed {
 			return vm.EntryGuard{}, host, false
 		}
-		return v.rt.EnterEntry(audited, host.closeBroken), host, true
+		g := v.rt.EnterEntry(audited, host.closeBroken)
+		v.keep()
+		return g, host, true
 	}
-	return v.rt.EnterEntry(audited, nil), nil, true
+	g := v.rt.EnterEntry(audited, nil)
+	v.keep()
+	return g, nil, true
 }
