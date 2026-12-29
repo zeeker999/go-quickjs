@@ -14472,6 +14472,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.setG(v, a64C)
 			break
 		}
+		if c.unread(v) {
+			if !v.Known {
+				c.heapCmpTag(c.gpr(v.Args[0], a64A), a64B, c.enc.TagObject)
+				c.guardFor(v).jump(arm64.NE)
+			}
+			break
+		}
 		d := c.gdst(v)
 		if c.objectOf(v, d, c.guardFor(v)) {
 			c.setG(v, d)

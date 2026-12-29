@@ -12389,7 +12389,7 @@ func (c *compiler) arrayOf(v *ssa.Value, guard guardTo) {
 		c.setObjectOf(v, guard)
 		return
 	}
-	p, ok := c.objectOf(v, -1, guard)
+	p, ok := c.objectOf(v, -1, true, guard)
 	if !ok {
 		return
 	}
@@ -12642,11 +12642,11 @@ func (c *compiler) primitive(v *ssa.Value, guard guardTo) {
 // to v's state where the operand is no object, and returns false where it
 // never is one, having left the code there. A value known to be an object
 // (ssa.Value's Known) has its tag checked already. It uses scratchA and
-// scratchB.
+// scratchB. Where address is not set it checks alone.
 //
 // No Value has an object's tag and reference 0, so nothing looks for one: in
 // the code of a heap that checks what is done to it objectAddr traps there.
-func (c *compiler) objectOf(v *ssa.Value, into int, guard guardTo) (amd64.Reg, bool) {
+func (c *compiler) objectOf(v *ssa.Value, into int, address bool, guard guardTo) (amd64.Reg, bool) {
 	a := v.Args[0]
 	if a.Shadow == nil && c.origin.At(a) < 0 {
 		// A primitive is never an object.
@@ -12667,6 +12667,9 @@ func (c *compiler) objectOf(v *ssa.Value, into int, guard guardTo) (amd64.Reg, b
 	if into >= 0 {
 		dst = amd64.Reg(into)
 	}
+	if !address {
+		return dst, true
+	}
 	c.objectAddr(dst, w)
 	return dst, true
 }
@@ -12677,7 +12680,8 @@ func (c *compiler) setObjectOf(v *ssa.Value, guard guardTo) {
 	if l, ok := c.loc(v); ok {
 		into = l.reg
 	}
-	if p, ok := c.objectOf(v, into, guard); ok {
+	unread := c.unread(v)
+	if p, ok := c.objectOf(v, into, !unread, guard); ok && !unread {
 		c.setG(v, p)
 	}
 }
@@ -15697,7 +15701,7 @@ func (c *compiler) indexedOf(v *ssa.Value, guard guardTo) {
 		c.setObjectOf(v, guard)
 		return
 	}
-	p, ok := c.objectOf(v, -1, guard)
+	p, ok := c.objectOf(v, -1, true, guard)
 	if !ok {
 		return
 	}
