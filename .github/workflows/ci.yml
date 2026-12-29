@@ -959,6 +959,24 @@ jobs:
           "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/root-held-times.txt -budget 560 -title "marks held open, the root package" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 15m .
           "$RUNNER_TEMP/testslow" -title "marks held open, the other packages" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 10m ./stdlib ./wasm/wasmjs ./inspector ./cmd/qjs
 
+      # The same packages with every runtime collected on another goroutine each
+      # few milliseconds that no call of the host's is in it (QJS_GC_IDLE), which
+      # finds a reference they hold between two calls with no root. The root
+      # package's tests have no budget here: they take a third of what they do
+      # above, but for two of them, and the times' file only says which have a
+      # process of their own.
+      - name: Test the packages around the engine, collected while the host is away
+        if: ${{ !cancelled() && matrix.build == 'interpreter' }}
+        shell: bash
+        env:
+          QJS_GC_IDLE: eager
+          QJS_GC_STEPS: "1"
+          QJS_GC_STRESS: ""
+        run: |
+          go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
+          "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/root-held-times.txt -title "collected while idle, the root package" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 10m .
+          "$RUNNER_TEMP/testslow" -title "collected while idle, the other packages" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 10m ./stdlib ./wasm/wasmjs ./inspector ./cmd/qjs
+
       - name: Upload the tests' events
         if: always()
         uses: actions/upload-artifact@v4
