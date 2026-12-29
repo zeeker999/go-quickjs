@@ -115,7 +115,14 @@ func TestNativeCageBase(t *testing.T) {
 	// has some: its code never runs.
 	cmd := exec.Command(os.Args[0], "-test.short", "-test.count=1", "-test.skip=^TestBaselineCompileOffHeap$",
 		"-test.run=^(TestRegNative|TestNative|TestBaseline|TestJITBridge|TestJITTyped|TestJITGenerator|TestJITDifferentialRandom)")
-	cmd.Env = append(os.Environ(), cageCheckEnv+"=1")
+	// Without the collector's stress, where the parent has it: what is asked
+	// here is of the ways into the handlers, and the tests run under it anyway.
+	for _, v := range os.Environ() {
+		if name, _, _ := strings.Cut(v, "="); name != "QJS_GC_STEPS" && name != "QJS_GC_STRESS" {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	cmd.Env = append(cmd.Env, cageCheckEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "PASS") {
 		t.Fatalf("%v\n%s", err, out[:min(len(out), 8000)])
