@@ -1818,7 +1818,9 @@ meanwhile: on pages none of the arena's code was ever in or ran from
 (`PlaceRawApart`'s rule), so that the install takes it as placed
 (`jitRegPlaceWith`), its pages sealed and the instruction cache flushed off
 the program's time; an install that throws the compile away, or has no room
-for it, closes it.
+for it, closes it. Each batch placed so begins 27 cache lines further into its
+page than the one before (`apartStagger`): functions compiled one by one would
+else all have their first lines in the same sets of the instruction caches.
 
 A compile in the background lowers nothing on the runtime's goroutine
 where it can help it (`jit_bgroot.go`). A lowering is a function of the
