@@ -234,7 +234,7 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 		panic(&AllocationError{fmt.Sprintf("%v: ", v) + fmt.Sprintf(format, args...)})
 	}
 	recs, written := cs.records[rg.lo:rg.hi], cs.out[rg.wlo:rg.whi]
-	if cs.shared != rg.shared {
+	if !c.sameShared(cs.shared, rg.shared) {
 		fail("the records of node %d decided shared, of %d now", rg.shared, cs.shared)
 	}
 	if len(cs.refRecs)+len(cs.restRecs) != len(recs) {
@@ -267,6 +267,20 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 	if k != len(written) {
 		fail("%d records written as decided, %d now", len(written), k)
 	}
+}
+
+// sameShared reports whether nodes a and b of the frame's CallTree, or 0 for
+// none, have the same records. They are one node, or two of the same nodes: a
+// call's is made anew where the call before it took others (callSharedNode).
+func (c *core) sameShared(a, b uint32) bool {
+	if a == b || a == 0 || b == 0 {
+		return a == b
+	}
+	list := func(off uint32) []uint32 {
+		t := c.exitTables().CallTree[off:]
+		return t[:1+t[0]>>1]
+	}
+	return slices.Equal(list(a), list(b))
 }
 
 // valueOf names value id for a failed check.
