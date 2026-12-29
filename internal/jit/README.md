@@ -4623,7 +4623,11 @@ kept on the layout's side by the first loop that walked an object of it
 (the VM's `shapeKeys`, `abi.Encoding`'s `SideForIn`) -- and its prototypes
 none, or a chain the realm found no enumerable key on, its validity cell
 valid (the realm's `forInChains`), each prototype with no elements, which
-the cell does not see. The cursor is the runtime's last (`forInLast`), done,
+the cell does not see. The chain's entry names the prototype above its first
+where the chain ends there, so that a chain of one or two is looked at
+without its objects' layouts, each found by its number in the table of
+layouts at the end of three loads that wait for one another; a longer one is
+walked by its layouts. The cursor is the runtime's last (`forInLast`), done,
 taken again as the VM's `newForInObject` takes it: not done, at its first
 key, walking the object's keys, its object and its layout, written to the
 call's keep cell. A cursor's state is Go's memory, whose slices and layout are
@@ -4635,6 +4639,12 @@ kept from the last such loop (the VM's `dictKeys`, `abi.Encoding`'s
 place in its table the cache names (mir's `forInStartRecord`): the cursor
 walks the record's indices, then the layout's names, the record's place
 and word for each step to ask, as the VM's `startForIn` has it walk them.
+A step of a cursor a start in the same code made, and the end of its loop
+(`ssa.OpForInDone`), find its state as the start did, at the runtime's last
+cursor where that is still the loop's (mir's `forInState`), not through the
+cursor's object, its record outside the heap and that one's payload; where
+a loop inside has taken the last cursor's place, or a collection has let it
+go, they go that way, out of line.
 Anything else -- another object, a cursor still in use, a layout no loop
 has walked, a record kept for another layout or word, an ordElems record,
 a loose layout -- is the call of Go it had been
