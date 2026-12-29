@@ -850,6 +850,47 @@ func TestLookAheadAtPayloads(t *testing.T) {
 	}
 }
 
+// What a program makes and keeps while the look ahead is under way is marked by a
+// further round of the roots, not by the last step, unless it is little.
+func TestLastStepFindsLittleNew(t *testing.T) {
+	t.Parallel()
+	for _, much := range []bool{false, true} {
+		h, _ := stepsHeap(t, StepMode{})
+		h.markOpened()
+		for !h.stepOn(time.Hour) {
+		}
+		h.steps.ready = false // as in a pause that has time left
+		// A chain that a handle alone has.
+		n, next := 10, Ref(0)
+		if much {
+			n = stepFresh/(100*ValueSize) + 100
+		}
+		for range n {
+			a := stepsArray(t, h, KindValueArray, 100)
+			if next != 0 {
+				h.StoreElem(a, 0, ObjectValue(next))
+			}
+			next = a
+			h.PinValue(ObjectValue(a))
+		}
+		h.minorOnly()
+		for steps := h.steps.stats.Steps; !h.stepOn(time.Hour); {
+			if h.steps.stats.Steps > steps+100 {
+				t.Fatal("the steps have no end")
+			}
+		}
+		reached := h.Header(next).Color() == h.alsoLive
+		if got := h.steps.anew != 0; got != much || reached != much {
+			t.Errorf("%d arrays made: the roots read again %v, want %v, the chain marked before the last step %v", n, got, much, reached)
+		}
+		h.minorOnly()
+		h.lastStep()
+		if !h.IsLive(next) {
+			t.Error("the chain is gone")
+		}
+	}
+}
+
 // The last step has a pause to itself, after a minor collection of little: the
 // pause that ends the look ahead does not go on with it once it has taken a
 // millisecond, and the next comes soon.

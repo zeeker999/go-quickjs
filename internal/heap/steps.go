@@ -48,6 +48,10 @@ type stepMark struct {
 	// the payloads' owners that the mark had not reached.
 	lookExtern int
 	externs    []int32
+	// kept is what minor collections have kept since the roots were read last, and
+	// anew how many times they were read again for that once the look was done.
+	kept       uint64
+	anew       int
 	looking    bool // the look ahead has begun, and the roots are not read again before the last step
 	ready      bool // the last step comes after the next minor collection
 	rounds     int  // how often the roots have been read since the list was empty
@@ -134,7 +138,10 @@ const (
 	// the last step is to follow, and stepRounds how many rounds there are at the
 	// most. Reading the roots does not count: the last step does it once more
 	// however little a round finds, and in a large program it takes longer.
-	stepShort  = time.Millisecond
+	stepShort = time.Millisecond
+	// stepFresh is how much new data the last step may have to mark: about as much as
+	// takes a millisecond.
+	stepFresh  = 1 << 20
 	stepRounds = 8
 	// stepLooks is how many steps are looked at (checkStep) before the looks
 	// grow rare.
@@ -265,6 +272,7 @@ func (h *Heap) openMark() {
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
 	m.before, m.round, m.alloc = 0, 0, 0
 	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
+	m.kept, m.anew = 0, 0
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
 	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
@@ -310,6 +318,7 @@ func (h *Heap) firstStep() {
 // also what the goroutine's stack may refer to, and what lives with a weak key.
 func (h *Heap) stepRoots() {
 	start := h.stepNow()
+	h.steps.kept = 0
 	h.busy = true
 	h.beginStep()
 	v := &Visitor{h: h, isMajor: true, stepping: true}
@@ -662,6 +671,17 @@ func (h *Heap) stepOn(most time.Duration) bool {
 		m.looking = true
 		m.ahead = h.lookAhead(most - (h.stepNow() - start))
 		if !m.ahead || test || m.marksLeft() {
+			return false
+		}
+	}
+	// What the program has made during the look, and keeps, is reached by the roots
+	// alone, much of it by the goroutine's stack: a tree of 190,000 objects that a tool
+	// was parsing had the last step take 8 ms to mark it.
+	for !m.ready && m.kept >= stepFresh && m.anew < stepRounds {
+		m.anew++
+		h.stepRoots()
+		h.step(most - (h.stepNow() - start))
+		if m.marksLeft() || h.stepNow()-start >= most {
 			return false
 		}
 	}

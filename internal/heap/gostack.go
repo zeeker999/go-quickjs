@@ -758,7 +758,7 @@ func (h *Heap) scanOwners(v *Visitor, live func(Ref) bool) {
 		}
 	}
 	lists := [2][]Ref{s.near}
-	if m := &h.steps; v.isMajor && m.on && !v.stepping && m.known == nil {
+	if m := &h.steps; v.isMajor && m.on && m.known == nil {
 		s.near = slices.Grow(s.near, len(m.externs))
 		for _, i := range m.externs {
 			s.near = append(s.near, h.oldExterns[i])

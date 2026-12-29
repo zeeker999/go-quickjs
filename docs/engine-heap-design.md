@@ -2225,6 +2225,12 @@ follows what is new, and goes on as a major collection does after marking. The
 caches that name layouts and atoms by number are swept in it, before a number
 is given out again.
 
+What the program has made since the last round, and keeps, only the roots lead to: a
+tool that was parsing left the last step a tree of 190,000 objects, which it took 8
+ms to mark. So the roots are read again, and followed in steps, where the minor
+collections since the round before have kept more than a megabyte
+(`TestLastStepFindsLittleNew`).
+
 It is the one step that cannot be cut short, and so has a pause to itself: the
 pause in which the look ahead (below) ends does not go on with it once it has taken
 a millisecond, and the next comes after a sixteenth of the nursery, with little for

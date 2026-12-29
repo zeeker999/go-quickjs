@@ -1635,6 +1635,7 @@ func (h *Heap) collectMinor() {
 		if h.steps.on {
 			// What a step's minor collection keeps says little of the program.
 			h.steps.alloc += allocThisMinor
+			h.steps.kept += v.liveBytes
 		} else if v.liveBytes*2 >= allocThisMinor {
 			// High survival (>=50%, e.g. anti-generational Splay): grow minor
 			// trigger up to the live working set (and maxAdaptiveMinor) so we
