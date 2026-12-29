@@ -67,10 +67,11 @@ Gregorian layout.
 
 Decorators.
 
-Profiling through the DevTools protocol -- CPU profiles and heap snapshots -- is
-out of scope for now: go-quickjs is first an engine to embed, and a host
-profiles with Go's own tools. Debugging is supported; see
-[Debugging](debugging.md).
+CPU profiling through the DevTools protocol (`Profiler.*`) is out of scope for
+now: a host profiles CPU with Go's own tools. Debugging and memory profiling
+(`HeapProfiler.*` -- heap snapshots, allocation sampling, allocation timeline --
+and `Runtime.getHeapUsage`, plus Go's `WithHeapProfileRate` and
+`WriteHeapProfile`) are supported; see [Debugging](debugging.md).
 
 A runtime can hold more than one realm, each with its own global object and
 intrinsics, and a function runs in the realm it was made in whoever calls it;

@@ -90,6 +90,23 @@ breakpoints with it, and a pause it was attending to goes on.
 `Options.ScriptURL` names scripts to clients -- `qjs` makes a file URL of an
 absolute path -- and `Options.URL` and `Options.Title` say what the target is.
 
+## Memory profiling
+
+A runtime supports zero-overhead-when-disabled engine-heap profiling in two
+ways:
+
+- **Go API (pprof):** Pass `quickjs.WithHeapProfileRate(bytes)` (for example,
+  `512<<10`) when creating a runtime, then call `rt.WriteHeapProfile(w)` to
+  export a gzipped `pprof` protobuf profile readable by `go tool pprof`.
+- **Chrome DevTools Protocol (`HeapProfiler`):** Targets attached to
+  `inspector.Server` support `Runtime.getHeapUsage`,
+  `HeapProfiler.collectGarbage`, allocation sampling
+  (`HeapProfiler.startSampling` / `getSamplingProfile` / `stopSampling`), heap
+  snapshots (`HeapProfiler.takeHeapSnapshot`, `getHeapObjectId`,
+  `getObjectByHeapObjectId`), and allocation timeline tracking
+  (`HeapProfiler.startTrackingHeapObjects` / `stopTrackingHeapObjects`).
+  CPU profiling (`Profiler.*`) remains out of scope.
+
 ## Source maps
 
 A script's last `//# sourceMappingURL=` comment is told to the debugger as V8

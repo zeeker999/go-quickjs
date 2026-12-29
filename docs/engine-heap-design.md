@@ -2734,8 +2734,6 @@ What no run finds, a check of the code may:
   [Filling the gaps](#allocation) does part of what moving would.
 - **Parallel marking,** and a sweep in steps. [Marking in steps](#marking-in-steps)
   is made on the runtime's own goroutine, and is off by default.
-- **Profiles of the heap.** Go's heap profile does not see JavaScript objects,
-  and the allocator takes no samples.
 - **WebAssembly's structs and arrays in this heap.** They would be small
   objects of it, a minor collection would free the young ones, and the
   [walk](#webassembly) and the table of traced references would go. A
