@@ -198,6 +198,20 @@ func (h *Heap) Poisoned(ref Ref) bool {
 	return h.poisons() && *(*uint64)(h.cage.ptrAt(ref)) == poisonWord()
 }
 
+// OnStack reports whether a word of the goroutine's stack, as the last
+// collection read it, has in either half the reference whose complement not is:
+// for a test of what is let go of, which a word that a call has left there may
+// keep for as long as nothing writes over it. The reference itself, handed in,
+// would be such a word.
+func (h *Heap) OnStack(not Ref) bool {
+	for _, w := range h.goStack.words {
+		if ^uint32(w) == uint32(not) || ^uint32(uint64(w)>>32) == uint32(not) {
+			return true
+		}
+	}
+	return false
+}
+
 // notesSpans reports whether h notes where objects are allocated (spanSet).
 func (h *Heap) notesSpans() bool { return h.goStack.on || h.lists() }
 
