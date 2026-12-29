@@ -47,11 +47,16 @@ func init() {
 // The goroutine's own function, whose frame is not cleared, takes no argument
 // and calls nothing with one: an argument has a home in its caller's frame
 // that nothing writes while it stays in its register, and what another
-// goroutine had there kept an object now and then.
+// goroutine had there kept an object now and then. InFrame is also suppressed
+// for the collection so the helper goroutine's own frames are not scanned
+// conservatively when collectApart is called from a JS collect() hook.
 func collectApart(r *Runtime) {
 	done := make(chan struct{})
 	c := &struct{ collect func() }{func() {
 		defer close(done)
+		inFrame := r.heap.InFrame
+		r.heap.InFrame = nil
+		defer func() { r.heap.InFrame = inFrame }()
 		r.heap.CollectMajor()
 	}}
 	go func() {
