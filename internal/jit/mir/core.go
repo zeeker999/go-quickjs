@@ -31,6 +31,8 @@ type core struct {
 	enc abi.Encoding
 	// opts are the switches the compile runs with (Options).
 	opts Options
+	// ways is what checkWays checks, in a compile that checks (checks), or nil.
+	ways *wayLog
 	// noElements says the code left out a check of the realm's array
 	// prototypes for elements (noElementsDep): Code's NoElements.
 	noElements bool

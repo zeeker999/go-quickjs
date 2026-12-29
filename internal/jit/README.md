@@ -5117,7 +5117,9 @@ The calls that fill a pool, or make the object of an iterator's result, have
 none (`callGo`, `checkUnmapped`): nothing collects in them, as an allocation
 does not. In the tests' builds the code writes a word that
 is no reference to its spill slots at each way in (`PoisonSpills`), on which
-a map that names a slot not written yet fails. A raw integer of 64 bits, whose word could read as a
+a map that names a slot not written yet fails; and each compile checks its code
+for such a map, or a load of such a slot, following the jumps and the stores
+that it emitted from every way in (`checkWays`). A raw integer of 64 bits, whose word could read as a
 reference, is spilled as two halves in two slots
 (`exitFrame.spill64`); a number's word reads as a number
 (`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). A slot

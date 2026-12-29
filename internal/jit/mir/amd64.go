@@ -246,6 +246,7 @@ type compiler struct {
 	c2Bad          []bool
 	c2Binds        []amd64.Label
 	c2Leaves       []int32
+	wayMarks       *amd64Ways // what checkWays is to have, or nil
 	c2Jumps        []amd64.Jump
 	c2Line         []c2Mark
 	c2StubAt       []c2StubOf
@@ -632,6 +633,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a, c.stubs = &amd64.Asm{}, map[stubKey]amd64.Label{}
 		c.labels = make([]amd64.Label, numBlocks(f))
 	}
+	c.startWays()
 	c.a.PadJCC = c.enc.PadJCC
 	c2Loops := 0
 	if c2 := c.decideC2(); c2 || c.budgetChecks() {
@@ -926,11 +928,16 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Bind(k.label)
 		c.a.Quad(k.v)
 	}
+	c.endWays()
 	if c.c2Bad != nil {
 		c.a.Binds, c.a.Leaves, c.a.JumpLog = nil, nil, nil
 		if off := c.c2Check(); len(off) > 0 {
 			return nil, off, nil
 		}
+	}
+	if c.ways != nil {
+		c.waysIn(entries, callAt, lazyAt, resumeAt, genAt, tailAt)
+		c.checkWays()
 	}
 	c.lap(PhaseEmit)
 	bytes, err := c.a.Finish()
@@ -1343,18 +1350,21 @@ func (c *compiler) spillBase() amd64.Reg {
 
 // spillLoad loads spill slot's word into dst.
 func (c *compiler) spillLoad(dst amd64.Reg, slot int) {
+	c.loadsSlots(slot, 1)
 	c.a.Load(dst, c.spillBase(), c.spillDisp(slot))
 }
 
 // spillStore stores src to spill slot.
 func (c *compiler) spillStore(slot int, src amd64.Reg) {
 	c.a.Store(c.spillBase(), c.spillDisp(slot), src)
+	c.storedSlots(slot, 1)
 }
 
 // spillLoadWide reconstructs a raw 64-bit integer spilled across two
 // consecutive zero-extended 32-bit half slots [slot, slot+1] into dst
 // without clobbering any other register.
 func (c *compiler) spillLoadWide(dst amd64.Reg, slot int) {
+	c.loadsSlots(slot, 2)
 	c.a.LoadU32(dst, c.spillBase(), c.spillDisp(slot+1))
 	c.a.ShiftImm(amd64.Shl, dst, 32, true)
 	c.a.OpMem(amd64.Or, dst, c.spillBase(), c.spillDisp(slot), true)
@@ -1369,17 +1379,20 @@ func (c *compiler) spillStoreWide(slot int, src amd64.Reg) {
 	c.a.ShiftImm(amd64.Ror, src, 32, true)
 	c.a.Store32(c.spillBase(), c.spillDisp(slot+1), src)
 	c.a.StoreImm32(c.spillBase(), c.spillDisp(slot+1)+4, 0)
+	c.storedSlots(slot, 2)
 	c.a.ShiftImm(amd64.Ror, src, 32, true)
 }
 
 // spillLoadSD loads spill slot's double into dst.
 func (c *compiler) spillLoadSD(dst amd64.XReg, slot int) {
+	c.loadsSlots(slot, 1)
 	c.a.LoadSD(dst, c.spillBase(), c.spillDisp(slot))
 }
 
 // spillStoreSD stores src's double to spill slot.
 func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
 	c.a.StoreSD(c.spillBase(), c.spillDisp(slot), src)
+	c.storedSlots(slot, 1)
 }
 
 // materialize computes a lazy value's word into dst.
@@ -2150,7 +2163,9 @@ func (c *compiler) runCold(i int) {
 		c.a.Jcc(amd64.CondNS, it.l1)
 		c.a.MovQFromX(scratchC, xScratch0)
 		c.a.MovQFromX(scratchA, xScratch1)
-		miss.jump(amd64.CondS)
+		if to, ok := miss.label(); ok {
+			c.a.Jmp(to)
+		}
 	case amd64ColdStringForm:
 		c.a.Bind(c.stringForm)
 		c.stringFormUnit()
@@ -3427,6 +3442,7 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 			c.heapBigBoxAt(r.x.Args[1], false, false)
 			c.a.Load(scratchA, c.kvr(), c.keepDisp(r.x.Args[1].Index))
 			c.a.Store(c.kvr(), c.spillDisp(r.at), scratchA)
+			c.storedSlots(r.at, 1)
 			wroteC = true
 			continue
 		}
@@ -3441,6 +3457,7 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 			w = c.gpr(r.x, scratchA)
 		}
 		c.a.Store(c.kvr(), c.spillDisp(r.at), w)
+		c.storedSlots(r.at, 1)
 	}
 	c.exitView = was
 	return wroteC
@@ -5344,6 +5361,7 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
+	c.comesBack(&st.Safepoint, back)
 	c.movImm(scratchB, target)
 	c.a.JmpReg(scratchB)
 	c.a.Bind(back)
@@ -11906,7 +11924,7 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 		if c.opts.PoisonSpills {
 			for i := range min(c.keepBase()-c.core.spillBase(), poisonedSlots) {
 				c.movImm(scratchA, SpillPoison(uint64(c.f.Self), i))
-				c.spillStore(i, scratchA)
+				c.a.Store(c.spillBase(), c.spillDisp(i), scratchA)
 			}
 		}
 		if c.f.StartOnly && c.f.Params < c.f.InitLocals() && b == c.entryAt(0) {
@@ -12937,6 +12955,7 @@ func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 	left := c.goLeave()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
+	c.comesBack(&st.Safepoint, back)
 	c.a.Jmp(c.calling)
 	c.a.Bind(back)
 	c.returned(BrokenSite(st))
@@ -12987,6 +13006,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		c.a.Store(regCtx, abi.OffFrameMap, scratchC)
 	}
 	c.a.LeaLabel(scratchA, back)
+	c.comesBack(&st.Safepoint, back)
 	if direct {
 		c.frameOut()
 		// Through the VM's routine for calls of Go (abi.Encoding's
@@ -13023,6 +13043,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 			c.a.Bind(other)
 			c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 			c.a.LeaLabel(scratchA, back)
+			c.comesBack(&st.Safepoint, back)
 		}
 		c.a.JmpReg(scratchB)
 	} else {
@@ -13183,6 +13204,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
+	c.comesBack(&st.Safepoint, back)
 	c.movImm(scratchB, c.enc.GoFast)
 	c.a.JmpReg(scratchB)
 	c.a.Bind(back)
@@ -14379,6 +14401,7 @@ func (c *compiler) mathCall(v *ssa.Value) {
 		c.frameOut()
 		c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 		c.a.LeaLabel(scratchA, back)
+		c.comesBack(&st.Safepoint, back)
 		c.movImm(scratchB, c.enc.GoFast)
 		c.a.JmpReg(scratchB)
 		c.a.Bind(back)
