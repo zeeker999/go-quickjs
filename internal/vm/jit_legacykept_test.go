@@ -122,22 +122,32 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 			return t + ' ' + s
 		}
 	`
-	for _, call := range legacyKeptCalls {
+	// The whole of it is some 90 s of CPU. A short run has each pair of a call and a
+	// callee in one of the three modes, all three for each call and each callee, and
+	// so has one under the collector's stress, which takes ten times as long.
+	some := testing.Short() || !countsJudged()
+	for i, call := range legacyKeptCalls {
 		for _, first := range []struct{ name, src string }{
 			{"", "function run(a, b) { return f(a, b) }"},
 			{"/longerFirst", "function run(a, b) { g(a, S1, S2, S1, S2); return f(a, b) + (g.call(o, a, S1, S2, S1, S2) ? f(a, b) : '') }"},
 		} {
 			t.Run(call.name+first.name, func(t *testing.T) {
 				t.Parallel()
-				for _, g := range legacyKeptCallees {
+				for j, g := range legacyKeptCallees {
 					t.Run(g.name, func(t *testing.T) {
 						t.Parallel()
-						for _, s := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+						for k, s := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+							if some && k != (i+j)%3 {
+								continue
+							}
 							// Without the threshold's stress the calls' feedback
 							// is of some runs, as by default, but of fewer.
 							n, few := "times(40)", func(*Runtime) {}
 							if !s.threshold {
 								n, few = "times(200)", func(r *Runtime) { r.jitCallThreshold, r.jitICThreshold = 30, 30 }
+							}
+							if !countsJudged() {
+								n = "times(40)"
 							}
 							jitAgreesForTestMade(t, Config{NodeQuirks: true}, s, few, setup+g.src+"\n"+call.src+"\n"+first.src, n, n, n)
 						}
