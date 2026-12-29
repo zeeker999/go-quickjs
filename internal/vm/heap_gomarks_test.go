@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestDroppedGoThoughCollectedInEachMark: what the host has dropped -- values, and
@@ -14,7 +16,8 @@ import (
 // while Go marks keeps what it names for that cycle: here none was ever found dead.
 func TestDroppedGoThoughCollectedInEachMark(t *testing.T) {
 	// Serial: forces collections.
-	r := newTestRuntime(t, Config{})
+	// No collection comes but those made here: one of the setup's would let go of some.
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{}}})
 	var tree func(depth int) *[2]any
 	tree = func(depth int) *[2]any {
 		n := new([2]any)
