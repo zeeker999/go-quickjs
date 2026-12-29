@@ -415,10 +415,7 @@ func (a *api) service(s *jspiStack) error {
 // suspendArgs converts a suspending import's arguments to JavaScript; its
 // signature is compatible, so they convert.
 func (a *api) suspendArgs(su *suspension) []vm.Value {
-	out := make([]vm.Value, len(su.args))
-	for i, t := range su.sig.Params {
-		out[i], _ = a.toJS(su.args[i], t)
-	}
+	out, _ := a.listToJS(su.args, su.sig.Params)
 	return out
 }
 
