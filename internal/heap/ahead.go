@@ -118,7 +118,7 @@ func (a *aheadWay) note(on bool, took float64) {
 	if a.took[i] == 0 {
 		a.took[i] = took
 	} else {
-		a.took[i] += (took - a.took[i]) / 4
+		a.took[i] += float64((took - a.took[i]) / 4)
 	}
 	if on == a.on {
 		return
