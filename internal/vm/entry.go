@@ -86,7 +86,8 @@ func (r *Runtime) enterGoroutine(g *EntryGuard) {
 	now := heap.Goroutine()
 	if !r.heap.ScansStack() {
 		entry := enteredBy()
-		if r.entryDepth > 1 && (r.scanG != now || !r.nothingHeld(entry)) {
+		// With no entry under it but only a use (BeginUse), it is the outermost.
+		if r.entryDepth > 1 && r.scanG != 0 && (r.scanG != now || !r.nothingHeld(entry)) {
 			g.foreign = true
 			r.EnterNoGC()
 			return

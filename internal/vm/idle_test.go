@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -412,4 +413,32 @@ func TestIdleByTheClock(t *testing.T) {
 		r.Close()
 		r.ReleaseClosed()
 	})
+}
+
+// An entry made within a use of the runtime's, as those that serve a debugger's
+// client are, collects as one that is not, also where no stack is read.
+func TestEntryWithinAUse(t *testing.T) {
+	t.Parallel()
+	for _, noScan := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noScan=%v", noScan), func(t *testing.T) {
+			t.Parallel()
+			setTestSwitch(t, func(tc *testConfig) { tc.noStackScan = noScan })
+			r := newTestRuntime(t, Config{})
+			enter := func() {
+				g := r.EnterEntry(true, nil)
+				defer g.Exit()
+				r.GC()
+				g.Complete()
+			}
+			before := r.heap.MemoryStats().MajorGCs
+			enter()
+			alone := r.heap.MemoryStats().MajorGCs - before
+			r.BeginUse()
+			enter()
+			r.EndUse()
+			if within := r.heap.MemoryStats().MajorGCs - before - alone; alone == 0 || within != alone {
+				t.Errorf("%d collections within a use, %d in an entry alone", within, alone)
+			}
+		})
+	}
 }
