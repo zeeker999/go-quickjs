@@ -65,6 +65,31 @@ with the whole of the other, which it keeps; a shorter one is copied:
 - Each runtime has a heap of its own and a limit is for one, not for the
   process.
 
+### What a host makes for a script
+
+A Go function that makes something for the script whose size the script chose,
+or that a file or an answer has, asks for the room first:
+
+```go
+rt.Set("random", func(n int) (quickjs.Value, error) {
+    if err := rt.ReserveMemory(int64(n)); err != nil {
+        return quickjs.Value{}, err // the script is stopped, whatever is returned
+    }
+    b := make([]byte, n)
+    rand.Read(b)
+    return quickjs.NewTypedArray(rt, b, quickjs.TransferMemory)
+})
+```
+
+`ReserveMemory` returns `ErrMemoryLimit` where the bytes would take the script
+past its limit, before they are made, and stops the script as an allocation of
+its own would; without it they would be there first, and the script stopped
+after. The bytes count until the script's memory is next measured. From then on
+what the script was given counts, so nothing is to be given back for bytes that
+were never made, and what the host keeps for itself does not count.
+
+### The JIT's memory
+
 The optional JIT (`WithJIT`) holds memory of its own, its machine code
 above all, which the script's limit does not count: a script measures the
 same with the JIT and without, and meets its limit at the same point. For one
