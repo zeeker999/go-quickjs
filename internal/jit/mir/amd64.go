@@ -1841,7 +1841,7 @@ func (c *compiler) runCold(i int) {
 		c.addrInto(it.v.Args[0], scratchC)
 		c.arrayGuards(scratchC, c.f.ArrayProtos, fail)
 		c.roomFor(fail)
-		c.appendCell()
+		c.appendCellAt()
 		c.a.Jmp(it.l1)
 	case amd64ColdStoreCellHole:
 		fail := guardLabel(c, it.l2)
@@ -10707,6 +10707,20 @@ func (c *compiler) roomFor(room guardTo) {
 	room.jump(amd64.CondAE)
 }
 
+// appendCellAt is appendCell for a store at an index, in scratchA, that has
+// been found to be the array's length. The length it writes is one more than
+// the one the array has, loaded again, not one more than the index: they are
+// the same number, but in a loop of a[a.length] = x the index is the length
+// the last turn wrote, made a double, often passed on in the context's
+// GoArgs, and made an integer again. With the new length made of it each
+// turn waited for all of that of the turn before, 28 cycles an element on
+// Zen 5, and with the length its own load it waits for the load alone. No
+// answer tells the two apart: TestMirAppendsCountFromTheLength does.
+func (c *compiler) appendCellAt() {
+	c.a.LoadU32(scratchA, scratchC, c.enc.ArrLen)
+	c.appendCell()
+}
+
 // appendCell makes the array at the address in scratchC, its length in
 // scratchA and its elements' address in scratchB (roomFor), one longer, and
 // leaves the address of its new last element, which holds nothing yet, in
@@ -13074,7 +13088,7 @@ func (c *compiler) appendingCall() {
 	fail.jump(amd64.CondNE) // past it, or negative
 	c.arrayGuards(scratchC, protos, fail)
 	c.roomFor(fail)
-	c.appendCell()
+	c.appendCellAt()
 	store := c.a.NewLabel()
 	c.a.Bind(store)
 	c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+2*size+goArgNum)
@@ -16519,6 +16533,7 @@ func (c *compiler) freshCell(array *ssa.Value, fail guardTo) {
 	c.refToPtr(scratchB, refB)
 	c.a.CmpMem(scratchA, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
 	fail.jump(amd64.CondAE)
+	c.a.LoadU32(scratchA, p, c.enc.ArrLen) // not the index (appendCellAt)
 	c.a.Lea(scratchA, scratchA, 1)
 	c.a.Store32(p, c.enc.ArrLen, scratchA)
 	c.a.Store32(p, c.enc.ArrArrayLen, scratchA)
