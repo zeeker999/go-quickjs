@@ -19,8 +19,12 @@ TestStrAppendRandom 68 big
 TestJITOperators 61 own
 TestJITStrAppend 57 own
 TestJITEscapeRandom 56 own
+TestJITRawNaNsOverACollection 55
+TestJITProgramsLeaveNoLearning 55
 TestJITArrowThisAllocate 52 own
 TestJITCallsKeepOperands 49 own
+TestJITMeterLimitAtPoll 45 own
+TestStressedPrograms 45
 TestJITCallStateLiveInSets 43
 TestJITLazyAnswersOfCalls 43
 TestJITKeepCellsPerValue 42 big
@@ -42,6 +46,8 @@ TestIntendedInlining 26 source
 TestJITBreakingUses 26
 TestJITRegStressAgrees 26 own
 TestJITCallStatesBigInts 26 big own
+TestJITRegCallRoom 25 own
+TestJITWholeWindowCleared 25
 TestJITKeptArgumentsKinds 25
 TestJITMeterCountsNativeValues 25 own
 TestJITBindingCopies 24
@@ -83,13 +89,11 @@ TestBaselineTieredStress 10
 TestJITArrowGetterAgrees 10 own
 TestJITLiteralsUpvalueAddsPushes 10
 TestJITOperandOrder 10
-TestJITRegCallRoom 10 own
 TestJITSpillMoreCompiles 10 own
 TestNumberFormattingMatchesExactDigits 10
 TestBridgeTailKeptArguments 9
 TestJITCapturedBindingsFoundAgain 9 own
 TestJITCompareKeepsOperands 9 own
-TestJITMeterLimitAtPoll 9 own
 TestJITPlainLoopAfterGenerators 9
 TestJITRegLongFrameApart 9 own
 TestJITTruncatedIntArithmetic 9 own
