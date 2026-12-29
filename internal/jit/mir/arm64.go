@@ -2017,7 +2017,10 @@ func (c *a64Compiler) runCold(i int) {
 			guard.jump(arm64.NE)
 		}
 		if c.enc.TypedEpoch == 0 {
-			guard.jump(arm64.EQ)
+			// An encoding with no typed arrays.
+			if to, ok := guard.label(); ok {
+				c.a.B(to)
+			}
 			return
 		}
 		retry, stale := c.a.NewLabel(), c.a.NewLabel()

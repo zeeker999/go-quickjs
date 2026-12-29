@@ -2040,7 +2040,10 @@ func (c *compiler) runCold(i int) {
 			guard.jump(amd64.CondNE)
 		}
 		if c.enc.TypedEpoch == 0 {
-			guard.jump(amd64.CondE)
+			// An encoding with no typed arrays.
+			if to, ok := guard.label(); ok {
+				c.a.Jmp(to)
+			}
 			return
 		}
 		retry, stale := c.a.NewLabel(), c.a.NewLabel()
