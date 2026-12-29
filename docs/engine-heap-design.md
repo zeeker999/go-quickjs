@@ -1331,8 +1331,8 @@ cannot read the goroutine's stack [has none](#where-the-stack-cannot-be-read).
 
 ### Go code and the collector
 
-No collection comes while Go code runs that calls no script: an allocation only
-asks for one. It comes at a *safepoint* of the script's: a back edge, a call,
+No collection comes while Go code runs that calls no function: an allocation
+only asks for one. It comes at a *safepoint* of the script's: a back edge, a call,
 the start of a function, the end of a job or of a host's entry, wherever the
 runtime polls for an interrupt; and at any call that Go makes of a function
 (`checkInterruptCall`), be it another built-in, which has no safepoint of its
@@ -1410,8 +1410,10 @@ A value that is held only as something made of it -- an index, a length, a
 slice of bytes in Go's memory -- is none of these. The audit finds that and not
 the scan: such code holds the value itself too, or a handle, or copies.
 
-- **When.** Only while a frame runs (`Heap.InFrame`): a job loop at rest has
-  nothing in variables.
+- **When.** While a frame runs, or a call is made from Go whose frame is not
+  there yet (`Heap.InFrame`, `callSafepoint`): the standard library's code that
+  calls a built-in with no script running has references in variables too
+  (`TestCallFromGoKeepsVariables`). A job loop at rest has nothing there.
 - **A minor collection** looks for young objects alone. The part of the stack
   that is, word for word, what the last collection read has only old ones,
   and is compared and not looked up. A place where no object was is looked at

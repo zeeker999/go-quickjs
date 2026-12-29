@@ -228,7 +228,7 @@ type Heap struct {
 	// not.
 	OnVisitedWhole   func(record func(table RecordTable, id uint32), payload func(p Payload))
 	OnRememberedScan func(owner Ref)             // optional test hook for scan counts
-	InFrame          func() bool                 // whether a frame runs, whose Go code may hold references in variables
+	InFrame          func() bool                 // whether a frame runs or a call of Go's is made, whose Go code may hold references in variables
 	StackAtom        func(v *Visitor, id uint32) // visits id, a word of the goroutine's stack, if it is an atom
 	goStack          goStack                     // the scans of the goroutine's stack (gostack.go)
 	spans            spanSet                     // where the objects lie, while dead ones are poisoned or the stack is scanned

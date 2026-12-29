@@ -192,7 +192,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		h.AskAgain()
 	}
 	h.OnExhausted = func() { panic(ErrMemoryLimit) }
-	h.InFrame = func() bool { return r.frameDepth > 0 }
+	h.InFrame = func() bool { return r.frameDepth > 0 || r.atCall }
 	h.StackAtom = r.visitStackAtom
 	h.OnMajorStart = func() {
 		r.atoms.beginMark()
@@ -387,6 +387,9 @@ func (r *Runtime) checkInterruptCall(o Object, this Value, args []Value, newTarg
 // callSafepoint is a safepoint at a call that Go is about to make of o, which
 // the argument stack keeps meanwhile. Go's caller holds nothing else here that a
 // collection would not find, for the callee may be a function of the script's.
+// It may hold a reference in a variable, and the collection reads the
+// goroutine's stack for that whether or not a frame runs yet (atCall): the
+// callee's, in which a function of the script's would collect, is not made.
 // Nor may args lie on the argument stack past its end, where any call that the
 // callee makes would write.
 func (r *Runtime) callSafepoint(o Object, this Value, args []Value, newTarget Value) {
@@ -395,7 +398,10 @@ func (r *Runtime) callSafepoint(o Object, this Value, args []Value, newTarget Va
 	}
 	i := len(r.argStack)
 	r.argStack = append(append(r.argStack, Obj(o), this, newTarget), args...)
+	at := r.atCall
+	r.atCall = true
 	r.safepointGC()
+	r.atCall = at
 	clear(r.argStack[i:])
 	r.argStack = r.argStack[:i]
 }

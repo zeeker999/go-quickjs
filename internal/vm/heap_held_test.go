@@ -122,3 +122,40 @@ func TestPromiseConstructorHoldsItsPromise(t *testing.T) {
 		t.Errorf("the promises give %q, want %q", got, want)
 	}
 }
+
+// TestCallFromGoKeepsVariables: a call of a built-in that Go makes with no frame
+// running may collect, and what the caller holds in variables, as the standard
+// library does while it asks for a property's getter, is found on the
+// goroutine's stack then as it is while a frame runs.
+func TestCallFromGoKeepsVariables(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: kind, Every: 1, Poison: true}}})
+		if !r.heap.ScansStack() {
+			t.Skip("no collection is made at such a call where the goroutine's stack is not read")
+		}
+		call, err := r.Run(compileForTest(t, "Object.keys"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := r.NewHostRoot(call)
+		for i := range 50 {
+			text := fmt.Sprint("held in a variable ", i)
+			s, o := Str(r.newString(text)), r.NewObject()
+			before := r.heap.MemoryStats()
+			if _, err := r.Call(call, Undefined, []Value{Obj(o)}); err != nil {
+				t.Fatal(err)
+			}
+			if after := r.heap.MemoryStats(); after.MinorGCs+after.MajorGCs == before.MinorGCs+before.MajorGCs {
+				t.Fatal("no collection was made at the call: the test tests nothing")
+			}
+			if got := r.StrCopyGo(s.String()); got != text {
+				t.Fatalf("the string held over the call is %q, want %q", got, text)
+			}
+			if r.objClass(o) != ClassObject {
+				t.Fatalf("the object held over the call is of class %v", r.objClass(o))
+			}
+		}
+		runtime.KeepAlive(root)
+	}
+}

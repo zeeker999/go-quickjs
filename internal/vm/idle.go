@@ -152,7 +152,8 @@ func (r *Runtime) giveUp() { r.idle.use.Store(useNone) }
 
 // BeginUse is for a call of the host's that only reads the runtime, or writes what
 // a collection reads, and runs no script: less than EnterEntry, which it may be
-// under or over. EndUse is to follow it. What the caller has read of a public value
+// under or over. A built-in that it calls may collect (callSafepoint). EndUse is to
+// follow it. What the caller has read of a public value
 // before has to have its root until this has returned.
 func (r *Runtime) BeginUse() {
 	if r.entryDepth == 0 {

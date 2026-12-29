@@ -587,7 +587,10 @@ type runtimeTail struct {
 	// asked says that the heap asked for a collection and neither a safepoint
 	// nor a stop has been since, and askedPolls how many checks at no safepoint
 	// have, but for those of a built-in's own work (overdue).
-	asked      bool
+	asked bool
+	// atCall says that a collection is made at a call of Go's whose frame is not
+	// there yet (callSafepoint).
+	atCall     bool
 	askedPolls int
 }
 
