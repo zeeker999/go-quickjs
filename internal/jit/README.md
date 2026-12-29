@@ -4821,7 +4821,9 @@ the load that follows reads the value's word at the slot's displacement
 from it (`pairedCell`). An array's element is read by the check that it is
 no hole, which leaves its word to the load (`elemWord`). Neither cell's
 address is made: the value is its word once read, and nothing goes back to
-the cell for it. The shape check and the check of the word keep their
+the cell for it. Which object a value is, a callee's check most often, is one
+comparison of its word with the object's (`knownObject`): the tag is not
+looked at, nor an address made, where nothing else reads that. The shape check and the check of the word keep their
 respective exits. A return of such a property loads the word into the
 value's register directly. The initialization check on the return still
 exits at its original PC, with the uninitialized sentinel in every state

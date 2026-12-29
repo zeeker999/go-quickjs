@@ -16718,7 +16718,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			guard.jump(amd64.CondNE)
 			break
 		}
-		c.cmpObject(arg(0), v.Const.Bits)
+		if o := arg(0); c.knownObject(o) {
+			c.cmpWord(c.gpr(o.Args[0], scratchA), c.enc.TagObject|v.Const.Bits)
+		} else {
+			c.cmpObject(o, v.Const.Bits)
+		}
 		guard.jump(amd64.CondNE)
 	case ssa.OpSameCode:
 		// A function whose closure runs the site's function in its

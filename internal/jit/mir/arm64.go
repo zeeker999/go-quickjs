@@ -14734,8 +14734,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			guard.jump(arm64.NE)
 			break
 		}
-		c.movImm(a64B, v.Const.Bits)
-		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
+		if o := arg(0); c.knownObject(o) {
+			c.movImm(a64B, c.enc.TagObject|v.Const.Bits)
+			c.a.Cmp(c.gpr(o.Args[0], a64A), a64B, true)
+		} else {
+			c.movImm(a64B, v.Const.Bits)
+			c.a.Cmp(c.gpr(o, a64A), a64B, true)
+		}
 		guard.jump(arm64.NE)
 	case ssa.OpSameCode:
 		// As amd64's: byCode's check, as a guard.

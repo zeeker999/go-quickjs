@@ -141,3 +141,44 @@ func TestMirReadsLeaveNoAddress(t *testing.T) {
 		t.Fatalf("%d loads and %d shadows looked at", loads, shadows)
 	}
 }
+
+// Which object a callee is, is one comparison of its word and a jump (mir's
+// knownObject): its tag is not looked at, nor its address made, where nothing
+// else reads that.
+func TestMirKnownObjectByWord(t *testing.T) {
+	t.Parallel()
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
+	known := 0
+	for _, c := range leafCorpus {
+		for _, p := range lowered(t, c.src) {
+			f, err := ssa.BuildWith(p, leaves{p: p, plain: c.plain})
+			if err != nil {
+				continue
+			}
+			regShape(f, p)
+			f.CallEntry = true
+			ssa.Optimize(f)
+			mc, err := mir.CompileAMD64With(f, enc, annotated())
+			if err != nil {
+				t.Fatalf("%s: %v", c.src, err)
+			}
+			for i, m := range mc.Marks {
+				if _, op, _ := strings.Cut(m.Tag, " "); op != "sameobject" || i == 0 || strings.HasSuffix(mc.Marks[i-1].Tag, " objectof") {
+					continue
+				}
+				known++
+				ins := stretch(mc, i)
+				for len(ins) > 2 && ins[0].Op == x86asm.MOV {
+					ins = ins[1:] // the word, from its slot
+				}
+				if len(ins) != 2 || ins[0].Op != x86asm.CMP || ins[1].Op != x86asm.JNE {
+					t.Errorf("%s: which object by %v", c.src, ins)
+				}
+			}
+		}
+	}
+	if known == 0 {
+		t.Fatal("no callee's check compiled")
+	}
+}

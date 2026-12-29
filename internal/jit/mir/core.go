@@ -1418,7 +1418,7 @@ func pointerGuard(op ssa.Op) bool {
 // skipValue reports a definition that emits no instructions. A pointer
 // rematerialized from its input's home still has its guard at definition.
 func (c *core) skipValue(v *ssa.Value) bool {
-	return v.Op == ssa.OpPhi || c.isLazy(v) && !pointerGuard(v.Op) && v.Op != ssa.OpPropCell && v.Op != ssa.OpElemCell
+	return v.Op == ssa.OpPhi || c.knownObject(v) || c.isLazy(v) && !pointerGuard(v.Op) && v.Op != ssa.OpPropCell && v.Op != ssa.OpElemCell
 }
 
 // homeSpills reads each spilled entry's load of a parameter from its slot
@@ -2034,6 +2034,10 @@ const (
 	lazyElsewhere                  // anywhere but its own slot in frame states
 )
 
+// wordKnown marks the guard of an object that only the guard of which object it
+// is reads (knownObject).
+const wordKnown byte = 1 << 3
+
 // otherSlot marks an entry load that cannot use its own slot as its spill.
 const otherSlot byte = 1 << 5
 
@@ -2178,6 +2182,14 @@ func (c *core) findLazy() error {
 					c.lazy[b.Control.ID] = true
 					if len(tail) == 3 {
 						c.lazy[tail[2].ID] = true
+					}
+				}
+			case ssa.OpObjectOf:
+				// Which object it is asks its value's word alone.
+				if v.Index == 0 && uses[v.ID] == 1 && i+1 < len(b.Values) && c.enc.TagObject != 0 {
+					if is := b.Values[i+1]; is.Op == ssa.OpSameObject && is.Index == 0 && is.Args[0] == v && is.State == v.State && is.Aux == v.Aux {
+						c.lazy[v.ID] = true
+						flags[v.ID] |= wordKnown
 					}
 				}
 			case ssa.OpElemCell:
@@ -2332,6 +2344,14 @@ func ownPropertyLoad(values []*ssa.Value, uses []int32) bool {
 // that follows it: where the value is, from scratch register A, is pairAt.
 func (c *core) pairedCell(cell *ssa.Value) bool {
 	return cell != nil && cell.Op == ssa.OpPropCell && c.isLazy(cell)
+}
+
+// knownObject reports whether v is an object's guard with no code of its own:
+// the guard that follows it, of which object it is (OpSameObject), compares
+// the value's whole word, its tag with the rest, and nothing else reads the
+// address.
+func (c *core) knownObject(v *ssa.Value) bool {
+	return v.Op == ssa.OpObjectOf && c.useFlags[v.ID]&wordKnown != 0
 }
 
 // elemWord reports whether an element's guard leaves the element's word for
