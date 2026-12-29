@@ -1597,8 +1597,16 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 		return
 	}
 
-	var buf [32]jitStackRegion
-	regions := buf[:0]
+	// Of a recursion thousands of levels deep these are half a megabyte, at
+	// each collection: they are kept while they are of use.
+	regions := s.stackRegions[:0]
+	s.stackRegions = nil
+	defer func() {
+		if n := len(regions); cap(regions) <= max(4*n, 32) {
+			clear(regions)
+			s.stackRegions = regions[:0]
+		}
+	}()
 	addRegion := func(region uintptr, e *jitRegEntry, sp *abi.SafepointMap, recRefs int, snapSt *abi.GoCallState) {
 		if e == nil || e.code == nil {
 			return
@@ -1691,9 +1699,21 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 		return
 	}
 
-	// Mostly the reverse of the order they were found in, a stretch's top
-	// first, and thousands of a deep stack's.
-	slices.SortStableFunc(regions, func(a, b jitStackRegion) int { return cmp.Compare(a.ri, b.ri) })
+	// Each stretch's were found from its top down, thousands of a deep stack's,
+	// and the stretches mostly from the outermost in: turned round, one by
+	// one, they are in order.
+	for i := 0; i < len(regions); {
+		j := i + 1
+		for j < len(regions) && regions[j].ri < regions[j-1].ri {
+			j++
+		}
+		slices.Reverse(regions[i:j])
+		i = j
+	}
+	byPlace := func(a, b jitStackRegion) int { return cmp.Compare(a.ri, b.ri) }
+	if !slices.IsSortedFunc(regions, byPlace) {
+		slices.SortStableFunc(regions, byPlace)
+	}
 
 	visitRange := func(lo, hi int) {
 		if lo < 0 {
@@ -2656,7 +2676,7 @@ func sweepJITParkedMinor(e *jitRegEntry, isLive func(heap.Ref) bool, isRecordLiv
 	if p == nil || p.heapDead || p.learned == nil {
 		return
 	}
-	if !jitLearnedHasDead(p.learned, false, isLive, isRecordLive) {
+	if !jitLearnedHasDead(p.learned, false, isLive, isRecordLive, nil) {
 		sweepJITLearnedWeakTargets(p.learned, isLive)
 		return
 	}
@@ -2875,8 +2895,8 @@ func jitPoolSourceHasDead(pool *abi.ObjectPool, isLive func(heap.Ref) bool, isRe
 
 // jitLearnedHasDead reports whether a parked jitLearned holds any dead
 // engine-heap object, value, or record without mutating any slice backing
-// pointers referenced by jitParked.slots.
-func jitLearnedHasDead(l *jitLearned, isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) bool {
+// pointers referenced by jitParked.slots. It does not ask of the caches but has.
+func jitLearnedHasDead(l *jitLearned, isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool, but []*propCache) bool {
 	if l == nil {
 		return false
 	}
@@ -2939,7 +2959,7 @@ func jitLearnedHasDead(l *jitLearned, isMajor bool, isLive func(heap.Ref) bool, 
 		}
 	}
 	for _, c := range l.regLitReads {
-		if c == nil {
+		if c == nil || slices.Contains(but, c) {
 			continue
 		}
 		if sweepJITCacheDead(c, isMajor, isLive, isRecordLive) {
@@ -3090,7 +3110,7 @@ func sweepJITParkedMajor(s *jitState, e *jitRegEntry, isLive func(heap.Ref) bool
 			}
 		}
 	}
-	if !dead && e.parked.learned != nil && jitLearnedHasDead(e.parked.learned, true, isLive, isRecordLive) {
+	if !dead && e.parked.learned != nil && jitLearnedHasDead(e.parked.learned, true, isLive, isRecordLive, nil) {
 		dead = true
 	}
 	if fb := e.keep; fb != nil {
