@@ -74,7 +74,7 @@ func (l *stackLife) cancel() { l.once.Do(func() { close(l.canceled) }) }
 func (j *jspiState) started(qrt any, l *stackLife) {
 	if !j.hooked {
 		if q, ok := qrt.(*quickjs.Runtime); ok {
-			q.OnClose(j.closeAll)
+			q.OnClose(j.closeAll) // gcroot: the api has it, which is traced
 		}
 		j.hooked = true
 	}
@@ -357,7 +357,7 @@ func (a *api) service(s *jspiStack) error {
 	a.jspi.current = s
 	defer func() { a.jspi.current = prev }()
 	for {
-		m := <-s.toJS
+		m := <-s.toJS // gcroot: its callable is not read after the call, whose frame has it
 		switch {
 		case m.run != nil:
 			s.toWasm <- m.run()
@@ -431,7 +431,7 @@ func (a *api) await(s *jspiStack, su *suspension, ret vm.Value) error {
 		st.toWasm <- err
 		return vm.Undefined, a.service(st)
 	}
-	onFulfilled := r.NewFunc("", 1, func(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
+	onFulfilled := r.NewFunc("", 1, func(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) { // gcroot: of su it reads what wasm waits for, no reference of the engine's
 		return resume(a.wasmError(a.returned(arg(args, 0), su.sig.Results, su.results)))
 	})
 	onRejected := r.NewFunc("", 1, func(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {

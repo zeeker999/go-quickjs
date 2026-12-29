@@ -210,7 +210,7 @@ func encodeAt(rt *vm.Runtime, rv reflect.Value, depth int) (vm.Value, error) {
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return vm.Null, nil
 		}
-		vals := make([]vm.Value, rv.Len())
+		vals := make([]vm.Value, rv.Len()) // gcroot: encodeReflect's short way, which holds nothing, has no list
 		for i := 0; i < rv.Len(); i++ {
 			el, err := encodeAt(rt, rv.Index(i), depth+1)
 			if err != nil {

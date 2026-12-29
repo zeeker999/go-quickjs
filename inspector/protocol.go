@@ -338,7 +338,7 @@ func (c *session) exceptionDetails(err error, group string) map[string]any {
 
 func (c *session) callFunctionOn(p params) (any, error) {
 	v := c.t.vm
-	fn, err := v.DebugEvaluate("(" + p.FunctionDecl + ")")
+	fn, err := v.DebugEvaluate("(" + p.FunctionDecl + ")") // gcroot: the use DebugDrain makes has the stack read, or a pause its frames
 	if err != nil {
 		return c.evaluated(vm.Undefined, err, p.ObjectGroup, false)
 	}

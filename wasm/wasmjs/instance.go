@@ -246,7 +246,7 @@ func (a *api) instantiateModule(t thrower, md *moduleData, ffi vm.Value) (*engin
 	held := a.rt.OpenHeld()
 	defer a.rt.CloseHeld(held)
 	a.rt.HoldValue(ffi)
-	vals, err := a.lookupImports(t, md, ffi)
+	vals, err := a.lookupImports(t, md, ffi) // gcroot: held where they are read, in this scope
 	if err != nil {
 		return nil, err
 	}
