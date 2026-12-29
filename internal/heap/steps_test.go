@@ -2,6 +2,7 @@ package heap
 
 import (
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -889,6 +890,76 @@ func TestLastStepFindsLittleNew(t *testing.T) {
 			t.Error("the chain is gone")
 		}
 	}
+}
+
+// The collector's own lists are counted, each of them, and are small beside the heap:
+// the longest have one reference of 4 bytes for each object that lives, and what
+// append adds, and the map of where objects start is a 64th of the blocks. Of all that
+// only the map is left once the heap was left alone, and what lives goes as it does.
+func TestCollectorsLists(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	root := stepsArray(t, h, KindValueArray, 1)
+	h.PinValue(ObjectValue(root))
+	const n = 400_000 // objects of an array, which are found at once
+	fan := stepsArray(t, h, KindValueArray, n)
+	h.StoreElem(root, 0, ObjectValue(fan))
+	for i := range uint32(n) {
+		h.StoreElem(fan, i, ObjectValue(stepsArray(t, h, KindValueArray, 3)))
+		h.Safepoint()
+	}
+	h.markOpened()
+	h.minorOnly()
+	h.lastStep()
+
+	lists := uint64(0)
+	for _, of := range []reflect.Value{reflect.ValueOf(&h.steps).Elem(), reflect.ValueOf(&h.goStack).Elem()} {
+		for i := range of.NumField() {
+			if f := of.Field(i); f.Kind() == reflect.Slice {
+				lists += uint64(f.Cap()) * uint64(f.Type().Elem().Size())
+			}
+		}
+	}
+	rest := room(h.remSet) + room(h.worklist) + room(h.recordWorklist) + room(h.touchedRecords) + room(h.deadRecords) +
+		room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns)
+	if got := h.listBytes(); got != lists+rest {
+		t.Errorf("%d bytes of lists are counted, want %d: one is not among them", got, lists+rest)
+	}
+	if room(h.steps.work) < 4*n/100 {
+		t.Fatalf("a mark's list has room for %d bytes: a test of nothing", room(h.steps.work))
+	}
+	blocks := h.cage.committedBytes
+	starts := func() uint64 {
+		if is64Bit == 1 { // else the map stays as large as it was
+			blocks = h.cage.committedBytes
+		}
+		return blocks/64 + 16<<10
+	}
+	most := uint64(n * 4 * 5 / 4)
+	for name, l := range map[string][]Ref{"the mark's list": h.steps.work, "the list": h.worklist, "the remembered": h.remSet} {
+		if room(l) > most {
+			t.Errorf("%s has room for %d bytes with %d objects alive, want %d at most", name, room(l), n, most)
+		}
+	}
+	if got := h.listBytes(); got > 2*most+2*starts() {
+		t.Errorf("%d bytes of lists after a mark, want %d at most", got, 2*most+2*starts())
+	}
+	alone := func(what string) {
+		for h.CollectIdle(time.Hour) {
+		}
+		h.GiveFree()
+		if got := h.listBytes(); got > starts() {
+			t.Errorf("%s: %d bytes of lists are left, want %d at most, a 64th of the blocks", what, got, starts())
+		}
+	}
+	alone("left alone")
+	h.StoreElem(root, 0, Undefined)
+	alone("all dropped")
 }
 
 // The last step has a pause to itself, after a minor collection of little: the

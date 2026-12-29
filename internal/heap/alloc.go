@@ -56,7 +56,8 @@ type MemoryStats struct {
 	RecordBytes           uint64 // Go's bytes that records keep (RecordGrew)
 	RecordSideBytes       uint64 // and those they keep besides (RecordKept)
 	MajorsForGo           uint64 // the major collections made for a cycle of Go's (goCycleNear)
-	CollectorMetaBytes    uint64
+	CollectorListBytes    uint64 // Go's bytes that are the collector's own lists and maps
+	CollectorMetaBytes    uint64 // those, and the table of the payloads
 	MinorGCs              uint64
 	MajorGCs              uint64
 	GapMajors             uint64 // major collections after which gaps are filled (fillGaps)
@@ -2516,7 +2517,8 @@ func (h *Heap) MemoryStats() MemoryStats {
 	s.GoExternalBytes = h.externs.goBytes
 	s.RecordBytes = h.recordBytes
 	s.RecordSideBytes = h.recordSide
-	s.CollectorMetaBytes = uint64(cap(h.remSet)*4 + cap(h.worklist)*4 + h.externs.size())
+	s.CollectorListBytes = h.listBytes()
+	s.CollectorMetaBytes = s.CollectorListBytes + uint64(h.externs.size())
 	s.HostRootGoGCs = h.hostRootGoGCs.Load()
 	return s
 }

@@ -1779,6 +1779,24 @@ func (h *Heap) giveBack(dead uint64) {
 	}
 }
 
+// room is the bytes that a list has.
+func room[T any](l []T) uint64 {
+	var one T
+	return uint64(cap(l)) * uint64(unsafe.Sizeof(one))
+}
+
+// listBytes is what the collector keeps on Go's heap for itself: more with marks in
+// steps, which have lists of their own.
+func (h *Heap) listBytes() uint64 {
+	m, s := &h.steps, &h.goStack
+	return room(h.remSet) + room(h.worklist) + room(h.recordWorklist) + room(h.touchedRecords) +
+		room(h.deadRecords) + room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns) +
+		room(m.work) + room(m.records) + room(m.ephemerons) + room(m.large) + room(m.tables) + room(m.walks) + room(m.noted) +
+		room(m.starts) + room(m.externs) +
+		room(s.words) + room(s.open) + room(s.found) + room(s.pointers) + room(s.owned) + room(s.near) + room(s.starts) +
+		room(s.before) + room(s.young) + room(s.blocks) + room(s.youngAt) + room(s.first) + room(s.next) + room(s.los)
+}
+
 // trimTables lets go of what the heap's tables on Go's heap have room for that
 // nothing needs, after a major collection: they grow with the most that was
 // alive, to a twentieth of it. It returns their bytes.
@@ -1796,6 +1814,10 @@ func (h *Heap) trimTables() (dead uint64) {
 	if n := cap(h.ephemerons); n > least {
 		dead += uint64(n) * 4
 		h.ephemerons = nil
+	}
+	if m := &h.steps; !m.on { // else they are a mark's under way
+		dead += trimList(&m.work, least) + trimList(&m.records, least) + trimList(&m.ephemerons, least) + trimList(&m.large, least) +
+			trimList(&m.tables, least) + trimList(&m.noted, least) + trimList(&m.externs, least)
 	}
 	if n, used := cap(h.handleVals), len(h.handleVals); n > least && n > 2*used {
 		dead += uint64(n-used) * ValueSize
@@ -1824,6 +1846,15 @@ func (h *Heap) trimTables() (dead uint64) {
 			dead += uint64(len(h.goStack.starts)-n) * 8
 			h.goStack.starts = slices.Clone(h.goStack.starts[:n])
 		}
+	}
+	return dead
+}
+
+// trimList lets go of the room of a list that is empty, if it is for more than least,
+// and returns its bytes.
+func trimList[T any](l *[]T, least int) (dead uint64) {
+	if len(*l) == 0 && cap(*l) > least {
+		dead, *l = room(*l), nil
 	}
 	return dead
 }
