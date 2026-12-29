@@ -786,6 +786,15 @@ tooling").
   process from a fresh copy (`-freshcopy`). A row that moved by a tenth
   between two single builds is timed again from fresh copies before it is
   believed.
+- **On Linux too, a copy keeps a speed of its own.** Every run of a file
+  has the same pages of memory while the system caches them. One build's
+  file timed `class_make_name` at 142 ns on a Zen 5, run after run, with
+  26 million misses of the L1 instruction cache for 3 million, at level
+  instructions; copied, the same bytes took 120 ns, as the build it was
+  compared with did, and none of eight copies more than 122. Linux loads
+  a build at its link address, so nothing else tells the files apart, but
+  the tools' `-freshcopy` is off there: give it, or copy the file before
+  each process, before a row of single builds is believed.
 - **Alternated rounds do not average a file's draw out.** Windows gives
   an image its base once for its file, and every run of that file loads
   there until the system lets the image go, so two builds run directly in
