@@ -1192,14 +1192,6 @@ func (c *compiler) slotSource(slot int, dst amd64.Reg) {
 // cellWord returns the base and displacement of a word in cell. A local's
 // address is a displacement from the window itself.
 func (c *compiler) cellWord(cell *ssa.Value, off int32, scratch amd64.Reg) (amd64.Reg, int32) {
-	if c.tableCell(cell) {
-		l := c.locAt(cell)
-		if l.reg >= 0 {
-			return amd64.Reg(l.reg), int32(cell.Index)*c.enc.ValueSize + off
-		}
-		c.spillLoad(scratch, l.spill)
-		return scratch, int32(cell.Index)*c.enc.ValueSize + off
-	}
 	if cell.Op == ssa.OpLocalCell {
 		return regLocals, int32(cell.Index)*c.enc.ValueSize + off
 	}
@@ -1216,11 +1208,6 @@ func (c *compiler) gpr(v *ssa.Value, scratch amd64.Reg) amd64.Reg {
 }
 
 func (c *compiler) gprOf(v *ssa.Value, scratch amd64.Reg) amd64.Reg {
-	if c.tableCell(v) {
-		base, off := c.cellWord(v, 0, scratch)
-		c.a.Lea(scratch, base, off)
-		return scratch
-	}
 	if c.isLazy(v) {
 		c.materialize(v, scratch)
 		return scratch
@@ -1282,10 +1269,6 @@ func (c *compiler) xdst(v *ssa.Value) amd64.XReg {
 // gprInto puts v's word in dst: moved, loaded from its spill slot, or
 // made there if it is lazy.
 func (c *compiler) gprInto(v *ssa.Value, dst amd64.Reg) {
-	if c.tableCell(v) {
-		c.gpr(v, dst)
-		return
-	}
 	if c.isLazy(v) {
 		c.materialize(v, dst)
 		return
@@ -1756,7 +1739,11 @@ func (c *compiler) runCold(i int) {
 		c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgNum, scratchA)
 		stub := it.l2
 		c.goSaving(uint64(ssa.GoElemCell), &stub)
-		c.movImm(scratchA, c.enc.UndefinedCell)
+		if c.elemWord(it.v) {
+			c.movImm(scratchB, c.constWord(ir.Value{Kind: ir.Undefined}))
+		} else {
+			c.movImm(scratchA, c.enc.UndefinedCell)
+		}
 		c.a.Jmp(it.l1)
 	case amd64ColdElemWriteSlow:
 		c.a.Bind(it.l0)
@@ -2723,8 +2710,8 @@ func (c *compiler) returnFast(x *ssa.Value) bool {
 	paired := x.Op == ssa.OpLoadCell && c.isLazy(x)
 	var off int32
 	if paired {
-		// The shape guard left the table in A. Both paths need the value.
-		off = int32(x.Shadow.Index) * c.enc.ValueSize
+		// Both paths need the value.
+		off = c.pairAt
 		c.a.Load(retNum, scratchA, off+c.enc.NumOffset)
 		if tail := x.Block.Values; tail[len(tail)-1].Op == ssa.OpCheckInit {
 			check := tail[len(tail)-1]
@@ -5578,7 +5565,7 @@ func (c *compiler) wordIn(x *ssa.Value, scratch amd64.Reg) amd64.Reg {
 // from its spill slot or the entry slot it is read from (isLazy) where it is
 // in no register. It uses scratchA, and xScratch0 to add a register's.
 func (c *compiler) wordX(dst amd64.XReg, x *ssa.Value, add bool) {
-	if !remat(x) && !c.tableCell(x) {
+	if !remat(x) {
 		if c.isLazy(x) {
 			if x.Op == ssa.OpLoadSlot {
 				base, disp := c.slotAddr(x.Aux, scratchA)
@@ -13618,16 +13605,10 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 				}
 			}
 		}
-		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v)
+		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v)
 		if c.insideDep(uintptr(v.Const.Bits)) {
 			// In the object, past ObjectHeader (ObjectRoom), whose shape says so.
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
-			if c.pairedCell(v) || c.tableCell(v) {
-				// What reads the cell knows its slot from the table's start.
-				c.a.Lea(scratchA, scratchA, c.enc.ObjectRoom)
-				c.a.Bind(found)
-				return int32(v.Index) * c.enc.ValueSize
-			}
 			if slot {
 				c.a.Bind(found)
 				return at
@@ -16388,6 +16369,18 @@ func (c *compiler) elementCell(array, key *ssa.Value, fail guardTo) {
 	fail.jump(amd64.CondE)
 }
 
+// elementWord is elementCell that leaves the element's word, in scratchB, and
+// not its address.
+func (c *compiler) elementWord(array, key *ssa.Value, fail guardTo) {
+	p := c.addr(array, scratchC)
+	c.elementLen(p, key, fail)
+	fail.jump(amd64.CondBE)
+	at := c.elementsFrom(p, key, scratchB)
+	c.a.LoadIdx(scratchB, scratchB, scratchA, 8, at)
+	c.cmpWord(scratchB, c.holeWord())
+	fail.jump(amd64.CondE)
+}
+
 // storeCell is elementCell for a store of any value (elemStore): a hole
 // is stored into as well, as V8's code stores into a holey array's, where
 // the array may take an element it has none of (arrayGuards), the cell's
@@ -16936,7 +16929,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(amd64Cold{kind: amd64ColdPropNone, l0: none, l1: found})
 			break
 		}
-		c.property(v, c.guardFor(v))
+		c.pairAt = c.property(v, c.guardFor(v))
 		if !c.pairedCell(v) {
 			c.setG(v, scratchA)
 		}
@@ -17154,9 +17147,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoadCell:
 		d := c.gdst(v)
 		if cell := arg(0); c.pairedCell(cell) {
-			// The guard left the table in A.
-			at := int32(cell.Index) * c.enc.ValueSize
-			c.a.Load(d, scratchA, at+c.enc.NumOffset)
+			c.a.Load(d, scratchA, c.pairAt+c.enc.NumOffset)
+			c.setG(v, d)
+			break
+		} else if c.elemWord(cell) {
+			c.a.MovRR(d, scratchB) // which the guard left
 			c.setG(v, d)
 			break
 		}
@@ -17197,6 +17192,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			slow, stub := c.a.NewLabel(), c.stubLabel(v.State, exitKind(v.Aux))
 			fail = guardLabel(c, slow)
 			c.addCold(amd64Cold{kind: amd64ColdElemCellSlow, l0: slow, l1: done, l2: stub, v: v})
+		}
+		if c.elemWord(v) {
+			c.elementWord(arg(0), arg(1), fail)
+			c.a.Bind(done)
+			break
 		}
 		c.elementCell(arg(0), arg(1), fail)
 		c.a.Bind(done)

@@ -4816,18 +4816,16 @@ slower (`forward_array`, `regexp_match_g`); the V8 suite, Octane and Are
 We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 
 For a read of a receiver's own property at a monomorphic site, the shape
-guard leaves the property table in a scratch register, and the load reads
-the value's word at the slot's displacement from it (`pairedCell`,
-`tableCell`). The shape check and the check of the word keep their
-respective exits. A return of such a read loads the word into the value's
-register directly. The initialization check on the return still exits at
-its original PC, with the uninitialized sentinel in every state slot that
-held the checked value. When a source stays within its defining block
-after the last call, its location can hold the property table, and the
-reads carry the fixed slot displacement. An exit describes the table's
-register or spill slot and the property index. A record that takes the
-full address forms it at that use. Sources published across an edge or
-call keep their ordinary address. A monomorphic write stores the word at
+guard leaves the object, or its property table, in a scratch register, and
+the load that follows reads the value's word at the slot's displacement
+from it (`pairedCell`). An array's element is read by the check that it is
+no hole, which leaves its word to the load (`elemWord`). Neither cell's
+address is made: the value is its word once read, and nothing goes back to
+the cell for it. The shape check and the check of the word keep their
+respective exits. A return of such a property loads the word into the
+value's register directly. The initialization check on the return still
+exits at its original PC, with the uninitialized sentinel in every state
+slot that held the checked value. A monomorphic write stores the word at
 its displacement, and then makes the engine heap's barrier on the owner
 where the value may be a reference.
 
@@ -5795,7 +5793,10 @@ code reads, and the JIT's tests run under `-d=checkptr=2`.
 - An exit writes each slot the word of its value. The compile also follows
   where a reference was read from -- a slot, or an object's cell -- through a
   merge by a phi of its own, a shadow (ssa's `origin.go`): it tells a slot's
-  own value, unchanged, from one to write.
+  own value, unchanged, from one to write. A shadow is what the compiler
+  knows of a value, not a use of the place: it takes no register, and a phi
+  of places that nothing else reads is not made (mir's `deadSources`). Only
+  the check of a deep call's path looks at the place again (`OpJoinCheck`).
 - A store of a value into an object tells the engine's heap where it may
   make an old object name a young one, and a store of a pointer of Go's into
   Go's memory tests Go's write-barrier flag first, as compiled Go does (see
