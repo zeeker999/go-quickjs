@@ -2,6 +2,7 @@ package heap
 
 import (
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -116,7 +117,7 @@ func TestWarmMemoryGivenBackInUse(t *testing.T) {
 	h := warmed(t, nil)
 	c := h.cage
 	stop, done := make(chan struct{}), make(chan struct{})
-	gone := 0
+	var gone atomic.Int32
 	go func() {
 		defer close(done)
 		now := time.Now()
@@ -128,14 +129,15 @@ func TestWarmMemoryGivenBackInUse(t *testing.T) {
 			}
 			now = now.Add(2 * warmIdle)
 			if !c.giveBackIdle(now) {
-				gone++
+				gone.Add(1)
 			}
 			runtime.Gosched()
 		}
 	}()
 	var last Ref
 	h.TraceRoots = func(v *Visitor) { v.VisitRef(last) }
-	for i := range 400 {
+	// Beside other tests the looks may not come to run in 400 rounds.
+	for i, begun := 0, time.Now(); i < 400 || gone.Load() == 0 && time.Since(begun) < 30*time.Second; i++ {
 		ref, err := h.AllocRawArray(uint32(64<<10 + i%7<<16))
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +157,7 @@ func TestWarmMemoryGivenBackInUse(t *testing.T) {
 	h.Close()
 	close(stop)
 	<-done
-	if gone == 0 {
+	if gone.Load() == 0 {
 		t.Error("nothing was given back")
 	}
 }
