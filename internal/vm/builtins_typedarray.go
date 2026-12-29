@@ -359,7 +359,7 @@ func (t *typedArrayData) getElem(i int) Value {
 	} else {
 		// A length-tracking view, or a fixed view whose storage has
 		// not been cached, as one made by the host may be.
-		st, _ := t.rt.objData(t.buffer).(*arrayBufferData)
+		st := t.storageNow()
 		if uint(i) >= uint(t.countIn(st)) {
 			return Undefined
 		}
@@ -427,7 +427,7 @@ func (r *Runtime) setElem(t *typedArrayData, i int, v Value) error {
 	if st != nil && !t.tracking && uint(i) < uint(t.fixedLength) && t.byteOffset+t.fixedLength<<shift <= len(st.bytes) {
 		// countIn's answer for a view of a fixed length, as in getElem.
 		off = t.byteOffset + i<<shift
-	} else if i < 0 || i >= t.countIn(st) {
+	} else if st = t.storageNow(); i < 0 || i >= t.countIn(st) {
 		// Writing out of range is silently ignored, which is what makes a
 		// typed array not grow.
 		return nil

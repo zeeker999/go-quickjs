@@ -39,6 +39,17 @@ func (t *typedArrayData) cacheView(epoch uint64) {
 	}
 }
 
+// storageNow is t.storage for an access that t's copy does not answer. Where another
+// agent has made a shared buffer longer, which advances no epoch of this runtime's, the
+// copy is short of what t has, and made again.
+func (t *typedArrayData) storageNow() *arrayBufferData {
+	b := t.storage()
+	if b != nil && b.block != nil && t.length < t.countIn(b) {
+		t.cacheView(t.rt.typedEpoch)
+	}
+	return b
+}
+
 // ownLengthAdded notes on o, a typed array, that it is given a property of
 // its own named length: native code asks Go for its length from here
 // (typedArrayData's noLength), whatever the copy of its view is as of.
