@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The link of typed code (docs/register-interpreter.md, "The typed
@@ -149,8 +150,8 @@ func (r *Runtime) asmLink(cl *closure) *regCode {
 // kind is, over the whole of an ArrayBuffer that is neither shared, nor
 // resizable, nor immutable, nor detached.
 func (r *Runtime) asmView(v Value, kind uint8) (*typedArrayData, bool) {
-	if !v.IsObject() || int(kind) >= len(asmViewKinds) {
-		return nil, false
+	if !v.IsObject() || int(kind) >= len(asmViewKinds) || heap.BigEndian {
+		return nil, false // its code reads elements as the machine's
 	}
 	o := v.Object()
 	if r.objClass(o) != ClassTypedArray {
