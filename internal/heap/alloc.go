@@ -146,7 +146,6 @@ type Heap struct {
 	recordSide       uint64  // Go's bytes that records keep besides (RecordKept)
 	lastMajorRecords uint64  // recordBytes after the last major collection
 	lastMajorOnGo    uint64  // onGo's then
-	lastMajorOfGos   uint64  // what of lastMajorInUse is on Go's heap
 	lookedOnGo       uint64  // onGo's when it last asked for a look at Go's figures, or the least since
 	keptOf           float32 // of what the heap grew by before that one, what lived over what died, 1 at most (noteDied)
 	goLive           uint64  // what the last of Go's cycles AfterGoCycle was told of found live

@@ -2136,7 +2136,6 @@ func (h *Heap) collectMajor() {
 	h.lastMajorInUse = h.inUse() - behind
 	h.lastMajorRecords = h.recordBytes
 	h.lastMajorOnGo = h.onGo()
-	h.lastMajorOfGos = h.externs.goBytes + h.recordBytes
 	h.hostRoots.held, h.hostRoots.dropped = builtRoot{majors: h.stats.MajorGCs + 1}, 0
 	h.goLiveLow = 0
 	h.smallAllocSinceGC = 0
