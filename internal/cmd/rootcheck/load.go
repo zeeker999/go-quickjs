@@ -19,8 +19,6 @@ import (
 	"strings"
 )
 
-const modulePath = "github.com/go-quickjs/go-quickjs"
-
 // A pkgInfo is a package as it is built with one set of tags: its files,
 // their types, and where the compiler puts what a line makes.
 type pkgInfo struct {
