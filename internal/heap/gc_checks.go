@@ -274,17 +274,19 @@ func (s *refSet) remove(ref Ref) {
 // last is the greatest of the set from low, the first of a word's 64, up to
 // ref, or RefNull.
 func (s *refSet) last(low, ref Ref) Ref {
-	for mask := uint64(1)<<(ref&63+1) - 1; ; mask = ^uint64(0) {
-		word := ref &^ 63
-		if i := int(ref >> startsShift); i < len(s.tables) && s.tables[i] != nil {
-			if w := s.tables[i][ref&(1<<startsShift-1)>>6] & mask; w != 0 {
-				return word + Ref(63-bits.LeadingZeros64(w))
+	at := uint32(ref)
+	for mask := uint64(1)<<(at&63+1) - 1; ; mask = ^uint64(0) {
+		word := at &^ 63
+		if i := int(at >> startsShift); i < len(s.tables) && s.tables[i] != nil {
+			if w := s.tables[i][at&(1<<startsShift-1)>>6] & mask; w != 0 {
+				at = word + uint32(63-bits.LeadingZeros64(w))
+				return Ref(at)
 			}
 		}
-		if word <= low {
+		if word <= uint32(low) {
 			return RefNull
 		}
-		ref = word - 1
+		at = word - 1
 	}
 }
 
