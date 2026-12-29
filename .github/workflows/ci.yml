@@ -563,6 +563,11 @@ jobs:
       # pick: a parser's answers, 45 seconds of the package's 57, and in the
       # Test jobs. The cross-checks leave out the budget's two too: their
       # compiles are the same few functions' again in each runtime and realm.
+      # The checkptr lane runs the baseline tier's tests too, by name, on every
+      # system, and leaves out TestNativeCageBase, which runs the same tests
+      # again to ask one thing more, of machine code that is the same in every
+      # build. TestBaselineCompileOffHeap counts allocations, which checkptr
+      # adds to.
       # Of the JIT's packages the native execution lane runs internal/jit alone: the
       # compiler's (ssa, mir, lsra and the rest) have no file the JIT's tag
       # builds and run nothing natively, so that the Test jobs' runs of
@@ -599,10 +604,10 @@ jobs:
               vm 4050 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           checkptr() {
-            local run='JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart'
+            local run='JIT|Native|Baseline|Program|Validate|Lower|TestMemoryMeterRecordApart'
             local checked=(-tags quickjs_jit -gcflags=all=-d=checkptr=2 -gcflags=math=-d=checkptr=0)
             go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse &&
-              vm 3200 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+              vm 3200 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestNativeCageBase|TestBaselineCompileOffHeap|TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           failed=0 pid=
           trap 'trap "" INT TERM; [ -z "$pid" ] || kill -INT -- "-$pid"; sleep 3; exit 1' INT TERM
