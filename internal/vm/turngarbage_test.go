@@ -33,6 +33,8 @@ func (r *turnGarbage) call(src string) {
 	r.DrainJobs()
 }
 
+func (r *turnGarbage) large() uint64 { return r.heap.MemoryStats().LargeObjectBytes }
+
 func (r *turnGarbage) inUse() uint64 {
 	s := r.heap.MemoryStats()
 	return s.LargeObjectBytes + s.OccupiedLineBytes + s.GoExternalBytes + s.RecordBytes
@@ -46,6 +48,65 @@ func eachTurnGarbage(t *testing.T, f func(t *testing.T, steps bool)) {
 			f(t, steps)
 		})
 	}
+}
+
+// growsAnArray leaves a dead array of 12 MB, and what it grew through.
+const growsAnArray = `(() => { const a = []; for (let i = 0; i < 1500000; i++) a.push(i); return a.length })()`
+
+// TestTurnLeavesNoLargeGarbage: what an array grew through, and the array, are
+// gone as the call ends in which they died. A host may not call again.
+func TestTurnLeavesNoLargeGarbage(t *testing.T) {
+	t.Parallel()
+	eachTurnGarbage(t, func(t *testing.T, steps bool) {
+		r := newTurnGarbage(t, 0, steps)
+		r.call(growsAnArray)
+		if left := r.large(); left >= 8<<20 {
+			countErrorf(t, "%d MB of large objects are in use after the call", left>>20)
+		}
+	})
+}
+
+// TestTurnRefusesALongCollection: where a collection takes longer than a turn's end
+// may, the garbage stays for then, and goes once the runtime is left alone, also
+// where a mark was open already as it died.
+func TestTurnRefusesALongCollection(t *testing.T) {
+	t.Parallel()
+	eachTurnGarbage(t, func(t *testing.T, steps bool) {
+		r := newTurnGarbage(t, 15*time.Millisecond, steps)
+		c := newIdleTestClock(r.Runtime)
+		// So much lives that no collection is due for the garbage.
+		r.call(`var live = [0, 1, 2, 3, 4, 5, 6, 7].map(i => new Array(1000000).fill(i)), last; 0`)
+		r.heap.CollectMajor() // from which it knows what one takes
+		live, majors := r.large(), r.heap.MemoryStats().MajorGCs
+		r.call(`last = new Array(1500000).fill(1); 0`)
+		if steps {
+			r.heap.RequestMark()
+			for range 40 { // the first of which opens it, and the others reach the array
+				r.heap.Safepoint()
+			}
+			if !r.heap.MarkOpen() {
+				t.Fatal("no mark is open")
+			}
+		}
+		r.heap.AgeForTest(time.Hour) // there is time enough to spend
+		r.call(`last = null`)
+		if got := r.heap.MemoryStats().MajorGCs; got != majors {
+			countErrorf(t, "%d collections as turns ended, want none", got-majors)
+		}
+		if left := r.large() - live; left < 8<<20 {
+			countErrorf(t, "%d MB of the garbage are left, want 11 and more", left>>20)
+		}
+		r.takes = 0 // for the steps to be few
+		for n := 0; len(c.asked()) != 0; n++ {
+			if n == 100 {
+				t.Fatal("the collection of the runtime left alone does not end")
+			}
+			c.pass()
+		}
+		if left := r.large() - live; left >= 1<<20 {
+			t.Errorf("%d KB of the garbage are left once the runtime was left alone", left>>10)
+		}
+	})
 }
 
 // TestRefusedGarbageIsBounded: a script that leaves large garbage in each turn, on a

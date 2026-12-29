@@ -73,7 +73,8 @@ func (h *Heap) IdleOver() {
 //
 // The runtime may run between two calls. The mark goes on by the script's own
 // safepoints then, and whichever call finds it ended after much was allocated has
-// another opened.
+// another opened. So has the call that ends a mark which a script had opened: what
+// the script let go of after that, the mark has kept.
 func (h *Heap) CollectIdle(most time.Duration) (more bool) {
 	if h.closed || h.ended || h.noGC != 0 {
 		return false
@@ -94,11 +95,12 @@ func (h *Heap) CollectIdle(most time.Duration) (more bool) {
 		h.collectMinor()
 		m.hold = false
 	}
-	m.byIdle = true // a script's own, too
-	behind := m.alloc
+	m.taken = m.taken || open && !m.byIdle
+	m.byIdle = true
+	behind, taken := m.alloc, m.taken
 	if h.stepOn(most - (h.stepNow() - start)) {
 		h.lastStep()
-		return behind > idleBehind
+		return behind > idleBehind || taken
 	}
 	m.ended = h.stepNow()
 	m.took = m.ended - start

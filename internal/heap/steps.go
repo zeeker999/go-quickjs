@@ -76,6 +76,7 @@ type stepMark struct {
 	last                 bool          // the last one was marked in steps
 	idle                 bool          // in CollectIdle, which marks in steps whatever Config says
 	byIdle               bool          // the open mark is CollectIdle's
+	taken                bool          // CollectIdle took it over from a script
 	looks                int           // the steps after which checkStep was due
 	known                *refSet       // while checkSteps marks once more: what the steps kept
 }
@@ -260,7 +261,7 @@ func (h *Heap) openMark() {
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
 	m.before, m.round, m.alloc = 0, 0, 0
 	m.lookTable, m.lookAt, m.lookPart = 0, 0, false
-	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle = false, false, false, false, m.idle
+	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
 	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
 	// Of what the heap has grown by since the last major collection half is

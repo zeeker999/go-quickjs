@@ -1926,6 +1926,16 @@ here: those left have come through minor collections, and are as likely what the
 host has loaded as what the turn has let go of (`TestCollectedAsTurnsEnd`,
 `TestTurnLeavesNoLargeGarbage`).
 
+Where a collection would take longer, in a large heap or on a slow machine, the
+garbage stays as the turn ends. It is bounded all the same: large objects and
+buffers count for the heap's growth as all else does, so that the next major
+collection is due at three times what lives at the latest
+(`TestRefusedGarbageIsBounded`). And it goes once the runtime is left alone, below
+(`TestTurnRefusesALongCollection`). Opening a mark in steps at the turn's end
+instead would keep the pause short, but free nothing then: its end comes some
+turns later, where the heap's growth brings one anyway, or never, where the host
+does not call again. So a turn's end opens none.
+
 **All heaps of a process together keep 128 MB for large objects to come**
 (`warmOver`). What each keeps goes back by itself only seconds later ([Reserving
 and committing](#reserving-and-committing)), and a host may make hundreds of
@@ -1944,7 +1954,8 @@ what it has in use, too. After that it is left alone until it asks again.
 
 `CollectIdle` marks [in steps](#marking-in-steps), whether or not scripts' collections
 do, of about two milliseconds each; a small heap, whose whole collection is no longer
-than a step, it collects at a stroke. Between two steps the collection lets an entry in
+than a step, it collects at a stroke. A mark that a script had opened it brings to its
+end, and makes one more: the first has kept what the script let go of last. Between two steps the collection lets an entry in
 that waits (`awaitUse`), and goes on five milliseconds later, or by the script's own
 collections if the runtime is busy by then. The last step, which sweeps, is the longest
 an entry may wait for: 6.8 ms with 200 MB alive, where the others take 2. A host that
