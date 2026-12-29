@@ -1832,8 +1832,9 @@ func (h *Heap) trimTables() (dead uint64) {
 			}
 		}
 	}
-	if is64Bit == 1 && h.goStack.on {
-		// The blocks that are committed lie within the first few of the cage.
+	if h.goStack.on {
+		// The blocks that are committed lie within the first few of the cage, or, on
+		// 32-bit systems, have the first few numbers (chunkSlots).
 		// Those past them have no object, and the next collection's look has
 		// room made for them again (beginGoStack).
 		blocks := uintptr(0)
