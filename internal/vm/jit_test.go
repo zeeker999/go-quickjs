@@ -6646,7 +6646,7 @@ func TestJITSSANativeCalls(t *testing.T) {
 		if i == 2 {
 			// A budget that does not run out: the interrupt check, a loop's,
 			// is not a call leaving.
-			r.backEdges = 1 << 30
+			r.fillEdges(1 << 30)
 		}
 		gv, err := r.Run(compileForTest(t, src))
 		if err != nil {
@@ -9081,7 +9081,7 @@ func TestJITSSAGoCallsFromNativeCallees(t *testing.T) {
 		if i == 3 {
 			// A budget that does not run out: the interrupt check, a loop's,
 			// is not a call leaving.
-			r.backEdges = 1 << 30
+			r.fillEdges(1 << 30)
 		}
 		hosts, goCalls := r.jitState().hosts, r.jit.goCalls
 		gv, err := r.Run(compileForTest(t, src))

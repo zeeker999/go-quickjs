@@ -244,8 +244,7 @@ func TestCallbacksCollect(t *testing.T) {
 // the safepoint takes it, and gives the counters their fills back.
 func TestRequestStands(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	r.heap.SetChecks(heap.Checks{})
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{}}})
 	r.safepointGC()
 	r.fillCalls(interruptCheckInterval)
 	r.fillEdges(backEdgeCheckInterval)
@@ -386,8 +385,7 @@ func TestOverdueSaid(t *testing.T) {
 // work is checked as often as at other times, and a host's stop at once.
 func TestStandingRequestChecks(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	r.heap.SetChecks(heap.Checks{})
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{}}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r.SetContext(ctx)
