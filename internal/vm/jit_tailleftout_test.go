@@ -59,7 +59,7 @@ func TestJITTailCallLeavesInlinedFrameOut(t *testing.T) {
 	before := r.jit.regHostOps[bytecode.RCallWT]
 	jitRunRoundsLikeInterpForTest(t, r, tailLeftOutSetup, rounds...)
 	if n := r.jit.regHostOps[bytecode.RCallWT] - before; n != 0 {
-		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+		countErrorf(t, "the deep rounds left native code %d times at a call in tail position", n)
 	}
 	if inlinedAt, _, ok := jitInlinedAtForTest(r, built, "down"); !ok || inlinedAt == 0 {
 		t.Errorf("down no longer inlines top: %+v", jitCodeEntryNamedForTest(r, "down"))
@@ -585,7 +585,7 @@ func TestJITLeftOutCallMakesGivenClosure(t *testing.T) {
 	before := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT]
 	jitRunRoundsLikeInterpForTest(t, r, leftOutGivenSetup, rounds...)
 	if n := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT] - before; n != 0 {
-		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+		countErrorf(t, "the deep rounds left native code %d times at a call in tail position", n)
 	}
 	jitRunRoundsLikeInterpForTest(t, r, leftOutGivenSetup, probes...)
 	mu.Lock()
@@ -707,7 +707,7 @@ func TestJITTailCallOfBuiltinGivesFrameUp(t *testing.T) {
 	before, given := r.jit.regHostOps[bytecode.RCallWT]+r.jit.regHostOps[bytecode.RCallMWT], r.JITTailGiven()
 	jitRunRoundsLikeInterpForTest(t, r, setup, rounds...)
 	if n := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT] - before; n != 0 {
-		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+		countErrorf(t, "the deep rounds left native code %d times at a call in tail position", n)
 	}
 	if n := r.JITTailGiven() - given; n == 0 {
 		t.Errorf("no call of a built-in in tail position made by Go with the frame given up")
@@ -818,7 +818,7 @@ func TestJITTailLeftOutOnlyWhereRunDeep(t *testing.T) {
 		t.Errorf("down not compiled again with the path left out: %d compiles, the last with %d", n, deep)
 	}
 	if n := r.jit.regHostOps[bytecode.RCallWT] - before; n != 0 {
-		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+		countErrorf(t, "the deep rounds left native code %d times at a call in tail position", n)
 	}
 	if inlinedAt, _, ok := jitInlinedAtForTest(r, built, "down"); !ok || inlinedAt == 0 {
 		t.Errorf("down no longer inlines top: %+v", jitCodeEntryNamedForTest(r, "down"))
