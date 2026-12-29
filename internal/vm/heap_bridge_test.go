@@ -464,10 +464,12 @@ func TestHostRealmIsOld(t *testing.T) {
 			var roots []*heap.RootCell
 			for range 6 {
 				before := r.heap.MemoryStats().MinorSurvivorBytes
+				open := r.heap.MarkOpen()
 				re, root := r.NewHostRealm()
 				realms, roots = append(realms, re), append(roots, root)
 				r.heap.CollectMinor()
-				if n := r.heap.MemoryStats().MinorSurvivorBytes - before; len(realms) > 1 && n > 8<<10 {
+				// EndBuilt intentionally skips tenuring while a stepped major mark is open.
+				if n := r.heap.MemoryStats().MinorSurvivorBytes - before; !open && len(realms) > 1 && n > 8<<10 {
 					t.Errorf("the minor collection after realm %d was made marked %d bytes", len(realms), n)
 				}
 				for _, re := range realms {
@@ -515,19 +517,21 @@ func TestHeapStepsOfNurseryBounds(t *testing.T) {
 func TestHeapCloseSnapshotSharesImmutablePayloads(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
+	const n = 64
 	sv, err := r.Run(compileForTest(t, `'x'.repeat(1 << 20)`))
 	if err != nil {
 		t.Fatal(err)
+	}
+	strCells := make([]*heap.RootCell, n)
+	for i := range n {
+		strCells[i] = r.NewHostRoot(sv)
 	}
 	bv, err := r.Run(compileForTest(t, `(1n << 512n) + 12345n`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	const n = 64
-	strCells := make([]*heap.RootCell, n)
 	bigCells := make([]*heap.RootCell, n)
 	for i := range n {
-		strCells[i] = r.NewHostRoot(sv)
 		bigCells[i] = r.NewHostRoot(bv)
 	}
 	// Independently created equal string should still snapshot cleanly.
