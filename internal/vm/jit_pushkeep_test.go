@@ -95,7 +95,11 @@ const run = (from, to) => {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setup := c.setup
-			r := jitRuntimeForTest(t, Config{JIT: true})
+			// On native handlers in the verifier's build too, where the
+			// table of Go's is what runs otherwise: there the interpreter's
+			// checks are rearmed in between, and what the heap asked for at
+			// the next waits for a later one: 35 collections, not 592.
+			r := jitRuntimeForTest(t, Config{JIT: true}.withNative(true))
 			r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.noBaseline = true })
 			if _, err := r.Run(compileForTest(t, setup+src)); err != nil {
