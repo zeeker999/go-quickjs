@@ -873,7 +873,7 @@ jobs:
   # jobs of the small nursery force no collection: one comes after each 64 KB
   # allocated and opens a mark, and code runs from one to the next, so that
   # the tests end too whose code would call Go all the time.
-  # The JIT's jobs are five, their tests shared out by what each takes there
+  # The JIT's jobs are six, their tests shared out by what each takes there
   # (vm-held-times.txt).
   gc-steps:
     name: Marks held open (${{ matrix.build }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
@@ -888,23 +888,27 @@ jobs:
           - build: interpreter
             tags: ""
           - build: JIT
-            shard: 1/5
+            shard: 1/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 2/5
+            shard: 2/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 3/5
+            shard: 3/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 4/5
+            shard: 4/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 5/5
+            shard: 5/6
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 6/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT, small nursery
