@@ -4020,10 +4020,13 @@ buffer, has none, so that every key fails the bounds check and Go decides.
 The byte after the type's is set for an immutable buffer's view, which
 native code reads with it for a store, so that no type matches; the one
 after that where the copy's length is no length to give -- a view detached
-or out of its buffer, whose methods throw, or tracking a growable shared
-buffer's length, which another agent may grow under it -- which native code
-then leaves to Go. The element, the view, its copy's three words: two loads
-before the element's, none of the buffer's.
+or out of its buffer, whose methods throw, tracking a growable shared
+buffer's length, which another agent may grow under it, or whose `length`
+is not read by a realm's own getter of `%TypedArray%.prototype`
+(`plainLength`) -- which native code then leaves to Go. That getter's place
+on the chain is kept with the chain's validity cell, whose end advances the
+epoch too. The element, the view, its copy's three words: two loads before
+the element's, none of the buffer's.
 
 A double is stored as its register holds it, as V8 stores it, so that a
 NaN's bytes in the buffer may not be the interpreter's: KI-102 in

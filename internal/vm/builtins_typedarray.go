@@ -145,8 +145,10 @@ type typedArrayData struct {
 	// where it may store.
 	readonly bool
 	// noLength is set, as of epoch, where length is no answer to a read of
-	// the typed array's length: where gone or ownLength is. Native code then
-	// reads elements up to length, but leaves a read of the length to Go.
+	// the typed array's length: where gone or ownLength is, and where the
+	// getter such a read runs is not a realm's own (plainLength). Native
+	// code then reads elements up to length, but leaves a read of the length
+	// to Go.
 	noLength bool
 	// gone is set, as of epoch, for a view detached or out of its buffer,
 	// whose length Go gives and whose methods throw, and for one that
