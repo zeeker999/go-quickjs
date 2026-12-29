@@ -202,7 +202,7 @@ func (h *entryHost) arg(t *testing.T, typ reflect.Type) reflect.Value {
 	switch typ.Kind() {
 	case reflect.String:
 		return reflect.ValueOf("a").Convert(typ)
-	case reflect.Bool, reflect.Int, reflect.Uint8:
+	case reflect.Bool, reflect.Int, reflect.Int64, reflect.Uint8:
 		return reflect.Zero(typ)
 	case reflect.Chan:
 		return reflect.MakeChan(reflect.ChanOf(reflect.BothDir, typ.Elem()), 0).Convert(typ)
