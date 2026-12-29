@@ -350,6 +350,9 @@ func serve(req Request) (string, error) {
 - `quickjs.WithOffset(line, column)` places the source within a larger file,
   such as a script in an HTML page, so that stack traces and syntax errors
   give positions in the whole file.
+- `quickjs.WithoutDebugger()` keeps a program of the host's own out of a
+  debugger's sight: a runtime made `WithDebugger` neither lists it nor stops in
+  it, and runs it as fast as a runtime without one.
 - A program is compiled as the standard has it. A runtime `WithNodeQuirks`
   compiles it once more, the first time one runs it, so that it runs as that
   runtime would compile it. `rt.Compile` compiles as that runtime parses, so

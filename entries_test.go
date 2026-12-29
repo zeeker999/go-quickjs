@@ -61,6 +61,7 @@ var notCalled = map[string]string{
 	"WithModuleFetchLimit": "an option", "WithNodeQuirks": "an option", "WithOffset": "an option",
 	"WithRandomSeed": "an option", "WithSandbox": "an option", "WithSourceMaps": "an option",
 	"WithStackSize": "an option", "WithStrict": "an option", "WithoutCodeGeneration": "an option",
+	"WithoutDebugger": "an option",
 }
 
 // hostileJS makes the values every use of which calls boom: a proxy, an
