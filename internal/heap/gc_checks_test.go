@@ -254,3 +254,59 @@ func TestStressBackoffAcrossEarlySafepoints(t *testing.T) {
 		}
 	})
 }
+
+// TestSpanSetListAllSortedAfterPoison verifies that incremental merging in
+// listAll keeps spanSet.all strictly sorted across minor collections and
+// poisonDead filtering, and that objectOf finds live objects while rejecting
+// dead and out-of-bounds addresses.
+func TestSpanSetListAllSortedAfterPoison(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Poison: true, VerifyHeap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	sc := h.OpenHandleScope()
+	defer h.CloseHandleScope(sc)
+
+	var live, dead []Ref
+	for round := range 4 {
+		for i := range 32 {
+			ref, err := h.AllocFlatASCIIString("0123456789abcdef")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (i+round)%2 == 0 {
+				h.PinRef(ref)
+				live = append(live, ref)
+			} else {
+				dead = append(dead, ref)
+			}
+		}
+		h.CollectMinor()
+		h.listAll()
+		all := h.spans.all
+		for i := 1; i < len(all); i++ {
+			if all[i].ref <= all[i-1].ref {
+				t.Fatalf("round %d: spans.all not strictly sorted at %d: %#x <= %#x", round, i, all[i].ref, all[i-1].ref)
+			}
+		}
+		for _, ref := range live {
+			if got := h.spans.objectOf(placeOf(ref)); got != ref {
+				t.Fatalf("round %d: objectOf(live %#x) = %#x", round, ref, got)
+			}
+			if got := h.spans.objectOf(placeOf(ref) + 8); got != ref {
+				t.Fatalf("round %d: objectOf(live+8 %#x) = %#x", round, ref, got)
+			}
+		}
+		for _, ref := range dead {
+			if got := h.spans.objectOf(placeOf(ref)); got != 0 {
+				t.Fatalf("round %d: objectOf(dead %#x) = %#x, want 0", round, ref, got)
+			}
+		}
+		if got := h.spans.objectOf(uintptr(1) << 40); got != 0 {
+			t.Fatalf("round %d: objectOf(out-of-bounds) = %#x, want 0", round, got)
+		}
+	}
+}

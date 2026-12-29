@@ -430,6 +430,9 @@ func (h *Heap) checkFound(place uintptr, o Ref, major bool) {
 	if !h.spans.whole || h.cage.blockOf(place) >= uintptr(h.cage.numBlocks()) {
 		return
 	}
+	if !h.spans.allReady {
+		h.listAll()
+	}
 	if want := h.spans.objectOf(place); want != o && (want == 0 || major || !h.IsLive(want)) {
 		panic(fmt.Sprintf("heap: a scan of the stack finds byte %#x in object %#x, which is in %#x (major %v)", place, o, want, major))
 	}
@@ -588,9 +591,7 @@ func (h *Heap) scanReady(major bool) {
 		s.next = append(s.next, next)
 		s.first[b] = int32(i)
 	}
-	if h.spans.whole {
-		h.listAll()
-	}
+	h.spans.allReady = false
 }
 
 // findObject is the object that place is in: one allocated since the last

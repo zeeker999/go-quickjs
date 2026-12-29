@@ -213,8 +213,12 @@ type spanSet struct {
 	settledTo uintptr
 
 	// all is every object of the blocks, by its reference, for one scan of
-	// the goroutine's stack, whose own way to find them it checks.
-	all []objSpan
+	// the goroutine's stack, whose own way to find them it checks. sorted is
+	// the length of the sorted prefix of objs; allReady says all reflects
+	// the current objs and fresh spans.
+	all      []objSpan
+	sorted   int
+	allReady bool
 
 	// starts has a bit for each ref an object of a block begins at, by
 	// startsShift refs a table. whole says that it has them all: the heap
@@ -350,10 +354,13 @@ func (h *Heap) poisonDead() {
 	h.settleSpans()
 	poison := h.poisons()
 	s := &h.spans
-	live, all := s.objs[:0], len(s.objs)
-	for _, o := range s.objs {
+	live, all, sorted := s.objs[:0], len(s.objs), 0
+	for i, o := range s.objs {
 		if h.IsLive(o.ref) {
 			live = append(live, o)
+			if i < s.sorted {
+				sorted++
+			}
 			continue
 		}
 		s.setStart(o.ref, false)
@@ -364,8 +371,8 @@ func (h *Heap) poisonDead() {
 	if poison && len(live) != all {
 		Ran.Poison.Add(1)
 	}
-	s.objs = live
-	s.fresh, s.settled = s.fresh[:0], 0
+	s.objs, s.sorted = live, sorted
+	s.fresh, s.settled, s.allReady = s.fresh[:0], 0, false
 }
 
 // freeLarge gives back the memory of a large object that died. A reference
@@ -385,15 +392,45 @@ func (h *Heap) freeLarge(e *losEntry, warm uint64) {
 // another object may lie in what it left (gapsOf).
 func (h *Heap) sizeNow(o objSpan) uint32 { return min(o.size, uint32(h.AllocSize(o.ref))) }
 
-// listAll makes all.
+func cmpObjSpan(a, b objSpan) int { return cmp.Compare(a.ref, b.ref) }
+
+// listAll makes all, keeping objs sorted by ref and merging only the unsorted tail.
 func (h *Heap) listAll() {
 	h.settleSpans()
 	s := &h.spans
 	s.all = s.all[:0]
-	for _, o := range s.objs {
-		s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+	if s.sorted < len(s.objs) {
+		head := s.objs[:s.sorted]
+		tail := s.objs[s.sorted:]
+		slices.SortFunc(tail, cmpObjSpan)
+		i, j := 0, 0
+		for i < len(head) && j < len(tail) {
+			var o objSpan
+			if head[i].ref <= tail[j].ref {
+				o = head[i]
+				i++
+			} else {
+				o = tail[j]
+				j++
+			}
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
+		for ; i < len(head); i++ {
+			o := head[i]
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
+		for ; j < len(tail); j++ {
+			o := tail[j]
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
+		s.objs = append(s.objs[:0], s.all...)
+		s.sorted = len(s.objs)
+	} else {
+		for _, o := range s.objs {
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
 	}
-	slices.SortFunc(s.all, func(a, b objSpan) int { return cmp.Compare(a.ref, b.ref) })
+	s.allReady = true
 }
 
 // objectOf is the object of all that place is in.
