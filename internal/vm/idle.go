@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"os"
 	"runtime"
 	"runtime/debug"
 	"sync"
@@ -81,6 +82,21 @@ type idleState struct {
 	// eager, for a test, has each look collect, whatever was allocated, and
 	// another look follow at once.
 	eager bool
+}
+
+// idleEagerDefault has every runtime of the process be collected each few
+// milliseconds that the host is not in it, whatever it allocated, for a test run's
+// sake (QJS_GC_IDLE=eager); IdleClock says otherwise for one. It begins where the
+// product's looks do, as a call of the host's ends (askIdle): before the first one
+// the runtime is still being made, by functions that have no use of it.
+var idleEagerDefault = os.Getenv("QJS_GC_IDLE") == "eager"
+
+// idleSoon is idleEagerDefault's clock: who is left alone is looked at at once.
+func idleSoon(d time.Duration, f func()) {
+	if d == idleAfter {
+		d = idleAgain
+	}
+	time.AfterFunc(d, f)
 }
 
 // idleSlots bounds how many runtimes of the process are collected at once.
@@ -273,13 +289,15 @@ func (r *Runtime) collectIdle() time.Duration {
 		return 0
 	}
 	if d.eager {
+		start := time.Now()
 		for h.CollectIdle(idleStep) && !d.wanted.Load() {
 		}
 		if !h.MarkOpen() {
 			h.GiveFree()
 		}
 		r.idleOver()
-		return idleAgain
+		// Not all of a CPU's time, which the host may have but one of.
+		return max(idleAgain, 3*time.Since(start))
 	}
 	made := h.TotalAllocatedBytes()
 	busy := made-d.made >= idleMakes

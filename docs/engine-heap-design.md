@@ -2920,7 +2920,9 @@ Each check is a field of `heap.Checks`
 ([gc_checks.go](../internal/heap/gc_checks.go)), which a test gives its runtime
 (`testConfig`'s `heapChecks`, or `SetChecks` on a heap that stands);
 `QJS_GC_STRESS`, `QJS_HEAP_POISON`, `QJS_GC_VERIFY_MINOR`, `QJS_HEAP_VERIFY`
-and `QJS_GC_GAPS` only set the process's defaults, read once.
+and `QJS_GC_GAPS` only set the process's defaults, read once. `QJS_GC_IDLE=eager`
+has every runtime collected [whenever its host is
+away](#a-collection-while-the-host-is-away) for some milliseconds.
 
 1. **Stress** (`QJS_GC_STRESS=major` or `minor`): collect at every safepoint
    where `noGC` is 0, and have the runtime make as many safepoints as it can:
