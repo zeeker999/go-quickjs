@@ -1898,6 +1898,21 @@ slots. An array whose store has dirty cards, a store without cards, a cell, a
 function or a payload's owner is scanned whole
 (`TestHeapArrayMixedEdgesAndCards`, `TestHeapSmallAndCardedStores`).
 
+**A large heap's headers are asked for ahead** (`drainAhead`). What marking
+waits for there is the header of each object it finds, which is in no cache. So
+what is found is put aside, eight references at a time; the headers of a full
+batch are asked for together, by the processor's prefetch instruction, and the
+batch before it, whose headers have come meanwhile, is marked. The order in
+which objects are marked is another, what is marked the same (`TestMarkedAhead`).
+Where the headers are in the caches after all, as where many objects refer to a
+few, that only costs. So a heap with 8 MB in use or more is marked in stretches
+of 1,024 objects, each of which is timed, and goes the way on which an object
+took less; the other is tried after 8 stretches, and ever later, up to 128,
+while it is slower (`drainSome`, `TestAheadByTime`). Minor collections, whose
+objects are young and may be in the caches, and major ones, in steps or not,
+decide apart (`TestAheadChosen`). A smaller heap, and one whose checks are on, is
+marked one by one.
+
 ### A minor collection
 
 1. **Strong marking.** Clear stale slots ([S1](#the-value-stack)). `visit` the

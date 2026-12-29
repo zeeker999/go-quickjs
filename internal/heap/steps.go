@@ -450,7 +450,7 @@ func (h *Heap) stepSome(v *Visitor, n int) int {
 	switch {
 	case len(h.worklist) != 0:
 		v.budget = n + 1
-		h.drainWorklistFast(v)
+		h.drainSome(v)
 		return max(n+1-v.budget, 1)
 	case len(h.recordWorklist) != 0:
 		at := len(h.recordWorklist) - 1

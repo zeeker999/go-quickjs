@@ -25,6 +25,8 @@ type Config struct {
 	// Steps has major collections mark in steps between the minor ones
 	// (stepMark).
 	Steps StepMode
+	// Ahead is how large heaps are marked (drainSome).
+	Ahead AheadMode
 	// Records and Externs are how many records of each table and external
 	// payloads the heap has room for from the start: what its host makes at
 	// once, which the tables would else be copied some ten times to hold.
@@ -239,6 +241,10 @@ type Heap struct {
 
 	// Cumulative statistics.
 	stats MemoryStats
+
+	// Last, for no other field to move.
+	ahead    ahead    // how a large heap is marked (drainSome)
+	aheadFor *Visitor // drainAhead's
 }
 
 // New creates a new StickyImmix Heap with its virtual-memory cage.

@@ -595,7 +595,7 @@ func (h *Heap) drainWorklist(v *Visitor) {
 
 func (h *Heap) drainMarks(v *Visitor) {
 	for len(h.worklist) > 0 || len(h.recordWorklist) > 0 {
-		h.drainWorklistFast(v)
+		h.drainSome(v)
 		if len(h.recordWorklist) > 0 {
 			h.drainRecordWorklist(v)
 		}
