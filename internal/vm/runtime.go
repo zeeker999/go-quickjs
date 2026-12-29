@@ -614,6 +614,8 @@ type runtimeTail struct {
 	cursorTurn uint8
 	// looked is a look ahead at the runtime's own tables.
 	looked tablesLook
+	// conversions are how the objects converted last were, or nil.
+	conversions *conversions
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
