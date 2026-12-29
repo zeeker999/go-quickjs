@@ -130,9 +130,7 @@ func genericSitesForTest(cl *closure) map[int]bool {
 // learning (cacheSweep.prop): the sum moves, and the count must not. So the
 // oracle sees each collection of the runtime it watches, asks as the sweep does
 // which of the entries it noted name something dead, and takes a sum that moved
-// for the loss of those alone, at every site, as one that did not. A look ahead of
-// a mark in steps has a template's caches let go of such entries before the
-// collection's end, and it sees those too (jitTestConfig's looked).
+// for the loss of those alone, at every site, as one that did not.
 type learnOracle struct {
 	last   map[*closureCode]learnSeen
 	checks int
@@ -194,18 +192,6 @@ func (was learnSeen) onlySwept(now learnSeen) bool {
 	return true
 }
 
-// noteDead notes which entries the sweep w finds dead.
-func (was learnSeen) noteDead(w *cacheSweep) {
-	for i := range was.held {
-		for j, e := range was.held[i].e[:was.held[i].n] {
-			// One that was dead before has names that may be others' now.
-			if !was.dead[[2]int{i, j}] && w.deadEntry(&propCache{shape: e.shape, s1: e.s1, s2: e.s2, next: e.next, p1: e.p1, p2: e.p2}) {
-				was.dead[[2]int{i, j}] = true
-			}
-		}
-	}
-}
-
 // watch has o see r's collections, those of the runtimes before it being over.
 func (o *learnOracle) watch(r *Runtime) {
 	clear(o.last)
@@ -213,7 +199,14 @@ func (o *learnOracle) watch(r *Runtime) {
 	r.heap.TraceWeak = func(isMajor bool, isLive func(heap.Ref) bool) {
 		w := cacheSweep{isMajor: isMajor, isLive: isLive, isRecordLive: r.heap.IsRecordLive}
 		for _, seen := range o.last {
-			seen.noteDead(&w)
+			for i := range seen.held {
+				for j, e := range seen.held[i].e[:seen.held[i].n] {
+					// One that was dead before has names that may be others' now.
+					if !seen.dead[[2]int{i, j}] && w.deadEntry(&propCache{shape: e.shape, s1: e.s1, s2: e.s2, next: e.next, p1: e.p1, p2: e.p2}) {
+						seen.dead[[2]int{i, j}] = true
+					}
+				}
+			}
 		}
 		if sweep != nil {
 			sweep(isMajor, isLive)
@@ -264,11 +257,6 @@ func watchLearning(t *testing.T) *learnOracle {
 	jitTestSwitch(t, func(jc *jitTestConfig) {
 		jc.markCheck = func(cl *closure) { o.check(cl) }
 		jc.markTaken = func(cl *closure) { o.taken(cl) }
-		jc.looked = func(cc *closureCode, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
-			if seen, ok := o.last[cc]; ok {
-				seen.noteDead(&cacheSweep{isMajor: true, isLive: isLive, isRecordLive: isRecordLive})
-			}
-		}
 	})
 	return o
 }
@@ -301,43 +289,6 @@ func (o *learnOracle) check(cl *closure) {
 		}
 	}
 	o.last[cl.closureCode] = now
-}
-
-// What the look ahead of a mark in steps takes of a cache, before the mark's last
-// step, is no learning either, and the oracle, which asks between the two, takes it
-// for none. The cache's layouts and prototypes here are dead and nothing runs, so
-// that the entries go at the look and at no other time.
-func TestJITLearningOracleAtALook(t *testing.T) {
-	t.Parallel()
-	o := watchLearning(t)
-	r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapSteps: &heap.StepMode{On: true, Every: 1, Objects: 1 << 20, Hold: 1 << 20}}})
-	o.watch(r)
-	run := func(src string) {
-		t.Helper()
-		if _, err := r.Run(compileForTest(t, src)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run(`function f(o) { return o.x }
-		var kept = []; for (let i = 0; i < 2; i++) { kept.push(Object.create({x: i, ["k" + i]: i})); f(kept[i]) }`)
-	r.heap.CollectMajor() // so that no minor collection finds them dead
-	run(`kept = null`)
-	cl := r.objFn(globalObject(r, "f")).closure
-	o.taken(cl)
-	was := learnSeenOf(cl)
-	for n := 0; sameHeldForTest(was.held, heldOfForTest(cl)); n++ {
-		if n == 100 {
-			t.Fatal("no look took what f's cache holds of the dead")
-		}
-		r.heap.CollectMinor()
-	}
-	if !r.heap.MarkOpen() {
-		t.Fatal("the last step took it, not the look: the test's premise changed")
-	}
-	o.check(cl)
-	if len(o.missed) != 0 || o.swept != 1 {
-		t.Errorf("%d checks found that what a collection took had moved the sum, want 1; and missed: %s", o.swept, o.missed)
-	}
 }
 
 // learnCase is a way a cache of a function learns: what the program sets

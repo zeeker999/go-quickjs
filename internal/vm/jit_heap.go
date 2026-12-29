@@ -185,24 +185,19 @@ func (cc *closureCode) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool, is
 	sweepJITRegEntryWeak(cc.jitReg, gen, isLive, isRecordLive)
 }
 
-// sweepJITApartWeak is sweepJITWeak's for a look ahead: for code that the look at
-// the cache does not come to (jitApart).
+// sweepJITApartWeak asks for a look ahead what sweepJITWeak is to sweep of code that
+// the look at the cache does not come to (jitApart). It sweeps nothing: what the
+// function learns after the look is swept with this at the end of the mark, once
+// (jitLearned's sweptAt).
 func (cc *closureCode) sweepJITApartWeak(isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
 	s := cc.recordRT.jit
 	if s == nil || !cc.jitApart() {
 		return
 	}
 	was := s.young.looking
-	s.young.looking = cc.recordRT.heap.Looking()
+	s.young.looking = true
 	sweepJITRegEntryWeak(cc.jitReg, ^uint64(0), isLive, isRecordLive)
 	s.young.looking = was
-}
-
-// jitLooked calls the test's looked, if any.
-func (cc *closureCode) jitLooked(isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
-	if h := cc.recordRT.jitTest.looked; h != nil {
-		h(cc, isLive, isRecordLive)
-	}
 }
 
 // sweepJITCallsWeak is sweepJITWeak's for the call feedback.

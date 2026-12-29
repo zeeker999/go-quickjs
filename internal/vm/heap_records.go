@@ -417,26 +417,6 @@ func (rec *templateRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) b
 	}
 }
 
-// SweepRecordAhead forgets what the sites' caches, call feedback and code that the
-// JIT's cache does not list name that no mark has reached yet. What that lists is
-// looked at apart (jitLookPart).
-func (rec *templateRecord) SweepRecordAhead(isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
-	cc := rec.cc
-	if cc == nil || cc.recordDead {
-		return
-	}
-	if cc.someFn != 0 && !isLive(heap.Ref(cc.someFn)) {
-		cc.someFn = 0
-	}
-	cc.jitLooked(isLive, isRecordLive)
-	cc.sweepCaches(true, isLive, isRecordLive)
-	cc.sweepJITCallsWeak(isLive)
-	cc.sweepJITApartWeak(isLive, isRecordLive)
-	if rec.tree != 0 && rec.cl != nil && rec.cl.fn.Reg.EvalAST() == 0 {
-		rec.treeGone()
-	}
-}
-
 // treeKept has the heap count the syntax tree of rec's function, one of
 // evaluated code that no call has run. Nothing but the function's template
 // keeps it, which only a major collection frees, and it takes several times

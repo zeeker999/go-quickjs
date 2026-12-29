@@ -2259,10 +2259,15 @@ which no record has (`shape.dead`, `recordGone`). The JIT's code, what each
 function learned and its parked pools are looked at each by itself in the same way
 (`jitLookPart`), with the number of the major collection as the mark of a clean one.
 
-A template that names what is not reached is swept there and then, and is mostly
-clean after it: a cache may forget what turns out to live, at the cost of learning
-it again (`AheadSweeper`, `TestLookAheadSweeps`). A layout is not. What it names is
-a transition, which another of the same key would replace.
+A look lets go of nothing that a record names (`TestLookAheadSweepsNothing`,
+`TestLookAheadLosesNoCacheEntry`). What is not reached by then is not known to be
+dead: a layout that a cache names lives for as long as its prototype
+(`askCachedShapes`), which is only settled at the end of the mark, and a program that
+makes and drops objects of a constructor has none of them at most moments. Swept at
+the look, the caches of such a program lost what they had learned at every
+collection. Nor may anything pass for swept before the end: what a function learns
+after the look has to be swept with what it had learned before
+(`TestLastStepSweepsWhatIsLearnedAfterALook`).
 
 The owners of payloads are looked at for the stack's sake: a word of it may point
 into a payload of which no reference to the owner is left (`scanOwners`). There may

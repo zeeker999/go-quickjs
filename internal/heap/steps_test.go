@@ -735,52 +735,44 @@ func TestStepsNursery(t *testing.T) {
 	}
 }
 
-// aheadRecord is a record that lets go of what it names weakly at a look ahead.
-type aheadRecord struct {
-	testShapeRecord
-	ahead int
-}
-
-func (r *aheadRecord) SweepRecordAhead(isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool) {
-	r.ahead++
-	r.testShapeRecord.SweepRecordWeak(true, isLive, isRecordLive)
-}
-
-// What a record names that a mark in steps has not reached is let go of at the look
-// ahead, where the record offers that, and the last step passes it by. Any other
-// record is left to the last step.
-func TestLookAheadSweeps(t *testing.T) {
+// A look ahead lets go of nothing: what a record names weakly that the mark has not
+// reached by then may be reached yet. The last step passes by neither, keeps the one
+// that is, and has the other forgotten.
+func TestLookAheadSweepsNothing(t *testing.T) {
 	t.Parallel()
-	h, _ := stepsHeap(t, StepMode{})
-	ahead, other := &aheadRecord{}, &testShapeRecord{}
-	ids := []uint32{h.RegisterRecord(RecordTemplate, ahead), h.RegisterRecord(RecordTemplate, other)}
+	h, root := stepsHeap(t, StepMode{})
+	dies, lives := &testShapeRecord{}, &testShapeRecord{}
+	ids := []uint32{h.RegisterRecord(RecordTemplate, dies), h.RegisterRecord(RecordTemplate, lives)}
 	h.TraceRoots = func(v *Visitor) {
 		for _, id := range ids {
 			v.VisitRecord(RecordTemplate, id)
 		}
 	}
+	var a, b Ref
 	func() {
 		scope := h.OpenHandleScope()
 		defer h.CloseHandleScope(scope)
-		dead := stepsArray(t, h, KindValueArray, 4)
-		h.PinValue(ObjectValue(dead))
+		a, b = stepsArray(t, h, KindValueArray, 4), stepsArray(t, h, KindValueArray, 4)
+		h.PinValue(ObjectValue(a))
+		h.PinValue(ObjectValue(b))
 		h.minorOnly()
-		ahead.weakCache, other.weakCache = dead, dead
+		dies.weakCache, lives.weakCache = a, b
 	}()
 	h.markOpened()
 	for !h.stepOn(time.Hour) {
 	}
-	if ahead.ahead != 1 || ahead.weakCache != RefNull || other.weakCache == RefNull {
-		t.Errorf("after the look: swept %d times, names %#x, the other %#x", ahead.ahead, ahead.weakCache, other.weakCache)
+	if dies.weakCache != a || lives.weakCache != b {
+		t.Errorf("after the look the records name %#x and %#x, want %#x and %#x", dies.weakCache, lives.weakCache, a, b)
 	}
+	h.StoreElem(root, 0, ObjectValue(b))
 	was := h.Steps()
 	h.minorOnly()
 	h.lastStep()
-	if s := h.Steps(); s.Passed != was.Passed+1 || s.Swept != was.Swept+1 {
-		t.Errorf("the last step passed by %d records and swept %d, want 1 and 1", s.Passed-was.Passed, s.Swept-was.Swept)
+	if s := h.Steps(); s.Swept != was.Swept+2 {
+		t.Errorf("the last step swept %d records, want 2", s.Swept-was.Swept)
 	}
-	if other.weakCache != RefNull {
-		t.Error("the other record names what died")
+	if dies.weakCache != RefNull || lives.weakCache != b {
+		t.Errorf("after the last step the records name %#x and %#x, want none and %#x", dies.weakCache, lives.weakCache, b)
 	}
 }
 

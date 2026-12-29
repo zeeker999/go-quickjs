@@ -361,7 +361,13 @@ func (h *Heap) Looking() bool { return h.looking }
 // Ask runs sweep, a sweep of the runtime's own, as a look ahead does and returns
 // what it named that is dead, or not reached yet: "" for nothing.
 func (h *Heap) Ask(sweep func(isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool)) string {
-	l := h.newLook()
+	// A look at the JIT's state asks of thousands of things, one after another.
+	l := h.spans.look.asks
+	if l == nil {
+		l = h.newLook()
+		h.spans.look.asks = l
+	}
+	l.dead = false
 	was := h.looking
 	h.looking = true
 	sweep(l.object, l.record)
@@ -407,14 +413,6 @@ func (s *recordSlot) count() {
 	}
 }
 
-// AheadSweeper is a Record of which much names what dies: SweepRecordAhead lets go,
-// before the last step, of what SweepRecordWeak would then. The mark is not at its
-// end: what is let go of may turn out to live, and has to be such that nobody but the
-// speed of what runs next tells the difference, as what a cache holds.
-type AheadSweeper interface {
-	SweepRecordAhead(isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool)
-}
-
 // lookedTables are the tables whose records a look ahead goes through: the
 // others have few.
 var lookedTables = [...]RecordTable{RecordShape, RecordTemplate}
@@ -432,7 +430,9 @@ const lookRecords = 32
 // whether it names anything that is not. One that does not is clean: marks only
 // grow, so that it stays so until something is written into it, of which the
 // record's barrier tells, or, of what a mark need not follow, NamesWeakly or a
-// list of the runtime's (SweepFilled). The last step passes by the clean ones.
+// list of the runtime's (SweepFilled). The last step passes by the clean ones, and
+// sweeps the others: what is not reached at the look may be yet, and is let go of by
+// nobody before the mark is at its end.
 func (h *Heap) lookAhead(most time.Duration) bool {
 	m := &h.steps
 	start := h.stepNow()
@@ -466,12 +466,7 @@ func (h *Heap) lookRecords(start, most time.Duration) bool {
 		if !s.inUse || s.rec == nil || s.mark != h.recordMarkGen || s.touched {
 			continue
 		}
-		if s.clean = l.at(s); !s.clean {
-			if rec, ok := s.rec.(AheadSweeper); ok {
-				rec.SweepRecordAhead(h.isLiveMajor, h.isRecordReached)
-				s.clean = l.at(s)
-			}
-		}
+		s.clean = l.at(s)
 		m.stats.Looked++
 		if !s.looked {
 			s.looked = true

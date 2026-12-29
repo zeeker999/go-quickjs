@@ -220,6 +220,83 @@ func TestLastStepPassesByTheJITs(t *testing.T) {
 	}
 }
 
+// What a function learns after the look ahead is swept by the last step, with what it
+// had learned before. A look that swept what is learned by code that the cache does not
+// have had the learning pass for swept, and names of layouts that died in the last step
+// stayed, for a later compile to read. A program that is run again and again came to
+// that, but one time in thousands, so that both layouts are given to the learning here
+// as an exit gives them.
+func TestLastStepSweepsWhatIsLearnedAfterALook(t *testing.T) {
+	t.Parallel()
+	r := lookRuntime(t, true, heap.StepMode{On: true, Every: 1, Objects: 1 << 20, Hold: 1 << 20})
+	noGoCycles(t, r)
+	r.SetJITBackground(false)
+	r.SetJITWarmUp(1, 1)
+	run := func(src string) Value {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	run(`function f(o) { let s = 0; for (let i = 0; i < 4; i++) s += o.x; return s }
+		for (let i = 0; i < 90; i++) f({x: i})`)
+	r.heap.CollectMajor() // so that no mark is open
+	s, cc := r.jit, r.objFn(globalObject(r, "f")).closure.closureCode
+	e := cc.jitReg
+	if e == nil || !e.cached || e.life == nil {
+		t.Fatal("the cache has no code of f")
+	}
+	// Each layout is of a program's own constructor and prototype, which are dead then.
+	// Of several, for a word of the stack may keep one.
+	learn := func() (of []*shape) {
+		l := e.life
+		for range 8 {
+			of = append(of, r.objShape(run(`(function () { function P() { this.x = 1 } return new P() })()`).Object()))
+			l.poly = append(l.poly, jitPolySite{pc: 1<<20 + uint32(len(l.poly)), cases: []propCache{{shape: of[len(of)-1]}}})
+		}
+		l.took()
+		return of
+	}
+	died := func(of []*shape) (n int) {
+		for _, sh := range of {
+			if sh.recordDead {
+				n++
+			}
+		}
+		return n
+	}
+	before := learn()
+	s.dropReg(e.key, e) // as where another takes its place; the template has it still
+	for n := 0; s.look.done == 0 || s.look.done != s.majorTraceGen; n++ {
+		if n == 1000 {
+			t.Fatal("no look ahead ends")
+		}
+		r.heap.CollectMinor()
+	}
+	if !cc.jitApart() {
+		t.Fatal("the cache has f's code again")
+	}
+	after := learn()
+	r.heap.CollectMinor() // which frees the objects, and no layout
+	defer func() {
+		if p := recover(); p != nil {
+			r.heap.EndCollections()
+			t.Errorf("the last step: %v", p)
+		}
+	}()
+	r.heap.CollectMajor() // the last step first, after which all that is left is asked (checkJITSwept)
+	if a, b := died(before), died(after); a == 0 || b == 0 {
+		t.Errorf("%d of the layouts learned before the look have died, and %d of those after it: a test of nothing", a, b)
+	}
+	e.life.jitLearned.shapes(func(sh *shape) {
+		if sh != nil && sh.recordDead {
+			t.Errorf("f's learning names a dead layout, one it was given after the look: %v", slices.Contains(after, sh))
+		}
+	})
+}
+
 // What is compiled and learned after the look goes with its realm all the same: what
 // the code names, of which the last step is told, need not keep that. The keys here
 // are of a realm that is dead; in what scripts could be made to do, the realm of

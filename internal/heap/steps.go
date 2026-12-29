@@ -838,6 +838,7 @@ func (b *blockMeta) reachedLines() {
 // a run that has nothing but such looks to do makes tens of thousands. The sets
 // are empty and the lists false between them.
 type stepLook struct {
+	asks    *recordLook // Ask's
 	refs    refSet
 	records [][]bool // by table and number
 	traced  []bool
