@@ -218,7 +218,11 @@ func dropRuntimes(t *testing.T, ballast, objects, made int, most uint64) {
 	runtime.KeepAlive(host)
 	peak := memstat.PeakRSS() >> 20
 	if jitBuilt {
-		most += 16 // the program itself and the JIT's own memory
+		if runtime.GOOS == "windows" {
+			most += 40 // Windows PeakWorkingSetSize includes the ~35 MB larger JIT test image
+		} else {
+			most += 16 // the program itself and the JIT's own memory
+		}
 	}
 	t.Logf("%d runtimes of %d objects, %d MB of the host's: the process took %d MB, with %d cycles", made, objects, ballast>>20, peak, after.NumGC-before.NumGC)
 	if peak > most {
