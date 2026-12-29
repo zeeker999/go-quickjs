@@ -143,7 +143,9 @@ func TestJITPooledClosuresPlanned(t *testing.T) {
 			checked++
 		}
 	}
-	if pools == 0 || checked == 0 {
-		t.Errorf("sorts makes no comparator from a pool: %d pools, %d comparators in them", pools, checked)
+	if pools == 0 {
+		t.Errorf("sorts makes no comparator pool")
+	} else if checked == 0 {
+		countErrorf(t, "sorts makes no comparator from a pool: %d pools, %d comparators in them", pools, checked)
 	}
 }
