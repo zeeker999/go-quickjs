@@ -2145,14 +2145,19 @@ func (h *Heap) collectMajor() {
 	h.stats.MajorGCs++
 	h.majorEnd = time.Now()
 	h.majorTook = h.majorEnd.Sub(startTime)
-	if !inSteps {
-		// One that took unusually long, since the machine had other work, is not
-		// believed at once.
-		cost := float64(h.majorTook) / float64(max(h.lastMajorInUse, 1<<20))
-		if h.turnCost = min(cost, 2*h.turnCost); h.stats.MajorGCs == 1 {
-			h.turnCost = cost
-		}
+	// One that took unusually long, since the machine had other work, is not
+	// believed at once. One that took no time by a coarse clock says nothing: twice
+	// what it took would be nothing for good. A turn's end makes one at a stroke (turnLarge), which takes
+	// about as long as all the steps of a mark and its end.
+	all := h.majorTook
+	if inSteps {
+		all += h.steps.spent
 	}
+	cost := float64(all) / float64(max(h.lastMajorInUse, 1<<20))
+	if h.turnCost != 0 {
+		cost = min(cost, 2*h.turnCost)
+	}
+	h.turnCost = cost
 	if h.majorInTurn = !h.turnMajor; h.turnMajor {
 		h.turnMajor = false
 		h.turnTime -= h.majorTook

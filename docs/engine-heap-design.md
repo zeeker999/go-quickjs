@@ -1920,9 +1920,11 @@ script ran, with all that the script held, it is collected at the turn's last
 safepoint. A host that calls often is not to pay for one that does not call
 again: a heap has 4 ms for these collections at first, and a 256th of the time
 that goes by, and none is made that is thought to take more than is left, or
-than 10 ms. Small objects do not count here: those left have come through minor
-collections, and are as likely what the host has loaded as what the turn has let
-go of (`TestCollectedAsTurnsEnd`, `TestTurnLeavesNoLargeGarbage`).
+than 10 ms. That goes by what the last collections took a byte, those marked in
+steps with all their steps (`TestTurnsEndAfterSteps`). Small objects do not count
+here: those left have come through minor collections, and are as likely what the
+host has loaded as what the turn has let go of (`TestCollectedAsTurnsEnd`,
+`TestTurnLeavesNoLargeGarbage`).
 
 **All heaps of a process together keep 128 MB for large objects to come**
 (`warmOver`). What each keeps goes back by itself only seconds later ([Reserving
