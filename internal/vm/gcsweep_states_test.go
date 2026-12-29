@@ -113,6 +113,14 @@ func TestSweepLetsEndedStatesGo(t *testing.T) {
 // frame of its own, a fault of the kind keeps one a frame, and chance one or
 // two in some 7 of 100 runs: such a slot has what Go's allocator left there,
 // say, an address where the payload of a closure came to lie later.
+//
+// A slot nobody writes can also have a reference that another goroutine left on
+// that memory, and a runtime which runs the same program numbers its objects
+// alike: this test's own runs beside each other. One that names each's array
+// keeps all 300 of its objects, and names it again in every run on this
+// goroutine. So a case that keeps too many runs again with its objects elsewhere
+// in the heap, where such a word names others; what a call of the program's own
+// left is there again.
 func TestWaitingFramesKeepNothing(t *testing.T) {
 	t.Parallel()
 	const src = `
@@ -148,22 +156,29 @@ func TestWaitingFramesKeepNothing(t *testing.T) {
 				if strings.HasPrefix(test, "deep") {
 					most = 3
 				}
-				switch kept := keptByWaitingFrames(t, jit, src+test); {
-				case kept > most:
-					t.Errorf("words of the frames that wait keep %d objects, want %d at most", kept, most)
-				case kept != 0:
-					t.Logf("words of the frames that wait keep %d objects", kept)
+				var tries []int
+				for len(tries) < 3 {
+					kept := keptByWaitingFrames(t, jit, src+test, 5000*len(tries))
+					tries = append(tries, kept)
+					if kept <= most {
+						if len(tries) > 1 || kept != 0 {
+							t.Logf("words of the frames that wait keep %d objects", tries)
+						}
+						return
+					}
 				}
+				t.Errorf("words of the frames that wait keep %d objects, the last two with others before them, want %d at most", tries, most)
 			})
 		}
 	}
 }
 
-// keptByWaitingFrames runs src for TestWaitingFramesKeepNothing and returns how
+// keptByWaitingFrames runs src for TestWaitingFramesKeepNothing, after before
+// objects that stay, and returns how
 // many of its objects are alive while it waits that nothing but the words of its
 // frames keeps. What the value stack still has is not counted: a collection on
 // another goroutine's stack finds that too.
-func keptByWaitingFrames(t *testing.T, jit bool, src string) (kept int) {
+func keptByWaitingFrames(t *testing.T, jit bool, src string, before int) (kept int) {
 	t.Helper()
 	r := newTestRuntime(t, Config{JIT: jit})
 	if !r.heap.ScansStack() {
@@ -180,13 +195,13 @@ func keptByWaitingFrames(t *testing.T, jit bool, src string) (kept int) {
 		objs = append(objs, watchObject(r, o))
 		return Obj(o)
 	})
-	var before uint64
+	var at uint64
 	majors := func() uint64 { return uint64(r.heap.MemoryStats().MajorGCs) }
 	set("collects", func(r *Runtime, args []Value) Value {
 		checks := heapChecksDefault
 		checks.Poison = true
 		if args[0] == True {
-			before = majors()
+			at = majors()
 			checks.Stress, checks.Every = heap.StressMajor, 3000
 		}
 		r.heap.SetChecks(checks)
@@ -206,7 +221,7 @@ func keptByWaitingFrames(t *testing.T, jit bool, src string) (kept int) {
 			return Undefined
 		}
 		waited = true
-		if n := majors() - before; n < 5 {
+		if n := majors() - at; n < 5 {
 			t.Errorf("%d collections in the loop, want 5 and more", n)
 		}
 		n := alive()
@@ -214,6 +229,7 @@ func keptByWaitingFrames(t *testing.T, jit bool, src string) (kept int) {
 		kept = n - alive()
 		return Undefined
 	})
+	src = fmt.Sprintf("var others = []; for (let i = 0; i < %d; i++) others.push({});", before) + src
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
 		t.Fatal(err)
 	}

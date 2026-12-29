@@ -108,7 +108,9 @@ func TestJITRestPoolAtMinor(t *testing.T) {
 		t.Fatal(err)
 	}
 	filled := 0
-	for range 200 {
+	// Where each safepoint collects, a pool is found filled in one turn of
+	// twenty, or of fewer: until one is.
+	for n := 0; n < 200 || filled == 0 && n < 5000; n++ {
 		// So that the layout is old, and no record of what is new.
 		r.heap.CollectMinor()
 		if got, want := stressRun(t, r, "rests(3)"), "a,c,d14"; got != want {

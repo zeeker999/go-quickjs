@@ -613,9 +613,18 @@ func TestJITCallFeedbackGenericMet(t *testing.T) {
 		t.Fatal("run has no call")
 	}
 	fb := jitCallFeedOf(cl, int(cl.reg.rc.Code[call].C()))
-	if fb.flags != jitFeedGeneric || fb.n != 2 || fb.entries[0].cl != jitGlobalClosureForTest(r, "f1") || fb.entries[1].cl != jitGlobalClosureForTest(r, "f2") {
+	if fb.flags != jitFeedGeneric || fb.n != 2 || !jitFeedOfPair(r, fb, "f1", "f2") {
 		t.Errorf("run's call: flags %#x, %d targets; want generic, f1 and f2", fb.flags, fb.n)
 	}
+}
+
+// jitFeedOfPair reports whether the first two targets of fb are the functions of
+// the names a and b, in either order: a site's first callee is noted where the
+// next one takes its place in the site's cache, so that a collection between the
+// two, which lets go of the cache, has it noted at its second call.
+func jitFeedOfPair(r *Runtime, fb jitCallFeedView, a, b string) bool {
+	x, y := jitGlobalClosureForTest(r, a), jitGlobalClosureForTest(r, b)
+	return fb.entries[0].cl == x && fb.entries[1].cl == y || fb.entries[0].cl == y && fb.entries[1].cl == x
 }
 
 // TestJITCallFeedbackThrough: a call through Function.prototype.call notes
@@ -656,8 +665,7 @@ func TestJITCallFeedbackThrough(t *testing.T) {
 		t.Fatal("run has no call")
 	}
 	fb := jitCallFeedOf(cl, int(cl.reg.rc.Code[call].C()))
-	if fb.flags != jitFeedGeneric || fb.n != 2 || !fb.entries[0].via || !fb.entries[1].via ||
-		fb.entries[0].cl != jitGlobalClosureForTest(r, "f1") || fb.entries[1].cl != jitGlobalClosureForTest(r, "f2") {
+	if fb.flags != jitFeedGeneric || fb.n != 2 || !fb.entries[0].via || !fb.entries[1].via || !jitFeedOfPair(r, fb, "f1", "f2") {
 		t.Errorf("run's call: flags %#x, %d targets %+v; want generic, f1 and f2 through call", fb.flags, fb.n, fb.entries[:fb.n])
 	}
 }
