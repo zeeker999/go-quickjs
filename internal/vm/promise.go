@@ -85,8 +85,13 @@ func (r *Runtime) awaitPromise(p Object, g *generator, k awaitKind) {
 		return
 	}
 	if pd.state == promisePending {
-		// Written where it is (newJob).
-		pd.reactions = append(pd.reactions, reaction{})
+		// Written where it is (newJob). Most promises have the one, whose room is
+		// made with no call to grow a list.
+		if pd.reactions == nil {
+			pd.reactions = new([1]reaction)[:]
+		} else {
+			pd.reactions = append(pd.reactions, reaction{})
+		}
 		rc := &pd.reactions[len(pd.reactions)-1]
 		rc.ctx, rc.gen, rc.resume = r.asyncCtx, g, k
 		r.heap.ObjectBarrier(heap.Ref(p))
