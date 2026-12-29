@@ -123,6 +123,44 @@ func TestPromiseConstructorHoldsItsPromise(t *testing.T) {
 	}
 }
 
+// TestUseKeepsVariables: whatever collects between BeginUse and EndUse -- a script
+// run there, a job, a call -- finds what the caller holds in variables, and
+// afterwards a collection with nothing running reads no stack.
+func TestUseKeepsVariables(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: kind, Every: 1, Poison: true}}})
+		if !r.heap.ScansStack() {
+			t.Skip("no collection is made there where the goroutine's stack is not read")
+		}
+		script := compileForTest(t, "Promise.resolve().then(() => 1); [1, 2].map(x => ({x})).length")
+		func() {
+			r.BeginUse()
+			defer r.EndUse()
+			for i := range 20 {
+				text := fmt.Sprint("held in a use ", i)
+				s := Str(r.newString(text))
+				before := r.heap.MemoryStats()
+				if _, err := r.Run(script); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.DrainJobs(); err != nil {
+					t.Fatal(err)
+				}
+				if after := r.heap.MemoryStats(); after.MinorGCs+after.MajorGCs == before.MinorGCs+before.MajorGCs {
+					t.Fatal("no collection was made: the test tests nothing")
+				}
+				if got := r.StrCopyGo(s.String()); got != text {
+					t.Fatalf("the string held in a variable is %q, want %q", got, text)
+				}
+			}
+		}()
+		if r.uses != 0 || r.heap.InFrame() {
+			t.Errorf("%d uses under way after the last, and a stack to read: %v", r.uses, r.heap.InFrame())
+		}
+	}
+}
+
 // TestCallFromGoKeepsVariables: a call of a built-in that Go makes with no frame
 // running may collect, and what the caller holds in variables, as the standard
 // library does while it asks for a property's getter, is found on the

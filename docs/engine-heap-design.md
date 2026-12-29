@@ -1413,7 +1413,8 @@ the scan: such code holds the value itself too, or a handle, or copies.
 - **When.** While a frame runs, or a call is made from Go whose frame is not
   there yet (`Heap.InFrame`, `callSafepoint`): the standard library's code that
   calls a built-in with no script running has references in variables too
-  (`TestCallFromGoKeepsVariables`). A job loop at rest has nothing there.
+  (`TestCallFromGoKeepsVariables`). And between `BeginUse` and `EndUse`, whatever
+  collects there (`TestUseKeepsVariables`). A job loop at rest has nothing there.
 - **A minor collection** looks for young objects alone. The part of the stack
   that is, word for word, what the last collection read has only old ones,
   and is compared and not looked up. A place where no object was is looked at

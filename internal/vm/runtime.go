@@ -592,6 +592,9 @@ type runtimeTail struct {
 	// there yet (callSafepoint).
 	atCall     bool
 	askedPolls int
+	// uses counts the BeginUse under way, whose callers may hold references in
+	// variables while no frame runs.
+	uses int
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

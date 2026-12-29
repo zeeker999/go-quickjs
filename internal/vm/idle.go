@@ -151,15 +151,17 @@ func (r *Runtime) idleBroke(tell bool) {
 func (r *Runtime) giveUp() { r.idle.use.Store(useNone) }
 
 // BeginUse is for a call of the host's that only reads the runtime, or writes what
-// a collection reads, and runs no script: less than EnterEntry, which it may be
-// under or over. A built-in that it calls may collect (callSafepoint). EndUse is to
-// follow it. What the caller has read of a public value
-// before has to have its root until this has returned.
+// a collection reads, and runs no script of its own: less than EnterEntry, which it
+// may be under or over. Until EndUse, which is to follow it, its caller may hold
+// references in variables: no idle collection comes, and whichever comes otherwise,
+// with what it calls, reads the goroutine's stack (Heap.InFrame). What the caller
+// has read of a public value before has to have its root until this has returned.
 func (r *Runtime) BeginUse() {
 	if r.entryDepth == 0 {
 		r.take()
 	}
 	r.entryDepth++
+	r.uses++
 }
 
 // BeginClose is BeginUse for the call that closes the runtime.
@@ -168,10 +170,12 @@ func (r *Runtime) BeginClose() {
 		r.takeToClose()
 	}
 	r.entryDepth++
+	r.uses++
 }
 
 // EndUse is the end of what BeginUse or BeginClose began.
 func (r *Runtime) EndUse() {
+	r.uses--
 	if r.entryDepth--; r.entryDepth == 0 {
 		if r.releaseDue {
 			r.releaseClosed()
