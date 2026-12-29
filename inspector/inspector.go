@@ -117,14 +117,16 @@ type Target struct {
 	detached bool
 
 	// What follows is the runtime goroutine's.
-	pause      *vm.DebugPause
-	pauseSeq   int
-	resume     vm.StepAction
-	resumed    bool
-	conditions map[int]string
-	owner      map[int]*session
-	skipAll    bool
-	released   bool
+	pause         *vm.DebugPause
+	pauseSeq      int
+	resume        vm.StepAction
+	resumed       bool
+	conditions    map[int]string
+	owner         map[int]*session
+	skipAll       bool
+	released      bool
+	samplingOwner *session
+	trackingOwner *session
 	// breakOnStart says the next pause is the one WaitForDebugger asked
 	// for, which Node calls so.
 	breakOnStart bool
@@ -181,6 +183,14 @@ func (t *Target) Detach() {
 		t.vm.SetDebugHandler(nil)
 		for id := range t.owner {
 			t.vm.RemoveBreakpoint(id)
+		}
+		if t.samplingOwner != nil {
+			t.vm.StopHeapSampling()
+			t.samplingOwner = nil
+		}
+		if t.trackingOwner != nil {
+			t.vm.StopHeapTracking()
+			t.trackingOwner = nil
 		}
 		t.owner = map[int]*session{}
 		t.released = true
@@ -410,6 +420,7 @@ func (t *Target) drop(c *session) {
 				delete(t.conditions, id)
 			}
 		}
+		c.releaseHeapProfiler()
 		c.gone = true
 		c.release()
 	})
@@ -427,11 +438,14 @@ type session struct {
 	t    *Target
 	conn *wsproto.Conn
 	// What follows is the runtime goroutine's.
-	gone            bool
-	runtimeEnabled  bool
-	debuggerEnabled bool
-	objects         map[string]*remote
-	nextObject      int
+	gone                bool
+	runtimeEnabled      bool
+	debuggerEnabled     bool
+	heapProfilerEnabled bool
+	samplingOwner       bool
+	trackingOwner       bool
+	objects             map[string]*remote
+	nextObject          int
 	// release ends the hold on the objects, which are the client's until it
 	// lets go of them or goes.
 	release func()

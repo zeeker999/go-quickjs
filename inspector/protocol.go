@@ -67,7 +67,8 @@ func (c *session) dispatch(method string, raw json.RawMessage) (any, error) {
 	case "Runtime.getIsolateId":
 		return map[string]any{"id": t.id}, nil
 	case "Runtime.getHeapUsage":
-		return map[string]any{"usedSize": 0, "totalSize": 0}, nil
+		used, total := v.HeapUsage()
+		return map[string]any{"usedSize": used, "totalSize": total}, nil
 	case "Runtime.discardConsoleEntries", "Runtime.setAsyncCallStackDepth",
 		"Runtime.setMaxCallStackSizeToCapture", "Runtime.setCustomObjectFormatterEnabled":
 		return nil, nil
@@ -164,7 +165,7 @@ func (c *session) dispatch(method string, raw json.RawMessage) (any, error) {
 		return nil, nil
 
 	// --- What clients ask of Node, which there is nothing to say to -------
-	case "Profiler.enable", "Profiler.disable", "HeapProfiler.enable", "HeapProfiler.disable",
+	case "Profiler.enable", "Profiler.disable",
 		"Console.enable", "Console.disable", "Log.enable", "Log.disable",
 		"NodeRuntime.enable", "NodeRuntime.disable", "NodeRuntime.notifyWhenWaitingForDisconnect",
 		"NodeWorker.enable", "NodeWorker.disable", "Target.setAutoAttach", "Target.setDiscoverTargets",
@@ -174,42 +175,53 @@ func (c *session) dispatch(method string, raw json.RawMessage) (any, error) {
 		return map[string]any{"domains": []any{
 			map[string]string{"name": "Runtime", "version": "1.3"},
 			map[string]string{"name": "Debugger", "version": "1.3"},
+			map[string]string{"name": "HeapProfiler", "version": "1.3"},
 		}}, nil
 	}
-	if strings.HasPrefix(method, "Profiler.") || strings.HasPrefix(method, "HeapProfiler.") {
-		// Profiling is out of scope: a host profiles with Go's own tools.
-		return nil, errorf("go-quickjs does not profile scripts through the inspector; profile the host with Go's pprof")
+	if strings.HasPrefix(method, "HeapProfiler.") {
+		if res, err, ok := c.handleHeapProfiler(method, p); ok {
+			return res, err
+		}
+	}
+	if strings.HasPrefix(method, "Profiler.") {
+		// CPU profiling is out of scope: a host profiles with Go's own tools.
+		return nil, errorf("go-quickjs does not profile CPU through the inspector; profile the host with Go's pprof")
 	}
 	return nil, &protocolError{-32601, "'" + method + "' wasn't found"}
 }
 
 // params are every request's, the ones it has set.
 type params struct {
-	Expression    string          `json:"expression"`
-	ObjectGroup   string          `json:"objectGroup"`
-	ReturnByValue bool            `json:"returnByValue"`
-	ObjectID      string          `json:"objectId"`
-	OwnProperties bool            `json:"ownProperties"`
-	AccessorsOnly bool            `json:"accessorPropertiesOnly"`
-	FunctionDecl  string          `json:"functionDeclaration"`
-	Arguments     []callArgument  `json:"arguments"`
-	LineNumber    int             `json:"lineNumber"`
-	ColumnNumber  int             `json:"columnNumber"`
-	URL           string          `json:"url"`
-	URLRegex      string          `json:"urlRegex"`
-	Condition     string          `json:"condition"`
-	Location      locationParam   `json:"location"`
-	Start         locationParam   `json:"start"`
-	End           *locationParam  `json:"end"`
-	BreakpointID  string          `json:"breakpointId"`
-	ScriptID      string          `json:"scriptId"`
-	State         string          `json:"state"`
-	CallFrameID   string          `json:"callFrameId"`
-	VariableName  string          `json:"variableName"`
-	NewValue      callArgument    `json:"newValue"`
-	Active        bool            `json:"active"`
-	Skip          bool            `json:"skip"`
-	Extra         json.RawMessage `json:"-"`
+	Expression                       string          `json:"expression"`
+	ObjectGroup                      string          `json:"objectGroup"`
+	ReturnByValue                    bool            `json:"returnByValue"`
+	ObjectID                         string          `json:"objectId"`
+	OwnProperties                    bool            `json:"ownProperties"`
+	AccessorsOnly                    bool            `json:"accessorPropertiesOnly"`
+	FunctionDecl                     string          `json:"functionDeclaration"`
+	Arguments                        []callArgument  `json:"arguments"`
+	LineNumber                       int             `json:"lineNumber"`
+	ColumnNumber                     int             `json:"columnNumber"`
+	URL                              string          `json:"url"`
+	URLRegex                         string          `json:"urlRegex"`
+	Condition                        string          `json:"condition"`
+	Location                         locationParam   `json:"location"`
+	Start                            locationParam   `json:"start"`
+	End                              *locationParam  `json:"end"`
+	BreakpointID                     string          `json:"breakpointId"`
+	ScriptID                         string          `json:"scriptId"`
+	State                            string          `json:"state"`
+	CallFrameID                      string          `json:"callFrameId"`
+	VariableName                     string          `json:"variableName"`
+	NewValue                         callArgument    `json:"newValue"`
+	Active                           bool            `json:"active"`
+	Skip                             bool            `json:"skip"`
+	SamplingInterval                 float64         `json:"samplingInterval"`
+	IncludeObjectsCollectedByMajorGC bool            `json:"includeObjectsCollectedByMajorGC"`
+	IncludeObjectsCollectedByMinorGC bool            `json:"includeObjectsCollectedByMinorGC"`
+	ReportProgress                   bool            `json:"reportProgress"`
+	TrackAllocations                 bool            `json:"trackAllocations"`
+	Extra                            json.RawMessage `json:"-"`
 }
 
 type locationParam struct {
