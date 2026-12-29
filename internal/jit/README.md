@@ -821,7 +821,11 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
 - the operators that met BigInts at a guard's failure or a generic one's
   host exit (`BigInt`, `BigIntWide`, `jitRegBigIntSeen`,
   `jitRegBigIntExit`, `jitBigIntNote`), which the next
-  compiles make natively or call Go for (see [BigInts](#bigints)); and,
+  compiles make natively or call Go for (see [BigInts](#bigints)). The
+  operands are read as the exit left them (`jitRegOperand`): a captured
+  variable that a comparison reads from its cell, and one the program had in
+  a scratch slot, which no exit writes back, is not known, and taken for a
+  BigInt where the other is one. And,
   for the first compile, those the register interpreter made in Go -- its
   slow paths', which make every operator on BigInts the native handlers
   do not: division, remainder, powers, shifts, bitwise operators, those
