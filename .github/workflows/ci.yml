@@ -29,7 +29,7 @@ concurrency:
 # same Go and runner, not a job of its own -- vet, the loop hoists and the
 # fuzzing one job, the race detector with the portability builds, the 386
 # spec scripts with the newest Go's tests, the WebAssembly spec with the
-# JIT's test262 -- and the run is 35 jobs, those past 20 starting when the
+# JIT's test262 -- and the run is 37 jobs, those past 20 starting when the
 # first end, after 5 to 18 minutes, in no order of the file's: one of 34
 # minutes once began after 12. So the shorter jobs, of less than 18 minutes
 # but on macOS, ask for their machines after the long ones, by needing the
@@ -822,10 +822,16 @@ jobs:
           - build: interpreter
             tags: ""
           - build: JIT
-            shard: 1/2
+            shard: 1/4
             tags: quickjs_jit
           - build: JIT
-            shard: 2/2
+            shard: 2/4
+            tags: quickjs_jit
+          - build: JIT
+            shard: 3/4
+            tags: quickjs_jit
+          - build: JIT
+            shard: 4/4
             tags: quickjs_jit
           - build: JIT, small nursery
             shard: 1/3
