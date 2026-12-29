@@ -537,11 +537,14 @@ type runtimeTail struct {
 	// cleanup goroutine: once Go collects the unreferenced canary, Value()
 	// reads nil and PollGoGC frees the slots of what the host has dropped.
 	goGCCanary weak.Pointer[[4]uint64]
-	// activeJobs roots currently-executing jobs
+	// jobNow is the job under way, or nil, and those that wait for its end
+	// after it (job.next): roots
 	// while they are off the microtask queue or suspended on the Go stack.
-	activeJobs []*job
-	// freeJobs are jobs that have run, zero, for newJob.
-	freeJobs []*job
+	jobNow *job
+	// freeJobs are jobs that have run, zero but for next, for newJob: nFreeJobs
+	// of them.
+	freeJobs  *job
+	nFreeJobs int
 
 	// young are the functions' caches the next minor collection looks
 	// through (youngCaches).

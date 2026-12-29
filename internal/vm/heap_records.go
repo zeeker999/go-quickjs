@@ -952,8 +952,8 @@ func (r *Runtime) visitedWhole(record func(heap.RecordTable, uint32), payload fu
 			payload(g)
 		}
 	}
-	for _, j := range r.activeJobs {
-		if j != nil && j.gen != nil {
+	for j := r.jobNow; j != nil; j = j.next {
+		if j.gen != nil {
 			payload(j.gen)
 		}
 	}
@@ -1167,10 +1167,8 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	for i := r.jobHead; i < len(r.microtasks); i++ {
 		traceJob(r.microtasks[i])
 	}
-	for _, j := range r.activeJobs {
-		if j != nil {
-			traceJob(j)
-		}
+	for j := r.jobNow; j != nil; j = j.next {
+		traceJob(j)
 	}
 	v.VisitValue(r.asyncCtx.HeapValue())
 	for _, o := range r.joining {
