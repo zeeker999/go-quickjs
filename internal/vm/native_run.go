@@ -388,6 +388,14 @@ func (r *Runtime) nativeRestart(st *regState, ctx *nativeCtx) bool {
 	}
 	rc := r.regRestart
 	r.regRestart = nil
+	f := st.f
+	st.err = nil
+	st.c, st.cl = rc, f.cl
+	st.wb = f.base - int(rc.locals)
+	st.regs = regWindow(r.stack, st.wb)
+	nativeSetTop(ctx, uintptr(unsafe.Pointer(st.regs)), f, rc)
+	ctx.ip = uintptr(rc.code)
+	ctx.top, ctx.topOK = st, 1
 	if r.interruptCounter--; r.interruptCounter <= 0 {
 		if err := r.checkInterruptNow(); err != nil {
 			st.err = err
@@ -398,14 +406,6 @@ func (r *Runtime) nativeRestart(st *regState, ctx *nativeCtx) bool {
 		st.err = r.stopped
 		return false
 	}
-	f := st.f
-	st.err = nil
-	st.c, st.cl = rc, f.cl
-	st.wb = f.base - int(rc.locals)
-	st.regs = regWindow(r.stack, st.wb)
-	nativeSetTop(ctx, uintptr(unsafe.Pointer(st.regs)), f, rc)
-	ctx.ip = uintptr(rc.code)
-	ctx.top, ctx.topOK = st, 1
 	r.safepointGC()
 	return true
 }
@@ -430,6 +430,14 @@ func (r *Runtime) nativeRestartJIT(f *frame) bool {
 func (r *Runtime) nativeRestartDeep(s *regState, ctx *nativeCtx) bool {
 	rc := r.regRestart
 	r.regRestart = nil
+	f := s.f
+	s.err = nil
+	s.c, s.cl = rc, f.cl
+	s.wb = f.base - int(rc.locals)
+	s.regs = regWindow(r.stack, s.wb)
+	nativeSetTop(ctx, uintptr(unsafe.Pointer(s.regs)), f, rc)
+	ctx.ip = uintptr(rc.code)
+	ctx.top, ctx.topOK = s, 1
 	if r.interruptCounter--; r.interruptCounter <= 0 {
 		if err := r.checkInterruptNow(); err != nil {
 			s.err = err
@@ -440,14 +448,6 @@ func (r *Runtime) nativeRestartDeep(s *regState, ctx *nativeCtx) bool {
 		s.err = r.stopped
 		return false
 	}
-	f := s.f
-	s.err = nil
-	s.c, s.cl = rc, f.cl
-	s.wb = f.base - int(rc.locals)
-	s.regs = regWindow(r.stack, s.wb)
-	nativeSetTop(ctx, uintptr(unsafe.Pointer(s.regs)), f, rc)
-	ctx.ip = uintptr(rc.code)
-	ctx.top, ctx.topOK = s, 1
 	r.safepointGC()
 	return true
 }
