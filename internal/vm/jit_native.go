@@ -18,6 +18,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 // Native code made from register code (docs/register-interpreter.md,
@@ -839,8 +840,8 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	}()
 	s.compileBegin()
 	defer s.compileEnd()
-	from := time.Now()
-	defer func() { e.took += time.Since(from) }()
+	from := spanclock.Now()
+	defer func() { e.took += spanclock.Now() - from }()
 	if t := mir.Timing; t != nil {
 		t.Start()
 	}

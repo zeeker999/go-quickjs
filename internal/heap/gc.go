@@ -1453,7 +1453,7 @@ func (h *Heap) collectMinor() {
 
 	if h.rememberedDue() {
 		Ran.Remembered.Add(1)
-		start := time.Now()
+		start := h.spanNow()
 		if l := h.Unremembered(); len(l) != 0 {
 			lost.note(l)
 			panic("heap: before a minor collection " + l[0])
@@ -1688,7 +1688,7 @@ func (h *Heap) collectMinor() {
 	// Check major growth trigger: bytesInUse >= nextMajor().
 	forGo := h.goCycleNear()
 	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() || h.stepsTest() {
-		if h.inStepsAfter(h.stepNow().Sub(h.steps.began)) {
+		if h.inStepsAfter(h.stepNow() - h.steps.began) {
 			h.openMark()
 			h.steps.goNear = forGo
 			h.firstStep()
@@ -1947,7 +1947,7 @@ func (h *Heap) collectMajor() {
 	h.reconcileConsumed()
 	wasInUse := h.inUse() + h.smallAllocSinceGC
 	h.busy = true
-	startTime, began := time.Now(), h.stepNow()
+	startTime, began := h.spanNow(), h.stepNow()
 
 	// Detach active bump/overflow cursors.
 	h.curBlock = nil
@@ -1972,11 +1972,11 @@ func (h *Heap) collectMajor() {
 		h.unmarkAll()
 	}
 	h.markAll(v)
-	marked := h.stepNow().Sub(began)
+	marked := h.stepNow() - began
 	if inSteps {
 		marked += h.steps.spent
 		if h.lists() {
-			start := time.Now()
+			start := h.spanNow()
 			h.checkSteps()
 			h.notCounted(start)
 		}
@@ -2144,11 +2144,11 @@ func (h *Heap) collectMajor() {
 	h.majorDue, h.markDue, h.quietDue = false, false, false
 	h.stats.MajorGCs++
 	h.majorEnd = time.Now()
-	h.majorTook = h.majorEnd.Sub(startTime)
+	h.majorTook = h.spanNow() - startTime
 	// One that took unusually long, since the machine had other work, is not
 	// believed at once. One that took no time by a coarse clock says nothing: twice
-	// what it took would be nothing for good. A turn's end makes one at a stroke (turnLarge), which takes
-	// about as long as all the steps of a mark and its end.
+	// what it took would be nothing for good. A turn's end makes one at a stroke
+	// (turnLarge), which takes about as long as all the steps of a mark and its end.
 	all := h.majorTook
 	if inSteps {
 		all += h.steps.spent
@@ -2162,7 +2162,7 @@ func (h *Heap) collectMajor() {
 		h.turnMajor = false
 		h.turnTime -= h.majorTook
 	}
-	rest := h.stepNow().Sub(began) - marked
+	rest := h.stepNow() - began - marked
 	if h.steps.last = inSteps; inSteps {
 		rest += h.steps.spent
 	}

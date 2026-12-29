@@ -96,12 +96,12 @@ func (h *Heap) CollectIdle(most time.Duration) (more bool) {
 	}
 	m.byIdle = true // a script's own, too
 	behind := m.alloc
-	if h.stepOn(most - h.stepNow().Sub(start)) {
+	if h.stepOn(most - (h.stepNow() - start)) {
 		h.lastStep()
 		return behind > idleBehind
 	}
 	m.ended = h.stepNow()
-	m.took = m.ended.Sub(start)
+	m.took = m.ended - start
 	return true
 }
 

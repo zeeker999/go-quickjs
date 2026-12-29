@@ -462,7 +462,7 @@ func TestStepsEndWhereMemoryIsShort(t *testing.T) {
 		h.openMark()
 		h.steps.rounds = 0
 		short(h)
-		h.steps.began = time.Now()
+		h.steps.began = h.stepNow()
 		h.afterMinor()
 		if s := h.Steps(); (s.Hurried == 1) != (name != "nothing") || s.Hurried == 1 && h.steps.on {
 			t.Errorf("%s: the mark is open %v, %+v", name, h.steps.on, s)

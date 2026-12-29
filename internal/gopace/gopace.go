@@ -61,6 +61,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 const (
@@ -310,7 +312,7 @@ func (h *Heap) settle() bool {
 	metrics.Read(r)
 	total, rel := r[4].Value.Uint64(), r[5].Value.Uint64()
 	g := figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
-		total - min(total, rel), r[6].Value.Uint64(), time.Now().UnixNano() < rested.Load()}
+		total - min(total, rel), r[6].Value.Uint64(), int64(spanclock.Now()) < rested.Load()}
 	pace.held, pace.grown, pace.all = 0, 0, 0
 	for _, o := range pace.heaps {
 		n := o.holds.Load()
@@ -453,10 +455,10 @@ func start(gc, done func()) bool {
 	asked.Store(cycles[0].Value.Uint64())
 	go func() {
 		defer collecting.Add(-1)
-		start := time.Now()
+		start := spanclock.Now()
 		gc()
-		end := time.Now()
-		rested.Store(end.Add(end.Sub(start)).UnixNano())
+		end := spanclock.Now()
+		rested.Store(int64(end + (end - start)))
 		if done != nil {
 			done()
 		}
@@ -473,7 +475,7 @@ func Collecting() bool { return collecting.Load() != 0 }
 // script -- each span had waited for the ten milliseconds a goroutine may run,
 // and dropped runtimes by the hundred for the end of it.
 func helpSweep() {
-	for start := time.Now(); Collecting() && time.Since(start) < time.Millisecond; {
+	for start := spanclock.Now(); Collecting() && spanclock.Now()-start < time.Millisecond; {
 		runtime.Gosched()
 	}
 }

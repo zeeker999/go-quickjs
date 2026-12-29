@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 // A major collection in steps (Config.Steps): its mark is spread over the minor
@@ -62,7 +63,7 @@ type stepMark struct {
 	goNear               bool          // or for one that is near (goCycleNear)
 	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
 	goLive               uint64        // what Go's last cycle before it was opened had found alive
-	began, ended         time.Time     // the last minor collection with a step after it
+	began, ended         time.Duration // the last minor collection with a step after it, by stepNow
 	took                 time.Duration // and how long the two took
 	spent                time.Duration // in steps, which marked
 	before, round        time.Duration // spent as the roots were last read, and what the round before that took
@@ -291,11 +292,11 @@ func (h *Heap) firstStep() {
 	if m.hold || h.cfg.Steps.Every != 0 {
 		return
 	}
-	if left := m.pace.cap - h.stepNow().Sub(m.began); left >= stepLeast && h.stepOn(left) {
+	if left := m.pace.cap - (h.stepNow() - m.began); left >= stepLeast && h.stepOn(left) {
 		h.lastStep()
 	}
 	m.ended = h.stepNow()
-	m.took = m.ended.Sub(m.began)
+	m.took = m.ended - m.began
 }
 
 // stepRoots puts what is alive by itself on the open mark's list, and at the end
@@ -317,7 +318,7 @@ func (h *Heap) stepRoots() {
 	h.stepLoose(v)
 	h.endStep(v)
 	h.busy = false
-	h.steps.spent += h.stepNow().Sub(start)
+	h.steps.spent += h.stepNow() - start
 }
 
 // markRoots visits what is alive by itself, but for what the goroutine's stack
@@ -441,7 +442,7 @@ func (h *Heap) step(most time.Duration) {
 			break
 		}
 		if test == 0 && did >= stepObjects {
-			if did = 0; h.stepNow().Sub(start) >= most {
+			if did = 0; h.stepNow()-start >= most {
 				break
 			}
 		}
@@ -449,11 +450,11 @@ func (h *Heap) step(most time.Duration) {
 	h.stepLoose(v)
 	h.endStep(v)
 	h.busy = false
-	m.spent += h.stepNow().Sub(start)
+	m.spent += h.stepNow() - start
 	if h.lists() {
 		// Each look is over the whole heap: a long run has ever fewer.
 		if m.looks++; m.looks < 2*stepLooks || m.looks%(m.looks/stepLooks) == 0 {
-			defer h.notCounted(time.Now())
+			defer h.notCounted(h.spanNow())
 			h.checkStep()
 		}
 	}
@@ -588,7 +589,7 @@ func (h *Heap) afterMinor() {
 	if m.alloc > m.pace.allow && m.pace.over > m.pace.cap {
 		m.stats.Over++
 	}
-	minor := h.stepNow().Sub(m.began)
+	minor := h.stepNow() - m.began
 	most := m.pace.step(m.alloc, m.liveBytes, m.spent, minor)
 	if m.cycled {
 		m.cycled, most = false, max(most, m.pace.afterCycle(minor))
@@ -597,7 +598,7 @@ func (h *Heap) afterMinor() {
 		h.lastStep()
 	}
 	m.ended = h.stepNow()
-	m.took = m.ended.Sub(m.began)
+	m.took = m.ended - m.began
 }
 
 // grewBy is by how much the heap, with was in use now, has grown since the mark
@@ -612,7 +613,7 @@ func (m *stepMark) grewBy(was uint64) uint64 { return was - min(was, m.from) }
 func (h *Heap) stepOn(most time.Duration) bool {
 	m, test, start := &h.steps, h.cfg.Steps.Every != 0, h.stepNow()
 	for !m.ready {
-		h.step(most - h.stepNow().Sub(start))
+		h.step(most - (h.stepNow() - start))
 		if m.marksLeft() {
 			return false
 		}
@@ -626,18 +627,18 @@ func (h *Heap) stepOn(most time.Duration) bool {
 		m.rounds++
 		m.round, m.before = took, m.spent
 		h.stepRoots()
-		if test || h.stepNow().Sub(start) >= most {
+		if test || h.stepNow()-start >= most {
 			return false
 		}
 	}
 	if !m.ahead {
 		m.looking = true
-		m.ahead = h.lookAhead(most - h.stepNow().Sub(start))
+		m.ahead = h.lookAhead(most - (h.stepNow() - start))
 		if !m.ahead || test || m.marksLeft() {
 			return false
 		}
 	}
-	if !m.ready && !test && h.stepNow().Sub(start) >= most/2 {
+	if !m.ready && !test && h.stepNow()-start >= most/2 {
 		m.ready = true // the last step has the next pause to itself
 		return false
 	}
@@ -653,10 +654,22 @@ func (m *stepMark) goGrew() bool {
 // stepNow is the time the steps go by. It stands still while a heap that is
 // checked looks at all it has, which would else have its steps be short, late and
 // many, and its marks open for longer than a script's.
-func (h *Heap) stepNow() time.Time { return time.Now().Add(-h.steps.checking) }
+//
+// Go's own clock would not do on Windows, where it may stand for 15 ms: a step
+// would not know that its time is up, and what a collection takes, by which much
+// goes, would be read as nothing.
+func (h *Heap) stepNow() time.Duration { return h.spanNow() - h.steps.checking }
 
-// notCounted ends a check that began at start.
-func (h *Heap) notCounted(start time.Time) { h.steps.checking += time.Since(start) }
+// spanNow is the clock of short spans.
+func (h *Heap) spanNow() time.Duration {
+	if hooks := h.cage.hooks; hooks != nil && hooks.Clock != nil {
+		return hooks.Clock()
+	}
+	return spanclock.Now()
+}
+
+// notCounted ends a check that began at start, by spanNow.
+func (h *Heap) notCounted(start time.Duration) { h.steps.checking += h.spanNow() - start }
 
 // stepDue reports whether a step may be made between two turns of the host's,
 // which need not allocate: once four times as long has passed as the last took,
@@ -665,7 +678,7 @@ func (h *Heap) notCounted(start time.Time) { h.steps.checking += time.Since(star
 // not to make its steps, nor its end.
 func (h *Heap) stepDue() bool {
 	m := &h.steps
-	return m.on && !m.byIdle && h.cfg.Steps.Every == 0 && (m.cycled || h.stepNow().Sub(m.ended) >= 4*m.took)
+	return m.on && !m.byIdle && h.cfg.Steps.Every == 0 && (m.cycled || h.stepNow()-m.ended >= 4*m.took)
 }
 
 // openedFor has a major collection that is due, but which nobody waits for, be

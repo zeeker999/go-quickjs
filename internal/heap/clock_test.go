@@ -1,0 +1,161 @@
+package heap
+
+import (
+	"testing"
+	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+)
+
+// costHeap is a heap of a list of objects that a test makes longer or shorter.
+type costHeap struct {
+	*Heap
+	t    *testing.T
+	arrs []Ref
+}
+
+func newCostHeap(t *testing.T, steps bool, clock func() time.Duration) *costHeap {
+	t.Helper()
+	h, err := New(Config{MinorTrigger: 1 << 30, MajorMinBytes: 1 << 30, Steps: StepMode{On: steps}, Hooks: &ReserveHooks{Clock: clock}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	c := &costHeap{Heap: h, t: t}
+	h.TraceRoots = func(v *Visitor) {
+		for _, r := range c.arrs {
+			v.VisitRef(r)
+		}
+	}
+	return c
+}
+
+// size has the heap hold n arrays of a thousand objects.
+func (c *costHeap) size(n int) {
+	c.t.Helper()
+	c.arrs = c.arrs[:min(n, len(c.arrs))]
+	for len(c.arrs) < n {
+		arr, err := c.AllocValueArray(KindValueArray, 1000)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		c.arrs = append(c.arrs, arr)
+		for i := range uint32(1000) {
+			obj, err := c.AllocObject(0, 4)
+			if err != nil {
+				c.t.Fatal(err)
+			}
+			c.ValueArrayHeader(arr).InitLen = i + 1
+			c.StoreElem(arr, i, ObjectValue(obj))
+		}
+	}
+}
+
+// collect makes a major collection as the heap makes them, in steps or not, and
+// returns what it is thought from then on that one takes.
+func (c *costHeap) collect(steps bool) time.Duration {
+	c.t.Helper()
+	if !steps {
+		c.collectMajor()
+	} else {
+		c.steps.hold = true
+		c.collectMinor()
+		c.steps.hold = false
+		c.openMark()
+		for i := 0; c.steps.on; i++ {
+			if i == 10000 {
+				c.t.Fatal("the mark does not end")
+			}
+			c.collectMinor()
+		}
+	}
+	return time.Duration(c.turnCost * float64(max(c.lastInUse(), c.occupiedLineBytes)))
+}
+
+// TestCostFollowsTheHeap: what a major collection is thought to take follows a
+// heap of 2 to 25 MB that grows and shrinks, whether it marks at a stroke or in
+// steps, as does stepsWorth's guess (stroke).
+func TestCostFollowsTheHeap(t *testing.T) {
+	t.Parallel()
+	for _, steps := range []bool{false, true} {
+		c := newCostHeap(t, steps, nil)
+		for _, n := range []int{40, 400, 30, 150} {
+			c.size(n)
+			var thought, guess, takes time.Duration
+			for range 8 { // the machine may have other work
+				thought, guess = c.collect(steps), c.stroke()
+				takes = time.Hour
+				for range 3 {
+					start := spanclock.Now()
+					c.collectMajor()
+					takes = min(takes, spanclock.Now()-start)
+				}
+				if thought > takes/4 && thought < 8*takes+time.Millisecond && guess > takes/8 && guess < 16*takes+time.Millisecond {
+					break
+				}
+				thought = -thought
+			}
+			if thought <= 0 {
+				t.Errorf("steps %v, %d thousand objects: a collection is thought to take %v and %v, and takes %v", steps, n, -thought, guess, takes)
+			}
+		}
+	}
+}
+
+// TestCostsByACoarseClock: with a clock that moves in steps of 15 ms, as Go's own
+// may on Windows, no cost is learned as nothing for good, and marks in steps end.
+func TestCostsByACoarseClock(t *testing.T) {
+	t.Parallel()
+	const tick = 15 * time.Millisecond
+	for _, steps := range []bool{false, true} {
+		// The first collections take no time by it, those of the larger heap one
+		// tick each: it moves with what the test says, not with the machine.
+		now := time.Duration(0)
+		c := newCostHeap(t, steps, func() time.Duration { return now / tick * tick })
+		c.size(1)
+		for range 5 {
+			if got := c.collect(steps); got != 0 {
+				t.Fatalf("steps %v: one that took no time is thought to take %v", steps, got)
+			}
+		}
+		c.size(200)
+		marks := c.TraceRoots
+		c.TraceRoots = func(v *Visitor) {
+			if v.IsMajor() {
+				now += tick
+			}
+			marks(v)
+		}
+		for range 5 {
+			c.collect(steps)
+		}
+		if got := c.collect(steps); got < tick/2 || got > 20*tick {
+			t.Errorf("steps %v: one that takes %v or more is thought to take %v", steps, tick, got)
+		}
+		if got := c.stroke(); got < tick/8 || got > 20*tick {
+			t.Errorf("steps %v: stepsWorth thinks that it takes %v", steps, got)
+		}
+	}
+}
+
+// TestFirstStepInTheOpeningPause: the pause that a mark is opened in makes the
+// first step too where it has time left, and none where it has not.
+func TestFirstStepInTheOpeningPause(t *testing.T) {
+	t.Parallel()
+	for _, late := range []time.Duration{0, time.Second} {
+		now := time.Hour // the process has run for long
+		c := newCostHeap(t, true, func() time.Duration { now += time.Microsecond; return now })
+		c.size(20)
+		c.steps.began = c.stepNow()
+		c.openMark()
+		now += late
+		was := c.steps.stats
+		c.firstStep()
+		if got := c.steps.stats.Steps - was.Steps; (got != 0) != (late == 0) {
+			t.Errorf("%v after the pause began: %d steps", late, got)
+		}
+		for c.steps.on {
+			c.collectMinor()
+		}
+	}
+}

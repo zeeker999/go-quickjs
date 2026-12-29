@@ -434,7 +434,7 @@ func (h *Heap) lookAhead(most time.Duration) bool {
 	return done
 }
 
-func (h *Heap) lookRecords(start time.Time, most time.Duration) bool {
+func (h *Heap) lookRecords(start, most time.Duration) bool {
 	m := &h.steps
 	l := h.newLook()
 	test := h.cfg.Steps.Objects
@@ -454,14 +454,14 @@ func (h *Heap) lookRecords(start time.Time, most time.Duration) bool {
 			s.looked = true
 			s.count()
 		}
-		if n++; test != 0 && n > test || test == 0 && n%lookRecords == 0 && h.stepNow().Sub(start) >= most {
+		if n++; test != 0 && n > test || test == 0 && n%lookRecords == 0 && h.stepNow()-start >= most {
 			return false
 		}
 	}
 	return true
 }
 
-func (h *Heap) lookParts(v *Visitor, start time.Time, most time.Duration) bool {
+func (h *Heap) lookParts(v *Visitor, start, most time.Duration) bool {
 	m := &h.steps
 	test := h.cfg.Steps.Objects
 	for n := 1; ; n++ {
@@ -469,7 +469,7 @@ func (h *Heap) lookParts(v *Visitor, start time.Time, most time.Duration) bool {
 		if m.lookPart = true; !h.LookPart(v, first) {
 			return true
 		}
-		if test != 0 && n > test || test == 0 && n%lookRecords == 0 && time.Since(start) >= most {
+		if test != 0 && n > test || test == 0 && n%lookRecords == 0 && h.stepNow()-start >= most {
 			return false
 		}
 	}

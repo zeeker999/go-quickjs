@@ -2258,7 +2258,14 @@ to 20 MiB in use, and up to 8 ms in one with 100 MiB and more, where it may take
 12 once the allowance is overrun. Then a step may also be as long as the minor
 collection before it, in any heap: on a slow machine that alone may take most of
 the 3 ms, and the mark would stay open until the heap has grown by its bound. The
-first step is made in the pause that opens the mark, where there is time left.
+first step is made in the pause that opens the mark, where there is time left
+(`TestFirstStepInTheOpeningPause`).
+
+All of this goes by [spanclock](../internal/spanclock/spanclock.go), and so does
+every short span of which a cost is learned, here, in `gopace` and in the JIT: on
+Windows Go's own clock may stand still for as long as 15 ms, so that a step would
+not know that its time is up, and a collection would be thought to take nothing
+(`TestCostsByACoarseClock`, `TestShortSpansGoByNow`).
 
 - Every byte allocated counts, also what the next minor collection frees. What
   makes the heap grow would say too little: a program may drop much of its old
