@@ -770,6 +770,13 @@ func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
   (`setDue`), which makes the runtime's next poll come at once, and the
   collection runs at that safepoint. So Go code that allocates and calls no
   script may hold references in variables without a word to anyone.
+- **What was asked for stands until it is made** (`Heap.Wants`). The runtime's
+  two counters, of calls and of back edges, only carry it to a poll, and a poll
+  need not be a safepoint: a built-in counts its own work too. So whoever fills
+  a counter fills it by `fillCalls` or `fillEdges`, which leave it at 1 while
+  something is due and give it its fill once the safepoint has been
+  (`TestCountersFilled`). In a section without collections they fill it, and
+  the section's end asks again.
 - The JIT also has pools: a call of Go makes many objects of one site at once
   (`AllocObjectBatch` and its like), and native code takes them one by one. A
   collection lets go of what is left in most pools.
@@ -1327,9 +1334,11 @@ cannot read the goroutine's stack [has none](#where-the-stack-cannot-be-read).
 No collection comes while Go code runs that calls no script: an allocation only
 asks for one. It comes at a *safepoint* of the script's: a back edge, a call,
 the start of a function, the end of a job or of a host's entry, wherever the
-runtime polls for an interrupt. A built-in that calls script, by `toString`, a
-getter, a `Proxy` trap or a callback, may so find that a collection has run
-when the call returns. What it holds meanwhile is found in one of these ways:
+runtime polls for an interrupt; and at any call that Go makes of a function
+(`checkInterruptCall`), be it another built-in, which has no safepoint of its
+own. A built-in that calls a function, by `toString`, a getter, a `Proxy` trap
+or a callback, may so find that a collection has run when the call returns.
+What it holds meanwhile is found in one of these ways:
 
 | A reference in | is found |
 |---|---|

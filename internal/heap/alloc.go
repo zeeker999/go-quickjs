@@ -357,7 +357,7 @@ func (h *Heap) LeaveNoGC() {
 func (h *Heap) leaveNoGCReconcile() {
 	h.noGCReconcile = false
 	h.reconcileLimit()
-	if h.gcDue {
+	if h.wants() {
 		h.setDue()
 	} else if h.cfg.Stress != 0 {
 		h.askStress()

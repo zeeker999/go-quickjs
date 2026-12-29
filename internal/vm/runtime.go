@@ -580,6 +580,10 @@ type runtimeTail struct {
 	// heapProf is what is kept for profiles and snapshots of the heap, nil
 	// until one is asked for (heap_profile.go).
 	heapProf *heapProfile
+	// callsHeld and edgesHeld are what interruptCounter and backEdges are to
+	// have once a safepoint has made the collection the heap wants, 0 where
+	// nothing is held back (fillCalls).
+	callsHeld, edgesHeld int
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1809,7 +1813,7 @@ func (r *Runtime) Halt(err error) {
 // in a register left of it (TestBackEdgesKeepClock).
 func (r *Runtime) setBackEdges(n int) {
 	r.edgeCredit += n - r.backEdges
-	r.backEdges = n
+	r.backEdges, r.edgesHeld = n, 0
 }
 
 // edgeClock falls by one at each back edge the runtime runs -- the
@@ -1869,10 +1873,10 @@ func (r *Runtime) forgetStop() {
 // to one -- AWFY's Towers, whose interpreted callers called compiled code
 // that polls, took a sample of them a second.
 func (r *Runtime) checkInterruptPoll() error {
-	n := r.interruptCounter
+	n := max(r.interruptCounter, r.callsHeld)
 	err := r.checkInterruptNow()
 	if n > 0 {
-		r.interruptCounter = n
+		r.fillCalls(n)
 	}
 	return err
 }
@@ -1881,8 +1885,19 @@ func (r *Runtime) checkInterruptPoll() error {
 // work, which runs no script: no place for the JIT's break stress. It is not
 // inlined, so that its callers (tick, countWalk) stay cheap enough to be.
 //
+// While the heap wants a collection every count comes here and none can make
+// it. The checks are made as often as at other times all the same, by what the
+// fill held back (fillCalls): a join of a million numbers had taken a tenth more
+// with one for each. A host's stop from another goroutine, which ends both
+// counters (OffsetBackEdges), is met at once.
+//
 //go:noinline
 func (r *Runtime) checkInterruptWithin() error {
+	if n := 1 - r.interruptCounter; r.callsHeld > n && r.backEdges > 0 && r.stopped == nil {
+		r.callsHeld -= n
+		r.interruptCounter = 1
+		return nil
+	}
 	if jitBuilt {
 		r.jitBreakHold(true)
 	}
@@ -1912,8 +1927,11 @@ func (r *Runtime) checkInterruptWithin() error {
 // waits at most one budget's work for the runtime. A check there would
 // put a branch on nativeDrive's loop, which is layout-locked hot code,
 // for no measured gain.
+//
+// While the heap wants a collection the next count comes here again, until
+// one is at a safepoint (fillCalls).
 func (r *Runtime) checkInterruptNow() error {
-	r.interruptCounter = interruptCheckInterval
+	r.fillCalls(interruptCheckInterval)
 	if jitBuilt {
 		// The templates whose baseline budget the handlers spent (blDue),
 		// asked for at this poll, as V8's tick enqueues them.
