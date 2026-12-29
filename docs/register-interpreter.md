@@ -1506,7 +1506,14 @@ closing, but a loop left early marks it done all the same, so that the next
 loop takes it (`newForInObject`); an array's cursor that `iter_close` or
 `iter_close_throw` closes -- a pattern's end, a for-of left by a break --
 is released (`iterState.released`) and the next cursor over an array takes
-it (`arrCursor`). A pattern's rest element over an array whose rest is all
+it (`arrCursor`); so is one whose loop's step, `iter_next`, finds the
+array's end, so that a loop in a loop makes one cursor and not one a turn.
+`iter_next` alone says so, and not a pattern's step past the end: after it
+the loop's code is left for where a break goes, and it is outside the range of
+the loop's handler, which would close the cursor; a pattern's next step reads
+its cursor again. A heap that poisons writes over every other released cursor
+as the next loop starts or a collection comes, and an instruction that reads
+one then panics (`cursorGone`). A pattern's rest element over an array whose rest is all
 in its dense storage is copied at once (`regIterRest`).
 
 A for-of loop's body is in the ranges of the cursor's own handler, which

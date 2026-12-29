@@ -61,7 +61,8 @@ func (g *armGen) iterNext(genStep Label) {
 	g.refToPtrFast(r8, r8)
 	a.Load(rC, rS, off("iterState.idx"))
 	// Past the end of an array of no sparse elements, its length: the
-	// cursor done and the loop left, as iterNext leaves it.
+	// cursor done and released, and the loop left, as regIterNext leaves
+	// it.
 	a.LoadU16(rD, r8, offHdrAux16)
 	a.AndImm(rD, rD, uint64(objHasExt|objHasSparseElements), false)
 	a.CmpImm(rD, int64(objHasExt), false)
@@ -81,6 +82,7 @@ func (g *armGen) iterNext(genStep Label) {
 	a.Bind(end)
 	a.MovImm(rC, 1)
 	a.Store8(rS, off("iterState.done"), rC)
+	a.Store8(rS, off("iterState.released"), rC)
 	g.immSC(rC)
 	g.taken(rC)
 }

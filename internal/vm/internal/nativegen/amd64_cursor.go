@@ -71,7 +71,8 @@ func (g *nativeGen) iterNext(genStep Label) {
 	g.refToPtr(R8, R8, RDX)
 	a.Load(RCX, RSI, off("iterState.idx"))
 	// Past the end of an array of no sparse elements, its length:
-	// the cursor done and the loop left, as iterNext leaves it.
+	// the cursor done and released, and the loop left, as regIterNext
+	// leaves it.
 	a.LoadU16(RDX, R8, offHdrAux16)
 	a.OpImm(And, RDX, int32(objHasExt|objHasSparseElements), false)
 	a.OpImm(Cmp, RDX, int32(objHasExt), false)
@@ -89,6 +90,7 @@ func (g *nativeGen) iterNext(genStep Label) {
 	a.Bind(end)
 	a.MovImm(RCX, 1)
 	a.Store8(RSI, off("iterState.done"), RCX)
+	a.Store8(RSI, off("iterState.released"), RCX)
 	g.immSC(RCX)
 	g.taken(RCX)
 }
