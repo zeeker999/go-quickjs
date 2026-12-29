@@ -1823,6 +1823,32 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
 
 (`TestHeapCollectionTriggers`)
 
+### What a heap keeps when nobody calls it
+
+A heap collects as it allocates. A host that runs one script in each of its
+runtimes and then leaves them alone gives them no occasion to: what the scripts
+let go of stays, and with it the memory kept for objects to come. 200 runtimes
+that had each grown an array to 2,500,000 elements held 12.3 GB so.
+
+**As a turn ends, large garbage goes** (`Heap.TurnEnded`): the large objects the
+turn let go of, and the steps by which its arrays grew, are up to as much as
+lived before. Where a heap has 8 MB of large objects then, and has allocated as
+much of them since its last major collection, or had that one made while a
+script ran, with all that the script held, it is collected at the turn's last
+safepoint. A host that calls often is not to pay for one that does not call
+again: a heap has 4 ms for these collections at first, and a 256th of the time
+that goes by, and none is made that is thought to take more than is left, or
+than 10 ms. Small objects do not count here: those left have come through minor
+collections, and are as likely what the host has loaded as what the turn has let
+go of (`TestCollectedAsTurnsEnd`, `TestTurnLeavesNoLargeGarbage`).
+
+**All heaps of a process together keep 128 MB for large objects to come**
+(`warmOver`). What each keeps goes back by itself only seconds later ([Reserving
+and committing](#reserving-and-committing)), and a host may make hundreds of
+runtimes in that time. One that adds to it past the bound has those looked at
+that have not touched theirs since the last look, which then lose it
+(`TestWarmMemoryOfManyHeaps`).
+
 ### Marking
 
 The heap has a **live color**, `oldA` or `oldB`. A minor collection gives the

@@ -167,6 +167,12 @@ type Heap struct {
 	lastMajorInUse     uint64
 	majorEnd           time.Time     // when the last major collection ended
 	majorTook          time.Duration // how long it took
+	turnTime           time.Duration // what is left for collections as turns end (TurnEnded)
+	turnCost           float64       // about what a major collection takes, ns for each byte it leaves
+	turnLook           time.Time     // when turnTime was last reckoned
+	turnNext           uint32        // which of turns next looks whether one is due
+	majorInTurn        bool          // the last major collection was none of those
+	turnMajor          bool          // the major collection that is due is one of those
 	quiet              time.Duration // how long after majorEnd the heap is collected in any case (Polled)
 	quietDue           bool          // majorDue is set for that
 	turns              uint32        // Polled's
@@ -260,6 +266,8 @@ func New(cfg Config) (*Heap, error) {
 		tracedRefs:   newTracedRefTable(),
 		minorTrigger: cfg.MinorTrigger,
 		majorEnd:     time.Now(),
+		turnTime:     turnFirst,
+		turnLook:     time.Now(),
 		quiet:        quietFirst,
 		liveColor:    ColorOldA,
 		alsoLive:     ColorOldA,
