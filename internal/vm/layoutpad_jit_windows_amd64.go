@@ -191,7 +191,7 @@ const (
 	layoutPadNS   = 526
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
-	layoutPadNZ   = 554
+	layoutPadNZ   = 549
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 1546
