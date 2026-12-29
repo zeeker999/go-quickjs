@@ -68,6 +68,8 @@ type mapWalk struct {
 	// that of the calls of savesOf that save them, both good until a bit changes.
 	plain, saves *abi.SafepointMap
 	savesOf      *ssa.Value
+	// check is checkMap's, in the tests' builds.
+	check *mapCheck
 }
 
 // mapChange is that a reference begins to live in a location, or ends to: by is
@@ -95,7 +97,7 @@ func (w *mapWalk) bytes() int {
 func (w *mapWalk) release() {
 	clear(w.asks)
 	clear(w.same)
-	w.plain, w.saves, w.savesOf = nil, nil, nil
+	w.plain, w.saves, w.savesOf, w.check = nil, nil, nil, nil
 	w.asks, w.same = w.asks[:0], w.same[:0]
 }
 
@@ -171,7 +173,7 @@ func (c *core) makeMaps() {
 	locs := slotsAt + c.spills + c.keeps
 	w.refs, w.live, w.raw = cleared(w.refs, locs), cleared(w.live, (locs+63)/64), cleared(w.raw, (locs+63)/64)
 	c.steps += len(w.changes)
-	w.top, w.moved = 0, true
+	w.top, w.moved, w.check = 0, true, nil
 	for r, i := range asked {
 		for x := w.first[r]; x != 0; x = w.changes[x-1].next {
 			w.change(&w.changes[x-1])

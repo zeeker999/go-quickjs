@@ -672,8 +672,54 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 	return iv, real, liveAt, liveInSpan, wanted
 }
 
+// mapCheck is what checkMap goes by from one place to the next: the references'
+// intervals and the keep cells' by where they begin, how many of each have been
+// met, and those met that have not ended.
+type mapCheck struct {
+	refs, keeps       []int32 // indexes in core's ivs and keepIvs
+	refsMet, keepsMet int
+	refsNow, keepsNow []int32
+	at                int
+}
+
+// newMapCheck lists c's intervals for a mapCheck.
+func (c *core) newMapCheck() *mapCheck {
+	k := &mapCheck{}
+	for i := range c.ivs {
+		if x := c.ivs[i].v; x != nil && (x.Type == ssa.Tagged || x.Type == ssa.Ptr && isRawHeapRef(x)) {
+			k.refs = append(k.refs, int32(i))
+		}
+	}
+	for i := range c.keepIvs {
+		k.keeps = append(k.keeps, int32(i))
+	}
+	slices.SortStableFunc(k.refs, func(a, b int32) int { return cmp.Compare(c.ivs[a].start, c.ivs[b].start) })
+	slices.SortStableFunc(k.keeps, func(a, b int32) int { return cmp.Compare(c.keepIvs[a].start, c.keepIvs[b].start) })
+	return k
+}
+
+// to has refsNow and keepsNow be the intervals that begin at p or before and end
+// at p or later, p no place before the last.
+func (k *mapCheck) to(c *core, p int) {
+	if p < k.at {
+		panic(fmt.Sprintf("mir: the map of place %d is checked after that of %d", p, k.at))
+	}
+	k.at = p
+	for ; k.refsMet < len(k.refs) && int(c.ivs[k.refs[k.refsMet]].start) <= p; k.refsMet++ {
+		k.refsNow = append(k.refsNow, k.refs[k.refsMet])
+	}
+	for ; k.keepsMet < len(k.keeps) && int(c.keepIvs[k.keeps[k.keepsMet]].start) <= p; k.keepsMet++ {
+		k.keepsNow = append(k.keepsNow, k.keeps[k.keepsMet])
+	}
+	k.refsNow = slices.DeleteFunc(k.refsNow, func(i int32) bool { return int(c.ivs[i].end) < p })
+	k.keepsNow = slices.DeleteFunc(k.keepsNow, func(i int32) bool { return int(c.keepIvs[i].end) < p })
+}
+
 // checkMap checks m, the map of what is live at place p, against one made by a
-// look at every reference and keep cell, and notes what it names, for checkMaps.
+// look at every reference and keep cell whose interval p is in, and notes what
+// it names, for checkMaps. The places come in their order (mapCheck): a look at
+// every interval there is, for each map, took a function of 20,000 statements 50
+// seconds to compile.
 func (c *core) checkMap(m *abi.SafepointBuilder, p int, atBlock, across bool) {
 	cur := c.blockAtPos(p)
 	var note *mapNote
@@ -687,10 +733,15 @@ func (c *core) checkMap(m *abi.SafepointBuilder, p int, atBlock, across bool) {
 		maxStart = int32(p)
 	}
 	var want abi.SafepointBuilder
-	for i := range c.ivs {
+	w := &c.cs.maps.walk
+	if w.check == nil {
+		w.check = c.newMapCheck()
+	}
+	w.check.to(c, p)
+	for _, i := range w.check.refsNow {
 		iv := &c.ivs[i]
 		x := iv.v
-		if x == nil || x.Type != ssa.Tagged && (x.Type != ssa.Ptr || !isRawHeapRef(x)) || int32(iv.start) > maxStart || int32(iv.end) < minEnd {
+		if int32(iv.start) > maxStart || int32(iv.end) < minEnd {
 			continue
 		}
 		at, by, ok := c.refAt(x)
@@ -718,7 +769,7 @@ func (c *core) checkMap(m *abi.SafepointBuilder, p int, atBlock, across bool) {
 	if c.wantedRef != nil {
 		c.checkSafepoint(&want, p, across)
 	}
-	for i := range c.keepIvs {
+	for _, i := range w.check.keepsNow {
 		if ki := &c.keepIvs[i]; ki.start < int32(p) && ki.end >= int32(p) {
 			want.SetSpillLive(c.spills + int(ki.spill))
 		}
