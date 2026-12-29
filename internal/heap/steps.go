@@ -665,8 +665,12 @@ func (h *Heap) stepOn(most time.Duration) bool {
 			return false
 		}
 	}
-	if !m.ready && !test && h.stepNow()-start >= most/2 {
-		m.ready = true // the last step has the next pause to itself
+	if !m.ready && !test && h.stepNow()-m.began >= stepShort {
+		// The last step has the next pause to itself, and that soon: what has been
+		// allocated by then a minor collection is to look at first.
+		m.ready = true
+		h.minorTrigger = min(h.minorTrigger, h.cfg.MinorTrigger/16)
+		h.reconcileLimit()
 		return false
 	}
 	return true

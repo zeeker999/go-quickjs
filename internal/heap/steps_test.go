@@ -849,3 +849,43 @@ func TestLookAheadAtPayloads(t *testing.T) {
 		}
 	}
 }
+
+// The last step has a pause to itself, after a minor collection of little: the
+// pause that ends the look ahead does not go on with it once it has taken a
+// millisecond, and the next comes soon.
+func TestLastStepHasAPauseToItself(t *testing.T) {
+	t.Parallel()
+	now := time.Duration(0)
+	h, err := New(Config{Steps: StepMode{On: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	root := stepsArray(t, h, KindValueArray, 100)
+	h.PinValue(ObjectValue(root))
+	ends := 0
+	for i := 0; ends < 5; i++ {
+		if i == 1<<14 {
+			t.Fatalf("%d marks have ended: %+v", ends, h.Steps())
+		}
+		h.steps.markCost, h.steps.sweepCost = 3, 0 // what a byte takes is given
+		for range 10 {
+			stepsArray(t, h, KindValueArray, 1000) // which dies young
+		}
+		if i%4 == 0 || i < 100 {
+			h.StoreElem(root, uint32(i%100), ObjectValue(stepsArray(t, h, KindValueArray, 30000)))
+		}
+		ready, made, was := h.steps.ready, h.allocSinceMinor, h.steps.stats
+		h.Safepoint()
+		if s := h.steps.stats; s.Finished == was.Finished || s.Hurried != was.Hurried {
+			continue
+		}
+		ends++
+		if !ready {
+			t.Errorf("mark %d ended in a pause that had other steps", ends)
+		} else if most := h.cfg.MinorTrigger/16 + 1<<20; made > most {
+			t.Errorf("mark %d ended after %d KB were allocated, want %d at most", ends, made>>10, most>>10)
+		}
+	}
+}

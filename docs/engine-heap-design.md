@@ -2225,6 +2225,14 @@ follows what is new, and goes on as a major collection does after marking. The
 caches that name layouts and atoms by number are swept in it, before a number
 is given out again.
 
+It is the one step that cannot be cut short, and so has a pause to itself: the
+pause in which the look ahead (below) ends does not go on with it once it has taken
+a millisecond, and the next comes after a sixteenth of the nursery, with little for
+its minor collection to do (`TestLastStepHasAPauseToItself`). Nor does the script
+make way for the cycle of Go's that may be asked for at its end, but where there is
+no other CPU: the cycle's idle workers had it wait for 3 to 6 ms more
+(`gopace.letBegin`).
+
 **The look ahead.** Nearly nothing that lives names anything that dies: of the
 templates of a bundle's thousands of functions, one to three in a hundred. Yet
 the sweep asks each cache of each function, each layout's transitions and all
