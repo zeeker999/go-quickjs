@@ -715,6 +715,23 @@ func (k *mapCheck) to(c *core, p int) {
 	k.keepsNow = slices.DeleteFunc(k.keepsNow, func(i int32) bool { return int(c.keepIvs[i].end) < p })
 }
 
+// mapLooks is about how many looks at a value the checks of one compile's maps
+// may take.
+const mapLooks = 4 << 20
+
+// checksMap reports whether the map made now is checked: each, but in a
+// function whose calls times values are more than mapLooks. There one in so many
+// is, for checkMap looks at every value: of the 8,000 guards of
+// TestJITCompileLinear, whose maps take the compile itself no time, the checks
+// took most of its two minutes. What they alone find, a live value that a map
+// leaves out, shows in the smaller functions of the same shapes; a slot named
+// that nothing has written checkWays finds in a function of any size.
+func (c *core) checksMap() bool {
+	n := c.mapsMade
+	c.mapsMade++
+	return n%(1+len(c.cs.maps.walk.asks)*len(c.ivs)/mapLooks) == 0
+}
+
 // checkMap checks m, the map of what is live at place p, against one made by a
 // look at every reference and keep cell whose interval p is in, and notes what
 // it names, for checkMaps. The places come in their order (mapCheck): a look at

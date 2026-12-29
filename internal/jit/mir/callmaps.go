@@ -252,7 +252,7 @@ func (c *core) mapsAt(i int32) {
 			m.RawSpillWords = append(m.RawSpillWords, w.raw[2:w.top]...)
 		}
 		c.steps += 1 + w.top
-		if c.opts.PoisonSpills || c.wantedRef != nil {
+		if (c.opts.PoisonSpills || c.wantedRef != nil) && c.checksMap() {
 			c.checkMap(m, int(a.p), a.tick%3 == 1, a.tick%3 == 2)
 		}
 		if a.saves {

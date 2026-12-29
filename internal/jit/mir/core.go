@@ -241,6 +241,7 @@ type core struct {
 	places, mapBlock int
 	// mapNotes is what each map made names, for checkMaps.
 	mapNotes []mapNote
+	mapsMade int // the maps made, for checksMap
 	// wantedRef is wantedAt found by other means, while the allocations are
 	// checked (refIntervals), which each map is made again by.
 	wantedRef func(x *ssa.Value, p int, past bool) bool
@@ -3416,7 +3417,7 @@ func (c *core) allocate() error {
 	iv := c.intervalList(nv)
 	c.ivs = iv
 	c.vpos, c.bstart = pos, start
-	c.mapNotes, c.wantedRef = nil, nil
+	c.mapNotes, c.mapsMade, c.wantedRef = nil, 0, nil
 	c.usesAt, c.cs.maps.uses = nil, c.cs.maps.uses[:0]
 	c.keepIvs, c.mapBlock = nil, 0
 	count, most := 0, 0
@@ -8686,6 +8687,27 @@ func isRawHeapRef(v *ssa.Value) bool {
 	return false
 }
 
+// coldEntry is a cold path (addCold, addColdFunc): one that is a closure, with
+// the place it was appended at and what exitView was there, or, where fn is nil,
+// the next of the emitter's items.
+type coldEntry struct {
+	fn            func()
+	pos           int32
+	atBlock, view bool
+}
+
+// lay emits p, a closure, as at its place.
+func (c *core) lay(p coldEntry) {
+	pos, atBlock, view := c.safePos, c.safeAtBlock, c.exitView
+	c.safePos, c.safeAtBlock, c.exitView = int(p.pos), p.atBlock, p.view
+	p.fn()
+	c.safePos, c.safeAtBlock, c.exitView = pos, atBlock, view
+}
+
+// endPos is the place past the values of block b, where its control is read, and
+// its edges start.
+func (c *core) endPos(b *ssa.Block) int { return c.bstart[b.ID] + 1 + len(b.Values) }
+
 // blockAtPos returns the SSA block containing linear-scan position p, or nil.
 func (c *core) blockAtPos(p int) *ssa.Block {
 	if p < 0 || len(c.order) == 0 || len(c.bstart) == 0 {
@@ -8708,27 +8730,6 @@ func (c *core) blockAtPos(p int) *ssa.Block {
 	c.mapBlock = lo
 	return c.order[lo]
 }
-
-// coldEntry is a cold path (addCold, addColdFunc): one that is a closure, with
-// the place it was appended at and what exitView was there, or, where fn is nil,
-// the next of the emitter's items.
-type coldEntry struct {
-	fn            func()
-	pos           int32
-	atBlock, view bool
-}
-
-// lay emits p, a closure, as at its place.
-func (c *core) lay(p coldEntry) {
-	pos, atBlock, view := c.safePos, c.safeAtBlock, c.exitView
-	c.safePos, c.safeAtBlock, c.exitView = int(p.pos), p.atBlock, p.view
-	p.fn()
-	c.safePos, c.safeAtBlock, c.exitView = pos, atBlock, view
-}
-
-// endPos is the place past the values of block b, where its control is read, and
-// its edges start.
-func (c *core) endPos(b *ssa.Block) int { return c.bstart[b.ID] + 1 + len(b.Values) }
 
 // keepIv is a stretch, from place start to end, that keep cell spill's word is
 // read in.
