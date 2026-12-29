@@ -59,6 +59,15 @@ type mapWalk struct {
 	// and what it is given may share it.
 	refs      []int32
 	live, raw []uint64
+	// top is how many words of live and raw there are up to the last with a bit,
+	// or more: slots of a function's doubles, by the thousand, have none. moved
+	// says that a bit has changed since the last map (mapsAt).
+	top   int
+	moved bool
+	// plain is the last map made of the calls that keep the registers, and saves
+	// that of the calls of savesOf that save them, both good until a bit changes.
+	plain, saves *abi.SafepointMap
+	savesOf      *ssa.Value
 }
 
 // mapChange is that a reference begins to live in a location, or ends to: by is
@@ -86,6 +95,7 @@ func (w *mapWalk) bytes() int {
 func (w *mapWalk) release() {
 	clear(w.asks)
 	clear(w.same)
+	w.plain, w.saves, w.savesOf = nil, nil, nil
 	w.asks, w.same = w.asks[:0], w.same[:0]
 }
 
@@ -160,7 +170,8 @@ func (c *core) makeMaps() {
 	c.keepChanges()
 	locs := slotsAt + c.spills + c.keeps
 	w.refs, w.live, w.raw = cleared(w.refs, locs), cleared(w.live, (locs+63)/64), cleared(w.raw, (locs+63)/64)
-	c.steps += len(w.asks)*len(w.live) + len(w.changes)
+	c.steps += len(w.changes)
+	w.top, w.moved = 0, true
 	for r, i := range asked {
 		for x := w.first[r]; x != 0; x = w.changes[x-1].next {
 			w.change(&w.changes[x-1])
@@ -201,9 +212,11 @@ func (w *mapWalk) change(x *mapChange) {
 	bit := uint64(1) << uint(i%64)
 	if (was == 0) != (is == 0) {
 		w.live[i/64] ^= bit
+		w.top, w.moved = max(w.top, int(i/64)+1), true
 	}
 	if (was>>16 == 0) != (is>>16 == 0) {
 		w.raw[i/64] ^= bit
+		w.moved = true
 	}
 }
 
@@ -211,29 +224,32 @@ func (w *mapWalk) change(x *mapChange) {
 // now.
 func (c *core) mapsAt(i int32) {
 	w := &c.cs.maps.walk
-	// The map of the calls that keep the registers, and of those of v that save
-	// them, as an operation's come one after another.
-	var plain, saves *abi.SafepointMap
-	var v *ssa.Value
+	if w.moved {
+		w.plain, w.saves, w.moved = nil, nil, false
+		for w.top > 0 && w.live[w.top-1] == 0 {
+			w.top--
+		}
+	}
 	for ; i != 0; i = w.asks[i-1].next {
 		a := &w.asks[i-1]
 		if a.call == nil && !c.opts.PoisonSpills {
-			if !a.saves && plain != nil {
-				*a.to = plain
+			if !a.saves && w.plain != nil {
+				*a.to = w.plain
 				continue
 			}
-			if a.saves && saves != nil && a.v == v {
-				*a.to = saves
+			if a.saves && w.saves != nil && a.v == w.savesOf {
+				*a.to = w.saves
 				continue
 			}
 		}
 		m := c.newMap()
 		m.RegMask, m.RawRefMask = uint32(w.live[0]), uint32(w.raw[0])
-		if len(w.live) > 1 {
+		if w.top > 1 {
 			m.SpillMask, m.RawSpillMask = w.live[1], w.raw[1]
-			m.SpillWords = append(m.SpillWords, w.live[2:]...)
-			m.RawSpillWords = append(m.RawSpillWords, w.raw[2:]...)
+			m.SpillWords = append(m.SpillWords, w.live[2:w.top]...)
+			m.RawSpillWords = append(m.RawSpillWords, w.raw[2:w.top]...)
 		}
+		c.steps += 1 + w.top
 		if c.opts.PoisonSpills || c.wantedRef != nil {
 			c.checkMap(m, int(a.p), a.tick%3 == 1, a.tick%3 == 2)
 		}
@@ -247,9 +263,9 @@ func (c *core) mapsAt(i int32) {
 		switch {
 		case a.call != nil:
 		case a.saves:
-			saves, v = *a.to, a.v
+			w.saves, w.savesOf = *a.to, a.v
 		default:
-			plain = *a.to
+			w.plain = *a.to
 		}
 	}
 }
