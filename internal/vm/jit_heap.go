@@ -1085,6 +1085,33 @@ func jitGoArgsHeld(r *Runtime, c *abi.Context) int {
 	return min(n, len(c.GoArgs))
 }
 
+// jitCtxArgsHeld is how many of a context's Args, or RootArgs, the first, hold
+// arguments where argc is their count beside them (Argc, RootArgc): none where
+// it says that they are elsewhere, being more than there is room for or in the
+// callee's window (abi.ArgcInPlace). Whoever writes a count that fits writes
+// that many with it -- mir's callSetup, windowArgsTo, frameArgsCopy, its stub's
+// calls and those it links, the handlers' bridge, jitViewArgs, jitForwardEntry
+// -- and none reads past it: what lies there may name what has died. A checked
+// heap's collections write jitSpentArg there (spendArgs).
+func jitCtxArgsHeld(argc uint64) uint64 {
+	if argc > abi.MaxGoArgs {
+		return 0
+	}
+	return argc
+}
+
+// spendArgs has places of a context's arguments that hold none name, in a heap
+// that is checked, what a collection that visits one panics at, and any use as
+// a value comes to: a count written without its arguments, or a read past the
+// count.
+func (s *jitState) spendArgs(places []abi.GoArg) {
+	if s.spentArg != 0 {
+		for i := range places {
+			places[i].Num = s.spentArg
+		}
+	}
+}
+
 // jitContextIdle reports whether no run uses c, whose fields then hold what
 // the last that did left there: a word of native code's, which may be a raw
 // number, or what has died since.
@@ -1128,26 +1155,16 @@ func traceJITContext(r *Runtime, v *heap.Visitor, c *abi.Context) {
 	if c.Function != 0 {
 		v.VisitRef(heap.Ref(c.Function))
 	}
-	if n := int(c.Argc); n > 0 {
-		if n > abi.MaxGoArgs {
-			n = abi.MaxGoArgs
-		}
-		for i := 0; i < n; i++ {
-			v.VisitValue(heap.Value(c.Args[i].Num))
-		}
+	for i := range jitCtxArgsHeld(c.Argc) {
+		v.VisitValue(heap.Value(c.Args[i].Num))
 	}
 	for i := range jitGoArgsHeld(r, c) {
 		v.VisitValue(heap.Value(c.GoArgs[i].Num))
 	}
 	if c.In != 0 {
 		in := c.Ins()
-		if n := int(in.RootArgc); n > 0 {
-			if n > abi.MaxGoArgs {
-				n = abi.MaxGoArgs
-			}
-			for i := 0; i < n; i++ {
-				v.VisitValue(heap.Value(in.RootArgs[i].Num))
-			}
+		for i := range jitCtxArgsHeld(in.RootArgc) {
+			v.VisitValue(heap.Value(in.RootArgs[i].Num))
 		}
 		if in.Kept.Valid != 0 {
 			if jitKeptCheck != nil {
@@ -3284,17 +3301,21 @@ func scrubJITContext(r *Runtime, c *abi.Context, isLive func(heap.Ref) bool) {
 	scrubVal(&c.GenSent.Num)
 	scrubRef(&c.NewTarget)
 	scrubRef(&c.Function)
-	for i := range c.Args {
+	held := jitCtxArgsHeld(c.Argc)
+	for i := range held {
 		scrubVal(&c.Args[i].Num)
 	}
+	r.jit.spendArgs(c.Args[held:])
 	for i := jitGoArgsHeld(r, c); i < len(c.GoArgs); i++ {
 		c.GoArgs[i].Num = r.jit.spentArg
 	}
 	if c.In != 0 {
 		in := c.Ins()
-		for i := range in.RootArgs {
+		held := jitCtxArgsHeld(in.RootArgc)
+		for i := range held {
 			scrubVal(&in.RootArgs[i].Num)
 		}
+		r.jit.spendArgs(in.RootArgs[held:])
 	}
 }
 
