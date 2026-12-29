@@ -14258,6 +14258,17 @@ func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, in
 	c.typedWriteGeneric(v, done, slow, again, inF2)
 }
 
+// stringPropAt leaves the place of the property v, an OpStringProp, found on the
+// object at D, as amd64's does.
+func (c *a64Compiler) stringPropAt(v *ssa.Value) {
+	c.heapObjPropsPtr(a64A, a64D)
+	c.pairAt = int32(v.Index) * c.enc.ValueSize
+	if !c.pairedCell(v) {
+		c.a.AddImm(a64A, a64A, int64(c.pairAt), true)
+		c.setG(v, a64A)
+	}
+}
+
 // elementCell turns the index in A into the address of an array's element
 // there, in A, failing unless it is within the dense elements and not a
 // hole, as amd64's does. It uses B and C.
@@ -14979,6 +14990,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 				c.a.Cbz(a64A, c.stubLabel(v.State, exitKind(v.Aux)), true)
 			}
 		}
+		if len(chain) != 0 && c.chainDep(chain[0]) {
+			// As amd64's, by the chain's validity cell.
+			c.movImm(a64A, uint64(chain[len(chain)-1].Object))
+			c.refToPtr(a64D, a64A)
+			c.stringPropAt(v)
+			break
+		}
 		if len(chain) != 0 {
 			c.protoChain(chain[:len(chain)-1], guard, false)
 			c.movImm(a64A, uint64(chain[len(chain)-1].Object))
@@ -15001,9 +15019,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.LoadU32(a64B, a64B, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
 		c.a.CmpImm(a64B, int64(v.Key), false)
 		guard.jump(arm64.NE)
-		c.heapObjPropsPtr(a64A, a64D)
-		c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
-		c.setG(v, a64A)
+		c.stringPropAt(v)
 	case ssa.OpStringCode:
 		c.stringCode(v, c.guardFor(v))
 	case ssa.OpStringChar:

@@ -3374,7 +3374,10 @@ the HeapNumber map's prototype -- or off a prototype of that one's, a
 number's `hasOwnProperty` off `Object.prototype`, the site's holders the
 prototypes from the kind's on (the VM's `jitPrimitiveChain`), each checked
 by its shape as a read's holders are, as V8 checks the HeapNumber map's
-prototype chain. Such a method had made the site megamorphic at its first
+prototype chain. Where the chain has a validity cell the code depends on it
+and compares no holder: it asks the receiver's kind, and the load takes the
+method from its place on the prototype ([Dependencies](#exits-and-deoptimization)).
+Such a method had made the site megamorphic at its first
 deoptimization, and every receiver of the kind left native code there, the
 exit teaching nothing. Each kind is one more case of the site, as a
 V8 IC keeps the HeapNumber or the String map among an object's maps: a site
@@ -4819,7 +4822,8 @@ For a read of a receiver's own property at a monomorphic site, the shape
 guard leaves the object, or its property table, in a scratch register, and
 the load that follows reads the value's word at the slot's displacement
 from it (`pairedCell`). An array's element is read by the check that it is
-no hole, which leaves its word to the load (`elemWord`). Neither cell's
+no hole, which leaves its word to the load (`elemWord`); a primitive's
+method, found on a prototype, as a property is. No such cell's
 address is made: the value is its word once read, and nothing goes back to
 the cell for it. Which object a value is, a callee's check most often, is one
 comparison of its word with the object's (`knownObject`): the tag is not

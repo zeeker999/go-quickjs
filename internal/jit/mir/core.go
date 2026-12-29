@@ -1418,7 +1418,7 @@ func pointerGuard(op ssa.Op) bool {
 // skipValue reports a definition that emits no instructions. A pointer
 // rematerialized from its input's home still has its guard at definition.
 func (c *core) skipValue(v *ssa.Value) bool {
-	return v.Op == ssa.OpPhi || c.knownObject(v) || c.isLazy(v) && !pointerGuard(v.Op) && v.Op != ssa.OpPropCell && v.Op != ssa.OpElemCell
+	return v.Op == ssa.OpPhi || c.knownObject(v) || c.isLazy(v) && !pointerGuard(v.Op) && v.Op != ssa.OpPropCell && v.Op != ssa.OpElemCell && v.Op != ssa.OpStringProp
 }
 
 // homeSpills reads each spilled entry's load of a parameter from its slot
@@ -2192,6 +2192,12 @@ func (c *core) findLazy() error {
 						flags[v.ID] |= wordKnown
 					}
 				}
+			case ssa.OpStringProp:
+				if i+1 < len(b.Values) && uses[v.ID] == 1 {
+					if load := b.Values[i+1]; load.Op == ssa.OpLoadCell && load.Args[0] == v {
+						c.lazy[v.ID] = true
+					}
+				}
 			case ssa.OpElemCell:
 				// Its hole's check has read the word its load is of.
 				if i+1 < len(b.Values) && uses[v.ID] == 1 {
@@ -2343,7 +2349,7 @@ func ownPropertyLoad(values []*ssa.Value, uses []int32) bool {
 // pairedCell reports whether a property's guard leaves its cell to the load
 // that follows it: where the value is, from scratch register A, is pairAt.
 func (c *core) pairedCell(cell *ssa.Value) bool {
-	return cell != nil && cell.Op == ssa.OpPropCell && c.isLazy(cell)
+	return cell != nil && (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpStringProp) && c.isLazy(cell)
 }
 
 // knownObject reports whether v is an object's guard with no code of its own:

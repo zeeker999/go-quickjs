@@ -13520,6 +13520,18 @@ func (c *compiler) clearWords(base amd64.Reg, off int32, n int) {
 	c.a.MovQToX(x, scratchA)
 }
 
+// stringPropAt leaves the place of the property v, an OpStringProp, found on the
+// object at scratchA: to the load that follows it (pairedCell), or in v's
+// register.
+func (c *compiler) stringPropAt(v *ssa.Value) {
+	c.heapObjPropsPtr(scratchA, scratchA)
+	c.pairAt = int32(v.Index) * c.enc.ValueSize
+	if !c.pairedCell(v) {
+		c.a.OpImm(amd64.Add, scratchA, c.pairAt, true)
+		c.setG(v, scratchA)
+	}
+}
+
 // protoChain checks the prototypes chain is, a receiver's the code does not
 // make (ssa's escape.go), whose prototype is the first, as holder and
 // addAlong check those of one it has: each has its shape, which says its
@@ -17094,6 +17106,12 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 				guard.jump(amd64.CondE)
 			}
 		}
+		if len(chain) != 0 && c.chainDep(chain[0]) {
+			// Where the code was compiled for, by the chain's validity cell.
+			c.objectConst(scratchA, uint64(chain[len(chain)-1].Object))
+			c.stringPropAt(v)
+			break
+		}
 		if len(chain) != 0 {
 			c.protoChain(chain[:len(chain)-1], guard, false)
 			c.objectConst(scratchA, uint64(chain[len(chain)-1].Object))
@@ -17117,9 +17135,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.LoadU32(scratchB, scratchB, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
 		c.a.OpImm(amd64.Cmp, scratchB, int32(v.Key), false)
 		guard.jump(amd64.CondNE)
-		c.heapObjPropsPtr(scratchA, scratchA)
-		c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
-		c.setG(v, scratchA)
+		c.stringPropAt(v)
 	case ssa.OpStringCode:
 		c.stringCode(v, c.guardFor(v))
 	case ssa.OpStringChar:
