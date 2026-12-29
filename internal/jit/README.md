@@ -2306,7 +2306,13 @@ from a refusal, a compile put off for want of room with none queued
 (`reoptStuck`), or an invalidation on, it counts again. Go
 enters such code again after `jitNativeRetry` calls of it, doubled each
 time (`jitRegRetrySlow`), a loop's checks of code judged slow at loops
-counting as such calls. Native
+counting as such calls. Until the retried code's calls of Go are judged
+anew, at the next `jitSSAProbe` of them, those of every run Go begins are
+judged as they come, wherever the run begins (`jitEntry`'s `loopRetried`,
+`jitRegRun`'s `judges`): a retry at the function's start, or at a loop that
+ends before so many calls, would otherwise have the next run begun at the
+start make every call of its loop natively, as no run begun there is judged
+at its calls. Native
 callers call it again after `jitNativeRetry` of their calls, doubled each
 time it was found not to pay (`jitRegRetryNative`): each call a native
 caller makes of it through Go counts, whether Go enters it or not
