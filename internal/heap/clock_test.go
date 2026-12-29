@@ -159,3 +159,38 @@ func TestFirstStepInTheOpeningPause(t *testing.T) {
 		}
 	}
 }
+
+// TestRoundsGoByWhatTheyFind: a mark in steps whose roots take long to read makes
+// one round of them where that finds nothing, and not one after another because
+// none is short.
+func TestRoundsGoByWhatTheyFind(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{Steps: StepMode{On: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	reads := 0
+	h.TraceRoots = func(v *Visitor) {
+		if v.IsMajor() {
+			reads++
+			time.Sleep(3 * stepShort)
+		}
+	}
+	least := 1 << 30
+	for range 10 { // a round may be interrupted for longer than a short one takes
+		reads = 0
+		h.steps.hold = true
+		h.collectMinor()
+		h.steps.hold = false
+		h.openMark()
+		for h.steps.on {
+			h.collectMinor()
+		}
+		// As it is opened, in one round, and in the last step.
+		if least = min(least, reads); least <= 3 {
+			return
+		}
+	}
+	t.Errorf("the roots were read %d times at the least, want 3", least)
+}

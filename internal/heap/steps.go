@@ -66,7 +66,7 @@ type stepMark struct {
 	began, ended         time.Duration // the last minor collection with a step after it, by stepNow
 	took                 time.Duration // and how long the two took
 	spent                time.Duration // in steps, which marked
-	before, round        time.Duration // spent as the roots were last read, and what the round before that took
+	before, round        time.Duration // spent once the roots were last read, and what marking took in the round before that
 	pace                 stepPace
 	alloc                uint64 // what has been allocated since it was opened
 	minors               int    // since it was opened, or, while none is, since the last
@@ -125,8 +125,10 @@ const (
 	// to be marked in steps where nothing but time or Go's collector asks for it: a
 	// host that has Go collect finds what it dropped gone at its next call.
 	stepsLeast = 2 << 20
-	// stepShort is how long a round of the roots may take that the last step is
-	// to follow, and stepRounds how many there are at the most.
+	// stepShort is how long marking what a round of the roots found may take that
+	// the last step is to follow, and stepRounds how many rounds there are at the
+	// most. Reading the roots does not count: the last step does it once more
+	// however little a round finds, and in a large program it takes longer.
 	stepShort  = time.Millisecond
 	stepRounds = 8
 	// stepLooks is how many steps are looked at (checkStep) before the looks
@@ -607,7 +609,7 @@ func (m *stepMark) grewBy(was uint64) uint64 { return was - min(was, m.from) }
 
 // stepOn makes a step and, once the list is empty, has the roots read again, and
 // the goroutine's stack and the tables of weak keys with them, until such a round
-// is short, or not much shorter than the one before: what a stale word names, or
+// finds little, or not much less than the one before: what a stale word names, or
 // a key, may lead to much. Then the records are looked at ahead of the sweep
 // (lookAhead). It reports whether the last step is to come now.
 func (h *Heap) stepOn(most time.Duration) bool {
@@ -625,8 +627,8 @@ func (h *Heap) stepOn(most time.Duration) bool {
 			break
 		}
 		m.rounds++
-		m.round, m.before = took, m.spent
 		h.stepRoots()
+		m.round, m.before = took, m.spent
 		if test || h.stepNow()-start >= most {
 			return false
 		}

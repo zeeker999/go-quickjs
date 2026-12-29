@@ -2275,7 +2275,10 @@ not know that its time is up, and a collection would be thought to take nothing
   to be a quarter more than is marked, for as long as so much is in use.
 - The nursery is a quarter as large while a mark is open: four times the steps
   for what is allocated, each with a shorter minor collection before it.
-- A round of the roots counts as short under 1 ms, and is the last then.
+- A round of the roots is the last where marking what it found took under 1 ms.
+  Reading them does not count: a large program's take longer than that however
+  little is new, and the last step reads them once more anyway
+  (`TestRoundsGoByWhatTheyFind`).
 - The mark is opened where a major collection is due, and not before: one for the
   sake of Go's next cycle too, though the cycle may begin while it is open.
   Opened when the cycle was half of the way off, not a quarter, there were more
