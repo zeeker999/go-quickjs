@@ -609,6 +609,9 @@ type runtimeTail struct {
 	// overdueAt is what had been allocated as overdue was last told, and
 	// overduePiece the most between two times of those since a collection.
 	overdueAt, overduePiece uint64
+	// genLast is the last cursor over a generator made by itself, which the next
+	// loop or pattern over one takes once its own has released it, as ofLast.
+	genLast *iterObject
 	// cursorTurn, in a heap that poisons, is 1 or 2, by turns: whether
 	// cursorGone writes over the next released cursor. It is 0 in any other.
 	cursorTurn uint8

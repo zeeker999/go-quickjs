@@ -963,6 +963,9 @@ func (r *Runtime) visitedWhole(record func(heap.RecordTable, uint32), payload fu
 	if r.ofLast != nil {
 		payload(r.ofLast)
 	}
+	if r.genLast != nil {
+		payload(r.genLast)
+	}
 	if r.usingFree != nil {
 		payload(r.usingFree)
 	}
@@ -1214,6 +1217,10 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	if r.ofLast != nil {
 		visitObjRef(v, r.ofLast.obj)
 		r.ofLast.TracePayload(v)
+	}
+	if r.genLast != nil {
+		visitObjRef(v, r.genLast.obj)
+		r.genLast.TracePayload(v)
 	}
 	if r.usingFree != nil {
 		r.usingFree.TracePayload(v)

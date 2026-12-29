@@ -55,11 +55,11 @@ type iterState struct {
 	delegation bool
 
 	done bool
-	// released marks an array's cursor that its loop or pattern reads no
-	// more, for it has closed it (iter_close) or the loop's step has found
-	// the array's end (iter_next): the next cursor over an array takes it
-	// (arrCursor). It follows done, where native code's close writes it
-	// (abi.IterReleased).
+	// released marks a cursor that its loop or pattern reads no more, for it
+	// has closed it (iter_close) or the loop's step has found the end
+	// (iter_next): the last over an array and the last over a generator are
+	// then the next's (arrCursor, lastGenCursor). It follows done, where native
+	// code's close writes it (abi.IterReleased).
 	released bool
 
 	// mapStep is the state of iter, a Map's or Set's iterator of keys or
@@ -922,8 +922,14 @@ func (r *Runtime) generatorIteration(o Object) Object {
 	if r.genNextFn == 0 {
 		return 0
 	}
-	if c := &r.genIteration; c.from != 0 && r.objValn(o) == 0 && r.emptyPrototype(r.objProto(o)) && r.objProto(r.objProto(o)) == c.from && c.holds(r) {
-		return r.genNextFn
+	if c := &r.genIteration; c.from != 0 {
+		h := r.head(o)
+		if p := r.headProto(h, r.headShape(h)); p != 0 && r.refs.PropsLen(h) == 0 {
+			ph := r.head(p)
+			if headClass(ph) == ClassObject && r.refs.PropsLen(ph) == 0 && r.headProto(ph, r.headShape(ph)) == c.from && c.holds(r) {
+				return r.genNextFn
+			}
+		}
 	}
 	iterKey := r.atoms.internSymbol(r.wellKnown.iterator)
 	iter, next := ownProp{i: -1}, ownProp{i: -1}
@@ -966,9 +972,9 @@ func (c *genIterationCache) holds(r *Runtime) bool {
 	if !c.cell.valid {
 		return false
 	}
-	n, i := c.next, c.iter
-	return uint32(n.i) < r.objValn(n.o) && uint32(i.i) < r.objValn(i.o) &&
-		r.objValAt(n.o, int(n.i)).isObjPtr(r.genNextFn) && r.objValAt(i.o, int(i.i)).isObjPtr(r.genIterFn)
+	n, i := r.head(c.next.o), r.head(c.iter.o)
+	return uint32(c.next.i) < r.refs.PropsLen(n) && uint32(c.iter.i) < r.refs.PropsLen(i) &&
+		r.headVal(n, c.next.i).isObjPtr(r.genNextFn) && r.headVal(i, c.iter.i).isObjPtr(r.genIterFn)
 }
 
 // copyDataProps implements object spread, copying own enumerable properties.

@@ -72,7 +72,7 @@ func forInAgain[_ any](fo *forInObject, in *forInState) { fo.in = *in }
 //go:noinline
 func forInLetGo[_ any](r *Runtime) {
 	forInLeave[struct{}](r)
-	r.forInLast, r.ofLast, r.dictKeys = nil, nil, dictKeys{}
+	r.forInLast, r.ofLast, r.genLast, r.dictKeys = nil, nil, nil, dictKeys{}
 }
 
 // forInLeave has the next minor collection look at the runtime's last cursor,
@@ -97,7 +97,7 @@ func forInLeave[_ any](r *Runtime) {
 //
 //go:noinline
 func arrCursor[_ any](r *Runtime, o Object) Value {
-	if io := r.ofLast; io != nil && io.st.released && (r.cursorTurn == 0 || !r.cursorGone()) {
+	if io := r.ofLast; io != nil && io.st.released && (r.cursorTurn == 0 || !r.cursorGone(&r.ofLast)) {
 		io.st = iterState{arr: o}
 		r.heap.ObjectBarrier(heap.Ref(io.obj))
 		return Obj(io.obj)
@@ -109,16 +109,34 @@ func arrCursor[_ any](r *Runtime, o Object) Value {
 	return Obj(co)
 }
 
-// loopEnded releases the cursor of a loop whose step has found its end, where
-// it is over an array: the loop reads it no more. iter_next is that step and no
-// other instruction's: it lies outside the range of the loop's handler, which
-// would close the cursor, and jumps past the loop's code, to where a break
-// that has closed it goes on. A pattern's steps go on past the end
-// (iter_step), and a yield*'s are iter_resume's.
+// lastGenCursor is arrCursor for a loop or a pattern over o, a generator that
+// next steps, which takes the last cursor made for one (Runtime.genLast).
+//
+//go:noinline
+func lastGenCursor[_ any](r *Runtime, o, next Object) Value {
+	if io := r.genLast; io != nil && io.st.released && (r.cursorTurn == 0 || !r.cursorGone(&r.genLast)) {
+		// The rest of the state is as it was made: a generator's steps leave it.
+		io.st.iter, io.st.next = Obj(o), Obj(next)
+		io.st.delegation, io.st.done, io.st.released = false, false, false
+		r.heap.ObjectBarrier(heap.Ref(io.obj))
+		return Obj(io.obj)
+	}
+	v := r.newIterObject(iterState{iter: Obj(o), next: Obj(next)})
+	r.genLast, _ = r.objData(v.Object()).(*iterObject)
+	return v
+}
+
+// loopEnded releases the cursor of a loop whose step has found its end: the loop
+// reads it no more. iter_next is that step and no other instruction's: it lies
+// outside the range of the loop's handler, which would close the cursor, and
+// jumps past the loop's code, to where a break that has closed it goes on. A
+// pattern's steps go on past the end (iter_step), and a yield*'s are
+// iter_resume's. Of the cursors released, the last made over an array and the
+// last made over a generator are taken again.
 //
 //go:noinline
 func (r *Runtime) loopEnded(cursor Value) {
-	if st := r.cursorOf(cursor); st != nil && st.arr != 0 {
+	if st := r.cursorOf(cursor); st != nil {
 		st.released = true
 	}
 }
@@ -129,20 +147,21 @@ const goneCursor = -1
 
 // cursorGone is for the runs that look for a cursor read after it was released,
 // which finds another loop's place in it: in a heap that poisons it writes over
-// the last cursor over an array, if released, and lets it go, so that the
-// instruction that reads it panics (cursorOf) -- a native handler and compiled
-// code leave to Go one that is neither done nor over an array -- and reports
-// that it did. It does so of every other cursor, so that those runs take
+// *last, the last cursor over an array or a generator, which is released, and
+// lets it go, so that the instruction that reads it panics (cursorOf) -- a
+// native handler and compiled code leave to Go one that is neither done nor over
+// an array -- and reports that it did. It does so of every other cursor, so that
+// those runs take
 // cursors again too, and before each collection, which a stress makes at
 // every safepoint (sweepWeakCollections).
 //
 //go:noinline
-func (r *Runtime) cursorGone() bool {
+func (r *Runtime) cursorGone(last **iterObject) bool {
 	if r.cursorTurn = 3 - r.cursorTurn; r.cursorTurn == 2 {
 		return false
 	}
-	r.ofLast.st = iterState{idx: goneCursor}
-	r.ofLast = nil
+	(*last).st = iterState{idx: goneCursor}
+	*last = nil
 	return true
 }
 

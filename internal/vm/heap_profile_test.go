@@ -124,7 +124,9 @@ function gen(){
   for (const x of g()) {} }
 function work(n){ for (let i = 0; i < n; i++) {
   gen(); } }`,
-		map[string]float64{"g:3 next:0 gen:6 work:8": 1, "g:4 next:0 gen:6 work:8": 1, "gen:6 work:8": 4},
+		// Without the loop's cursor, which the first of them makes and the others take
+		// again (lastGenCursor). In optimized code each generator has room for one.
+		map[string]float64{"g:3 next:0 gen:6 work:8": 1, "g:4 next:0 gen:6 work:8": 1, "gen:6 work:8": 3},
 		map[string]float64{"g:3 gen:6 work:8": 1, "g:4 gen:6 work:8": 1, "gen:6 work:8": 4}},
 	{"built-ins", `
 function mapMake(){
