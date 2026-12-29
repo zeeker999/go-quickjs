@@ -1657,9 +1657,16 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 				addRegion(l.region, l.e, st.Safepoint, -1, snapSt)
 			}
 		}
+		run := min(t.at, len(s.regRuns)-1)
 		for {
 			wb, in := r.jitScanRecordAt(l)
-			if !in || s.isRegRunWindow(wb) {
+			if !in {
+				return true
+			}
+			for run >= 0 && (s.regRuns[run].f == nil || s.regRuns[run].wb > wb) {
+				run--
+			}
+			if run >= 0 && s.regRuns[run].wb == wb {
 				return true
 			}
 			w, ok := r.jitRegWalk(wb)
