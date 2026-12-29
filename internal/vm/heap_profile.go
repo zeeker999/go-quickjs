@@ -22,6 +22,7 @@ type heapProfile struct {
 	// walk and stack are sampleStack's, used again by each sample.
 	walk  stackWalk
 	stack []stackFn
+	ids   heapIDs
 	// strRefill says that Go fills what a routine of strings' takes them from
 	// (jitCallUnderWay).
 	strRefill bool
