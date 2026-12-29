@@ -99,6 +99,10 @@ const run = (from, to) => {
 			// table of Go's is what runs otherwise: there the interpreter's
 			// checks are rearmed in between, and what the heap asked for at
 			// the next waits for a later one: 35 collections, not 592.
+			// The collections are the test's own: none but those due while the shapes
+			// are compiled, then major ones, at a stroke.
+			collectWhenDue(t)
+			setTestSwitch(t, func(c *testConfig) { c.heapSteps = &heap.StepMode{} })
 			r := jitRuntimeForTest(t, Config{JIT: true}.withNative(true))
 			r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.noBaseline = true })
