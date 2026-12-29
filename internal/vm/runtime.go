@@ -572,6 +572,10 @@ type runtimeTail struct {
 	// stood at the last safepoint of a heap that collects after every so many
 	// back edges or calls (heap.Checks.Stress; stressRan).
 	stressEdges, stressCalls int
+
+	// heapProf holds per-runtime allocation sampling and heap snapshot ID state;
+	// nil unless profiling or a snapshot has been requested.
+	heapProf *heapProfileState
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

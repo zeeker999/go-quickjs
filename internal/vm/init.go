@@ -58,6 +58,9 @@ type Config struct {
 	// HeapHooks optionally overrides OS reservation/commit hooks in internal/heap
 	// for testing reservation failure and initErr teardown.
 	HeapHooks *heap.ReserveHooks
+	// HeapProfileRate sets the mean Poisson sampling interval in bytes for
+	// engine-heap allocation profiling. Zero disables profiling (default).
+	HeapProfileRate uint64
 
 	// test is what a test makes the runtime with in place of the
 	// process's defaults; nil is them.
@@ -233,6 +236,9 @@ func New(cfg Config) *Runtime {
 	r.gcYieldInit(cfg.GCYieldMode, cfg.test)
 	if cfg.RandomSeeded {
 		r.seedRandom(uint64(cfg.RandomSeed))
+	}
+	if cfg.HeapProfileRate > 0 {
+		r.StartHeapSampling(cfg.HeapProfileRate, false, false)
 	}
 	return r
 }
