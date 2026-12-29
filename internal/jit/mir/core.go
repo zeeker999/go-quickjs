@@ -8616,6 +8616,14 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 		// and whether anything reads its result.
 		st.Leaf, st.Unused, st.Give, st.Reuse = v.Calls()[0].Leaf, v.Calls()[0].Unused, v.Calls()[0].Give, v.Calls()[0].Reuse
 	}
+	if v != nil && v.State != nil && !st.SetsPC {
+		// Any other call's place, for the heap profiler alone (abi.GoCallState's
+		// PC): what the call allocates is allocated there.
+		st.PC = uint32(v.State.PC)
+		if in := v.State.Inline; in != nil {
+			st.InlinePC = in.PC + 1
+		}
+	}
 	c.goCalls = append(c.goCalls, st)
 	if len(args) == 0 {
 		return st, nil

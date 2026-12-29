@@ -5906,6 +5906,11 @@ constant, the frame -- which Go reads only when it needs them
 (`jit.ExpandGoCall`): a site writes little more than the description's
 address.
 
+A description says too which instruction makes the call, `PC` and `InlinePC`,
+also of a call that Go makes without asking (`SetsPC` false). They cost no code
+and nobody reads them but a sampled runtime's profile, which names the function
+that allocates by them (docs/engine-heap-design.md, "Profiles").
+
 **Routines of their own.** A call of Go that has a routine of its own
 (`abi.Encoding`'s `GoStubs`, `abi.GoStub`) is made as V8's code calls a
 builtin at its own entry with its descriptor's registers, rather than through
