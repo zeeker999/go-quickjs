@@ -2307,10 +2307,10 @@ the least, may be allocated until it is at its end. Each step makes the part of
 the work left that was allocated, since the step before, of the allowance left. A
 program that allocates fast has long steps, one at rest short ones. A step takes,
 with the minor collection before it, 3 ms at most in a heap that was left with up
-to 20 MiB in use, and up to 8 ms in one with 100 MiB and more, where it may take
-12 once the allowance is overrun. Then a step may also be as long as the minor
-collection before it, in any heap: on a slow machine that alone may take most of
-the 3 ms, and the mark would stay open until the heap has grown by its bound. The
+to 20 MiB in use, and up to 8 ms in one with 100 MiB and more. Once the allowance is
+overrun a step may also be as long as the minor collection before it, in any heap:
+on a slow machine that alone may take most of the 3 ms, and the mark would stay open
+until the heap has grown by its bound. The
 first step is made in the pause that opens the mark, where there is time left
 (`TestFirstStepInTheOpeningPause`).
 

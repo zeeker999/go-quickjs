@@ -103,7 +103,7 @@ type StepMode struct {
 // StepStats counts what the marks in steps did.
 type StepStats struct {
 	Opened, Finished, Steps, Hurried uint64
-	Over                             uint64 // steps with the allowance overrun, which may take stepCapOver
+	Over                             uint64 // steps with the allowance overrun
 	// Looked counts the records that looks ahead went through, and Passed those
 	// of them that the last steps passed by as clean, of Swept and Passed that
 	// lived (lookAhead).
@@ -593,7 +593,7 @@ func (h *Heap) afterMinor() {
 		h.lastStep()
 		return
 	}
-	if m.alloc > m.pace.allow && m.pace.over > m.pace.cap {
+	if m.alloc > m.pace.allow {
 		m.stats.Over++
 	}
 	minor := h.stepNow() - m.began
