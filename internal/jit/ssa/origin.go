@@ -106,6 +106,11 @@ func origins(f *Func) OriginMap {
 				origin[v.ID] = v.Aux
 			case OpLoadCell, OpKept, OpBoxObject:
 				origin[v.ID] = OriginHeap
+			case OpConst:
+				origin[v.ID] = OriginScalar
+				if v.Shadow != nil {
+					origin[v.ID] = OriginHeap // a string's word (embedStrings)
+				}
 			default:
 				origin[v.ID] = OriginScalar
 			}

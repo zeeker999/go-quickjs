@@ -4982,7 +4982,14 @@ spills a parameter to its incoming stack slot. Octane's compiles had
 stored 1,634 parameters at their entries so. A constant cell can keep a
 register across repeated reads. If spilled whole, its uses take its
 address from the code and an exit takes it from the description's
-constants. A captured local's cell is always at a fixed displacement
+constants. A string constant whose text the feedback knows needs no cell in
+the code: `embedStrings`, once the passes that look for its load are done,
+makes the load a constant, the string's word, made where it is used like a
+number's. The heap moves no object, and the cell, which lives as long as the
+code, keeps the string; it stays the constant's shadow, so that a store of it
+runs the write barrier as a store of any reference does. `x === "abc"`
+compares with the text as immediates and asks for the word for a rope alone. A
+captured local's cell is always at a fixed displacement
 from the window. Its word loads address the window directly. An object,
 array or indexed-object guard of an unchanged tagged entry slot still
 checks its operand at the guard. If its pointer spills for its whole

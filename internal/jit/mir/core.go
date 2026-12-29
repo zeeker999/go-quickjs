@@ -2115,8 +2115,13 @@ func (c *core) findLazy() error {
 			}
 			for _, a := range v.Args {
 				id := a.ID
-				flags[id] |= fbit
 				uses[id]++
+				if a.Op == ssa.OpConst && a.IC != nil && strictWith(v, a) {
+					// Its bytes are the instruction's, and its word is made
+					// for the call that compares it with a rope.
+					continue
+				}
+				flags[id] |= fbit
 				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
 					// But its unboxing in its entry block, or in the
 					// entry's chain before anything there may write the
@@ -2205,7 +2210,8 @@ func (c *core) findLazy() error {
 				if _, ok := keepCellIndex(v); ok && flags[v.ID]&lazyByPhi == 0 {
 					c.lazy[v.ID] = true
 				}
-			case ssa.OpConst, ssa.OpBoxBool:
+			case ssa.OpConst, ssa.OpBoxBool, ssa.OpConstCell:
+				// A string constant's cell may be its word's shadow alone.
 				if flags[v.ID]&lazyUsed == 0 {
 					c.lazy[v.ID] = true
 				}
@@ -5521,15 +5527,11 @@ func (c *core) constWord(k ir.Value) uint64 {
 const maxConstString = 64
 
 // strConstOf is v's operands, an OpEqTagged's, where one is a string
-// constant's cell loaded whose string is known (ssa.Value's ConstString),
-// ASCII and of no more than maxConstString bytes: the other and the
-// string; false for any other.
+// constant that is known (constString), ASCII and of no more than
+// maxConstString bytes: the other and the string; false for any other.
 func strConstOf(v *ssa.Value) (*ssa.Value, string, bool) {
 	for i, y := range v.Args[:2] {
-		if y.Op != ssa.OpLoadCell || len(y.Args) != 1 {
-			continue
-		}
-		k, ok := y.Args[0].ConstString()
+		k, ok := constString(y)
 		if !ok || len(k) > maxConstString {
 			continue
 		}
@@ -5542,6 +5544,16 @@ func strConstOf(v *ssa.Value) (*ssa.Value, string, bool) {
 		}
 	}
 	return nil, "", false
+}
+
+// strictWith reports whether v is a strict equality with the string constant k
+// that strictConst compares with as immediates.
+func strictWith(v, k *ssa.Value) bool {
+	if v.Op != ssa.OpEqTagged || v.Index != 1 {
+		return false
+	}
+	x, _, ok := strConstOf(v)
+	return ok && x != k
 }
 
 // strBytes compares n bytes as chunk compares a chunk of size bytes at at
@@ -9510,9 +9522,12 @@ func stringAdds(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
 		enc.CallGo != 0 && enc.HostNumberPool != 0 && enc.NumberBlockBytes != 0 && enc.StringHdrSize != 0
 }
 
-// constString is the string of x where x is a string's constant: a load of
-// its cell (ssa.Value's ConstString).
+// constString is the string of x where x is a string's constant: its word
+// (ssa's embedStrings), or a load of its cell (ssa.Value's ConstString).
 func constString(x *ssa.Value) (string, bool) {
+	if x.Op == ssa.OpConst && x.IC != nil && x.IC.HasStr {
+		return x.IC.Str, true
+	}
 	if x.Op != ssa.OpLoadCell || len(x.Args) != 1 {
 		return "", false
 	}
