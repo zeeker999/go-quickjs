@@ -268,6 +268,9 @@ func (h *Heap) stepLists() {
 // openMark begins a mark in steps, right after a minor collection.
 func (h *Heap) openMark() {
 	m := &h.steps
+	if m.on {
+		panic("heap: a mark is opened while one is open, whose list would be lost")
+	}
 	m.stats.Opened++
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
 	m.before, m.round, m.alloc = 0, 0, 0

@@ -45,9 +45,13 @@ func (h *Heap) minorOnly() {
 	h.steps.hold = false
 }
 
-// markOpened opens a mark and has it reach all there is.
+// markOpened opens a mark and has it reach all there is. One that the heap has open
+// by itself is ended first.
 func (h *Heap) markOpened() {
 	h.minorOnly()
+	if h.steps.on {
+		h.lastStep()
+	}
 	h.openMark()
 	for h.steps.marksLeft() {
 		h.step(stepLeast)
