@@ -71,13 +71,13 @@ const (
 	layoutPadND   = 542
 	layoutPadNGD  = -1
 	layoutPadNMD  = -1
-	layoutPadNF   = 828
+	layoutPadNF   = 851
 	layoutPadNGF  = -1
 	layoutPadNMF  = -1
 	layoutPadNHO  = 349
 	layoutPadNGHO = -1
 	layoutPadNMHO = -1
-	layoutPadNIN  = 247
+	layoutPadNIN  = 229
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
 	layoutPadNIT  = 526
