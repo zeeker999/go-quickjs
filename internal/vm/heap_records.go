@@ -609,6 +609,10 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	visitObj(re.strSplitFn)
 	visitObj(re.strMatchFn)
 	visitObj(re.genNextFn)
+	for i := range re.mapWalks {
+		visitObj(re.mapWalks[i].iterFn)
+		visitObj(re.mapWalks[i].next)
+	}
 	visitObj(re.powFn)
 	visitObj(re.atan2Fn)
 	visitObj(re.hypotFn)

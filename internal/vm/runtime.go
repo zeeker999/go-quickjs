@@ -383,8 +383,9 @@ type Runtime struct {
 	// regFree is the register frames' states not in use, a list by their
 	// next (regEnter): a frame's handlers are given its state.
 	regFree *regState
-	// ofLast is the last cursor over an array made, which the next takes
-	// once its loop or pattern has released it (arrCursor), and
+	// ofLast is the last cursor over an array or a Map's or a Set's
+	// iterator made, which the next takes once its loop or pattern has
+	// released it (arrCursor, mapCursorOf), and
 	// clearReturnedFrames lets go.
 	ofLast *iterObject
 	// dictKeys is the keys of the last dictionary a for...in walked, by
@@ -949,11 +950,19 @@ type Realm struct {
 	// from the view (plainLength).
 	typedLengthFn Object
 	jitRealmFields
+	realmLast
+}
+
+// realmLast is what lies past a realm's JIT fields, which are empty without the
+// JIT and would add padding as the last.
+type realmLast struct {
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Being kilobytes long, after what native
-	// code reads often, and after the JIT's fields, so that an empty one
-	// adds no padding.
+	// code reads often.
 	primProps [64]primEntry
+	// mapWalks is what a loop over a Map, or its iterator, and over a Set
+	// need not look up; see mapCursorOf.
+	mapWalks [2]mapWalk
 }
 
 // intrinsics holds the built-in prototypes and constructors.

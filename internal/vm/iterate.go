@@ -57,15 +57,17 @@ type iterState struct {
 	done bool
 	// released marks a cursor that its loop or pattern reads no more, for it
 	// has closed it (iter_close) or the loop's step has found the end
-	// (iter_next): the last over an array and the last over a generator are
-	// then the next's (arrCursor, lastGenCursor). It follows done, where native
-	// code's close writes it (abi.IterReleased).
+	// (iter_next). Two of them are taken again: the last made over an array, a
+	// Map or a Set or an iterator of one's (Runtime.ofLast), by the next loop or
+	// pattern over any of these (arrCursor, mapCursorOf); and the last made over
+	// a generator (genLast), by the next over a generator (lastGenCursor). It
+	// follows done, where native code's close writes it (abi.IterReleased).
 	released bool
 
 	// mapStep is the state of iter, a Map's or Set's iterator of keys or
 	// values whose next is the intrinsic one, as regStepNext finds it to be
-	// at the first step: neither changes, and native code steps it with no
-	// look at iter. It is nil for any other.
+	// at the first step, or mapCursorOf at the start: neither changes, and
+	// native code steps it with no look at iter. It is nil for any other.
 	mapStep *mapIterData
 }
 
@@ -515,6 +517,11 @@ func (r *Runtime) startForOf(v Value) (Value, error) {
 				return genCursor(r, o, next), nil
 			}
 		}
+		// So is a Map's or a Set's iterator, and a Map or a Set makes one,
+		// with nothing looked up and nothing called.
+		if c := mapCursorOf[struct{}](r, o); !c.IsUndefined() {
+			return c, nil
+		}
 	}
 	sc := r.heap.OpenHandleScope()
 	defer r.heap.CloseHandleScope(sc)
@@ -936,7 +943,7 @@ func (r *Runtime) generatorIteration(o Object) Object {
 		h := r.head(o)
 		if p := r.headProto(h, r.headShape(h)); p != 0 && r.refs.PropsLen(h) == 0 {
 			ph := r.head(p)
-			if headClass(ph) == ClassObject && r.refs.PropsLen(ph) == 0 && r.headProto(ph, r.headShape(ph)) == c.from && c.holds(r) {
+			if headClass(ph) == ClassObject && r.refs.PropsLen(ph) == 0 && r.headProto(ph, r.headShape(ph)) == c.from && c.holds(r, r.genNextFn) {
 				return r.genNextFn
 			}
 		}
@@ -978,13 +985,15 @@ type genIterationCache struct {
 	next, iter ownProp
 }
 
-func (c *genIterationCache) holds(r *Runtime) bool {
+// holds reports whether an object that inherits from c.from still inherits
+// next and %IteratorPrototype%[Symbol.iterator] where c found them.
+func (c *genIterationCache) holds(r *Runtime, next Object) bool {
 	if !c.cell.valid {
 		return false
 	}
 	n, i := r.head(c.next.o), r.head(c.iter.o)
 	return uint32(c.next.i) < r.refs.PropsLen(n) && uint32(c.iter.i) < r.refs.PropsLen(i) &&
-		r.headVal(n, c.next.i).isObjPtr(r.genNextFn) && r.headVal(i, c.iter.i).isObjPtr(r.genIterFn)
+		r.headVal(n, c.next.i).isObjPtr(next) && r.headVal(i, c.iter.i).isObjPtr(r.genIterFn)
 }
 
 // copyDataProps implements object spread, copying own enumerable properties.
