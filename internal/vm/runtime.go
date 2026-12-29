@@ -462,6 +462,15 @@ type Runtime struct {
 	// shapeTable maps RecordShape IDs to *shape; placed before jitFields so
 	// native handlers read it at the same offset with and without quickjs_jit.
 	shapeTable []*shape
+	// cursorIs is the bits of the cursor that the native handlers stepped
+	// last and cursorAt the address of its iterState, noCursor and 0 where
+	// there is none: a loop's next step finds its state by comparing the
+	// register with cursorIs, where following it takes three loads, each
+	// waiting for the one before (nativegen's cursorState). Neither keeps the
+	// cursor: a register that has it does. A collection, after which another
+	// object may have its place, forgets both (sweepWeakCollections).
+	cursorIs uint64
+	cursorAt uintptr
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
 	// a build with the tier moves none of their offsets, and before the last

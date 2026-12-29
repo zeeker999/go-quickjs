@@ -129,6 +129,10 @@ func (r *Runtime) newIterObject(st iterState) Value {
 	return Obj(io.obj)
 }
 
+// noCursor is Runtime.cursorIs of no cursor: an object's bits with the
+// reference that no object has, which no register holds.
+const noCursor = uint64(heap.TagObject)
+
 type iterObject struct {
 	obj Object
 	st  iterState

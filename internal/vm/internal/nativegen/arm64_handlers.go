@@ -1663,6 +1663,10 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.megaIdx[i]()
 	}
 	drainLate()
+	for i := 0; i < len(g.last); i++ {
+		g.last[i]()
+	}
+	drainLate()
 
 	if v != plain {
 		a.Bind(g.exit)

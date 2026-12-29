@@ -1735,6 +1735,17 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Bind(labels[op])
 		bodies[op]()
 	}
+	if v == plain {
+		// A line of padding, which nothing runs into: what comes after the
+		// handlers then lies as far from them as when its loops' sets of the
+		// op cache were counted, though iter_close and iter_step have since
+		// become shorter by a line (docs/optimizing.md, "The order of the
+		// native handlers"). It is no alignment: a few bytes more would cut
+		// that code into other lines.
+		for range 8 {
+			a.Nop(8)
+		}
+	}
 
 	if v.has(bytecode.RYield) {
 		a.Bind(mapStep)
@@ -1787,6 +1798,10 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	drainLate()
 	for i := 0; i < len(g.megaIdx); i++ {
 		g.megaIdx[i]()
+	}
+	drainLate()
+	for i := 0; i < len(g.last); i++ {
+		g.last[i]()
 	}
 	drainLate()
 

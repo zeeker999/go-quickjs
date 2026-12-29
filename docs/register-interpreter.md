@@ -1491,6 +1491,16 @@ name while the object keeps its layout. A cursor whose keys hold no record's ind
 walks them before `layoutEnd`, asking only the layout; a record's keys
 are told apart past it, out of line.
 
+The native handlers know the cursor they stepped last by its bits, and have the
+address of its state beside them (`Runtime.cursorIs`, `cursorAt`; nativegen's
+`cursorState`). Followed from the register the state is three loads away, each
+waiting for the one before, and what a step reads waits for all of them; a
+processor whose window holds little more than a turn of the loop then runs the
+turns one after another. Compared, it is one load that waits for nothing. Loops
+in one another take the word from each other at each change of loop, which costs
+such a step the compare and two stores. The words keep nothing alive, and a
+collection, which alone frees an object, forgets them before it does.
+
 Cursors are reused rather than made at each loop. A for-in cursor needs no
 closing, but a loop left early marks it done all the same, so that the next
 loop takes it (`newForInObject`); an array's cursor that `iter_close` or
