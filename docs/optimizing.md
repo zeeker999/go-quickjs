@@ -811,7 +811,8 @@ GOOS=windows go build -o /tmp/v8bench.exe ./internal/cmd/v8bench
 It needs Linux, `perf` and a processor that records its taken branches,
 which CI's machines do not give. Its `-jitter` says how likely the next
 change is to overfill a set; its `-pads`, which nops would empty the ones
-there are, worth putting in only for code that is final.
+there are, worth putting in only for code that is final. nativegen's
+`linesBefore` has those in use.
 
 ## Builds and the machine
 

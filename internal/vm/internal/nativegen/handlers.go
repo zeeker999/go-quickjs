@@ -44,6 +44,13 @@ var usedOps = []bytecode.ROp{
 	bytecode.RLoadEmpty, bytecode.RUShrI, bytecode.RArgsIndex, bytecode.RJLeI,
 }
 
+// linesBefore are the operations amd64's handlers have lines of nops before,
+// which nothing runs, and how many: found by opcache -pads for the code as it is,
+// so that no loop of the handlers alone has more entries in a set than it holds.
+// A handler that has become longer or shorter wants them found again
+// (docs/optimizing.md, "The order of the native handlers").
+var linesBefore = map[bytecode.ROp]int{bytecode.RJmp: 1, bytecode.RGetProp: 2, bytecode.RSubI: 8}
+
 // otherOps have less than one instruction in 5,000 each.
 var otherOps = []bytecode.ROp{
 	bytecode.RNop, bytecode.RLoadUninit, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU,

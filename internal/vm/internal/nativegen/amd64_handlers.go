@@ -1732,6 +1732,11 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		} else {
 			a.Align(16)
 		}
+		if v == plain {
+			for range 8 * linesBefore[op] {
+				a.Nop(8)
+			}
+		}
 		a.Bind(labels[op])
 		bodies[op]()
 	}
