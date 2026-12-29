@@ -67,9 +67,11 @@
 package quickjs
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"runtime/debug"
 	"time"
@@ -146,7 +148,8 @@ type config struct {
 	randomSeeded bool
 	randomSeed   int64
 	// heapHooks, which only a test sets, refuse the heap its memory.
-	heapHooks *heap.ReserveHooks
+	heapHooks       *heap.ReserveHooks
+	heapProfileRate uint64
 }
 
 // WithJIT enables the experimental JIT: hot functions are compiled to native
@@ -612,19 +615,20 @@ func New(opts ...Option) *Runtime {
 		o(&c)
 	}
 	r := &Runtime{rt: vm.New(vm.Config{
-		JIT:            c.jit,
-		JITNoBaseline:  c.jitBaseline < 0,
-		JITMemoryLimit: c.jitMemoryLimit,
-		MemoryLimit:    c.memoryLimit,
-		StackSize:      c.stackSize,
-		MaxCallDepth:   c.maxCallDepth,
-		Locale:         c.locale,
-		NodeQuirks:     c.nodeQuirks,
-		Debug:          c.debug,
-		GCYieldMode:    gcYieldModes[c.gcYield+1],
-		RandomSeeded:   c.randomSeeded,
-		RandomSeed:     c.randomSeed,
-		HeapHooks:      c.heapHooks,
+		JIT:             c.jit,
+		JITNoBaseline:   c.jitBaseline < 0,
+		JITMemoryLimit:  c.jitMemoryLimit,
+		MemoryLimit:     c.memoryLimit,
+		StackSize:       c.stackSize,
+		MaxCallDepth:    c.maxCallDepth,
+		Locale:          c.locale,
+		NodeQuirks:      c.nodeQuirks,
+		Debug:           c.debug,
+		GCYieldMode:     gcYieldModes[c.gcYield+1],
+		RandomSeeded:    c.randomSeeded,
+		RandomSeed:      c.randomSeed,
+		HeapHooks:       c.heapHooks,
+		HeapProfileRate: c.heapProfileRate,
 	}), nodeQuirks: c.nodeQuirks, noCodeGeneration: c.noCodeGeneration,
 		moduleFetchLimit: c.moduleFetchLimit, debug: c.debug}
 	switch c.jitBackground {
@@ -735,6 +739,44 @@ func (r *Runtime) GC() {
 	defer g.Exit()
 	r.rt.GC()
 	g.Complete()
+}
+
+// WithHeapProfileRate enables Poisson allocation sampling on the runtime's
+// engine heap with mean sampling interval bytes (for example, 512<<10 for
+// 512 KiB). Values <= 0 disable sampling (the default), incurring zero
+// fast-path overhead. WriteHeapProfile exports the collected profile in
+// gzipped pprof protobuf format.
+func WithHeapProfileRate(bytes int64) Option {
+	return func(c *config) {
+		if bytes > 0 {
+			c.heapProfileRate = uint64(bytes)
+		} else {
+			c.heapProfileRate = 0
+		}
+	}
+}
+
+// WriteHeapProfile writes the runtime's current engine-heap sampling profile
+// to w in gzipped pprof protobuf format, readable by `go tool pprof`.
+// Calling WriteHeapProfile on a nil or closed runtime returns ErrClosed.
+// Like every Runtime method, it must be called on the runtime's goroutine.
+func (r *Runtime) WriteHeapProfile(w io.Writer) error {
+	if r == nil || r.closed || r.rt == nil {
+		return ErrClosed
+	}
+	g, ok := r.enterHost(true)
+	if !ok {
+		return ErrClosed
+	}
+	defer g.Exit()
+	raw := r.rt.EncodeHeapProfile()
+	g.Complete()
+	gw := gzip.NewWriter(w)
+	if _, err := gw.Write(raw); err != nil {
+		gw.Close()
+		return err
+	}
+	return gw.Close()
 }
 
 // ReserveMemory asks for room for n bytes that the host is about to make for the
