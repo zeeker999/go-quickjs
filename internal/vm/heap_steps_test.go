@@ -84,8 +84,9 @@ func TestMarkInSteps(t *testing.T) {
 				{"many", heap.StepMode{On: true, Every: 2, Objects: 3000, Hold: 3}},
 			} {
 				checks := heapChecksDefault
-				checks.Poison, checks.Stress, checks.Every = true, heap.StressMinor, 40
+				checks.Poison, checks.Stress, checks.Every = true, heap.StressMinor, 25
 				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &checks, heapSteps: &c.steps}})
+				noGoCycles(t, r)
 				if _, err := r.Run(compileForTest(t, src)); err != nil {
 					t.Fatal(err)
 				}
