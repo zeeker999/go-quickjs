@@ -741,6 +741,16 @@ func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
   (`TestHeapLOSRoutingAndMarking`).
 - `slowAlloc` finds the next hole, which need not adjoin, in the present block,
   a recyclable one or a free one, or takes the overflow block.
+- **Long bytes begin a line of the cache.** The bytes of a flat string or a
+  `RawArray` of 512 to 8,192 bytes start at a multiple of 64 (`padLong`)
+  where the hole has the room: what goes through them loads 32 bytes at a
+  time, and at any other word half of the loads lie across two lines, for as
+  long as the object lives. The gap before it, 28 bytes on average, holds
+  zeros only where the object is allocated at the cursor (`alignLong`),
+  since `eachObject` goes over it there from the object before. In a hole or
+  an overflow block that `slowAlloc` has taken it holds whatever was there:
+  the span noted begins at the object (`noteSpan`). A large object begins 16
+  bytes past a page, its header's size.
 - **An allocation never collects.** It notes that a collection is due
   (`setDue`), which makes the runtime's next poll come at once, and the
   collection runs at that safepoint. So Go code that allocates and calls no

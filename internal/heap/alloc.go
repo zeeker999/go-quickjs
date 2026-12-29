@@ -519,6 +519,46 @@ func (h *Heap) allocDynamicNoZero(size uint64, kind Kind) (Ref, error) {
 	return h.AllocImmix(aligned, kind)
 }
 
+// alignLong is before a flat string or a raw array of size bytes is allocated at
+// the cursor: padLong.
+func (h *Heap) alignLong(size uint64, kind Kind) {
+	if size >= longAligned && size <= MaxImmixObjSize {
+		if pad := padLong(size, kind, h.cursor, h.limit); pad != 0 {
+			// Zeros are gone past where the objects are found one after another
+			// (eachObject).
+			clear(unsafe.Slice((*uint64)(h.cage.ptrAt(h.cage.refOf(h.cursor))), pad/8))
+			h.cursor += pad
+		}
+	}
+}
+
+// padLong is how far past at an object of size bytes begins, which has room as far
+// as end. The bytes of a flat string or a raw array that is long enough to be
+// gone through by the processor's widest loads begin a cache line, where there is
+// room: at another word one load of 32 bytes in two lies across two lines,
+// and costs twice, for as long as the object lives.
+func padLong(size uint64, kind Kind, at, end uintptr) uintptr {
+	data := uintptr(RawArrayHdrSize) // and StringHdrSize
+	switch kind {
+	case KindFlatUTF8String:
+		data = FlatUTF8DataOffset
+	case KindFlatASCIIString, KindRawArray:
+	default:
+		return 0
+	}
+	pad := -(at + data) & 63
+	if size < longAligned || pad > end-at || uintptr(size) > end-at-pad {
+		return 0
+	}
+	return pad
+}
+
+// longAligned is the size from which padLong aligns: the 28 bytes that takes on
+// average are a twentieth of it.
+const longAligned = 512
+
+var _ [RawArrayHdrSize]byte = [StringHdrSize]byte{}
+
 // AllocImmix allocates an Immix-eligible object (size <= MaxImmixObjSize).
 func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
 	aligned := alignUp64(size, 8)
@@ -606,8 +646,8 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 
 	// The limit is short of the hole's end where a collection is due.
 	if h.curBlock != nil && uintptr(size) <= h.blockEnd-h.cursor {
-		ptr := h.cursor
-		h.cursor += uintptr(size)
+		ptr := h.cursor + padLong(size, kind, h.cursor, h.blockEnd)
+		h.cursor = ptr + uintptr(size)
 		h.cursorAtReconcile = h.cursor
 		if h.notesSpans() {
 			h.noteSpan(ptr, h.cursor)
@@ -644,8 +684,8 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 		}
 	}
 
-	ptr := h.cursor
-	h.cursor += uintptr(size)
+	ptr := h.cursor + padLong(size, kind, h.cursor, h.blockEnd)
+	h.cursor = ptr + uintptr(size)
 	h.cursorAtReconcile = h.cursor
 	if h.notesSpans() {
 		h.noteSpan(ptr, h.cursor)
@@ -676,8 +716,8 @@ func (h *Heap) allocFromOverflow(size uint64, kind Kind) (Ref, bool, error) {
 		h.ovCursor = blk.baseAddr + BlockHeaderSize
 		h.ovBlockEnd = blk.baseAddr + BlockSize
 	}
-	ptr := h.ovCursor
-	h.ovCursor += uintptr(size)
+	ptr := h.ovCursor + padLong(size, kind, h.ovCursor, h.ovBlockEnd)
+	h.ovCursor = ptr + uintptr(size)
 	if h.notesSpans() {
 		h.noteSpan(ptr, h.ovCursor)
 	}
@@ -915,6 +955,7 @@ func (h *Heap) allocRawArray(byteCap uint32) (Ref, error) {
 	if !ok {
 		return RefNull, ErrMemoryLimit
 	}
+	h.alignLong(allocSize, KindRawArray)
 	ref, err := h.AllocDynamic(allocSize, KindRawArray)
 	if err != nil {
 		return RefNull, err
@@ -2001,6 +2042,7 @@ func (h *Heap) AllocFlatASCIIString(s string) (Ref, error) {
 		}
 		return ref, nil
 	}
+	h.alignLong(sz, KindFlatASCIIString)
 	ref, err := h.allocDynamicNoZero(sz, KindFlatASCIIString)
 	if err != nil {
 		return RefNull, err

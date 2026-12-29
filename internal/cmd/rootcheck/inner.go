@@ -6,6 +6,7 @@ package main
 // goroutine's stack take half a word for a reference to a large object's
 // first few kilobytes alone (heap's largeHead).
 var innerFar = map[string]far{
+	"heap.alignLong: h.cage.refOf(h.cursor)":                                                     walk,
 	"heap.AllocArrayBatch: ref":                                                                  next,
 	"heap.AllocArrayBatch: ref + elemsDelta":                                                     header,
 	"heap.AllocArrayBatch: Ref(off >> refShift)":                                                 start,
