@@ -1476,6 +1476,9 @@ func (h *Heap) collectMinor() {
 	if h.TraceWeak != nil {
 		h.TraceWeak(false, h.isLiveMinor)
 	}
+	if h.profiler != nil {
+		h.profiler.sweepMinor(h)
+	}
 
 	// Step 5a: release dead young externs & young LOS; promote live to old lists.
 	for _, e := range h.youngExterns {
@@ -1926,6 +1929,9 @@ func (h *Heap) collectMajor() {
 	}
 	if h.TraceWeak != nil {
 		h.TraceWeak(true, h.isLiveMajor)
+	}
+	if h.profiler != nil {
+		h.profiler.sweepMajor(h)
 	}
 	h.recordMajorActive = false
 

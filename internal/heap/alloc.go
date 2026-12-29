@@ -232,6 +232,10 @@ type Heap struct {
 
 	// Cumulative statistics.
 	stats MemoryStats
+
+	// profiler is nil unless allocation sampling or timeline tracking is active.
+	// Kept last so no field offset changes.
+	profiler *heapProfiler
 }
 
 // New creates a new StickyImmix Heap with its virtual-memory cage.
@@ -285,6 +289,7 @@ func (h *Heap) Close() {
 		return
 	}
 	h.closed = true
+	h.profiler = nil
 	h.goPace.Close()
 	// Clear extern table handles so Go payloads become unreachable.
 	h.externs.each(h.externs.release)
@@ -437,6 +442,9 @@ func (h *Heap) reconcileConsumed() {
 		h.smallAllocSinceGC += delta
 		h.allocSinceMinor += delta
 		h.allocSinceGoGC += delta
+		if h.profiler != nil {
+			h.profiler.consume(delta)
+		}
 		h.cursorAtReconcile = h.cursor
 	}
 }
@@ -460,6 +468,15 @@ func (h *Heap) reconcileLimit() {
 		}
 		if remTrigger < avail {
 			avail = remTrigger
+		}
+	}
+	if p := h.profiler; p != nil {
+		if p.cfg.TrackAll {
+			avail = 0
+		} else if p.rem <= 0 {
+			avail = 0
+		} else if uint64(p.rem) < avail {
+			avail = uint64(p.rem)
 		}
 	}
 	h.limit = h.cursor + uintptr(avail)
@@ -581,6 +598,9 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 		h.allocSinceGoGC += size
 		ref := h.cage.refOf(ptr)
 		h.initHeader(ref, kind, ColorYoung|FlagLogged)
+		if h.profiler != nil {
+			h.profiler.onAllocSize(h, ref, size, kind)
+		}
 		h.reconcileLimit()
 		return ref, nil
 	}
@@ -619,6 +639,9 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 	h.allocSinceGoGC += size
 	ref := h.cage.refOf(ptr)
 	h.initHeader(ref, kind, ColorYoung|FlagLogged)
+	if h.profiler != nil {
+		h.profiler.onAllocSize(h, ref, size, kind)
+	}
 	h.reconcileLimit()
 	return ref, nil
 }
@@ -650,6 +673,9 @@ func (h *Heap) allocFromOverflow(size uint64, kind Kind) (Ref, bool, error) {
 	h.allocSinceGoGC += size
 	ref := h.cage.refOf(ptr)
 	h.initHeader(ref, kind, ColorYoung|FlagLogged)
+	if h.profiler != nil {
+		h.profiler.onAllocSize(h, ref, size, kind)
+	}
 	h.reconcileLimit()
 	return ref, true, nil
 }
@@ -815,6 +841,9 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.losSinceGC += uint64(len(mem))
 	h.allocSinceMinor += size
 	h.allocSinceGoGC += size
+	if h.profiler != nil {
+		h.profiler.onAllocSize(h, ref, size, kind)
+	}
 	h.reconcileLimit()
 	return ref, nil
 }
@@ -2300,6 +2329,9 @@ func (h *Heap) externGrew(n uint64) {
 	h.allocSinceMinor += 2 * n
 	h.allocSinceGoGC += n
 	h.externAllocated += n
+	if h.profiler != nil {
+		h.profiler.onExternal(h, n)
+	}
 	if h.gcDue || h.allocSinceMinor >= h.minorTrigger {
 		h.externGrewDue()
 	}
