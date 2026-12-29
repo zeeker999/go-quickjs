@@ -596,8 +596,13 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 			return Undefined, r.throwRangeError(
 				"the buffer length must be a multiple of %d", info.size)
 		}
-		length := (len(b.bytes) - int(off)) / info.size
-		if explicit >= 0 {
+		// Divided where it is needed alone: Go's compiler for ppc64 and ppc64le
+		// (up to 1.27.5 at least) keeps the flags of a comparison over a
+		// division, whose check for -1 sets them, and took the other way out.
+		var length int
+		if explicit < 0 {
+			length = (len(b.bytes) - int(off)) / info.size
+		} else {
 			if int64(off)+explicit*int64(info.size) > int64(len(b.bytes)) {
 				return Undefined, r.throwRangeError("the view extends past the end of the buffer")
 			}
