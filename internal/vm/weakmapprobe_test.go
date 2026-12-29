@@ -78,3 +78,86 @@ func TestWeakMapProbes(t *testing.T) {
 		t.Errorf("%d slots are in use of a map with every key deleted", m.used)
 	}
 }
+
+// TestWeakMapOldEntryDuringOpenMark verifies that writing old keys/values into
+// an old WeakMap table (and backward-shift deleting them) while a stepped
+// major mark is open still triggers ElementBarrier so settled cards are
+// rescanned and no dangling reference is visited.
+func TestWeakMapOldEntryDuringOpenMark(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{test: &testConfig{
+		heapSteps:  &heap.StepMode{On: true, Small: true, Every: 1, Objects: 1, Hold: 4},
+		heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true},
+	}})
+	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+
+	owner := r.newObjExt(0, ClassWeakMap, 0)
+	r.heap.PinRef(heap.Ref(owner))
+	m := newWeakMap(owner)
+	r.objSetData(owner, m)
+
+	const n = 256
+	keys := make([]Value, n)
+	vals := make([]Value, n)
+	for i := range n {
+		keys[i] = Obj(r.newObj(0, ClassObject))
+		vals[i] = Obj(r.newObj(0, ClassObject))
+		r.heap.PinValue(keys[i].HeapValue())
+		r.heap.PinValue(vals[i].HeapValue())
+		if i < n/2 {
+			m.set(r, keys[i], vals[i])
+		}
+	}
+	// Promote the WeakMap, its table, and all keys/values to old.
+	r.heap.CollectMajor()
+
+	// Trigger minor collections until a stepped major mark is open.
+	for range 16 {
+		if r.heap.MarkOpen() {
+			break
+		}
+		for range 32 {
+			r.newObj(0, ClassObject)
+		}
+		r.heap.CollectMinor()
+	}
+	if !r.heap.MarkOpen() {
+		t.Fatal("failed to open stepped major mark")
+	}
+
+	// Insert old (key, value) pairs and delete entries (exercising both set
+	// and backward-shift delete barriers) while the stepped mark is open.
+	for i := n / 2; i < n; i++ {
+		m.set(r, keys[i], vals[i])
+	}
+	for i := 0; i < n; i += 3 {
+		m.delete(r, keys[i])
+	}
+	// Exercise updating an existing entry with an old heap object value.
+	for i := 1; i < n; i += 3 {
+		m.set(r, keys[i], vals[(i+1)%n])
+	}
+
+	r.heap.CollectMinor()
+	r.heap.CollectMajor()
+
+	for i := range n {
+		got, ok := m.get(r, keys[i])
+		switch {
+		case i%3 == 0:
+			if ok {
+				t.Fatalf("key %d unexpectedly present after delete", i)
+			}
+		case i%3 == 1:
+			if !ok || got != vals[(i+1)%n] {
+				t.Fatalf("key %d = (%v, %v), want (%v, true)", i, got, ok, vals[(i+1)%n])
+			}
+		default:
+			if !ok || got != vals[i] {
+				t.Fatalf("key %d = (%v, %v), want (%v, true)", i, got, ok, vals[i])
+			}
+		}
+	}
+}

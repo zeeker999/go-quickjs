@@ -239,9 +239,17 @@ func (m *weakMap) set(r *Runtime, k, v Value) {
 	e.val = v
 	// One barrier for both: they lie on one card, whose slots are a power of
 	// two, and one that is told of a store reads all of the store or the card.
-	// Minor GC only needs barriers for references to young keys or values.
-	if va.Flags&heap.ColorMask != heap.ColorYoung && (!had && r.isYoungValue(k) || r.isYoungValue(v)) {
-		h.ElementBarrier(m.tbl, va, uint32(2*i))
+	// Minor GC only needs barriers for references to young keys or values,
+	// but an open incremental major mark also needs them for old heap refs
+	// so settled ephemeron cards are rescanned.
+	if va.Flags&heap.ColorMask != heap.ColorYoung {
+		if h.MarkOpen() {
+			if !had || !v.isImm() {
+				h.ElementBarrier(m.tbl, va, uint32(2*i))
+			}
+		} else if !had && r.isYoungValue(k) || r.isYoungValue(v) {
+			h.ElementBarrier(m.tbl, va, uint32(2*i))
+		}
 	}
 }
 
@@ -288,7 +296,7 @@ func (m *weakMap) delete(r *Runtime, k Value) bool {
 		// order from home (including wrap-around).
 		if (hole-home)&mask < (j-home)&mask {
 			s[hole] = s[j]
-			if oldTbl && (r.isYoungValue(jk) || r.isYoungValue(s[j].val)) {
+			if oldTbl && (h.MarkOpen() || r.isYoungValue(jk) || r.isYoungValue(s[j].val)) {
 				h.ElementBarrier(m.tbl, va, uint32(2*hole))
 			}
 			hole = j
