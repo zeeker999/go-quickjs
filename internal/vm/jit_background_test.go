@@ -604,3 +604,31 @@ func TestJITBackgroundLowersACalleeAtItsFirstRun(t *testing.T) {
 		t.Fatalf("g(4).v = %v, %v; want 9", v, err)
 	}
 }
+
+// A push of nothing is compiled as any other: what a compile in the
+// background reads of the array prototypes is taken with the site, however
+// many values it pushes, or its snapshot has none to give and the compile is
+// refused for a panic.
+func TestJITBackgroundPushOfNothing(t *testing.T) {
+	t.Parallel()
+	for _, args := range []string{"", "1", "1, 2"} {
+		r := jitBackgroundRuntime(t)
+		r.jitStress = jitStressConfig{background: true, checks: 2}
+		r.SetJITWarmUp(20, 20)
+		if _, err := r.Run(compileForTest(t, `function push(a) { let n = 0; for (let i = 0; i < 10; i++) n += a.push(`+args+`); return n }`)); err != nil {
+			t.Fatal(err)
+		}
+		n := float64(0)
+		if args != "" {
+			n = float64(strings.Count(args, ",") + 1)
+		}
+		want := n * 55
+		for range 200 {
+			jitCallForTest(t, r, `push([])`, want)
+		}
+		if r.jit.backendPanics != 0 || r.jit.bgSubmitted == 0 || !jitHasCodeOfForTest(r, jitGlobalClosureForTest(r, "push")) {
+			t.Errorf("push(%s): %d compiles refused for a panic, %d submitted, code %v", args, r.jit.backendPanics, r.jit.bgSubmitted,
+				jitHasCodeOfForTest(r, jitGlobalClosureForTest(r, "push")))
+		}
+	}
+}
