@@ -736,34 +736,58 @@ func TestHeapSitesForgottenHolder(t *testing.T) {
 }
 
 // TestHeapDeadTemplatesCaches holds a function's template in Go after a
-// collection found it dead: its sites' caches name nothing that died with it.
+// collection found it dead. Its sites' caches are left as they are, since a
+// pause has better to do; whoever makes a function of it again finds them empty,
+// also where the numbers of the layouts that died are others' by then.
 func TestHeapDeadTemplatesCaches(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	r.heap.SetChecks(heap.Checks{Poison: true})
-	stressRun(t, r, `
-		class A { m() { return 1; } }
-		var f = function (o) { return o.m(); };
-		for (let i = 0; i < 5; i++) f(new A());
-		""`)
-	cc := r.objFn(globalObject(r, "f")).closure.closureCode
-	filled := func() (n int) {
-		for i := range cc.ic {
-			if c := &cc.ic[i]; c.p1 != 0 || c.shape != nil && c.shape != noShape {
-				n++
+	for name, again := range map[string]func(r *Runtime, tmpl *closure){
+		"a record":       func(r *Runtime, tmpl *closure) { r.registerTemplateClosure(tmpl) },
+		"what is shared": func(r *Runtime, tmpl *closure) { r.sharedFuncOf(tmpl) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{})
+			r.heap.SetChecks(heap.Checks{Poison: true})
+			r.atoms.keepDead = false // a template given a record again is what it tests
+			stressRun(t, r, `
+				class A { m() { return 1; } }
+				var f = function (o) { return o.m(); };
+				for (let i = 0; i < 5; i++) f(new A());
+				""`)
+			cc := r.objFn(globalObject(r, "f")).closure.closureCode
+			tmpl := r.templateTable[cc.recordID]
+			filled := func() (n int) {
+				for i := range cc.ic {
+					if c := &cc.ic[i]; c.p1 != 0 || c.shape != nil && c.shape != noShape {
+						n++
+					}
+				}
+				for i := range cc.regCalls {
+					if cc.regCalls[i].callee != 0 {
+						n++
+					}
+				}
+				return n
 			}
-		}
-		return n
-	}
-	if filled() == 0 {
-		t.Fatal("f's site learned nothing")
-	}
-	stressRun(t, r, `f = null; ""`)
-	r.heap.CollectMajor()
-	if !cc.recordDead {
-		t.Fatal("f's template lives")
-	}
-	if n := filled(); n != 0 {
-		t.Errorf("%d of the dead template's sites hold what they learned", n)
+			learned := filled()
+			if learned == 0 {
+				t.Fatal("f's sites learned nothing")
+			}
+			stressRun(t, r, `f = null; A.prototype.m = null; ""`)
+			r.heap.CollectMajor()
+			if !cc.recordDead || cc.recordID != 0 || filled() != learned {
+				t.Fatalf("f's template is dead: %v, of number %d, with %d of %d sites as they were", cc.recordDead, cc.recordID, filled(), learned)
+			}
+			stressRun(t, r, `
+				var kept = [];
+				for (let i = 0; i < 200; i++) { let o = { ["n" + i]: i }; o.m = function () { return 2; }; kept.push(o); }
+				""`)
+			r.heap.CollectMajor()
+			again(r, tmpl)
+			if n := filled(); n != 0 || cc.recordDead || cc.recordID == 0 {
+				t.Errorf("%d sites hold what they learned before; dead %v, of number %d", n, cc.recordDead, cc.recordID)
+			}
+		})
 	}
 }
