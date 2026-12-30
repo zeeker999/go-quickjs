@@ -281,15 +281,18 @@ the times, and the median of the rounds' differences):
 
 On the spot 206 placings of 1,509 are left that wait, 4.6 ms where it was 32.
 In the background it is 113 on the runtime's thread, 2.0 ms, and 162 on the
-compiler's, 7.8 ms, where it was 173 and 1,347, 3.6 and 67 ms. So of what is
-left there about half is these waits, and the rest that the code lies on more
-pages. Web Tooling's 6,500 waits are 2,600: it uses its 128 MB of addresses
+compiler's, 7.8 ms, where it was 173 and 1,347, 3.6 and 67 ms. So of the 2 %
+left there about half is these 275 waits, and the rest that the code lies on
+more pages, as the last line's does; these shares are about as large as the
+noise, 1 % either way. Web Tooling's 6,500 waits are 2,600: it uses its 128 MB of addresses
 up, and chunks used again wait.
 
 The memory, by a replay of each program's placings: Octane holds 2.2 MB more
 code at the mean and Web Tooling 7.1 MB, 0.5 % and 0.8 % of their processes'
 400 and 890 MB. The footprints the system gives differ by less than two runs
-of one build do.
+of one build do. Web Tooling's resident memory grew more, from about 940 MB to
+980: probably pages given back (`MADV_FREE_REUSABLE`), which stay resident until
+the system wants them, but that is not proved.
 
 ## Other ways
 
