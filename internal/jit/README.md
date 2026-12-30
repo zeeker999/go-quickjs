@@ -1884,26 +1884,28 @@ and the hints the code learned, whose lists only grow; so a worker makes the
 program the goroutine would. A compile whose snapshot is gathered of no
 program (above) is handed over with the function's hints as they are,
 copied, and the programs its lowering had made of them, if any
-(`jitRegHintsCopy`, `jitRegRoot`); the worker's first step lowers the
-function, the kinds that share its program at once (`jitRegLowerKinds`),
-or takes the programs made, chooses the kind as `jitRegCompile` does on
-the spot -- an entry's, or, refused as host operations alone, a callee's
-where it is compiled for its native callers or a hot one's where a call
-it makes is native -- and binds the snapshot to it (`program`), which
-derives. Its callees' programs are lowered as `Inline` takes them, on the
-worker too (`regKeepLoweredAt` at the finish). The install keeps the
-programs in the function's lowering, as one lowered on the goroutine is
-kept, counted and trimmed the same; where no worker ran, the drop of a
-stale job and the install lower it there first (`lowerRoot` is done
-once), and a refused lowering finishes nothing, its compile refused as
-one lowered on the spot is. A function whose lowering was refused before
+(`jitRegHintsCopy`, `jitRegRoot`): programs lowered with every one of those
+hints, none of before the code learned one (`jitHintsSame`;
+`TestJITHintsEachField` asks each field of `Hints`). The worker's first
+step lowers the function, the kinds that share its program at once
+(`jitRegLowerKinds`), or takes the programs made, chooses the kind as
+`jitRegCompile` does on the spot -- an entry's, or, refused as host
+operations alone, a callee's where it is compiled for its native callers or
+a hot one's where a call it makes is native -- and binds the snapshot to it
+(`program`), which derives. Its callees' programs are lowered as `Inline`
+takes them, on the worker too (`regKeepLoweredAt` at the finish). The
+install keeps the programs in the function's lowering, as one lowered on
+the goroutine is kept, counted and trimmed the same; where no worker ran,
+the drop of a stale job and the install lower it there first (`lowerRoot`
+is done once), and a refused lowering finishes nothing, its compile refused
+as one lowered on the spot is. A function whose lowering was refused before
 is refused on the spot, not handed over, nothing gathered -- one of host
 operations alone too where it is neither compiled for its native callers
-nor makes a native call (`jitRegCallsNatively`, asked before its
-feedback, as on the spot); typed code is lowered on the goroutine: its
-link asks for its code once (`jitTypedLinked`). On Octane's Typescript, the root's lowering and its
-callees' had been about 50 of the 254 us a compile in the background
-spent on the goroutine.
+nor makes a native call (`jitRegCallsNatively`, asked before its feedback,
+as on the spot); typed code is lowered on the goroutine: its link asks for
+its code once (`jitTypedLinked`). On Octane's Typescript, the root's
+lowering and its callees' had been about 50 of the 254 us a compile in the
+background spent on the goroutine.
 
 **Compiling again.** Code is compiled again, in place, when:
 
