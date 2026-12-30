@@ -5261,7 +5261,13 @@ values alive n² steps; the tests' builds compare each map with one made so
 is no reference to its spill slots at each way in (`PoisonSpills`), on which
 a map that names a slot not written yet fails; and each compile checks its code
 for such a map, or a load of such a slot, following the jumps and the stores
-that it emitted from every way in (`checkWays`). A raw integer of 64 bits, whose word could read as a
+that it emitted from every way in (`checkWays`). What a native call saves its
+registers to counts as not stored to from where the call begins
+(`spendSaves`), so that no way to a call may leave it an earlier call's word:
+neither the native one nor the call of Go in its stead, which names the slots
+too where the call is made from an inlined frame (`frameCallOut`); the code
+writes such a word there again, and Go panics that is to make a frame of it
+(`jitCheckRecorded`). A raw integer of 64 bits, whose word could read as a
 reference, is spilled as two halves in two slots
 (`exitFrame.spill64`); a number's word reads as a number
 (`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). A slot

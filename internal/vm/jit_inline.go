@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"unsafe"
@@ -11,6 +12,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
+	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 )
 
 // Register callees inlined (jitRegFeedback's Inline, ssa's InlineSite's
@@ -960,11 +962,23 @@ func (r *Runtime) jitRegCallFrames(i int, c *regCode, frames []*frame) []*frame 
 	}
 	jit.CallSlots(ctx, int(ins[0].Base), func(slot int, word, big uint64) {
 		if k := first + slot; k >= 0 && k < len(r.stack) {
+			r.jitCheckRecorded(slot, word, big)
 			r.stack[k] = r.jitRecordValue(word, big)
 		}
 	})
 	rpc, _ := jit.CallPC(ctx)
 	return r.jitRegInlinedFrames(ins, first, c, int(rpc), frames)
+}
+
+// jitCheckRecorded panics, in a test's runtime, where word, which a call's state
+// has a frame's register slot be, is what the tests' compiles write to a spill
+// slot before the call has saved a register there (mir's spendSaves): the code
+// came to the call of Go by a way that saves none, and the frame's register
+// would be an earlier call's word.
+func (r *Runtime) jitCheckRecorded(slot int, word, big uint64) {
+	if r.test != nil && big == 0 && mir.IsSpillPoison(word) {
+		panic(fmt.Sprintf("vm: a call's state has register %d in a spill slot that holds %#x, which nothing has been saved to", slot, word))
+	}
 }
 
 // jitRecordValue is the value a native call's description has of word: the
@@ -1000,6 +1014,7 @@ func (r *Runtime) jitRegCallFramesOf(run *abi.Context, st *abi.CallState, window
 	}
 	jit.CallSlotsOf(run, st, unsafe.Pointer(&r.stack[wi]), unsafe.Pointer(&r.stack[si]), int(ins[0].Base), func(slot int, word, big uint64) {
 		if k := first + slot; k >= 0 && k < len(r.stack) {
+			r.jitCheckRecorded(slot, word, big)
 			r.stack[k] = r.jitRecordValue(word, big)
 		}
 	})
