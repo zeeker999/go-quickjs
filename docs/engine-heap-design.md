@@ -2842,6 +2842,22 @@ longer drives. Four things go by its cycles all the same, and package
   collected for that, nor waits. Go's collector by itself has nobody wait whose cycle
   does not get a CPU: a host that dropped 400 arrays of 4 MB in 50 ms had all of them on
   Go's heap, as it has where the engine's objects are Go's.
+
+  What it costs a host that drops 400 arrays of 4 MB, 1.6 GB in all, in ms of wall time
+  and of CPU, the middle of 12 runs on 8 CPUs of a machine in use and of 15 runs beside
+  three busy threads on 3 CPUs; and the most that is in use, of 100 runs beside those
+  threads. On Go's heap are all the engine's objects at 28c9c49a0, before there was this one.
+
+  | | 8 CPUs: before | now | on Go's heap | 3 busy CPUs: before | now | on Go's heap | in use: before | now |
+  |---|---|---|---|---|---|---|---|---|
+  | one runtime | 238/193 | 198/206 | 335/228 | 191/168 | 251/200 | 410/278 | 1,148 MB | 512 MB |
+  | ten arrays held | 164/204 | 175/202 | 248/187 | 189/170 | 256/224 | 222/187 | 1,128 MB | 528 MB |
+  | eight runtimes | 234/214 | 169/235 | 213/239 | 195/179 | 252/207 | 49/48 | 889 MB | 621 MB |
+
+  So a host pays nothing that can be measured where Go's cycles get their CPUs, and some
+  30 to 35% where they do not, in two to four waits. That is the price of the memory: on
+  Go's heap eight runtimes are done in 49 ms there because nearly all of the 1.6 GB is
+  kept, four cycles having run.
 - **Where the heaps lie on Go's** ([above](#reserving-and-committing)), Go's
   collector is paced by them as by the rest, and is told nothing of them. On
   WebAssembly a script waits for a cycle it asked for: no other goroutine runs
