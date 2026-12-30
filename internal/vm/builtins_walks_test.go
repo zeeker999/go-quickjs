@@ -112,6 +112,14 @@ var {a, ...rest} = u8
 JSON.stringify(u8)`)
 }
 
+// An operation that goes over a long BigInt and makes a short one meets a host's stop.
+func TestBigIntWalksMeetAStop(t *testing.T) {
+	t.Parallel()
+	testWalksMeetAStop(t, `big % 7n
+BigInt.asUintN(LEN * 32, big)
+BigInt.asIntN(LEN * 32, big)`)
+}
+
 // The searches of a view of BigInts compare elements as they lie: what they find is
 // what comparing each element with the target would.
 func TestTypedArraySearchesOfBigInts(t *testing.T) {
