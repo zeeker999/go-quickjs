@@ -873,7 +873,7 @@ func (r *Runtime) plainDenseElems(src Value) ([]Value, bool) {
 
 // spreadElems is plainDenseElems that takes an array with holes too, which
 // it says it has: its iteration gives undefined for each (objAppendHoley),
-// where no prototype of it has an element or an index (objElemsWatched).
+// where no prototype of it has an element or an index (noInheritedIndices).
 func (r *Runtime) spreadElems(src Value) (elems []Value, holes, ok bool) {
 	if !src.IsObject() {
 		return nil, false, false
@@ -887,7 +887,7 @@ func (r *Runtime) spreadElems(src Value) (elems []Value, holes, ok bool) {
 	if headFlags(h)&objSharedElems == 0 {
 		for _, el := range elems {
 			if isHole(el) {
-				return elems, true, r.headProto(h, r.headShape(h)) == r.proto.array && r.objFlags(r.proto.array)&objElemsWatched != 0
+				return elems, true, r.headProto(h, r.headShape(h)) == r.proto.array && r.noInheritedIndices(o)
 			}
 		}
 	}
@@ -916,10 +916,12 @@ func (r *Runtime) objAppendHoley(o Object, elems []Value) {
 func (r *Runtime) usesIntrinsicArrayIterator(o Object) bool {
 	// Its atom, which the symbol keeps; 0, no key's, while it has none.
 	key := Atom((*heap.SymbolObj)(r.refs.Ptr(heap.Ref(r.wellKnown.iterator))).Atom)
-	if h := r.head(o); headClass(h) == ClassArray && r.refs.PropsLen(h) == 0 && r.headProto(h, r.headShape(h)) == r.proto.array &&
-		r.intrinsicSlot(r.proto.array, r.arrayIteratorSlot, key, r.arrayValuesFn) &&
-		r.intrinsicSlot(r.proto.arrayIter, r.arrayNextSlot, atomNext, r.arrayIterNextFn) {
-		return true
+	if h := r.head(o); headClass(h) == ClassArray && r.refs.PropsLen(h) == 0 && r.headProto(h, r.headShape(h)) == r.proto.array {
+		method, ok := r.slotData(r.proto.array, r.arrayIteratorSlot, key)
+		next, nextOK := r.slotData(r.proto.arrayIter, r.arrayNextSlot, atomNext)
+		if ok && nextOK {
+			return method.sameBits(Obj(r.arrayValuesFn)) && next.sameBits(Obj(r.arrayIterNextFn))
+		}
 	}
 	// The iterator's next is called for each element, so a replaced one is
 	// as much a different way of iterating as a replaced Symbol.iterator.
@@ -949,6 +951,69 @@ func (r *Runtime) intrinsicSlot(o Object, i int32, key Atom, fn Object) bool {
 	}
 	k := &r.headShape(h).keys[i]
 	return k.key == key && k.flags&(propDeleted|propAccessor|propPrivate) == 0 && r.headVal(h, i).sameBits(Obj(fn))
+}
+
+// slotData is the value of o's data property key where it is at i, the place
+// it was made at, and whether it is there still: deleted, or an accessor now,
+// or made again elsewhere, it is to be looked up.
+func (r *Runtime) slotData(o Object, i int32, key Atom) (Value, bool) {
+	h := r.head(o)
+	if uint32(i) >= r.refs.PropsLen(h) {
+		return Undefined, false
+	}
+	k := &r.headShape(h).keys[i]
+	return r.headVal(h, i), k.key == key && k.flags&(propDeleted|propAccessor|propPrivate) == 0
+}
+
+// iteratorMethod is v[Symbol.iterator], read where the realm made it for an
+// array, a Map or a Set that has no property of its own and inherits from its
+// realm's prototype.
+func (r *Runtime) iteratorMethod(v Value) (Value, error) {
+	key := r.atoms.internSymbol(r.wellKnown.iterator)
+	if v.IsObject() {
+		if h := r.head(v.Object()); r.refs.PropsLen(h) == 0 {
+			p, slot := Object(0), int32(0)
+			switch headClass(h) {
+			case ClassArray:
+				p, slot = r.proto.array, r.arrayIteratorSlot
+			case ClassMap:
+				p, slot = r.proto.mapProto, r.mapWalks[0].slot
+			case ClassSet:
+				p, slot = r.proto.setProto, r.mapWalks[1].slot
+			}
+			if p != 0 && r.headProto(h, r.headShape(h)) == p {
+				if m, ok := r.slotData(p, slot, key); ok {
+					return m, nil
+				}
+			}
+		}
+	}
+	return r.getValueProp(v, key)
+}
+
+// iteratorNext is iter.next, read where the realm made it for an array's, a
+// Map's or a Set's iterator, as iteratorMethod reads the method.
+func (r *Runtime) iteratorNext(iter Value) (Value, error) {
+	if iter.IsObject() {
+		if h := r.head(iter.Object()); headClass(h) == ClassIterator && r.refs.PropsLen(h) == 0 {
+			slot := int32(-1)
+			p := r.headProto(h, r.headShape(h))
+			switch p {
+			case r.proto.arrayIter:
+				slot = r.arrayNextSlot
+			case r.proto.mapIter:
+				slot = r.mapWalks[0].nextSlot
+			case r.proto.setIter:
+				slot = r.mapWalks[1].nextSlot
+			}
+			if slot >= 0 && p != 0 {
+				if next, ok := r.slotData(p, slot, atomNext); ok {
+					return next, nil
+				}
+			}
+		}
+	}
+	return r.getValueProp(iter, atomNext)
 }
 
 func (r *Runtime) generatorIteration(o Object) Object {

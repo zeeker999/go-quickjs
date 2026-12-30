@@ -2209,7 +2209,7 @@ func (r *Runtime) iterate(v Value, fn func(Value) error) error {
 			return r.iterateSteps(v, Obj(next), fn)
 		}
 	}
-	method, err := r.getValueProp(v, r.atoms.internSymbol(r.wellKnown.iterator))
+	method, err := r.iteratorMethod(v)
 	if err != nil {
 		return err
 	}
@@ -2234,7 +2234,7 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 	if err != nil {
 		return err
 	}
-	next, err := r.getValueProp(iter, atomNext)
+	next, err := r.iteratorNext(iter)
 	if err != nil {
 		return err
 	}
