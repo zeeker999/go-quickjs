@@ -393,16 +393,16 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 		t.Errorf("%d may have been dropped of heaps that have nothing, want %d", n, was)
 	}
 	b.Close()
-	told := func(n uint64) {
-		pace.mu.Lock()
-		pace.told += n
-		pace.mu.Unlock()
+	all := Goal(0)
+	Dropped(16 * mb) // of 64 alive, for which no cycle is due
+	if n := Goal(0); n > all-of(15*mb) {
+		t.Errorf("the goal is %d, and was %d before 16 MB of Go's heap died", n, all)
 	}
-	told(1 << 50)
-	if n := Goal(0); n != of(goMinHeap) {
-		t.Errorf("the goal is %d where all on Go's heap has died since its last cycle, want %d", n, of(goMinHeap))
+	runtime.GC()
+	Dropped(0) // forgets that, a cycle having ended since
+	if n := Goal(0); n < of(64*mb) {
+		t.Errorf("the goal is %d after a cycle that found 64 MB alive, want %d at least", n, of(64*mb))
 	}
-	told(math.MaxUint64 - 1<<50 + 1)
 	runtime.KeepAlive(alive)
 }
 
