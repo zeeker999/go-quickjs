@@ -3264,7 +3264,16 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    from a pool may have been made before the last collection. In the code of a
    heap under any check the value is asked once more after such a store, which
    traps if it is a reference (`checkPlain`).
-5. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
+5. **What is new** (no switch: every heap that lists its objects, so all that a test
+   of package vm makes; `Heap.checkNew`): as a collection begins, look at each object
+   made since the last one, dead or alive. One that counts a slot which refers to
+   where no object begins, or which has what overwrites the dead, was given its count
+   before its slots. A root leads to an object only once a script has it, but a word on
+   the goroutine's stack leads to any, and the slots are followed then: the rests that
+   wait in a pool of the JIT's had slots so, and a collection came to them only with
+   one at each safepoint, marks held open and nothing overwritten
+   (`TestNewObjectsAreWhole`).
+6. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
    line maps agree; no old object with `logged = 0` refers to a young one; no
    weak table holds a dead `Ref`; every payload's slot in use has a live owner,
    whose header has its address; a scan of Go's stack finds where each live
@@ -3275,9 +3284,9 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    (`drainPromoted`). `TestMarkInSteps` runs scripts made for that so. The switch
    is for hunting a fault, and in no job of CI: the short tests under it take
    several times as long, and their scripts meet less of that loop.
-6. **Gaps** (`QJS_GC_GAPS`): the blocks are [filled between their
+7. **Gaps** (`QJS_GC_GAPS`): the blocks are [filled between their
    objects](#allocation) from the first collection on.
-7. **Marks held open** (`QJS_GC_STEPS=every=N,objects=K,hold=M`, or `testConfig`'s
+8. **Marks held open** (`QJS_GC_STEPS=every=N,objects=K,hold=M`, or `testConfig`'s
    `heapSteps`): a mark in steps is opened at each Nth minor collection, a step
    scans about K objects, and M minor collections at least pass before the last.
    A test that allocates little has a mark opened by its own collections with
@@ -3295,7 +3304,7 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    of the packages around the engine. Two jobs have marks made at a stroke
    (`QJS_GC_STEPS=0`), one for the interpreter and one for the JIT, as every small
    heap's are, and large ones' too where memory is short.
-8. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
+9. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
    entry that ends with more held than it began with, in every test.
 
 What no run finds, a check of the code may:

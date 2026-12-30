@@ -1460,6 +1460,7 @@ func (h *Heap) collectMinor() {
 		}
 	}
 
+	h.checkNew()
 	if h.rememberedDue() {
 		Ran.Remembered.Add(1)
 		start := h.spanNow()
@@ -2011,6 +2012,7 @@ func (h *Heap) collectMajor() {
 		panic("heap: recursive collection")
 	}
 	h.reconcileConsumed()
+	h.checkNew()
 	wasInUse := h.inUse() + h.smallAllocSinceGC
 	h.busy = true
 	startTime, began := h.spanNow(), h.stepNow()
