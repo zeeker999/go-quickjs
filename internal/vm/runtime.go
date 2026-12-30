@@ -1952,6 +1952,11 @@ func (r *Runtime) checkInterruptWithin() error {
 	if jitBuilt {
 		r.jitBreakHold(true)
 	}
+	if r.backEdges <= 0 && r.callsHeld != 0 {
+		// Spent, or a host's stop: the checks answer for either, and the
+		// counts after them are to find it filled, or every one checks.
+		r.fillEdges(backEdgeCheckInterval)
+	}
 	polls := r.askedPolls
 	err := r.checkInterruptNow()
 	r.askedPolls = polls
