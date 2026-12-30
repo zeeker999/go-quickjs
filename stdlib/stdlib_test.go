@@ -1995,6 +1995,36 @@ func TestStreamCodecs(t *testing.T) {
 	streamRows(t, "codecs")
 }
 
+// TestViewsWithALengthOfTheirOwn holds that what takes a caller's bytes takes
+// the view's, whatever a class of the caller's says its length is.
+func TestViewsWithALengthOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	const want = `abcd 97,98,99,100 4 ébc abcdabcd 4 abcd abcdabcd abcd abcdefgh`
+	out, errOut := run(t, stdlib.Config{}, `
+		async function views(n) {
+			class View extends Uint8Array { get length() { return n } }
+			const v = View.from([97, 98, 99, 100]), out = []
+			const stream = (...chunks) => new ReadableStream({start(c) { for (const x of chunks) c.enqueue(x); c.close() }})
+			out.push(new TextDecoder().decode(v))
+			const into = new View(4)
+			const {written} = new TextEncoder().encodeInto("abcdef", into)
+			out.push([...into].join(), written)
+			const d = new TextDecoder()
+			out.push(d.decode(new Uint8Array([0xc3]), {stream: true}) + d.decode(View.from([0xa9, 98, 99])))
+			out.push(await new Blob([v, v]).text(), new Blob([v]).size)
+			out.push(await new Response(v).text(), await new Response(stream(v, v)).text())
+			out.push(await new Response(stream(v).pipeThrough(new CompressionStream("deflate")).pipeThrough(new DecompressionStream("deflate"))).text())
+			const packed = new Uint8Array(await new Response(stream(new TextEncoder().encode("abcdefgh")).pipeThrough(new CompressionStream("gzip"))).arrayBuffer())
+			out.push(await new Response(stream(View.from(packed)).pipeThrough(new DecompressionStream("gzip"))).text())
+			return out.join(" ")
+		}
+		views(2).then(s => { console.log(s); return views(9) }).then(s => console.log(s))
+	`)
+	if out != want+"\n"+want || errOut != "" {
+		t.Errorf("got %q, errors %q\nwant %q twice", out, errOut, want)
+	}
+}
+
 // TestResponseBody runs testdata/streams/body.js: whether a Response's body
 // is used, and what it still gives, after it was read, or looked at, or its
 // stream was read, looped over, cancelled, split, piped or let go of, and
