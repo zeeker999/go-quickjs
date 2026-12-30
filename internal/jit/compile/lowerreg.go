@@ -1157,7 +1157,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	if fn.MappedArguments && fn.ParamCount > 0 && (fn.AssignsParams || paramCaptured(fn)) {
 		p.ArgumentParams = min(fn.ParamCount, rc.Params)
 	}
-	selectNumericProperties(p, true)
+	selectNumericProperties(p, true, m.hints.BigInts)
 	stringConcats(p, regHints(rc, p, m.hints, true))
 	markBools(p)
 	p.FrameArgs = frameArgs(fn)
