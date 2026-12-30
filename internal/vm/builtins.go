@@ -2234,14 +2234,10 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 	if err != nil {
 		return err
 	}
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(iter.HeapValue())
 	next, err := r.getValueProp(iter, atomNext)
 	if err != nil {
 		return err
 	}
-	r.heap.PinValue(next.HeapValue())
 	return iterateArraySteps[struct{}](r, iter, next, fn)
 }
 
@@ -2251,10 +2247,6 @@ func (r *Runtime) iterateWith(v, method Value, fn func(Value) error) error {
 // stepIter. The type parameter lays it out with the collection adders,
 // apart from the interpreter's hot code.
 func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error) error {
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(iter.HeapValue())
-	r.heap.PinValue(next.HeapValue())
 	// The iterator record keeps next throughout the walk. Resolve its
 	// array cursor once, but read the position and elements again after
 	// each callback: it may advance the iterator or change the array.
@@ -2293,10 +2285,6 @@ func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error
 // iterateSteps steps iter with next, its next method, to its end, calling
 // fn for each value.
 func (r *Runtime) iterateSteps(iter, next Value, fn func(Value) error) error {
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(iter.HeapValue())
-	r.heap.PinValue(next.HeapValue())
 	// The iterator record keeps next, even if fn replaces it. Resolve
 	// a generator once, but let regGenStep check its state each time:
 	// fn can resume it or close it between steps.

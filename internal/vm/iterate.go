@@ -823,10 +823,6 @@ func (r *Runtime) closeIter(cursor Value) {
 
 // spreadInto appends the elements of an iterable to an array.
 func (r *Runtime) spreadInto(arr Object, src Value) error {
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(Obj(arr).HeapValue())
-	r.heap.PinValue(src.HeapValue())
 	before := cap(r.objElemsRoom(arr))
 	// A plain dense array is copied directly, without the protocol's iterator
 	// and a result for each element: by far the common case.
