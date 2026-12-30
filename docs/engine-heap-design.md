@@ -1956,6 +1956,38 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
 
 (`TestHeapCollectionTriggers`)
 
+**What that comes to**, in the peak of the Web Tooling Benchmark without the
+JIT, marked in steps, five runs of each tool in a process of four CPUs on
+linux/amd64, against the engine at `6bca8126b`, whose objects were Go's. Each
+tool alone peaks 10 to 27% lower; only all 18 in turn, in one runtime, peak 2 to
+6% higher, by the blocks kept empty for the next round of allocation:
+
+| Peak, resident MB (medians) | Go's objects | This heap |
+|---|---:|---:|
+| typescript alone, the largest | 516 | 467 |
+| jshint alone | 516 | 435 |
+| acorn alone | 526 | 434 |
+| all 18 in turn | 660 | 673 |
+
+What the last row is made of, each line a median of its own over six runs:
+
+| At the peak, MB | Go's objects | This heap |
+|---|---:|---:|
+| Go's heap, alive at its last cycle | 292 | 204 |
+| allocated there since, or dead | 261 | 112 |
+| free there, in spans and in pages | 72 | 81 |
+| lines with something alive | | 90 |
+| the free parts of the blocks those are in | | 60 |
+| blocks kept empty | | 67 |
+| large objects | | 13 |
+| large memory kept for the next | | 14 |
+
+Most rounds use all but some megabytes of the empty blocks again before the next
+major collection. The last ones, where the peak lies, collect for Go's heap and
+use hardly any; but to keep no more than the last two rounds took, and to give the
+rest back block by block, lowered the peak by 3 MB of 625, less than it differs
+from run to run.
+
 ### What a heap keeps when nobody calls it
 
 A heap collects as it allocates. A host that runs one script in each of its
