@@ -684,10 +684,10 @@ answer read from one -- an `instanceof`'s constructor, a construction's or a
 element type -- is of the function the inlined call checks it calls
 (`jitFeedback`'s `callee`, `jitCaptures`), so that two of a template's
 functions inlined in one caller are each compiled for what it captured
-(`TestJITFunctionsOfOneTemplateApart`). Where no call says which function
-runs -- a function's own code, a callee known by its code -- it is of the one
-that ran last as the code was asked for (`someCaptures`): a guess, which the
-code checks. A constructor, a function or a receiver's layout that is another
+(`TestJITBackgroundInlinesAsOnTheSpot`'s `jitCapturePrograms`). Where no call
+says which function runs -- a function's own code, a callee known by its code
+-- it is of the one that ran last as the code was asked for (`someCaptures`):
+a guess, which the code checks. A constructor, a function or a receiver's layout that is another
 leaves native code or takes the call's next case, and an element of another
 type is read as its array's type says or by Go.
 
