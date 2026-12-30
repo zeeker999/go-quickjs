@@ -48,7 +48,6 @@ func (g *armGen) instanceOfBody(branch, known bool) {
 		a.Load(r9, rD, 0)
 		g.objectFromVal(rS, r8, r9, onExit)
 	}
-	a.Store(rCtx, scr(sE), rS)
 	// The site, Aux[pc]: &ic[Aux[pc]]. A global read has just read
 	// its own through the same pointer.
 	if !known {
@@ -82,7 +81,6 @@ func (g *armGen) instanceOfBody(branch, known bool) {
 		a.Cmp(r8, r9, true)
 		a.BCond(NE, onExit)
 		// A function, not bound.
-		a.Load(rS, rCtx, scr(sE))
 		g.checkUnboundFunc(rS, onExit)
 		// Its own prototype, a data property holding an object, found in its
 		// table, of at most 16 keys, its values in the object or apart.

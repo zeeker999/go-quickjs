@@ -192,13 +192,7 @@ func (g *nativeGen) leafTypeIndex(miss Label) {
 	a.Jmp(done)
 
 	a.Bind(notNum)
-	a.Load(RDX, RDI, ncObjBits)
-	a.Op(Xor, RDX, R9, true)
-	a.MovRR32(R8, RDX)
-	a.Op(Cmp, RDX, R8, true)
-	a.Jcc(CondNE, chkOther)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, miss)
+	g.checkTagRef(R8, R9, RDX, objTagHigh, chkOther)
 	g.refToPtr(RSI, R8, RDX)
 	a.LoadU16(R8, RSI, offHdrAux16)
 	a.MovImm(RCX, uint64(typeUndefined))
@@ -275,13 +269,7 @@ func (g *nativeGen) getterLeaf(miss Label) {
 
 	// win[1] must be a non-null TagObject.
 	a.Load(R9, RSI, 8)
-	a.Load(RDX, RDI, ncObjBits)
-	a.Op(Xor, RDX, R9, true)
-	a.MovRR32(R9, RDX)
-	a.Op(Cmp, RDX, R9, true)
-	a.Jcc(CondNE, miss)
-	a.Op(Test, R9, R9, false)
-	a.Jcc(CondE, miss)
+	g.checkTagRef(R9, R9, RDX, objTagHigh, miss)
 	g.refToPtr(R9, R9, RDX) // R9 = this objPtr
 
 	// Look up callee's propCache[site].
@@ -317,13 +305,7 @@ func (g *nativeGen) getterLeaf(miss Label) {
 	a.Jcc(CondE, result)
 
 	// LeafGetThisLength / LeafGetThisElem require the property value to be TagObject.
-	a.Load(R8, RDI, ncObjBits)
-	a.Op(Xor, R8, R9, true)
-	a.MovRR32(R9, R8)
-	a.Op(Cmp, R8, R9, true)
-	a.Jcc(CondNE, miss)
-	a.Op(Test, R9, R9, false)
-	a.Jcc(CondE, miss)
+	g.checkTagRef(R9, R9, R8, objTagHigh, miss)
 	g.refToPtr(R8, R9, R8) // R8 = array objPtr
 
 	a.OpImm(Cmp, RDX, int32(bytecode.LeafGetThisLength), false)

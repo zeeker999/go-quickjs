@@ -20,9 +20,7 @@ func (g *nativeGen) bigWords(lo, hi Reg, wide bool) {
 	a.ShiftImm(Sar, hi, 63, true)
 	a.Jmp(done)
 	a.Bind(onHeap)
-	g.checkTagRef(hi, lo, RCX, ncHeapBigBits, g.exit)
-	a.Op(Test, hi, hi, false)
-	a.Jcc(CondE, g.exit)
+	g.checkTagRef(hi, lo, RCX, bigTagHigh, g.exit)
 	g.refToPtr(hi, hi, RCX)
 	a.LoadU32(RCX, hi, offHdrAux32) // limbs
 	a.OpImm(Cmp, RCX, 1, false)

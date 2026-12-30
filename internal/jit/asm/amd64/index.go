@@ -25,18 +25,26 @@ func (a *Asm) rexX(w bool, r, index, b byte) {
 	}
 }
 
+// scaleBits is an index's scale as the SIB byte has it, its shift. Any scale
+// but 1, 2, 4 and 8 is refused.
+func scaleBits(scale uint8) byte {
+	switch scale {
+	case 1:
+		return 0
+	case 2:
+		return 1
+	case 4:
+		return 2
+	case 8:
+		return 3
+	}
+	panic("amd64: an index's scale is 1, 2, 4 or 8")
+}
+
 // modrmIdx is ModRM and SIB for [base + index*scale + disp], scale 1, 2,
 // 4 or 8; index is not RSP.
 func (a *Asm) modrmIdx(reg byte, base, index Reg, scale uint8, disp int32) {
-	var ss byte
-	switch scale {
-	case 2:
-		ss = 1
-	case 4:
-		ss = 2
-	case 8:
-		ss = 3
-	}
+	ss := scaleBits(scale)
 	mod := byte(0x00)
 	switch {
 	case disp == 0 && base&7 != 5:

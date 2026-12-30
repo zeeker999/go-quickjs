@@ -713,7 +713,7 @@ func TestControlRecord(t *testing.T) {
 	a.Bind(l)
 	a.LeaLabel(RAX, m)
 	a.Align(16)
-	for _, f := range []func(){func() { a.JmpReg(RAX) }, func() { a.JmpMem(RDI, 8) }, func() { a.JmpIdx(RAX, RCX, 3, 0) }} {
+	for _, f := range []func(){func() { a.JmpReg(RAX) }, func() { a.JmpMem(RDI, 8) }, func() { a.JmpIdx(RAX, RCX, 8, 0) }} {
 		wantLeaves = append(wantLeaves, int32(a.Len()))
 		f()
 	}
@@ -762,4 +762,26 @@ func TestBindTwice(t *testing.T) {
 		}
 	}()
 	a.Bind(l)
+}
+
+// TestRefusesScale: a scale the form does not take is a panic, where it was
+// another address.
+func TestRefusesScale(t *testing.T) {
+	t.Parallel()
+	for name, f := range map[string]func(a *Asm){
+		"a shift of 4":  func(a *Asm) { a.LoadU32IdxScaled(RAX, RBX, RCX, 4, 0) },
+		"a shift of 8":  func(a *Asm) { a.LoadSDIdxScaled(0, RBX, RCX, 8, 0) },
+		"a scale of 0":  func(a *Asm) { a.LoadIdx(RAX, RBX, RCX, 0, 0) },
+		"a scale of 3":  func(a *Asm) { a.LeaIdx(RAX, RBX, RCX, 3, 0) },
+		"a scale of 16": func(a *Asm) { a.StoreIdx(RBX, RCX, 16, 0, RAX) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: assembled", name)
+				}
+			}()
+			f(new(Asm))
+		}()
+	}
 }

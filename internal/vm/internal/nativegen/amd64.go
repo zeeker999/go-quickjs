@@ -125,13 +125,7 @@ func (g *nativeGen) valToFuncDataCtx(ctx, dst, val, tmp Reg, fail Label) {
 		panic("nativegen: amd64 valToFuncDataCtx: ctx, dst, tmp must be distinct")
 	}
 	a := g.a
-	a.Load(tmp, ctx, ncObjBits)
-	a.Op(Xor, tmp, val, true)
-	a.MovRR32(dst, tmp)
-	a.Op(Cmp, tmp, dst, true)
-	a.Jcc(CondNE, fail)
-	a.Op(Test, dst, dst, false)
-	a.Jcc(CondE, fail)
+	g.checkTagRef(dst, val, tmp, objTagHigh, fail)
 	g.refToPtrCtx(ctx, dst, dst, tmp)
 	a.LoadU8(tmp, dst, offHdrKind)
 	a.OpImm(Cmp, tmp, int32(ClassFunction), false)
@@ -342,15 +336,30 @@ func (g *nativeGen) refToPtrCtx(ctx, dst, ref, tmp Reg) {
 	a.LeaIdx(dst, tmp, ref, 8, 0)
 }
 
-// checkTagRef verifies val has tag at tagOff (e.g. ncObjBits, ncStrBits),
-// puts the uint32 Ref in refDst, and jumps to miss otherwise. tmp is scratch.
-func (g *nativeGen) checkTagRef(refDst, val, tmp Reg, tagOff int32, miss Label) {
-	a := g.a
-	a.Load(tmp, RDI, tagOff)
-	a.Op(Xor, tmp, val, true)
-	a.MovRR32(refDst, tmp)
-	a.Op(Cmp, tmp, refDst, true)
+// tagged compares the tag of the Value in val, its high half, with tag
+// (objTagHigh and the like). tmp, which is not val, is left with the tag.
+func (g *nativeGen) tagged(tmp, val Reg, tag tagHalf) { taggedAMD64(g.a, tmp, val, tag) }
+
+func taggedAMD64(a *Asm, tmp, val Reg, tag tagHalf) {
+	if tmp == val {
+		panic("nativegen: amd64 tagged: the tag's register is the value's too")
+	}
+	a.MovRR(tmp, val)
+	a.ShiftImm(Shr, tmp, 32, true)
+	a.OpImm(Cmp, tmp, int32(tag), false)
+}
+
+// checkTagRef puts the reference of the Value in val in refDst, which may be
+// val, where its tag is tag, and jumps to miss otherwise with val as it
+// was. tmp is as tagged leaves it.
+func (g *nativeGen) checkTagRef(refDst, val, tmp Reg, tag tagHalf, miss Label) {
+	checkTagRefAMD64(g.a, refDst, val, tmp, tag, miss)
+}
+
+func checkTagRefAMD64(a *Asm, refDst, val, tmp Reg, tag tagHalf, miss Label) {
+	taggedAMD64(a, tmp, val, tag)
 	a.Jcc(CondNE, miss)
+	a.MovRR32(refDst, val)
 }
 
 // object loads R[off] as an Object: puts objPtr in ptrDst and objRef (uint32) in refDst.
@@ -363,16 +372,23 @@ func (g *nativeGen) objectOr(ptrDst, refDst, off, tmp Reg, miss Label) {
 	// The two halves by themselves: the tag, then the reference.
 	a := g.a
 	a.LoadU32Idx(tmp, R12, off, 4)
-	a.OpImm(Cmp, tmp, objTagHigh, false)
+	a.OpImm(Cmp, tmp, int32(objTagHigh), false)
 	a.Jcc(CondNE, miss)
 	a.LoadU32Idx(refDst, R12, off, 0)
 	base := g.cage(ptrDst)
 	a.LeaIdx(ptrDst, base, refDst, 8, 0)
 }
 
-// objTagHigh is an object Value's high half, its tag; the low half is its
-// reference, never 0.
-const objTagHigh = int32(int64(heap.TagObject>>32) - 1<<32)
+// A tagHalf is the high half of a Value that has a reference, its tag; the low
+// half is the reference, never 0.
+type tagHalf int32
+
+const (
+	objTagHigh = tagHalf(int64(heap.TagObject>>32) - 1<<32)
+	strTagHigh = tagHalf(int64(heap.TagString>>32) - 1<<32)
+	symTagHigh = tagHalf(int64(heap.TagSymbol>>32) - 1<<32)
+	bigTagHigh = tagHalf(int64(heap.TagHeapBigInt>>32) - 1<<32)
+)
 
 // objectFromVal is objectOr for the Value in val, which is kept unless refDst
 // is val; ptrDst is neither.
@@ -383,7 +399,7 @@ func (g *nativeGen) objectFromVal(ptrDst, refDst, val Reg, miss Label) {
 	}
 	a.MovRR(ptrDst, val)
 	a.ShiftImm(Shr, ptrDst, 32, true)
-	a.OpImm(Cmp, ptrDst, objTagHigh, false)
+	a.OpImm(Cmp, ptrDst, int32(objTagHigh), false)
 	a.Jcc(CondNE, miss)
 	a.MovRR32(refDst, val)
 	base := g.cage(ptrDst)
@@ -1187,11 +1203,7 @@ func (g *nativeGen) looseEq(jumpIfEq bool) {
 		a.CmpMem(other, RDI, ncNull, true)
 		a.Jcc(CondE, eq)
 		// If other is an object, check HTMLDDA; otherwise not equal.
-		a.Load(RCX, RDI, ncObjBits)
-		a.Op(Xor, RCX, other, true)
-		a.MovRR32(RDX, RCX)
-		a.Op(Cmp, RCX, RDX, true)
-		a.Jcc(CondNE, ne)
+		g.checkTagRef(RDX, other, RCX, objTagHigh, ne)
 		g.refToPtr(RCX, RDX, RSI)
 		a.LoadU16(RCX, RCX, offHdrAux16)
 		a.OpImm(And, RCX, int32(objHTMLDDA), false)
