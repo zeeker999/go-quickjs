@@ -134,7 +134,6 @@ func vmNameRules() barrierRules {
 			"Runtime.jitNoteCallFeed, by the call, told (2)":      "it lists the template, by the one way or the other",
 			"Runtime.jitNoteCallFeed, by the call, told (3)":      "it lists the template, by the one way or the other",
 			"regForget, jitEntry: jitLearned":                     away,
-			"jitState.regKeepOSR, jitEntry: osr":                  "code was listed as it was placed (entry), and the last step goes by listed code to all it names; a refusal, which is not placed, has no keep and no targets, and names nothing",
 			"jitState.regOSRAtInstall, jitEntry: osr":             away,
 			"Runtime.regCallSlow, regCallCache: callee, told":     listed,
 			"Runtime.regCallSlow, regCallCache: callee, told (2)": listed,

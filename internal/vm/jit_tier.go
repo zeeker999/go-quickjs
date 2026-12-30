@@ -2982,8 +2982,15 @@ func (e *jitRegEntry) loopCodes() []*jitRegEntry {
 // code's does (jitRegCached, jitDepsCommit): listed on each, which
 // invalidates it when one breaks, or invalid at once where one broke while
 // it was compiled -- kept so, which no frame enters.
+//
+// Of a refusal nothing is kept but its loop and why: it was never placed, so
+// that it has no keep, targets or dependencies (jitRegPlaceWith, jitDepsCommit),
+// and the program it was refused in goes, which nobody reads and no account of
+// the JIT's counts.
 func (s *jitState) regKeepOSR(cl *closure, o *jitRegEntry) {
-	if o.code != nil && !s.rt.jitDepsCommit(cl, o) {
+	if o.code == nil {
+		o.p = nil
+	} else if !s.rt.jitDepsCommit(cl, o) {
 		s.depRefused++
 		s.rt.jitRegInvalidate(cl, o, "dependency", jitTierSite{nil, -1, -1})
 	}
@@ -2995,6 +3002,7 @@ func (s *jitState) regKeepOSR(cl *closure, o *jitRegEntry) {
 			break
 		}
 	}
+	s.young.entry(o)
 	l.osr = append(l.osr, o)
 	s.regHeld += o.bytes
 	s.osrLearned++
