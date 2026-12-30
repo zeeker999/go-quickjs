@@ -978,7 +978,7 @@ func (f *jitRegFeedback) UpvalueTyped(pc int) (uint8, bool) {
 	if !ok {
 		return 0, false
 	}
-	return f.fb.r.jitUpvalueKind(f.fb.cl, k)
+	return f.fb.r.jitUpvalueKind(f.fb.cl, f.fb.callee, k)
 }
 
 // jitRegCtxEntry is the register code a call of Go was made from, with ctx:
