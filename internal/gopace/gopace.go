@@ -113,6 +113,8 @@ type pacer struct {
 	all     uint64 // what all of them hold now
 	near    bool   // Go's memory and theirs are near the limit
 	told    uint64 // more of what has died, told since the last look
+	late    uint64 // what of dropped was told while a cycle asked for had not marked
+	marking bool   // one that was asked for has not
 	back    bool   // what has died was a runtime's that is to be left unused (GivenBack)
 	soon    bool   // Go's next cycle is near (Soon)
 	waiting bool   // the last cycle that was due was for heaps dropped, or the limit
@@ -346,8 +348,11 @@ func OnCycle(f func()) {
 }
 
 // Dropped tells that at least n bytes of Go's heap are dead which were alive
-// at its last cycle, or have been allocated since. Told while a cycle runs, it
-// is forgotten at its end, whether the cycle found them dead or not.
+// at its last cycle, or have been allocated since. Told while a cycle runs that
+// was asked for, they may have been marked already, and nobody else may come to
+// ask for the next: they count for it as well, once that one is over (ended).
+// While one of Go's own runs, what makes a cycle due has one asked for that
+// follows it, and what does not is forgotten at its end.
 func Dropped(n uint64) {
 	pace.mu.Lock()
 	pace.told += n
@@ -407,15 +412,16 @@ func (h *Heap) settle() bool {
 		pace.held += held
 		pace.grown += grown
 	}
+	marked := g.cycles != asked.Load() // the last cycle asked for, if one is under way
+	pace.marking = !marked && Collecting()
 	whole, due := pace.look(g)
 	begun := false
-	marked := g.cycles != asked.Load() // the last cycle asked for, if one is under way
 	gc := runtime.GC
 	if pace.back {
 		gc = debug.FreeOSMemory
 	}
 	if due && (Collect(gc, nil) || marked && collect(gc, nil)) {
-		pace.dropped, pace.back, marked, begun = 0, false, false, true
+		pace.dropped, pace.late, pace.back, marked, begun = 0, 0, false, false, true
 		waited.Store(pace.waiting)
 	}
 	var tell []func()
@@ -460,9 +466,13 @@ func mulPercent64(a, pct uint64) uint64 {
 // been dropped, or may have been.
 func (p *pacer) look(g figures) (whole, due bool) {
 	if g.cycles != p.cycles {
-		p.cycles, p.alloc, p.objects, p.dropped, p.back = g.cycles, 0, g.live, 0, p.back && p.told != 0
+		p.cycles, p.alloc, p.objects, p.dropped, p.late = g.cycles, 0, g.live, p.late, 0
+		p.back = p.back && p.dropped+p.told != 0
 	}
 	p.dropped += p.told
+	if p.marking {
+		p.late += p.told
+	}
 	p.told = 0
 	since := g.objects - min(g.objects, g.live) // allocated since Go's last cycle
 	p.near = addSat64(g.memory, p.all) >= g.limit-g.limit/16
@@ -528,7 +538,7 @@ func start(gc, done func()) bool {
 	metrics.Read(cycles)
 	asked.Store(cycles[0].Value.Uint64())
 	go func() {
-		defer collecting.Add(-1)
+		defer ended()
 		start := spanclock.Now()
 		gc()
 		end := spanclock.Now()
@@ -538,6 +548,18 @@ func start(gc, done func()) bool {
 		}
 	}()
 	return true
+}
+
+// ended has a cycle that was asked for be over, and looks whether what was told to
+// have died before it had marked is due the next (Dropped).
+func ended() {
+	collecting.Add(-1)
+	pace.mu.Lock()
+	if pace.late == 0 {
+		pace.mu.Unlock()
+		return
+	}
+	(*Heap)(nil).settle()
 }
 
 // Collecting reports whether a cycle asked for is under way.
