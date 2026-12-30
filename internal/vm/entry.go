@@ -216,8 +216,10 @@ func (g *EntryGuard) exit() {
 // and not the beginning, for what the entry returns is in roots by then,
 // while a method that begins may hold its receiver's value without the root.
 func (r *Runtime) entrySafepoint() {
-	if r.heap != nil && !r.heapClosed && r.noGC == 0 && r.stopped == nil && r.heap.NoGC() == 0 && r.heap.Due() {
-		r.safepointGC()
+	if r.heap != nil && !r.heapClosed && r.noGC == 0 && r.stopped == nil && r.heap.NoGC() == 0 {
+		if !r.heap.Quiet() && r.heap.Due() {
+			r.safepointGC()
+		}
 	}
 }
 

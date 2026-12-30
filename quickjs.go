@@ -1342,6 +1342,9 @@ func (r *Runtime) Get(name string) (_ Value, err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
 	}
+	if got, ok := r.rt.ReadProp(vmObj(r.rt.Global()), name); ok {
+		return Value{v: got, rt: r.rt}, nil
+	}
 	var g vm.EntryGuard
 	ok := r.enterHost(false, &g)
 	if !ok {
@@ -1370,6 +1373,9 @@ func (r *Runtime) Get(name string) (_ Value, err error) {
 func (r *Runtime) Set(name string, v any) (err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
+	}
+	if val, ok := encodeScalar(v); ok && r.rt.WriteProp(vmObj(r.rt.Global()), name, val, true) {
+		return nil
 	}
 	var g vm.EntryGuard
 	ok := r.enterHost(false, &g)

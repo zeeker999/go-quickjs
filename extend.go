@@ -326,6 +326,13 @@ func (r *Runtime) NewBytes(b []byte) Value {
 // script is promised never change, must not be written, and those of a
 // resizable one are only its bytes until the script next resizes it.
 func (v Value) Bytes() ([]byte, bool) {
+	if v.readable() {
+		b, has, read := v.rt.ReadBytes(v.v)
+		v.keep()
+		if read {
+			return b, has
+		}
+	}
 	var g vm.EntryGuard
 	_, ok := v.enterHost(false, &g)
 	if !ok {

@@ -40,3 +40,13 @@ func (v Value) enterHost(audited bool, g *vm.EntryGuard) (*Runtime, bool) {
 	v.keep()
 	return host, host == nil || !host.leaveBroken(g)
 }
+
+// readable reports whether v's runtime may be read (vm.Runtime.ReadProp): v has not been
+// released, nor its runtime closed. Who reads keeps v until then (keep).
+func (v Value) readable() bool {
+	if v.rt == nil || v.root == nil || v.root.Released() {
+		return false
+	}
+	host, _ := v.rt.Host.(*Runtime)
+	return host == nil || !host.closed
+}

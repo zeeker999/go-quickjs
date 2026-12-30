@@ -526,6 +526,13 @@ func looseEqualsNative(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 
 // Get reads a property.
 func (v Value) Get(name string) (_ Value, err error) {
+	if v.readable() {
+		got, ok := v.rt.ReadProp(v.v, name)
+		v.keep()
+		if ok {
+			return Value{v: got, rt: v.rt}, nil
+		}
+	}
 	var g vm.EntryGuard
 	host, ok := v.enterHost(false, &g)
 	if !ok {
@@ -548,6 +555,13 @@ func (v Value) Get(name string) (_ Value, err error) {
 
 // Set writes a property, converting the Go value with Encode's rules.
 func (v Value) Set(name string, val any) (err error) {
+	if enc, ok := encodeScalar(val); ok && v.readable() {
+		wrote := v.rt.WriteProp(v.v, name, enc, false)
+		v.keep()
+		if wrote {
+			return nil
+		}
+	}
 	var g vm.EntryGuard
 	host, ok := v.enterHost(false, &g)
 	if !ok {
@@ -577,6 +591,13 @@ func (v Value) Set(name string, val any) (err error) {
 
 // Index reads an array element.
 func (v Value) Index(i int) (_ Value, err error) {
+	if v.readable() && uint(i) < 1<<31 {
+		got, ok := v.rt.ReadIndex(v.v, uint32(i))
+		v.keep()
+		if ok {
+			return Value{v: got, rt: v.rt}, nil
+		}
+	}
 	var g vm.EntryGuard
 	host, ok := v.enterHost(false, &g)
 	if !ok {
@@ -602,6 +623,13 @@ func (v Value) Len() int {
 	if !v.v.IsObject() {
 		return 0
 	}
+	if v.readable() {
+		got, ok := v.rt.ReadProp(v.v, "length")
+		v.keep()
+		if ok && got.IsNumber() {
+			return lenOf(got.Number())
+		}
+	}
 	var g vm.EntryGuard
 	_, ok := v.enterHost(false, &g)
 	if !ok {
@@ -615,7 +643,15 @@ func (v Value) Len() int {
 	}
 	f, err := toNumber(v.rt, n)
 	g.Complete()
-	if err != nil || math.IsNaN(f) {
+	if err != nil {
+		return 0
+	}
+	return lenOf(f)
+}
+
+// lenOf is a length read as f.
+func lenOf(f float64) int {
+	if math.IsNaN(f) {
 		return 0
 	}
 	return int(f)
