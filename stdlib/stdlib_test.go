@@ -2025,6 +2025,32 @@ func TestViewsWithALengthOfTheirOwn(t *testing.T) {
 	}
 }
 
+// TestNodesViewsWithALengthOfTheirOwn holds that Buffer, the console and util's
+// comparison go by the elements a typed array has, whatever its class says its
+// length is.
+func TestNodesViewsWithALengthOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	const want = `abcd abcd abcdabcd abcdabc true false true false
+View(4) [ 97, 98, 99, 100 ]
+3 true`
+	out, errOut := run(t, stdlib.Config{}, `
+		Promise.all([import("node:buffer"), import("node:util")]).then(([{Buffer}, {isDeepStrictEqual}]) => {
+		for (const n of [2, 9]) {
+			class View extends Uint8Array { get length() { return n } }
+			class Words extends Uint16Array { get length() { return n } }
+			const all = [97, 98, 99, 100], v = View.from(all), b = Buffer.from("abcd")
+			console.log(String(Buffer.from(v)), String(Buffer.from(Words.from(all))), String(Buffer.concat([v, v])), String(Buffer.concat([v, v], 7)),
+				b.equals(v), Buffer.from("ab").equals(v), isDeepStrictEqual(v, View.from(all)), isDeepStrictEqual(v, View.from([97, 98, 99, 101])))
+			console.log(v)
+			console.log(Buffer.from([1, 2, 3]).length, isDeepStrictEqual([1, 2], [1, 2]))
+		}
+		})
+	`)
+	if out != want+"\n"+want || errOut != "" {
+		t.Errorf("got\n%s\nerrors %q\nwant twice\n%s", out, errOut, want)
+	}
+}
+
 // TestResponseBody runs testdata/streams/body.js: whether a Response's body
 // is used, and what it still gives, after it was read, or looked at, or its
 // stream was read, looped over, cancelled, split, piped or let go of, and
