@@ -1102,7 +1102,9 @@ what it says (`jitElemReadOf`): a typed array's element where the site
 met typed arrays, Arrays besides (`TypedRead`); a string's character
 where it met strings alone (`StringRead`, the lowering's `StringReads`);
 a property by its key, Go's from native code, where it met ordinary
-objects, or Arrays by strings (`KeyedRead`, `ElementReads`). These had
+objects, or Arrays by strings (`KeyedRead`, `ElementReads`); and a BigInt,
+where the typed arrays were BigInt64Arrays alone or BigUint64Arrays alone
+(`TypedBigRead`, `ElementReads`). These had
 been learned only at a host exit at the site (`jitRegIndexSeen`), and
 read so only once the function had spent a budget more: Octane's
 Gameboy, Typescript and PdfJS left native code at such sites some
@@ -1110,6 +1112,18 @@ thousand to two thousand times a run, at small functions' reads of typed
 arrays, strings and objects by key, each finished in the interpreter. A
 site that met anything else, or a string or a typed array beside other
 kinds, still learns at its exits. `TestJITElemLatticeFirstCompile`.
+An update in one register instruction, `a[i] += v` or `a[i]++`, has no
+feedback handler; Go makes every one of a BigInt for the interpreter, and
+writes the BigInt type into the instruction's byte (`jitElemUpdateSeen`),
+from which the read and the store of the update take it. What an exit
+taught of a site goes before its byte, and an exit marks a site known by
+its byte as learned of that type (`jitRegBigReadLatticed`), so that one odd
+receiver is no more than one exit (`TestJITBigElementOddReceiver`). So a
+loop over a BigInt typed array is compiled for its elements at the first,
+where it had learned one site a turn: ten reads left the code 640 times and
+had it compiled ten times more, and a loop of updates compiled in the
+background was judged slow before its second compile, the interpreter's for
+good. `TestJITBigElementsFirstRuns`.
 After a dense element misses, `indexData` walks ordinary objects and
 arrays for an index that fits an atom. It checks each record or array
 before the property table and skips tables whose shared shape rules

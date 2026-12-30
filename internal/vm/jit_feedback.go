@@ -2556,7 +2556,7 @@ func (f *jitRegFeedback) elemWrote(rpc int) (int, bool) {
 func (f *jitRegFeedback) elemReadKind(rpc int) (int, bool) {
 	cl := f.fb.cl
 	if cl == nil || cl.reg == nil || cl.reg.rc != f.rc || rpc < 0 || rpc >= len(f.rc.Code) || rpc >= len(cl.jitRegOps) ||
-		f.rc.Code[rpc].Op().ElemLattice() == bytecode.ElemNone {
+		f.rc.Code[rpc].Op().ElemLattice() == bytecode.ElemNone && !jitElemUpdates(f.rc.Code[rpc].Op()) {
 		return 0, false
 	}
 	return abi.ElemSeen(cl.jitRegOps[rpc]).TypedKind()
