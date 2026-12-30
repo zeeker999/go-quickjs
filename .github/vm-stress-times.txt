@@ -18,6 +18,7 @@ TestJITArgumentsOutRandom 79 own
 TestBaselineRoutinesGenerated 77 source
 TestJITDepthLimitInlined 76
 TestStrAppendRandom 68 big
+TestDueCallbacksStayNative 64 own
 TestJITOperators 61 own
 TestJITStrAppend 57 own
 TestJITEscapeRandom 56 own
