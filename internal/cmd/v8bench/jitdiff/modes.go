@@ -92,7 +92,7 @@ func (r *report) modeLine(l string) bool {
 		r.modes[minorHeap] += num(m[1])
 		r.modes[majorHeap] += num(m[2])
 		mb, _ := strconv.ParseFloat(m[3], 64)
-		r.modes[heapKB] += uint64(mb*1000 + 0.5)
+		r.modes[heapKB] += uint64(float64(mb*1000) + 0.5)
 		return true
 	}
 	if m := reAllocs.FindStringSubmatch(l); m != nil {
