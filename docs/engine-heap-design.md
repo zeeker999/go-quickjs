@@ -324,8 +324,10 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   beside the reserve opens it and is served from it, and a safepoint is due
   (`TestReserveOpensOnce`). There the VM releases [values the host has
   dropped](#values-a-host-has-dropped) and runs a major collection, which gives
-  back every empty chunk. The reserve closes if twice its size is free then,
-  and the script goes on; if not, or if `noGC` is above 0 and nothing can be
+  back every empty chunk. Where that does not do and the host has been given
+  values, Go collects, and what the host dropped goes with a second one
+  (`TestDroppedGoAtTheReserve`). The reserve closes if twice its size is free
+  then, and the script goes on; if not, or if `noGC` is above 0 and nothing can be
   collected, the script is stopped with `ErrMemoryLimit`, and the runtime
   serves the next one (`TestHeapSpentEndsTheScript`), before which it collects:
   once that one runs, its frames on Go's stack, which is scanned word by word,
@@ -2562,9 +2564,14 @@ drops each result would keep them all. So the engine looks after it:
    (`TestBuiltinFunctionsShareALayout`).
 3. **The weak pointers are read; cleanups are not waited for.** `runtime.GC()`
    returns with the weak pointers cleared and only some cleanups run. They are
-   not read while Go marks, which would keep what they name for another cycle.
-4. **Before a script is stopped** for its [memory limit](#the-memory-limit), Go
-   collects once more, since the host may have dropped values since.
+   not read while Go marks, which would keep what they name for another cycle,
+   but by who has just waited for a cycle of Go's: the next one may be marking
+   by then, and has what the last one found dead for dead too
+   (`SweepDroppedSinceCycle`).
+4. **Before a script is stopped** for its [memory limit](#the-memory-limit), or
+   for [want of room](#when-memory-runs-out), Go collects once more, since the
+   host may have dropped values since
+   (`TestDroppedGoAtTheLimitThoughGoMarks`).
 
 ### What goes by Go's collector
 
