@@ -2353,10 +2353,12 @@ on Windows.
 - What came to be old while the mark was open is taken for what died behind it,
   as far as an eighth of the heap, and does not put the next one off. More is
   where the mark found much dead: as large a part as of what had come before it
-  (`diedBehind`, `TestDiedBehind`). A mark that the program outruns, as on a slow
-  machine, leaves up to a third of what is in use so. Taken for alive, that had
-  put off each mark until as much again had come, and use grew by twice what
-  lived with every one.
+  (`diedBehind`, `TestDiedBehind`), but for a quarter of the heap, which may count as
+  alive, since each mark costs all that lives. A mark that the program outruns, as
+  on a slow machine, leaves up to a third of what is in use so. All taken for alive,
+  that had put off each mark until as much again had come, and use grew by twice what
+  lived with every one. With the quarter a collection counts twice what is alive at
+  the most, and the heap comes to nine times (`TestOutrunMarksSettle`).
 - Between two turns, where nothing need be allocated, a step is made once four
   times as long has passed as the last took. A mark that Go's cycles ask for
   (`AfterGoCycle`) has a step as long as may be after each of them, whatever the
