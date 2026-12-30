@@ -1172,6 +1172,19 @@ The roots are:
 No other realm, template or compiled code is a root. WebAssembly's calls that
 are running or suspended lead to [what they hold](#webassembly).
 
+**What a script adds to without end, a minor collection does not read whole.** A
+script may queue a hundred thousand jobs before the first runs, over which some
+thirty minor collections come: were each to look at every job, their work would
+grow with the square of their number. What a collection has visited is old, so
+that such a list notes how many of its entries the last one saw (`seenRoots`),
+and the next minor one begins past them. That holds as nothing writes to an entry
+again: a job that waits is what it was as it was queued, and a request that an
+async generator is given meanwhile tells the barrier of the generator. A major
+collection visits all. `TestRootsOfAMinorDoNotGrow` counts what each kind of
+collection is given with N entries and with twice as many, and a heap that checks
+[what is remembered](#checking-the-collector) looks at the entries passed over
+too (`OnSeenRoots`).
+
 ### The value stack
 
 The value stack is a region of the cage, reserved at its largest size when the
