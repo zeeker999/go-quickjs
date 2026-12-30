@@ -1,6 +1,9 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // vm_leaf_pure.go's, from the evaluation of a pure body on, in a file of
 // its own after the layout lock's pad PC (vm_leaf_pure_a_layoutpad.go), so
@@ -299,7 +302,9 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 				r.pureRefused = true
 				return Undefined, false
 			}
-			r.storeUpval(r.upvalAt(callee, uint32(w.BC())), regs[w.A()])
+			if u := r.upvalAt(callee, uint32(w.BC())); r.setUpval(u, regs[w.A()]) {
+				r.heap.ObjectBarrier(heap.Ref(u))
+			}
 		case bytecode.RStrFreeze:
 			r.strFreeze(regs[w.A()])
 		case bytecode.RJmp:
