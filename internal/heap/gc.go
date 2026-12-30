@@ -77,6 +77,11 @@ func (v *Visitor) IsMajor() bool { return v.isMajor && (v.onVisitRef == nil || v
 // minor collection would visit, and meets no stack.
 func (v *Visitor) IsVerifying() bool { return v.onVisitRef != nil && v.remembered == nil && !v.asMajor }
 
+// Sweeps reports whether v's is the marking of a collection that goes on to free what
+// it did not reach, with no script between: not a step of a mark, nor a look that a
+// check makes.
+func (v *Visitor) Sweeps() bool { return v.onVisitRef == nil && !v.stepping }
+
 // Probe is a visitor that marks nothing: it calls f with each reference it is
 // given, and passes over records.
 func (h *Heap) Probe(f func(Ref)) *Visitor { return &Visitor{h: h, onVisitRef: f, probe: true} }
