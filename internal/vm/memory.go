@@ -836,7 +836,7 @@ func (m *memoryMeter) untagged(ref heap.Ref) {
 	}
 	m.checkHeld(ref)
 	switch k := m.rt.heap.Header(ref).Kind; {
-	case k <= heap.KindExotic:
+	case k <= heap.KindExotic || k.IsExoticKind():
 		m.addObject(Object(ref))
 	case k == heap.KindCell:
 		m.cell(upvalue(ref))
@@ -1021,6 +1021,11 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 				}
 			}
 		}
+	case ClassSymbolWrapper:
+		if b, ok := r.objData(o).(*symbolBox); ok && b != nil {
+			m.total += int64(unsafe.Sizeof(*b))
+			m.value(Sym(b.sym))
+		}
 	case ClassWeakRef:
 		// Its target is no reason to keep what it is.
 		m.total += int64(unsafe.Sizeof(weakRefData{}))
@@ -1092,7 +1097,7 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 // written to, which has the code units (CachedUnits16View finds them for the
 // node too).
 func (m *memoryMeter) string(r *Runtime, s String) {
-	m.total += int64(r.heap.AllocSize(heap.Ref(s)))
+	m.total += int64(r.heap.AllocSize(heap.Ref(s))) + int64(r.heap.PayloadBytes(heap.Ref(s)))
 	if text, ok := r.heap.ThinStringText(heap.Ref(s)); ok {
 		m.addString(String(text))
 		return
@@ -1179,6 +1184,12 @@ func (m *memoryMeter) generic(v reflect.Value) {
 				m.total += int64(own)
 				if prog != nil && !m.has(prog) {
 					m.total += int64(progBytes)
+				}
+				if a, ok := re.Annex().(*regexpAnnex); ok && a.r == m.rt {
+					// The text its source getter made.
+					if s, ok := m.rt.heap.ReadTracedRef(a.source); ok {
+						m.value(Value(s))
+					}
 				}
 				re = lender
 			}

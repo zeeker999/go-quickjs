@@ -23,6 +23,7 @@ func TestMemoryLimit(t *testing.T) {
 		"a typed array":     `new Float64Array(30 * 1024 * 1024).length`,
 		"a wide string":     `"一".repeat(2 ** 27).length`,
 		"ropes written out": `let a = []; for (let i = 0; i < 100; i++) { const s = "x".repeat(5e5) + i + "y".repeat(5e5); s.charCodeAt(500003); a.push(s) } a.length`,
+		"wrapped symbols":   `let a = []; for (let i = 0; i < 100; i++) a.push(Object(Symbol("x".repeat(1e6) + i))); a.length`,
 		"a doubled rope":    `let s = "ab".repeat(100); for (let i = 0; i < 30; i++) s += s; s.indexOf("zz")`,
 		"concat":            `let s = "ab".repeat(100); for (let i = 0; i < 30; i++) s = s.concat(s); s.indexOf("zz")`,
 		"padding":           `"x".padStart(2 ** 26).length`,
