@@ -120,7 +120,6 @@ func vmNameRules() barrierRules {
 			"seedSites":                  "the roots are the realm's, which has them and was told of them (traceKept, seedLiterals)",
 			"Runtime.fillSetterCache":    "the fill has told of the site, and what is put back was there before it",
 			"Runtime.jitNoteCallFeed":    "it lists the template, by the one way or the other",
-			"jitState.regUnpark":         "it tells of what it puts back (unparkedNow), and puts nothing back where it returns before",
 			"regForget":                  away,
 			"jitState.regKeepOSR":        "the code was listed as it was placed (entry), and the last step goes by listed code to all it names",
 			"jitState.regOSRAtInstall":   away,
@@ -153,6 +152,7 @@ var nameTwice = map[string]string{
 	"Runtime.jitPolySeenOp, jitPolySiteAt":           "it sets marks of the site alone",
 	"Runtime.jitRegSiteTop, jitPolySiteAt":           "it sets marks of the site alone",
 	"Runtime.jitRegHostSeen, jitPolySiteAt":          "it sets marks of the site alone",
+	"jitState.regUnpark, s.unparkedNow":              "of the code and the pools, whose names it puts back by their slots; the learning is told of before",
 	"rsNewW, st.r.regCallsHold":                      "the construction it is ahead of tells of its own (regCtorNote)",
 }
 
