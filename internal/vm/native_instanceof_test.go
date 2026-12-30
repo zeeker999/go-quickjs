@@ -25,6 +25,11 @@ var instanceOfKept = []struct{ name, setup string }{
 	{"Array", "var G = Array"},
 	{"Map", "var G = Map"},
 	{"Error", "var G = Error"},
+	{"a class one away from a plain one", "class A {} var G = class extends A {}"},
+	{"two away", "class A {} class B extends A {} var G = class extends B {}"},
+	{"three away, with statics", "class A {} class B extends A { static s = 1 } class C extends B {} var G = class extends C { static s = 1; static t = 2 }"},
+	{"a class of a built-in", "var G = class extends Map {}"},
+	{"an arrow with keys, then below a class", "var G = () => 1; G.x = 1; G.y = 2; G.prototype = {}; Object.setPrototypeOf(G, class {})"},
 }
 
 // instanceOfForms are the bodies of a site, by the operation that does its

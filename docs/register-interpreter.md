@@ -885,6 +885,13 @@ when the constructor's remembered shape proves its inherited
 property holds data. A matching shape and an ordinary, unbound function
 then need no property lookup: the handler reads the current prototype
 value and walks the instance's chain, leaving proxies and errors to Go.
+A derived class's constructor inherits the intrinsic from past its own
+prototype, the parent class, which its shape names but says nothing of. Its
+slot carries a mark (`siteDerived`), and the handler then asks the cache's
+entry for the rest, out of line: the parent's shape where the entry has one,
+or else the validity cell of the chain from the parent up. A static
+`Symbol.hasInstance` given to any class on the way, or a new prototype of
+one, fails that check, and Go looks again.
 Refilling the property cache clears the slot; collecting the runtime's
 shared constructor cache leaves it intact. The probe uses the site's
 already computed address, so a miss does not repeat that lookup. This

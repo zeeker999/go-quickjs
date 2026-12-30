@@ -209,14 +209,40 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 // site, RSI the constructor's cage pointer. The site's shape proves an
 // immutable inherited Symbol.hasInstance and a plain prototype property;
 // the function's identity need not match: its kind and bound flag are
-// checked, and its prototype read anew, then walked for at value. With
-// no slot, or another shape, it falls back to miss for Symbol.hasInstance
-// lookup through the site's propCache.
+// checked, and its prototype read anew, then walked for at value. A slot
+// marked siteDerived is of a constructor whose own prototype has no
+// Symbol.hasInstance either, a derived class's: there the shape proves only
+// what that prototype is, and the rest of the chain is asked, out of line,
+// what the entry says of it: the shape of the one object before the holder,
+// or the chain's validity cell. With no slot, or another shape, it falls
+// back to miss for Symbol.hasInstance lookup through the site's propCache.
 func (g *nativeGen) instanceOfSite(miss, onExit Label) {
 	a := g.a
-	a.LoadU16(RDX, RCX, offPCInstanceProto)
-	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, miss)
+	other, proved := a.NewLabel(), a.NewLabel()
+	a.LoadS16(RDX, RCX, offPCInstanceProto)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondLE, other)
+	a.Bind(proved)
+	g.late = append(g.late, func() {
+		a.Bind(other)
+		a.Jcc(CondE, miss)
+		cell := a.NewLabel()
+		a.OpImm(And, RDX, int32(siteDerived-1), false)
+		a.Load(R8, RCX, offPCCell)
+		a.Op(Test, R8, R8, true)
+		a.Jcc(CondNE, cell)
+		a.LoadU32(R8, RCX, offPCP1)
+		g.refToPtr(R8, R8, R9)
+		a.Load(R9, RCX, offPCS1)
+		a.LoadU32(R9, R9, offShapeRecordID)
+		a.CmpMem(R9, R8, offHdrAux32, false)
+		a.Jcc(CondE, proved)
+		a.Jmp(miss)
+		a.Bind(cell)
+		a.CmpMem8(R8, offCellValid, 0)
+		a.Jcc(CondNE, proved)
+		a.Jmp(miss)
+	})
 	a.TestMem8(RSI, offHdrAux16+1, uint8(objPolyProto>>8))
 	a.Jcc(CondNE, miss)
 	// The slot is noted for a layout, of a number that is not 0, and goes
