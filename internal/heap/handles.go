@@ -239,6 +239,13 @@ type hostRootTable struct {
 	dropped          uint64               // the bytes of those freed since then
 	madeSinceGoGC    int
 	made, idle       uint64 // how many were made, all told, and by the last DroppedAtRest
+	given, givenThen uint64 // how many of those made were no realm's, and by the last major collection
+	freed            uint64 // how many were freed, all told
+	freedThen        uint64 // and at the last major collection, and
+	heldThen         int    // how many there were then,
+	alive            uint64 // and what it found alive
+	own              uint64 // of which as much is known not to be what the host has dropped
+	looks            bool   // the next one is made to find that (droppedFreed)
 	queue            *rootCleanupQueue
 	drainScratch     []rootCleanupEntry
 	initialGenForSet uint32 // 0 normally; tests may set near MaxUint32 for saturation tests
@@ -272,6 +279,9 @@ func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
 	t.liveCount++
 	t.madeSinceGoGC++
 	t.made++
+	if !val.IsRecordNumber() {
+		t.given++
+	}
 	return idx, s.gen
 }
 
@@ -291,6 +301,7 @@ func (t *hostRootTable) freeSlot(idx, gen uint32) bool {
 		}
 		delete(t.built, idx)
 	}
+	t.freed++
 	s.inUse = false
 	s.val = Undefined
 	s.weakCell = weak.Pointer[RootCell]{}
@@ -346,6 +357,50 @@ func (h *Heap) DroppedAtRest() uint64 {
 	}
 	t.idle = t.made
 	return h.inUse()
+}
+
+// noteAlive is after a major collection. What it found alive that was not before may
+// be so by the host's values alone, dropped by now, and Go's collector is to find
+// that (gopace's Found).
+func (h *Heap) noteAlive() {
+	t := &h.hostRoots
+	was := t.alive
+	t.alive = h.inUse()
+	switch {
+	case t.looks:
+		t.own, t.looks = t.alive, false
+	case t.given == t.givenThen:
+		// All it has grown by the script keeps.
+		t.own += t.alive - min(was, t.alive)
+	}
+	t.own, t.givenThen = min(t.own, t.alive), t.given
+	t.heldThen, t.freedThen = t.liveCount, t.freed
+	if !goMemory {
+		// What lies on Go's heap its collector counts itself.
+		h.goPace.Found(h.occupiedLineBytes+h.largeObjectBytes, t.given)
+	}
+}
+
+// droppedFreed reports whether what the host was found to have dropped may have been
+// half or more of the heap, and MajorMinBytes: at least half of the slots there were at
+// the last major collection have been freed since, and that found twice alive what is
+// known to be the script's own, or kept. The major collection to come of it says what
+// is (noteAlive), so that a heap that is large by itself has one for each time it
+// doubles. The heap's own trigger, at up to three times what the last one found alive,
+// took a host that drops arrays of 8 MB to gigabytes: each collection found those alive
+// that Go had not, and set the next goal by them.
+func (h *Heap) droppedFreed() bool {
+	t := &h.hostRoots
+	freed := t.freed - t.freedThen
+	return freed != 0 && 2*freed >= uint64(t.heldThen) && t.alive-t.own >= max(t.own, h.cfg.MajorMinBytes)
+}
+
+// DroppedFound is asked between turns while Go's collector marks, and so nothing can
+// be looked for: whether what the cleanups of the cycle before tell is worth an
+// AfterGoCycle as it is. A host whose turns are short and leave much, on Go's heap or
+// here, had the collector mark whenever it called in.
+func (h *Heap) DroppedFound() bool {
+	return !h.closed && h.DrainHostRootCleanups() != 0 && h.droppedFreed()
 }
 
 // ReleaseHostRoot explicitly frees cell's slot (idempotent across copies).

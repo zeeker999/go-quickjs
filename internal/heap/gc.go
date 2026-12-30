@@ -203,6 +203,7 @@ func (h *Heap) AfterGoCycle() bool {
 		return false
 	}
 	h.SweepDroppedHostRoots()
+	freed := h.droppedFreed()
 	live, low := gopace.Live(), h.goLiveLow
 	if low == 0 {
 		// The first since the last major collection: what the cycle before
@@ -215,9 +216,10 @@ func (h *Heap) AfterGoCycle() bool {
 	h.goLive, h.goLiveLow = live, low
 	inUse := h.inUse()
 	dropped := h.hostRoots.dropped
-	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) {
+	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) && !freed {
 		return false
 	}
+	h.hostRoots.looks = true
 	h.goStack.enter()
 	open := h.steps.on
 	if h.openedFor(false) {
@@ -2193,6 +2195,7 @@ func (h *Heap) collectMajor() {
 	h.busy = false
 	h.reconcileLimit()
 
+	h.noteAlive()
 	h.maybeScheduleBackgroundGoGC()
 
 	if h.cfg.VerifyHeap {

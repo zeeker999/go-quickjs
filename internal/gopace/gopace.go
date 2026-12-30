@@ -2,7 +2,7 @@
 // memory of the engine heaps (package heap).
 //
 // A program's memory lies on two kinds of heap, and Go's collector is paced
-// by what is allocated on its own alone. Three things went by its cycles that
+// by what is allocated on its own alone. Four things went by its cycles that
 // a script no longer drives, once its objects lie elsewhere:
 //
 //   - What lets go of something not used for some cycles, as the compiler
@@ -25,15 +25,22 @@
 //     cycle counts as allocated since, and what they held then as live, as if
 //     it lay on Go's heap; a cycle is asked for once both kinds together have
 //     grown by GOGC percent.
+//   - When a value is found that a host has dropped, whatever hangs on it: to
+//     Go it is a handle of a few words. A host that evaluated and dropped arrays
+//     of 8 MB had 400 of them in memory, where Go's collector had run for each
+//     second one when it had the arrays. What an engine heap's own collection
+//     finds alive that was not at Go's last cycle counts as grown too, once its
+//     host has been given a value since (Found).
 //
 // A cycle asked for costs what Go's own would: it marks what lives, once GOGC
-// percent of that has been allocated or has died. For the last of the three
-// a heap counts only where a cycle could free it: one that grows in a host's
+// percent of that has been allocated or has died. For runtimes dropped a heap
+// counts only where a cycle could free it: one that grows in a host's
 // call is held while the call lasts (Entered), one that nobody uses counts
 // for what it has grown since the last cycle, and so once, however many
 // cycles find it alive, and the garbage in an engine heap is its own
 // collector's. So a host with one runtime has no more cycles than Go itself
-// makes and what its scripts let go of asks for. One runs at a time in the
+// makes and what its scripts let go of asks for, and one each time what its
+// scripts keep has doubled, while it is given values. One runs at a time in the
 // process, on a goroutine of its own. With GOGC=off none is asked for, but for
 // a limit.
 //
@@ -139,7 +146,11 @@ type Heap struct {
 	// With pace's lock held.
 	at   int    // where it is in pace.heaps
 	then uint64 // what it held at Go's last cycle
-	gone bool
+	// What its last major collection found alive, the least one has since Go's last
+	// cycle, and how many values its host had been given then, and by that cycle (Found).
+	alive, least    uint64
+	given, givenYet uint64
+	gone            bool
 }
 
 // NewHeap is the entry of a heap just made. The pace keeps it until Close,
@@ -154,8 +165,9 @@ func NewHeap() *Heap {
 	return h
 }
 
-// Holds tells what h has now of the system's memory, for its objects and for
-// what they keep that is not on Go's heap.
+// Holds tells what h has now of the system's memory, for its objects. What they
+// keep on Go's heap its collector counts itself, and what they keep elsewhere --
+// a WebAssembly memory's pages -- is in neither.
 func (h *Heap) Holds(n uint64) {
 	old := h.holds.Load()
 	if n == old {
@@ -172,6 +184,17 @@ func (h *Heap) Holds(n uint64) {
 		moved.Store(0)
 		h.settle()
 	}
+}
+
+// Found tells what a major collection of h has found alive, and how many values its
+// host has been given, all told: what has come to be alive since Go's last cycle may
+// be alive by those alone, which the host may have dropped, and is garbage only once
+// Go has found that. So it counts as grown, whether the host's call is over or not.
+// What h holds would say less: it has the garbage in it that h frees by itself.
+func (h *Heap) Found(alive, given uint64) {
+	pace.mu.Lock()
+	h.alive, h.least, h.given = alive, min(h.least, alive), given
+	h.settle()
 }
 
 // HoldsLess tells that n bytes of what h has went back to the system while its
@@ -334,13 +357,18 @@ func (h *Heap) settle() bool {
 	for _, o := range pace.heaps {
 		n := o.holds.Load()
 		if g.cycles != pace.cycles {
-			o.then = n
+			o.then, o.least, o.givenYet = n, o.alive, o.given
+		}
+		held, grown := min(n, o.then), uint64(0)
+		if n > o.then && o != h && !o.busy.Load() {
+			grown = n - o.then
+		}
+		if o.given != o.givenYet && o.alive-o.least > grown {
+			held, grown = min(held, o.least), o.alive-o.least
 		}
 		pace.all += n
-		pace.held += min(n, o.then)
-		if n > o.then && o != h && !o.busy.Load() {
-			pace.grown += n - o.then
-		}
+		pace.held += held
+		pace.grown += grown
 	}
 	whole, due := pace.look(g)
 	begun := false

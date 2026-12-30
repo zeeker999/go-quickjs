@@ -231,6 +231,50 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 	}
 }
 
+// TestFoundAsksForACycle: what a heap's own collection found alive that was not at
+// Go's last cycle asks for one, while a host's call is in it too, but only where the
+// host was given a value since, and once for what is kept.
+func TestFoundAsksForACycle(t *testing.T) {
+	// Serial: Go's collections
+	s := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
+	metrics.Read(s)
+	if s[0].Value.Uint64() == math.MaxUint64 {
+		t.Skip("Go's collector is off")
+	}
+	cycles := func() uint64 {
+		for Collecting() {
+			time.Sleep(time.Millisecond)
+		}
+		metrics.Read(s)
+		return s[1].Value.Uint64()
+	}
+	runtime.GC()
+	start := cycles()
+	enough := (s[2].Value.Uint64()*s[0].Value.Uint64()/100 + goMinHeap) * 4
+	h := NewHeap()
+	defer h.Close()
+	h.Entered()
+	h.Holds(enough)
+	h.Found(0, 0)
+	for _, c := range []struct {
+		what         string
+		alive, given uint64
+		want         uint64
+	}{
+		{"grown, with nothing given to the host", enough, 0, 0},
+		{"grown, with a value given", enough, 1, 1},
+		{"no more alive, with more values given", enough, 50, 1},
+		{"a little more alive", enough + step, 60, 1},
+		{"grown by as much again", 3 * enough, 70, 2},
+	} {
+		h.Holds(c.alive)
+		h.Found(c.alive, c.given)
+		if n := cycles() - start; n != c.want {
+			t.Errorf("%s: %d cycles by now, want %d", c.what, n, c.want)
+		}
+	}
+}
+
 // TestCollectOneAtATime has a second cycle refused while one is under way.
 func TestCollectOneAtATime(t *testing.T) {
 	// Serial: the one cycle asked for is the process's

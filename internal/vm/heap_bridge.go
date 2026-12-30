@@ -271,8 +271,10 @@ func (r *Runtime) PollGoGC() {
 	// A weak pointer read while Go marks keeps what it names for another cycle:
 	// the canary, so that a cycle that marks as a host calls in would go
 	// unseen, and all that the host has dropped.
-	if !nativeWB.enabled && r.goGCCanary.Value() == nil {
-		r.armGoGCCanary()
+	if marks := nativeWB.enabled; marks && r.heap.DroppedFound() || !marks && r.goGCCanary.Value() == nil {
+		if !marks {
+			r.armGoGCCanary()
+		}
 		if r.heap.AfterGoCycle() {
 			return
 		}

@@ -2579,7 +2579,7 @@ drops each result would keep them all. So the engine looks after it:
 ### What goes by Go's collector
 
 Go paces its collector by what is allocated on its own heap, which a script no
-longer drives. Three things go by its cycles all the same, and package
+longer drives. Four things go by its cycles all the same, and package
 `gopace`, the process's, tells each what it needs (`TestPacer`,
 `TestDroppedIsCollected`, `TestGrownHeapsAskForACycle`,
 `TestASTsGoWithTheEnginesCycles`):
@@ -2623,6 +2623,19 @@ longer drives. Three things go by its cycles all the same, and package
   others run as it asks, and for a millisecond at most while the cycle has
   marked and still sweeps: on one CPU the cycle would take a goroutine's ten
   milliseconds for each span.
+- **Values dropped, whatever hangs on them.** A host's value is a handle of a
+  few words to Go. So each major collection tells the pace what it found alive
+  (`Found`), and what was not at Go's last cycle counts as grown too, in the
+  heap that is in use as well, once its host has been given a value since. After
+  a cycle that freed at least half of the slots there were at the last major
+  collection, the heap is collected if that had found alive twice what is known
+  to be the script's own or kept, and 4 MiB more (`droppedFreed`). That
+  collection says what is known from then on, so that a heap that is large by
+  itself has one of these for each time it doubles, and one half of which is
+  dropped, turn by turn, none. By the heap's own goal alone each collection
+  found the values alive that Go had not found dead, and went by them for the
+  next: a host that dropped arrays of 8 MB came to gigabytes
+  (`TestDroppedValuesDoNotPileUp`).
 - **Where the heaps lie on Go's** ([above](#reserving-and-committing)), Go's
   collector is paced by them as by the rest, and is told nothing of them. On
   WebAssembly a script waits for a cycle it asked for: no other goroutine runs
