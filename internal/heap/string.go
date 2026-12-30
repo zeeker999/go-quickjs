@@ -719,6 +719,21 @@ func (h *Heap) Units16View(ref Ref) ([]uint16, error) {
 	return unsafe.Slice((*uint16)(unsafe.Add(h.cage.ptrAt(unitsRef), RawArrayHdrSize)), n), nil
 }
 
+// Units16Of is where the UTF-16 code units of the string ref lie that it has
+// itself, RefNull for none: a slice may have its parent's (Units16View), and a
+// rope written out those of its text.
+func (h *Heap) Units16Of(ref Ref) Ref {
+	switch ptr := h.cage.ptrAt(ref); (*Header)(ptr).Kind {
+	case KindFlatUTF8String:
+		return *(*Ref)(unsafe.Add(ptr, StringHdrSize))
+	case KindExternString:
+		return (*ExternStringObj)(ptr).Units16
+	case KindSliceString:
+		return (*SliceStringObj)(ptr).Units16
+	}
+	return RefNull
+}
+
 // CachedUnits16View returns the already-cached UTF-16 RawArray view without
 // building one if absent.
 func (h *Heap) CachedUnits16View(ref Ref) []uint16 {

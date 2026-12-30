@@ -223,3 +223,36 @@ func TestMemoryMeterReachesWhatTheCollectorDoes(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryMeterCountsATextOnce has the memory limit count a text once that
+// several strings lead to: a joined string's by strings joined of it, and the
+// UTF-16 code units of one by the slices cut from it, for each of which it had
+// counted its part of them again.
+func TestMemoryMeterCountsATextOnce(t *testing.T) {
+	t.Parallel()
+	const units = 100000
+	for _, c := range []struct {
+		name, text, more string
+		most             int64 // that a hundred strings more may add
+	}{
+		{"joined of a joined one", `"a".repeat(50000) + keep.length + "b".repeat(49999)`,
+			`keep.push(text + i)`, 100 * 100},
+		{"joined of a wide one", `"é".repeat(50000) + keep.length + "漢".repeat(49999)`,
+			`keep.push(text + i)`, 100 * 100},
+		{"slices", `"a".repeat(50000) + keep.length + "b".repeat(49999)`,
+			`{ const s = text.slice(i, 90000 + i); s.charCodeAt(45000); keep.push(s) }`, 100 * 100},
+		{"slices of a wide one", `"é".repeat(50000) + keep.length + "漢".repeat(49999)`,
+			`{ const s = text.slice(i, 90000 + i); s.charCodeAt(45000); keep.push(s) }`, 100 * 100},
+	} {
+		r := newTestRuntime(t, Config{MemoryLimit: 1 << 30})
+		runForTest(t, r, `var keep = new Array(200).fill(0)`)
+		before := r.meter.walk(r)
+		runForTest(t, r, `var text = `+c.text+`; text.charCodeAt(30000)`)
+		one := r.meter.walk(r)
+		runForTest(t, r, `for (let i = 0; i < 100; i++) `+c.more)
+		all := r.meter.walk(r)
+		if one-before < units || all-one > c.most {
+			t.Errorf("%s: a text measures %d bytes, and a hundred strings that share it %d more, want at most %d", c.name, one-before, all-one, c.most)
+		}
+	}
+}
