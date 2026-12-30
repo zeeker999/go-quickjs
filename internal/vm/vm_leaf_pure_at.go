@@ -223,13 +223,17 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 			bytecode.RShl, bytecode.RShr, bytecode.RUShr:
 			v, ok := pureArith(regStackOp[op], regs[w.B()], regs[w.C()])
 			if !ok {
-				return miss()
+				if v, ok = pureBigArith[struct{}](r, regStackOp[op], regs[w.B()], regs[w.C()]); !ok {
+					return miss()
+				}
 			}
 			regs[w.A()] = v
 		case bytecode.RBin:
 			v, ok := pureArith(bytecode.Op(w.X()), regs[w.B()], regs[w.C()])
 			if !ok {
-				return miss()
+				if v, ok = pureBigArith[struct{}](r, bytecode.Op(w.X()), regs[w.B()], regs[w.C()]); !ok {
+					return miss()
+				}
 			}
 			regs[w.A()] = v
 		case bytecode.RAddI, bytecode.RSubI, bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI,
@@ -715,7 +719,7 @@ func (r *Runtime) pureCompare(op bytecode.Op, a, b Value) (res, ok bool) {
 		return eq == (op == bytecode.OpEq), true
 	}
 	if !a.IsNumber() || !b.IsNumber() {
-		return pureBigCompare[struct{}](op, a, b)
+		return pureBigCompare[struct{}](r, op, a, b)
 	}
 	return compareFloats(op, a.Number(), b.Number()), true
 }
