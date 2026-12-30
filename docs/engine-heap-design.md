@@ -1807,6 +1807,14 @@ Go's `ObjectBarrier` and `ElementBarrier`
 ([barrier.go](../internal/heap/barrier.go)), the handlers' and the compilers'
 follow these listings, and there are no others (`TestHeapElementBarrierCards`).
 
+Beside a heap of Go's, whose barrier is one test of a flag that all stores
+share, the interpreter's store of an object takes 0.7 instructions more into a
+property (43.9 for 43.2, `prop_write_object`) and 2.3 more into an array's
+element (54.5 for 52.2, `array_write_object`), and in each one jump more is
+taken, to the test of the owner's bit. Only a store of a reference to the heap
+pays that: 37 % of the values stored in properties by Web Tooling, 24 % by the
+V8 suite and 11 % by Octane.
+
 1. **No safepoint lies between a store and its barrier.**
 2. **The object that holds the slot is logged.** A named or symbol property, a
    new `vals` or `elems`, a prototype or a payload: the object. An indexed
