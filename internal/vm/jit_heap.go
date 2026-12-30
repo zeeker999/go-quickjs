@@ -199,6 +199,15 @@ func (cc *closureCode) sweepJITApartWeak(isLive func(heap.Ref) bool, isRecordLiv
 	s.young.looking = was
 }
 
+// jitNamesTold is namesTold's part for the JIT: the call feedback, where calls says
+// that it is listed, and what the look at the caches does not come to.
+func (cc *closureCode) jitNamesTold(calls bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
+	if calls {
+		cc.sweepJITCallsWeak(isLive)
+	}
+	cc.sweepJITApartWeak(isLive, isRecordLive)
+}
+
 // sweepJITCallsWeak is sweepJITWeak's for the call feedback.
 func (cc *closureCode) sweepJITCallsWeak(isLive func(heap.Ref) bool) {
 	isLive32 := func(id uint32) bool { return isLive(heap.Ref(id)) }

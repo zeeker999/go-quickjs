@@ -2500,6 +2500,17 @@ panics, with the record's name, where one names what is dead: a write of a kind
 above that told of nothing. What the JIT has it asks all of once the last step has
 swept (`checkJITSwept`).
 
+That shows such a write only where what it names dies in the same mark, which is
+seldom. So a heap that poisons also notes, at the look, what each clean record names,
+and asks in the last step for what is new (`checkNames`). A name that is new is to be
+one that a list of the last step's has (`namesTold`), whether it is dead or alive. Two
+are let pass: what `NamesLayout` said is no news, and a layout that the mark had
+reached by the end of the look. Neither can die in that mark.
+`TestLookAheadToldOfStores` makes stores of each kind between the look and the last
+step, by Go's handlers, the native ones and the code of either tier, and has each found
+where the lists are taken away. What the JIT learned apart from the caches is not asked
+for in this way: of it only `checkJITSwept` tells, once the name is dead.
+
 **Pace** ([steppace.go](../internal/heap/steppace.go)). What a mark in steps
 costs is not its steps but what dies behind it: the longer it is open, the more
 of what it has reached is let go of, and stays. So an open mark has an
