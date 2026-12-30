@@ -13,7 +13,8 @@ import (
 // function had learned is back though the code is not, and the last step of a mark in
 // steps hears of it: it names here the code of a generator function that has died.
 func TestLearningBackWithoutItsCodeIsTold(t *testing.T) {
-	// Serial: forces Go's collections.
+	// Serial: holds Go's collector, which would free the function the learning names.
+	holdCollector(t)
 	jitFlushForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true, test: &testConfig{
 		heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{On: true, Every: 1, Objects: 100000, Hold: 8}}})
