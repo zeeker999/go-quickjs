@@ -16,12 +16,13 @@ func TestMemoryMeterCountsWhatIsKeptToFindAgain(t *testing.T) {
 	const n = 20000
 	for _, c := range []struct {
 		name, src   string
-		least, most int64 // of what is kept, by itself
+		least, most int64 // of what is kept, by itself: of each pattern, where it is patterns
 		keys        bool
 	}{
 		{"nothing", `0`, 0, 0, false},
-		{"patterns of literals", `for (let i = 0; i < 100; i++) new Function("s", "return /" + "ab".repeat(n / 10) + i + "/.test(s)")("abc"); dropCache()`, 16 * n, 80 * n, false},
-		{"patterns of literals not matched", `for (let i = 0; i < 100; i++) new Function("return /" + "ab".repeat(n / 10) + i + "/")(); dropCache()`, 16 * n, 80 * n, false},
+		// How many of the hundred are kept their constants' addresses decide (regexpLitSlot).
+		{"patterns of literals", `for (let i = 0; i < 100; i++) new Function("s", "return /" + "ab".repeat(n / 10) + i + "/.test(s)")("abc"); dropCache()`, n, 3 * n, false},
+		{"patterns of literals not matched", `for (let i = 0; i < 100; i++) new Function("return /" + "ab".repeat(n / 10) + i + "/")(); dropCache()`, n, 3 * n, false},
 		// A key listed is 12 bytes, its string some 24 and its place among those 4, one of a layout 12
 		// and as many in its index, and one of a record a value and a number.
 		{"keys of an object", `return named()`, 41 * n, 48 * n, true},
@@ -39,11 +40,16 @@ func TestMemoryMeterCountsWhatIsKeptToFindAgain(t *testing.T) {
 						return Bool(f()), nil
 					})), propDefault)
 				}
-				var kept, again int64
+				var kept, again, held int64
 				define("dropCache", func() bool { r.regexpCache = nil; return true })
 				define("look", func() bool {
 					if c.keys && r.dictKeys.keys == nil {
 						return false // a collection has let go of them
+					}
+					for i := range r.regexpLits {
+						if r.regexpLits[i].re != nil {
+							held++
+						}
 					}
 					with := r.meter.walk(r)
 					r.cachesLetGo()
@@ -60,7 +66,10 @@ func TestMemoryMeterCountsWhatIsKeptToFindAgain(t *testing.T) {
 					looked`, n, c.src))); err != nil || !v.BoolValue() {
 					t.Fatalf("looked %v, %v", v.BoolValue(), err)
 				}
-				t.Logf("%d bytes kept", kept)
+				t.Logf("%d bytes kept, %d patterns", kept, held)
+				if held > 1 {
+					kept /= held
+				}
 				if kept < c.least || kept > c.most {
 					t.Errorf("%d bytes are let go of, want %d to %d", kept, c.least, c.most)
 				}
