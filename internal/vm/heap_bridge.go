@@ -21,7 +21,8 @@ import (
 // test says otherwise (testConfig's heapChecks), read once from the
 // environment: QJS_GC_STRESS, "minor" or "major", with ",every=N" after it for
 // one collection to N back edges or calls; QJS_HEAP_POISON,
-// QJS_HEAP_VERIFY and QJS_GC_GAPS, each on where it is 1; and
+// QJS_HEAP_VERIFY and QJS_GC_GAPS, each on where it is 1, the first with 0 to have
+// stress, and the tests' runtimes, overwrite nothing (Leaves); and
 // QJS_GC_VERIFY_MINOR, a number N: before one of each N minor collections a look
 // at all that is old for what no barrier told of (heap.Checks' Remembered), and
 // where N is 1 VerifyMinor's walk after each as well.
@@ -67,6 +68,7 @@ func heapChecksOf(getenv func(string) string) heap.Checks {
 		Poison:     getenv("QJS_HEAP_POISON") == "1",
 		VerifyHeap: getenv("QJS_HEAP_VERIFY") == "1",
 		Gaps:       getenv("QJS_GC_GAPS") == "1",
+		Leaves:     getenv("QJS_HEAP_POISON") == "0",
 	}
 	if s := getenv("QJS_GC_VERIFY_MINOR"); s != "" && s != "0" {
 		n, err := strconv.Atoi(s)

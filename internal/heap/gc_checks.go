@@ -27,6 +27,10 @@ type Checks struct {
 	// Gaps has the blocks filled in the gaps between their objects from the
 	// first collection on, whatever is alive in them (gapsWanted).
 	Gaps bool
+	// Leaves has Stress overwrite nothing: a collection at every safepoint, and what
+	// died as it was, but listed as dead, so that a reference to it is found though
+	// its tracer passes over what is overwritten (CheckRef).
+	Leaves bool
 	// VerifyMinor runs an independent full-trace inclusion check before weak
 	// clearing.
 	VerifyMinor bool
@@ -213,7 +217,7 @@ func (h *Heap) SetSteps(m StepMode) {
 func (h *Heap) Poisons() bool { return h.poisons() }
 
 // poisons reports whether h overwrites what dies.
-func (h *Heap) poisons() bool { return h.cfg.Poison || h.cfg.Stress != 0 }
+func (h *Heap) poisons() bool { return h.cfg.Poison || h.cfg.Stress != 0 && !h.cfg.Leaves }
 
 // Poisoned reports whether h has overwritten what ref referred to. It asks
 // only of a heap that poisons (Checks), and of one that does not says no.
@@ -246,7 +250,7 @@ func (h *Heap) OnStack(not Ref) bool {
 func (h *Heap) notesSpans() bool { return h.goStack.on || h.lists() }
 
 // lists reports whether h keeps a list of its objects (spanSet's objs).
-func (h *Heap) lists() bool { return h.poisons() || h.cfg.Remembered != 0 }
+func (h *Heap) lists() bool { return h.cfg.Poison || h.cfg.Stress != 0 || h.cfg.Remembered != 0 }
 
 // spanSet is where the objects of the blocks lie, which nothing else says:
 // the stretches allocated since the last collection, and, while the heap

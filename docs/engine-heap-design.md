@@ -3108,7 +3108,7 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    a missing barrier too. The first 500 collections come at each back edge
    and call; each further 500 double how many run between two, so that a long
    program ends. `,every=N` has N run throughout.
-2. **Poison** (`QJS_HEAP_POISON`, and with stress always): overwrite with
+2. **Poison** (`QJS_HEAP_POISON`, and with stress but for `Leaves`): overwrite with
    `0xDEAD_B00F_DEAD_B00F` each line a collection frees and each object it
    finds dead on a line that stays for a live neighbor. The heap keeps the
    stretches it allocated and the objects still alive (`spanSet`) to know
@@ -3150,7 +3150,8 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    up each reference a collection visits (`CheckRef`): where no object begins, it
    panics. Without poison that finds a reference to a dead object which a tracer
    passes over once the object is overwritten, because it asks its kind first. With a
-   large N there is this check and hardly any look.
+   large N there is this check and hardly any look. Stress makes the check too, and
+   with `Leaves` (`QJS_HEAP_POISON=0`) overwrites nothing.
    `TestUnrememberedIsFound`, `TestPlantedStoresAreFound` and
    `TestJITPlantedStoresAreFound` take the barrier from a store of each kind,
    `TestLayoutsAreTold` and `TestJITLayoutsAreTold` from each way of giving an

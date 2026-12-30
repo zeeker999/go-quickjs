@@ -503,9 +503,11 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   with all that can be reached. It costs as much as the heap is large each
   time: for long tests, a larger N, with `QJS_GC_STRESS=minor,every=M`. With any
   N a collection panics at a reference to where no object begins, as with
-  poison. Stress poisons: to leave dead objects as they were, which shows a word
-  whose tracer asks an object's kind first, set a large N and
-  `QJS_GC_STEPS=every=1,objects=5000,hold=4,nursery=64`.
+  poison.
+- **`QJS_HEAP_POISON=0`**: has stress, and the runtimes of package vm's tests, which
+  poison by themselves, leave dead objects as they were (`Checks`' `Leaves`). With
+  `QJS_GC_STRESS=minor` that shows a word that names a dead object whose tracer
+  asks its kind first, and passes over it once it is overwritten.
 
 A regression test for a heap bug gives its runtime alone the checks
 (`Config{test: &testConfig{heapChecks: &heap.Checks{Stress: heap.StressMajor}}}`,
