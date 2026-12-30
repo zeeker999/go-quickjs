@@ -1734,6 +1734,7 @@ func (h *Heap) collectMinor() {
 	h.busy = false
 	h.reconcileLimit()
 
+	h.hostRoots.payloads = h.externs.goBytes
 	h.noteGrown()
 	h.maybeScheduleBackgroundGoGC()
 

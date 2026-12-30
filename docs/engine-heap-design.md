@@ -2830,6 +2830,18 @@ longer drives. Four things go by its cycles all the same, and package
   for it: 10 ms at a time, as it calls in or at a large allocation, and again
   after a thirty-second of the goal more (`waitDue`, `TestCatchUp`,
   `TestDroppedValuesBesideALargeGoHeap`).
+- **Buffers dropped** count with the large objects in all this, though they lie on Go's
+  heap: Go frees one two cycles after the host has dropped it, the first of which finds
+  it alive by its object, and sets the goal of the second by that. So a goal takes
+  nothing on Go's heap for alive that may be such a buffer (`Goal`), and the host waits
+  for them as well, from 256 MB on: Go's own pace is for them, and where its cycles get a
+  CPU a host comes to less (`TestCatchUpWithBuffers`). As they lie on the one heap of
+  Go's, what the hosts of all the process's heaps may have dropped of them counts
+  together (`MayBeDropped`, `TestCatchUpOfManyHeaps`). They count as the last collection
+  left them: a script that makes many small ones, most of them garbage of its own, is not
+  collected for that, nor waits. Go's collector by itself has nobody wait whose cycle
+  does not get a CPU: a host that dropped 400 arrays of 4 MB in 50 ms had all of them on
+  Go's heap, as it has where the engine's objects are Go's.
 - **Where the heaps lie on Go's** ([above](#reserving-and-committing)), Go's
   collector is paced by them as by the rest, and is told nothing of them. On
   WebAssembly a script waits for a cycle it asked for: no other goroutine runs

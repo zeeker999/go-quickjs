@@ -358,6 +358,54 @@ func TestFoundAsksForACycle(t *testing.T) {
 	}
 }
 
+// TestGoalOfWhatMayBeDropped: what of Go's heap may have been dropped is told of all engine
+// heaps together, and is not taken for alive; one that is closed has none.
+func TestGoalOfWhatMayBeDropped(t *testing.T) {
+	// Serial: the sums are the process's, and it forces a collection (runtime.GC).
+	percent := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	if metrics.Read(percent); percent[0].Value.Uint64() == math.MaxUint64 {
+		t.Skip("Go's collector is off")
+	}
+	of := func(n uint64) uint64 { return mulPercent64(n, percent[0].Value.Uint64()) }
+	alive := make([]byte, 64*mb)
+	runtime.GC()
+	if n := Goal(0); n < of(64*mb) {
+		t.Errorf("the goal is %d with 64 MB alive on Go's heap, want %d at least", n, of(64*mb))
+	}
+	a, b := NewHeap(), NewHeap()
+	was := a.MayBeDropped(0)
+	a.MayBeDropped(30 << 20)
+	if n := b.MayBeDropped(5<<20) - was; n != 35<<20 {
+		t.Errorf("%d MB may have been dropped of both, want 35", n>>20)
+	}
+	if n := a.MayBeDropped(1<<50) - was; n != 1<<50+5<<20 {
+		t.Errorf("%d may have been dropped once a has more, want %d", n, uint64(1<<50+5<<20))
+	}
+	if n := Goal(0); n != of(goMinHeap) {
+		t.Errorf("the goal is %d where all on Go's heap may have been dropped, want %d", n, of(goMinHeap))
+	}
+	if n := Goal(100 << 20); n != of(100<<20) {
+		t.Errorf("the goal is %d with 100 MB known to be alive, want %d", n, of(100<<20))
+	}
+	a.Close()
+	a.Close()
+	if n := b.MayBeDropped(0); n != was {
+		t.Errorf("%d may have been dropped of heaps that have nothing, want %d", n, was)
+	}
+	b.Close()
+	told := func(n uint64) {
+		pace.mu.Lock()
+		pace.told += n
+		pace.mu.Unlock()
+	}
+	told(1 << 50)
+	if n := Goal(0); n != of(goMinHeap) {
+		t.Errorf("the goal is %d where all on Go's heap has died since its last cycle, want %d", n, of(goMinHeap))
+	}
+	told(math.MaxUint64 - 1<<50 + 1)
+	runtime.KeepAlive(alive)
+}
+
 // TestCollectOneAtATime has a second cycle refused while one is under way.
 func TestCollectOneAtATime(t *testing.T) {
 	// Serial: the one cycle asked for is the process's
