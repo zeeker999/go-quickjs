@@ -100,7 +100,7 @@ func (r *Runtime) initJSONBuiltins() {
 		if text[0] == '{' || text[0] == '[' {
 			return Undefined, rt.throwSyntaxError("JSON.rawJSON requires a primitive, not an object or an array")
 		}
-		p := &jsonParser{rt: rt, src: text}
+		p := &jsonParser{rt: rt, src: text, ask: math.MaxInt}
 		if _, err := p.parseValue(); err != nil {
 			return Undefined, err
 		}
@@ -327,10 +327,14 @@ func (e *jsonEncoder) stringify(rt *Runtime, value, replacer, space Value) (Valu
 }
 
 // charged is called as the text reaches limit: what it holds is charged, and
-// it may have grown past what a string can be.
+// it may have grown past what a string can be. A few values may have written all of it,
+// long strings, which are counted towards the next check for the host's stop.
 func (e *jsonEncoder) charged(n int) error {
 	if n > 3*maxStringLength {
 		return e.rt.throwStringLength()
+	}
+	if err := e.rt.countMove(n - e.limit + builderChunk); err != nil {
+		return err
 	}
 	e.limit = n + builderChunk
 	return e.meter.charge(n)

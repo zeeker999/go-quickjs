@@ -36,10 +36,9 @@ func TestJSONParseCollectsNothing(t *testing.T) {
 }
 
 // TestJSONParseStopped stops a parse where the engine's heap has no memory left, by a
-// memory limit and by the host's deadline. A parse asks for neither of the last two on
-// its way, so that they come after it; the first ends it in the middle of a text, with
-// values that only the parser's variables name. The next scripts parse as if nothing
-// had been, and a collection finds the heap in order.
+// memory limit and by the host's deadline, in the middle of a text, with values that
+// only the parser's variables name. The next scripts parse as if nothing had been, and
+// a collection finds the heap in order.
 func TestJSONParseStopped(t *testing.T) {
 	t.Parallel()
 	texts := map[string]string{
@@ -92,8 +91,13 @@ func TestJSONParseStopped(t *testing.T) {
 		t.Parallel()
 		heavy(t)
 		r := newTestRuntime(t, Config{MemoryLimit: 8 << 20, test: &testConfig{heapChecks: checks}})
-		if _, err := entryRun(t, r, "{ const s = "+strings.ReplaceAll(texts["objects"], "N", "1e5")+"; const kept = []; for (;;) kept.push(JSON.parse(s)) }"); !errors.Is(err, ErrMemoryLimit) {
+		// 5 MB of text, whose objects are 25 MB: the parse asks as it makes them.
+		before := r.heap.TotalAllocatedBytes()
+		if _, err := entryRun(t, r, "{ const s = "+strings.ReplaceAll(texts["objects"], "N", "2e5")+"; JSON.parse(s) }"); !errors.Is(err, ErrMemoryLimit) {
 			t.Fatalf("got %v, want %v", err, ErrMemoryLimit)
+		}
+		if made := r.heap.TotalAllocatedBytes() - before; made > 24<<20 {
+			t.Errorf("%d MB were made under a limit of 8", made>>20)
 		}
 		after(t, r)
 	})
@@ -109,6 +113,26 @@ func TestJSONParseStopped(t *testing.T) {
 		r.SetContext(context.Background())
 		after(t, r)
 	})
+}
+
+// TestJSONParseForAReviverMeetsAStop is TestJSONWalksMeetAStop of a parse that records
+// what the values were parsed from: by itself, for a reviver's calls look too.
+func TestJSONParseForAReviverMeetsAStop(t *testing.T) {
+	t.Parallel()
+	for _, element := range []string{`"abcdefgh",`, `{"a":1,"b":[]},`, `1234567890,`} {
+		r := newTestRuntime(t, Config{})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		r.SetContext(ctx)
+		for _, n := range []int{8, 8192} {
+			r.ClearStop()
+			r.fillCalls(interruptCheckInterval)
+			_, _, err := parseJSONOf[struct{}](r, r.newString("["+strings.Repeat(element, n)+"0]"), true)
+			if got, want := errors.Is(err, context.Canceled), n > 8; got != want {
+				t.Errorf("%d of %s stopped: %v, want %v (%v)", n, element, got, want, err)
+			}
+		}
+	}
 }
 
 // TestReviverParses has a reviver parse again, with a reviver and without, in a heap

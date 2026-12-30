@@ -155,6 +155,11 @@ func (p *jsonParser) parseEscaped(start, i int, ascii bool) (string, bool, error
 			return p.keepText(buf), ascii, nil
 		case c == '\\':
 			p.pos++
+			if p.pos >= p.ask {
+				if err := p.asked(); err != nil {
+					return "", false, err
+				}
+			}
 			if p.pos >= len(p.src) {
 				return "", false, p.rt.throwSyntaxError("unterminated escape in JSON")
 			}
@@ -265,6 +270,11 @@ func (p *jsonParser) parseStringValue() (Value, error) {
 	}
 	if s == "" {
 		return Str(emptyString), nil
+	}
+	if p.watched && p.pos >= p.ask {
+		if err := p.asked(); err != nil {
+			return Undefined, err
+		}
 	}
 	if p.doc != 0 {
 		return jsonKept[struct{}](p, s), nil

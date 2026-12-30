@@ -16,6 +16,11 @@ func (p *jsonParser) parseEntries(o Object, rec *jsonRecord, key string) (Value,
 		}
 		p.pos++
 		p.skipSpace()
+		if p.pos >= p.ask {
+			if err := p.asked(); err != nil {
+				return Undefined, err
+			}
+		}
 		v, err := p.parseValue()
 		if err != nil {
 			return Undefined, err
@@ -66,9 +71,15 @@ func (p *jsonParser) parseArray() (Value, error) {
 		p.ctx = ctx
 		var v Value
 		var err error
-		if p.records {
-			v, err = p.parseValue()
-			p.recScratch = append(p.recScratch, p.last)
+		if p.watched {
+			if p.pos >= p.ask {
+				if err = p.asked(); err != nil {
+					return Undefined, err
+				}
+			}
+			if v, err = p.parseValue(); p.records {
+				p.recScratch = append(p.recScratch, p.last)
+			}
 		} else {
 			v, err = p.parseValueAt()
 		}
