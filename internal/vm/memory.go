@@ -91,6 +91,11 @@ type memoryMeter struct {
 	// the next most often is.
 	seenLayouts refSet
 	layout      *shape
+	// dictShape and dictRec are the layout and the record of the last keys a
+	// for...in listed (Runtime.dictKeys), until the walk meets the object that
+	// has them: what is left of them is alive by those keys alone (dictKept).
+	dictShape *shape
+	dictRec   *ordElems
 	// realm is the realm of the function the walk counted last, which that of
 	// the next most often is.
 	realm *Realm
@@ -157,12 +162,12 @@ func (r *Runtime) measureMemory(need int64) error {
 // measure measures the heap, and v, all of which holds held bytes, with it
 // where the walk does not reach v, and reports whether need more bytes fit
 // under the limit. Where they do not, what may be done without goes, one
-// kind at a time, and the heap is measured anew: the compiled patterns of
-// regular expressions, what the functions under way are done with, and what
-// the host has dropped its Values of, which is alive until Go's collector has
-// found that and for which it is run. What the sites' caches and the JIT hold
-// needs no letting go of: they hold it weakly, and it is not counted
-// (keptForSpeed). met says that the limit was met, and not that the script has
+// kind at a time, and the heap is measured anew: what the runtime keeps only to
+// find it again, as the compiled patterns of regular expressions (cachesLetGo),
+// what the functions under way are done with, and what the host has dropped its
+// Values of, which is alive until Go's collector has found that and for which it
+// is run. What the sites' caches and the JIT hold needs no letting go of: they
+// hold it weakly, and it is not counted (keptForSpeed). met says that the limit was met, and not that the script has
 // allocated some since the last measurement (checkMemory): a script that meets
 // it again and again with next to none of it free is stopped though need fits
 // (worn). What the host has dropped goes before such a measurement counts,
@@ -207,8 +212,7 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 		for more := false; !more; spare++ {
 			switch spare {
 			case 0:
-				more = len(r.regexpCache) > 0
-				r.regexpCache = nil
+				more = r.cachesLetGo()
 			case 1:
 				r.letGoOfDeadRegisters()
 				m.suspended = map[suspendedAt][]uint64{}
@@ -221,6 +225,28 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 			}
 		}
 	}
+}
+
+// cachesLetGo lets go of what the runtime keeps only to find it again, of which
+// a script can have it keep as much as it likes: the patterns it has compiled,
+// with the RegExps its literals may evaluate to next, the keys of the last
+// object a for...in listed them of, and the strings of property names. It
+// reports whether there was any.
+func (r *Runtime) cachesLetGo() bool {
+	had := len(r.regexpCache) != 0 || r.dictKeys.keys != nil || len(r.keyStrings) != 0
+	r.regexpCache = nil
+	for i := range r.regexpLits {
+		had = had || r.regexpLits[i].re != nil
+	}
+	clear(r.regexpLits[:])
+	for _, re := range r.realmTable {
+		if re != nil && !re.recordDead {
+			clear(re.regexpSpares[:])
+		}
+	}
+	r.dictKeys = dictKeys{}
+	r.keyStrings, r.keyStringsNew = nil, nil
+	return had
 }
 
 // meterRoom is the part of its limit a script is to leave free, one in so
@@ -548,9 +574,10 @@ var (
 // bounded by the functions the script has, whose code is not counted
 // either, or is of a fixed size.
 //
-// The patterns the runtime has compiled (regexpCache) are of no such size: a
-// script makes them as long as it likes. They are measured, and let go of
-// before a script is held to be over its limit.
+// The patterns the runtime has compiled (regexpCache, regexpLits) and the keys
+// it has listed (dictKeys) are of no such size: a script makes them as long as
+// it likes. They are measured, and let go of before a script is held to be over
+// its limit (cachesLetGo).
 
 // keptForSpeed are the fields the measure leaves out so.
 var keptForSpeed = map[string]bool{
@@ -562,9 +589,8 @@ var keptForSpeed = map[string]bool{
 	"Runtime.concatMemo":       true,
 	"Runtime.caseMemo":         true,
 	"Runtime.numberStrings":    true, // numbers' strings and strings' numbers
-	"Runtime.keyStrings":       true,
-	"Runtime.regexpLits":       true,
-	"Runtime.dictKeys":         true, // the last enumeration's keys
+	"Runtime.keyStrings":       true, // property names' strings, held weakly; walk counts the list's room
+	"dictKeys.rec":             true, // counted with its object, or by dictKept
 	"Runtime.forInLast":        true, // iterators to use again
 	"Runtime.ofLast":           true,
 	"runtimeTail.genLast":      true,
@@ -689,6 +715,7 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 		m.epoch = 1
 	}
 	m.total, m.realm, m.layout = 0, nil, nil
+	m.dictShape, m.dictRec = r.dictKeys.shape, r.dictKeys.rec
 	if plans := meterPlansFor(m.visit != nil); m.plans != plans {
 		m.plans, m.known = plans, [16]meterKnown{}
 	}
@@ -737,14 +764,41 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 		})
 	}
 	m.drain("a host's root")
+	m.total += int64(cap(r.keyStrings)) * int64(unsafe.Sizeof(String(0)))
+	m.dictKept()
 	// What the walk saw and its lists, empty and kept, last held must not
 	// stay alive by it, uncounted.
 	m.seen.clear()
 	m.objects = emptied(m.objects)
 	m.strings = emptied(m.strings)
 	m.parts = emptied(m.parts)
-	m.in, m.layout = nil, nil
+	m.in, m.layout, m.dictShape, m.dictRec = nil, nil, nil, nil
 	return m.total
+}
+
+// dictKept counts the layout and the record of the keys a for...in listed last
+// where no object the walk has met has them: the object is gone, or has others
+// since. Their keys themselves are counted as any field's.
+func (m *memoryMeter) dictKept() {
+	if s := m.dictShape; s != nil {
+		if s.unique {
+			m.ownLayout(s)
+		} else {
+			m.layouts(s)
+		}
+	}
+	if e := m.dictRec; e != nil {
+		m.elemRecord(e)
+		m.drain("the keys a for...in listed last")
+	}
+}
+
+// ownLayout counts s, a layout of one object's own.
+func (m *memoryMeter) ownLayout(s *shape) {
+	m.total += shapeSize + int64(cap(s.keys))*propKeySize
+	if s.index != nil && !s.borrowed {
+		m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
+	}
 }
 
 // emptied is list for the next walk, with nothing in it, or none where that has
@@ -962,10 +1016,10 @@ func (m *memoryMeter) object(r *Runtime, o Object) {
 	}
 	if s := r.headShape(h); s == nil || s.unique || s != m.layout {
 		if s != nil && s.unique {
-			m.total += shapeSize + int64(cap(s.keys))*propKeySize
-			if s.index != nil && !s.borrowed {
-				m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
+			if s == m.dictShape {
+				m.dictShape = nil
 			}
+			m.ownLayout(s)
 		} else {
 			m.layout = s
 			m.layouts(s)
@@ -983,6 +1037,9 @@ func (m *memoryMeter) object(r *Runtime, o Object) {
 		if _, vals, ok := r.objRecWord(o); ok {
 			m.valueSlice(vals, true)
 		} else if e := r.objOrdElems(o); e != nil {
+			if e == m.dictRec {
+				m.dictRec = nil
+			}
 			m.elemRecord(e)
 		}
 	}

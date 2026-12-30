@@ -3300,7 +3300,10 @@ the next safepoint makes.
   gathers is charged as it grows (`heldMeter`), so that one fails before the
   system runs out of memory or a 32-bit process of addresses.
 - **Before it finds a script over its limit,** the measure lets go of what the
-  engine can do without: compiled patterns, the registers of the functions
+  engine can do without: what it keeps only to find it again, which is counted
+  as long as it is kept -- compiled patterns, a literal's among them, and the
+  keys the last `for...in` listed (`cachesLetGo`;
+  `TestMemoryMeterCountsWhatIsKeptToFindAgain`) --, the registers of the functions
   under way that none of them reads again (`letGoOfDeadRegisters`, by
   `bytecode.RegCode.LiveRegs`; `TestMemoryLimitDeadRegisters`), and what the
   host has dropped, for which Go collects
