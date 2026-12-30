@@ -9,9 +9,6 @@ package vm
 
 // parseEntries parses what is left of an object, from the colon after key.
 func (p *jsonParser) parseEntries(o Object, rec *jsonRecord, key string) (Value, error) {
-	sc := p.rt.heap.OpenHandleScope()
-	defer p.rt.heap.CloseHandleScope(sc)
-	p.rt.heap.PinValue(Obj(o).HeapValue())
 	for {
 		p.skipSpace()
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
@@ -61,8 +58,6 @@ func (p *jsonParser) parseArray() (Value, error) {
 		}
 		return a, nil
 	}
-	sc := p.rt.heap.OpenHandleScope()
-	defer p.rt.heap.CloseHandleScope(sc)
 	ctx := p.ctx
 	mark := len(p.scratch)
 	recMark := len(p.recScratch)
@@ -79,9 +74,6 @@ func (p *jsonParser) parseArray() (Value, error) {
 		}
 		if err != nil {
 			return Undefined, err
-		}
-		if v.IsHeapRef() {
-			p.rt.heap.PinValue(v.HeapValue())
 		}
 		p.scratch = append(p.scratch, v)
 		p.skipSpace()

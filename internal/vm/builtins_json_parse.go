@@ -16,8 +16,11 @@ import "github.com/go-quickjs/go-quickjs/internal/heap"
 // where any other is hashed. A transition out of a shape is for a key the
 // shape does not have, which is what shows the keys of an object made this
 // way to be different: a key given twice is met where no transition leads, and
-// such an object is built by the table (parseEntries), with the rest of what
-// the walk cannot do.
+// takes the place its first value has on scratch. An object of keys that the walk
+// cannot follow is built by the table (parseEntries).
+//
+// Neither the parser nor what it calls comes to a safepoint, so no collection comes
+// before the text's end, and nothing it makes needs a root until then.
 type jsonParser struct {
 	rt  *Runtime
 	src string
