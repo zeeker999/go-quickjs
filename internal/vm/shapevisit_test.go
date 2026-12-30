@@ -15,6 +15,7 @@ const ownKeysProgram = `var o = {}, from = [];
 	for (let i = 0; i < 40; i += 4) delete o["key " + i];
 	for (let i = 0; i < 6000; i++) from.push(Symbol("old " + i));
 	function take(i) { const s = from[from.length - 1 - i]; from[from.length - 1 - i] = 0; return s }
+	function read(x) { return x["key 38"] + x["key 39"] }
 	function names() { return Object.getOwnPropertySymbols(o).map(s => s.description).join() }
 	1`
 
@@ -41,6 +42,8 @@ func TestMarkVisitsKeysPutWhereItHasBeen(t *testing.T) {
 		{"a new symbol", `o[Symbol("new")] = n; 1`, false},
 		{"a new symbol, another layout", `o[Symbol("new")] = n; 1`, true},
 		{"after a deletion", `delete o["key 1"]; o[take(n)] = n; delete o["key 2"]; o[take(n + 1)] = n; 1`, true},
+		// The layouts of before stay with the sites that have remembered them.
+		{"in a table made anew", `read(o); o[take(n)] = n; read(o); for (let i = 0; i < 36; i++) { delete o["key " + i]; if (i % 6 === 0) { o[take(n + 1 + i)] = i; read(o) } } o[take(n + 40)] = n; 1`, true},
 	} {
 		for _, told := range []bool{true, false} {
 			if !told && c.seen {

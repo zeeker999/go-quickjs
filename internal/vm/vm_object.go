@@ -136,6 +136,11 @@ const (
 // linearScanLimit is the property count below which lookup scans keys linearly.
 const linearScanLimit = 8
 
+// fewDeleted is how many marks of deleted properties a table may keep whatever is
+// left in it (mostlyDeleted): with an object of few properties, whose new table
+// costs as much as four or five deletions, that cost comes once in so many.
+const fewDeleted = 4 * linearScanLimit
+
 // maxHoleRun is the longest run of holes an array writes into dense elements.
 const maxHoleRun = 1024
 
@@ -558,8 +563,9 @@ func (s *shape) unvisited(mark uint32, own int) int {
 //
 // The array is told by its room, as layouts from before it was outgrown may live,
 // with an array that has keys the later one has lost: no two arrays under one
-// index have the same, each being of more than the one it outgrew. What puts the
-// keys into an array of less makes an index with it.
+// index have the same, each being of more than the one it outgrew. A table made
+// anew without its deleted properties, whose array may be of as much as an earlier
+// one, has an index of its own (objCompact).
 //
 // A layout that lives is visited by every mark, so that x's is the last one's, or
 // 0, which none is; that the marks' numbers go round makes no two alike here.
@@ -964,6 +970,10 @@ func (r *Runtime) objDeleteOwn(o Object, key Atom) bool {
 		r.objDropLast(o, h, s)
 		return true
 	}
+	if s.mostlyDeleted(1) && headFlags(h)&objGlobalBindings == 0 {
+		r.objCompact(o, h, s, i)
+		return true
+	}
 	r.objTombstone(o, h, s, i)
 	return true
 }
@@ -1004,6 +1014,78 @@ func (r *Runtime) objTombstone(o Object, h *heap.ObjectHeader, s *shape, i int32
 	*r.headSlot(h, i) = 0 // a number, which no barrier is told of
 	if x := s.index; x != nil && !s.borrowed {
 		x.slots.del(key)
+	}
+}
+
+// mostlyDeleted reports whether, with more of its properties deleted, a table of the
+// layout s has more marks of deleted ones than properties, and more than fewDeleted:
+// then its next deletion takes the marks out (objCompact). So many deletions pay for
+// the new table, and a table stays as large as what is in it, however much has gone
+// through it.
+//
+// It is asked of a layout with an index of its own, which counts the properties. A
+// borrowed one still has those deleted since; the next addition makes another.
+func (s *shape) mostlyDeleted(more int) bool {
+	x := s.index
+	if x == nil || s.borrowed || !s.unique || s.loose || s.tree == nil || s.tree.building {
+		return false
+	}
+	live := x.slots.n - more
+	return int(s.n)-live > max(live, fewDeleted)
+}
+
+// objCompact deletes the property at gone of o, if that is not -1, and takes the
+// marks of the deleted ones out of its table: those after them move down, their
+// order as it was. s is o's layout, its own, and h its header.
+//
+// Whoever keeps a place in a table keeps the layout it is of, or a validity cell, or
+// compares the name there. So o is given another layout, though no cache has
+// remembered this one: a function of Go's may hold it over a call of the script's. s
+// stays as it was, with its keys and its index, for those that have it.
+//
+// The object has the new count of values with the old layout for a while, in which
+// ObjShrinkProps allocates: an allocation never collects, and there is no safepoint
+// here. The value of the property that goes is overwritten, or cleared as those past
+// the end are (ObjSetValn); no barrier is told of what goes.
+//
+// With the global object's bindings, a module's and the scripts' lexical ones, a
+// place is kept by itself. The global object's deleted ones keep theirs for that
+// (propCache); of the others none is ever deleted.
+//
+//go:noinline
+func (r *Runtime) objCompact(o Object, h *heap.ObjectHeader, s *shape, gone int32) {
+	if t := r.test; t != nil {
+		if t.keepDeleted {
+			if gone >= 0 {
+				r.objTombstone(o, h, s, gone)
+			}
+			return
+		}
+		t.compacted++
+	}
+	s.protoChanged()
+	// Room for as many again as there are places at least, and never none: a
+	// function's length is looked for at the first (native code's ownLength).
+	keys := make([]propKey, 0, max(2*s.index.slots.n, linearScanLimit))
+	for i, k := range s.keys[:s.n] {
+		if k.flags&propDeleted != 0 || int32(i) == gone {
+			continue
+		}
+		if n := len(keys); n != i {
+			r.storeProp(o, int32(n), r.headVal(h, int32(i)))
+		}
+		keys = append(keys, k)
+	}
+	r.objSetValn(o, uint32(len(keys)))
+	r.heap.ObjShrinkProps(heap.Ref(o))
+	ns := newUniqueShape(s.tree, s.proto, keys, nil)
+	passSide[struct{}](ns, s)
+	r.objSetShape(o, ns)
+	if len(keys) > linearScanLimit {
+		r.objBuildIndex(o)
+	}
+	if verifyShapes {
+		r.checkShape(o)
 	}
 }
 
@@ -1359,6 +1441,9 @@ func (r *Runtime) objSetArrayLen(o Object, n uint32) {
 				h := r.head(o)
 				r.objTombstone(o, h, r.headShape(h), int32(i))
 			}
+		}
+		if h := r.head(o); r.headShape(h) != nil && r.headShape(h).mostlyDeleted(0) {
+			r.objCompact(o, h, r.headShape(h), -1)
 		}
 	}
 }
