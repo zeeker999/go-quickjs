@@ -7856,17 +7856,18 @@ func (r *Runtime) jitDerivedResult(v Value, err error) (Value, error) {
 
 // jitDerivedFrame gives f, a frame Go makes for a derived constructor's
 // level l, which a native construction called (ssa.CallSite's Derived),
-// what runFD gives a derived construction's frame, from its header, read
-// by the level itself (jitLevelHeader): its function (abi.LevelFunction),
+// what runFD gives a derived construction's frame, from its header h, read
+// by the level itself (jitLevelHeaders): its function (abi.LevelFunction),
 // new.target, instance, and a binding of its this, bound if its super()
-// bound it (LevelThisNum).
-func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel) {
-	pfn, pnt := r.jitLevelHeader(l, abi.LevelFunction), r.jitLevelHeader(l, abi.LevelNewTarget)
+// bound it (LevelThisNum): the runtime's cell for f's depth, the newest
+// frame's, where nothing keeps it past the frame (regThisBinding).
+func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel, h jitHeaders) {
+	pfn, pnt := h.at(r, abi.LevelFunction), h.at(r, abi.LevelNewTarget)
 	if pfn == nil || pnt == nil || *pfn == 0 || *pnt == 0 {
 		return
 	}
 	value := func(num abi.LevelWord) Value {
-		n := r.jitLevelHeader(l, num)
+		n := h.at(r, num)
 		if n == nil {
 			return Undefined
 		}
@@ -7874,12 +7875,16 @@ func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel) {
 	}
 	f.callee = Object(*pfn)
 	f.newTarget = Obj(Object(*pnt))
-	if this := value(abi.LevelThisNum); !this.IsUninitialized() {
-		f.this, f.thisRef = this, &thisBinding{value: this, init: true}
-		return
+	this := value(abi.LevelThisNum)
+	bound := !this.IsUninitialized()
+	if !bound {
+		this = value(abi.LevelInstanceNum)
 	}
-	f.this = value(abi.LevelInstanceNum)
-	f.thisRef = &thisBinding{value: f.this}
+	// f, made, is one below the depth now, a call's from it.
+	r.frameDepth--
+	f.this, f.thisRef = this, r.regThisBinding(l.c, this)
+	r.frameDepth++
+	f.thisRef.init = bound
 }
 
 // jitSuperBound binds f's this to what a super() native code made gave

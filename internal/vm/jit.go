@@ -1157,7 +1157,12 @@ type jitCodeFields struct {
 	// jitFedWas is how many layouts the caches of the property sites held,
 	// up to 255, as they were last emptied while the function idled
 	// (jitIdleLook), 0 if they never were.
-	jitFedWas      uint8
+	jitFedWas uint8
+	// superKnown says that a super() of native code has learned the
+	// template's function as a parent (jitRegSuperSeen), for one that
+	// learns no more to ask nothing of any other. In the padding before
+	// jitRegColdWork.
+	superKnown     bool
 	jitRegColdWork uint16
 	// jitLearned counts what the template's caches have learned: a new
 	// entry, an entry's holder or index changed, an entry forgotten, a

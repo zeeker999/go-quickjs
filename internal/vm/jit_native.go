@@ -6798,15 +6798,24 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 	}
 	bound := f.thisRef.init
 	r.jitRegSuperSeen(f, c, run.e, rpc)
-	args := make([]Value, argc) // gcroot: the context has them, the operands of the call
-	for i := range args {
-		args[i] = jitGoArg(ctx, 1+i)
+	// The arguments past the frame's registers, where a call of the
+	// interpreter's has them in them: no callee keeps the slice it is given.
+	top := r.stackTop
+	end := top + argc
+	if !r.stackRoom(end) {
+		return false
 	}
+	for i := range argc {
+		r.stack[top+i] = jitGoArg(ctx, 1+i)
+	}
+	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	s.goCalls++
 	r.noteRegGoCall(run.e, rpc, w, false, Value(0))
-	err := r.jitSuperCall(f, args)
+	err := r.jitSuperCall(f, r.stack[top:end:end])
+	jitClearArgs(r.stack, top, end)
+	r.stackTop = top
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, f)

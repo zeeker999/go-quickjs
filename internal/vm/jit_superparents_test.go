@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -261,6 +262,126 @@ func TestJITSuperOfLiveClasses(t *testing.T) {
 			if n := jitSuperParentCalls(r); n < c.native {
 				t.Errorf("marking=%v, %s: %d of 16000 parents were native calls, want %d at least", marking, c.round, n, c.native)
 			}
+		}
+	}
+}
+
+// A super() that has met more parents than it can hold is Go's at each of
+// the others and learns nothing more: Go asks nothing of what the class's
+// function learned for one no super() learned, and makes the class's frame
+// with no allocation, its this in the runtime's cell for the frame's depth
+// and the arguments on the stack. Each construction had looked the
+// function up and made a binding and a slice.
+func TestJITSuperMissedCosts(t *testing.T) {
+	// Serial: counts allocations.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitStress = jitStressConfig{}
+	setup := superParentsSetup + `
+		const Missed = Array.from({ length: 13 }, (_, k) => kinds.coded(k));
+		function missed(count) { let s = 0; for (let i = 0; i < count; i++) s += new Missed[i % 13](i).b; return s }
+		for (let i = 0; i < 8; i++) missed(3000)`
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	var der jitKey
+	learned := 0
+	for k, l := range r.jit.regLearned {
+		if fn := k.Value(); fn != nil && fn.Name == "Der" {
+			der = k
+			for i := range l.nativeCalls {
+				if l.nativeCalls[i].super {
+					learned++
+				}
+			}
+		}
+	}
+	if learned != jitCallTargets {
+		countFatalf(t, "the super() learned %d parents, want %d", learned, jitCallTargets)
+	}
+	round := compileForTest(t, `''+missed(13000)`)
+	defer holdCollectorNow(t)()
+	// Gone from the runtime's table, what the function learned is put back by
+	// the first that looks it up there.
+	l := r.jit.regLearned[der]
+	delete(r.jit.regLearned, der)
+	left := l.ssaStats.goCalls + l.ssaStats.nestedGoCalls + l.ssaStats.calleeGoCalls
+	// Go's alone: what a call of Go allocates, its binding and its slice; the
+	// objects the script makes are the engine's.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	v, err := r.Run(round)
+	runtime.ReadMemStats(&after)
+	if err != nil || r.strGo(v.String()) != "84571500" {
+		t.Fatalf("missed(13000) = %v, %v, want 84571500", v, err)
+	}
+	if n := l.ssaStats.goCalls + l.ssaStats.nestedGoCalls + l.ssaStats.calleeGoCalls - left; n < 8900 {
+		countErrorf(t, "%d calls of Go of the class's code, want the 9,000 of the super()'s other parents", n)
+	}
+	if r.jit.regLearned[der] != nil {
+		t.Error("what the class's function learned was looked up")
+	}
+	r.jit.regLearned[der] = l
+	if n := after.Mallocs - before.Mallocs; n > 14500 {
+		countErrorf(t, "%d allocations for 13,000 objects, want 14,500 at most", n)
+	}
+}
+
+// Classes of one code over classes of one code, each super() past what it
+// can hold: Go makes the frames of both levels at once, each with a this of
+// its own, and of constructors that keep theirs past the frame -- an arrow
+// that has it, made after super() -- one that is not the runtime's. What
+// parents throw, a super() made again after it, and a collection at each
+// turn change nothing.
+func TestJITSuperMissedLevels(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		const bases = [` + `
+			class { constructor(x) { this.a = x } }, class { constructor(x) { this.a = x; this.b = 1 } }, class { constructor(x) { this.c = x } },
+			class { constructor(x) { if (x % 5 === 0) throw new Error('t' + x); this.a = x } }, class { f = 1; constructor(x) { this.d = x } },
+			function (x) { this.a = -x }, class { constructor(x) { this.e = [x] } }, class extends Object { constructor(x) { super(); this.g = x } },
+			class { constructor(x) { if (x % 4 === 1) return { r: x }; this.h = x } },
+		];
+		const inner = B => class extends B { constructor(x) { super(x + 1); this.i = x } };
+		const outer = B => class extends B { constructor(x) { super(x + 1); this.o = x } };
+		const keeps = B => class extends B { constructor(x) { super(x + 1); this.self = () => this } };
+		const again = B => class extends B { constructor(x) { try { super(x) } catch (e) { super(x + 1); this.t = e.message } this.n = x } };
+		const chains = {
+			two: B => outer(inner(B)), kept: B => outer(keeps(inner(B))), again: B => outer(again(inner(B))), deep: B => inner(outer(inner(outer(B)))),
+		};
+		const sites = {
+			two(Fs, n, h) { for (let i = 0; i < n; i++) h = add(h, () => new Fs[i % 9](i)); return h },
+			kept(Fs, n, h) { for (let i = 0; i < n; i++) h = add(h, () => new Fs[i % 9](i)); return h },
+			again(Fs, n, h) { for (let i = 0; i < n; i++) h = add(h, () => new Fs[i % 9](i)); return h },
+			deep(Fs, n, h) { for (let i = 0; i < n; i++) h = add(h, () => new Fs[i % 9](i)); return h },
+		};
+		const live = {};
+		function add(h, f) {
+			let s;
+			try { const o = f(); s = Object.keys(o).map(k => k + (k === 'self' ? o.self() === o : o[k])).join() } catch (e) { s = e.message }
+			for (let j = 0; j < s.length; j++) h = (h * 31 + s.charCodeAt(j)) | 0;
+			return h;
+		}
+		const run = (kind, n) => sites[kind](live[kind] ||= bases.map(chains[kind]), n, 7);
+	`
+	var rounds []string
+	for range 6 {
+		rounds = append(rounds, `run('two', 700)`, `run('kept', 700)`, `run('again', 700)`, `run('deep', 700)`)
+	}
+	for _, marking := range jitMarkingModes() {
+		for _, stress := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
+			t.Run(fmt.Sprintf("marking=%v/deopt=%d", marking, stress.deopt), func(t *testing.T) {
+				t.Parallel()
+				if marking {
+					jitMarkingForTest(t)
+				}
+				jitAgreesForTestWith(t, stress, setup, rounds...)
+			})
 		}
 	}
 }

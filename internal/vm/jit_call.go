@@ -2958,7 +2958,8 @@ func jitRegArrowBeforeSuper(rc *bytecode.RegCode, fn *bytecode.Function) bool {
 // super() met, by its code, as a call's function is (jitRegCallSeenOf), up
 // to jitCallTargets of them. One past those, Go goes on constructing with,
 // called from native code, and the super() learns no more (jitLearned's
-// genericCalls).
+// genericCalls) and asks nothing of a parent no super() has learned
+// (closureCode's superKnown), as it is Go's at every call.
 func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int) {
 	if e == nil || e.invalid || f.callee == 0 || rpc >= len(c.rc.Code) || regAt(c.code, rpc).Op() != bytecode.RSuperCall {
 		return
@@ -2971,9 +2972,13 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 	if fd == nil || fd.closure == nil {
 		return
 	}
-	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
-	generic := slices.Contains(l.genericCalls, int32(rpc))
+	l := e.life
+	generic := l != nil && slices.Contains(l.genericCalls, int32(rpc))
+	if cc := fd.closure.closureCode; generic && cc != nil && !cc.superKnown {
+		return
+	}
 	if !generic {
+		l = r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
 		l.pruneTargets(r.jit)
 	}
 	n := 0
@@ -3020,6 +3025,9 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 		x := jitLearn(int32(rpc), cl, p)
 		x.parent, x.super, x.byCode = jitWeakObjOf(skip), true, byCode && x.tmpl != nil
 		l.nativeCalls = append(l.nativeCalls, x)
+	}
+	if cc := fd.closure.closureCode; cc != nil {
+		cc.superKnown = true
 	}
 	r.jitRegReopt(f.cl, e)
 }
@@ -3347,7 +3355,8 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		} else {
 			// Read by the level itself (jitLevelHeader): its code's
 			// frame layout at its operands' first.
-			if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
+			h := r.jitLevelHeaders(l)
+			if p := h.at(r, abi.LevelNewTarget); p != nil && *p != 0 {
 				f.newTarget = Obj(Object(*p))
 			} else if l.class != 0 {
 				f.newTarget = Obj(l.class)
@@ -3355,7 +3364,7 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 				f.newTarget = Obj(f.callee)
 			}
 			if l.cl.fn.Kind == bytecode.KindDerivedConstructor {
-				r.jitDerivedFrame(f, l)
+				r.jitDerivedFrame(f, l, h)
 			}
 		}
 	}
@@ -3405,6 +3414,9 @@ func (r *Runtime) jitRegPopLevel(f *frame, wb int, gen bool) {
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
 		r.regCloseUpvalues(f)
+	}
+	if f.thisRef != nil && f.cl.reg != nil {
+		regEndThisRef(f, f.cl.reg)
 	}
 	r.frameDepth--
 	if gen {
@@ -4033,6 +4045,9 @@ func (r *Runtime) jitRegLazyDonePin(pin bool) {
 		f.regKind = 0
 		if len(f.openUpvalues) != 0 {
 			r.regCloseUpvalues(f)
+		}
+		if f.thisRef != nil && f.cl.reg != nil {
+			regEndThisRef(f, f.cl.reg)
 		}
 		e := s.regLazyLevels[k].e
 		if e == nil {
