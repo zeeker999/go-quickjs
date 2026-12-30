@@ -463,13 +463,14 @@ func (r *Runtime) shapeKeys(o Object) *forInKeys {
 				c.atoms = append(c.atoms, k)
 				c.slots = append(c.slots, i)
 				if r.objShape(o).keys[i].flags&propAccessor != 0 {
-					c.copyable = false
+					c.copyable, c.getters = false, true
 				}
 			}
 		}
 		for _, p := range r.objKeys(o) {
 			if p.flags&(propEnumerable|propPrivate|propDeleted) == propEnumerable && r.atoms.IsSymbol(p.key) {
-				c.copyable = false
+				c.copyable, c.getters = false, false
+				break
 			}
 		}
 		keepForIn[struct{}](r, s, c)
@@ -1056,6 +1057,8 @@ func (r *Runtime) copyDataProps(target Object, src Value) error {
 			}
 		}
 		return nil
+	} else if c != nil && c.getters {
+		return r.copyGetters(target, o, src, c)
 	}
 	if r.objHasRecord(o) {
 		// An object with a record of its index keys: its names as a
@@ -1110,6 +1113,50 @@ func (r *Runtime) copyKeyedProps(target, o Object, src Value) error {
 	if r.objClass(target) == ClassObject && len(keys) > 1 {
 		r.reserveProps(target, int(r.objValn(target))+len(keys))
 	}
+	return r.copyKeys(target, o, src, keys)
+}
+
+// copyGetters is copyKeyedProps of a plain object o whose layout has its enumerable
+// keys, c, all of them strings and some of them accessors: while o keeps the
+// layout, a key is where the layout has it, with the layout's flags, and
+// nothing is looked up on o. A getter may give o another -- by a key added,
+// deleted or redefined -- and from there on the keys left, which are those that
+// o had as the copy began, are looked up one by one.
+func (r *Runtime) copyGetters(target, o Object, src Value, c *forInKeys) error {
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	r.pinKeys(c.atoms)
+	if r.objClass(target) == ClassObject && len(c.atoms) > 1 {
+		r.reserveProps(target, int(r.objValn(target))+len(c.atoms))
+	}
+	s := r.objShape(o)
+	for i, k := range c.atoms {
+		if r.objShape(o) != s {
+			return r.copyKeys(target, o, src, c.atoms[i:])
+		}
+		if err := r.tick(); err != nil {
+			return err
+		}
+		v := r.objVals(o)[c.slots[i]]
+		if s.keys[c.slots[i]].flags&propAccessor != 0 {
+			g, _, ok := r.accessorOf(v)
+			if v = Undefined; ok && g != 0 {
+				var err error
+				if v, err = r.callScriptMethod(Obj(g), src, nil); err != nil {
+					return err
+				}
+			}
+		}
+		if err := r.defineOwnProp(target, k, v, propDefault); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyKeys defines on target what o has under keys, which are held: those it has
+// still, and which are enumerable.
+func (r *Runtime) copyKeys(target, o Object, src Value, keys []Atom) error {
 	for _, k := range keys {
 		if err := r.tick(); err != nil {
 			return err
