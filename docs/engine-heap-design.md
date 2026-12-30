@@ -2356,7 +2356,7 @@ the least, may be allocated until it is at its end. Each step makes the part of
 the work left that was allocated, since the step before, of the allowance left. A
 program that allocates fast has long steps, one at rest short ones. A step takes,
 with the minor collection before it, 3 ms at most in a heap that was left with up
-to 20 MiB in use, and up to 8 ms in one with 100 MiB and more. Once the allowance is
+to 20 MiB in use, and up to 6 ms in one with 100 MiB and more. Once the allowance is
 overrun a step may also be as long as the minor collection before it, in any heap:
 on a slow machine that alone may take most of the 3 ms, and the mark would stay open
 until the heap has grown by its bound. The
@@ -2379,7 +2379,12 @@ on Windows.
   of what the heap has grown by since. Once more than that is marked, it is taken
   to be a quarter more than is marked, for as long as so much is in use.
 - The nursery is a quarter as large while a mark is open: four times the steps
-  for what is allocated, each with a shorter minor collection before it.
+  for what is allocated, each with a shorter minor collection before it. Once the
+  allowance is overrun it is half of that: more steps, and none longer. With W of
+  marking left and minor collections of m, at most `allow + W/(cap - m) *
+  (MinorTrigger/8 + the largest single allocation)` is allocated beside a mark
+  (`stepPace.behind`); and the heap grows by half of what it had in use, or 32 MB,
+  before the rest is done at once (`TestOutrunMarkIsBounded`).
 - A round of the roots is the last where marking what it found took under 1 ms.
   Reading them does not count: a large program's take longer than that however
   little is new, and the last step reads them once more anyway

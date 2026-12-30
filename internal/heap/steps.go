@@ -615,8 +615,11 @@ func (h *Heap) afterMinor() {
 		h.lastStep()
 		return
 	}
-	if m.alloc > m.pace.allow {
+	if m.pace.behind(m.alloc) {
 		m.stats.Over++
+		// More steps, and none longer: half as much is allocated before each.
+		h.minorTrigger = min(h.minorTrigger, h.cfg.MinorTrigger/8)
+		h.reconcileLimit()
 	}
 	minor := h.stepNow() - m.began
 	most := m.pace.step(m.alloc, m.liveBytes, m.spent, minor)
