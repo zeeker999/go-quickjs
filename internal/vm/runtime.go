@@ -168,6 +168,9 @@ type Runtime struct {
 	// wellKnown holds the well-known symbols, which the interpreter consults
 	// for iteration, coercion and instanceof.
 	wellKnown wellKnownSymbols
+	// disposeAtom is Symbol.dispose's atom, which every using declaration
+	// looks up.
+	disposeAtom Atom
 	// shapes is the runtime's tree of object layouts; see vm_shape.go.
 	shapes *shapeTree
 	// hasInstanceAtom is Symbol.hasInstance's atom, which every instanceof

@@ -1073,6 +1073,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	}
 	v.VisitAtom(uint32(r.stackSlot))
 	v.VisitAtom(uint32(r.hasInstanceAtom))
+	v.VisitAtom(uint32(r.disposeAtom))
 	for _, a := range r.regexpFlagAtoms {
 		v.VisitAtom(uint32(a))
 	}
