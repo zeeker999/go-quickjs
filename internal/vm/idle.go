@@ -379,6 +379,7 @@ func (r *Runtime) collectIdle() time.Duration {
 		}
 		if !h.MarkOpen() {
 			h.GiveFree()
+			r.giveStack()
 		}
 		r.idleOver()
 		// Not all of a CPU's time, which the host may have but one of.
@@ -421,6 +422,7 @@ func (r *Runtime) idleEnd() time.Duration {
 	h.IdleOver()
 	d.going, d.alone = false, 0
 	h.GiveFree()
+	r.giveStack()
 	r.idleOver()
 	gopace.Idle(h.DroppedAtRest())
 	if h.CalledSince() && h.IdleWanted() {

@@ -97,3 +97,74 @@ func TestJITRegCallRoom(t *testing.T) {
 		})
 	}
 }
+
+// A frame near the end of what the runtime has of its stack leaves native code once,
+// for more of it: a call of Go puts its window past the frame, for which native code
+// found no room, and Go, which needs none of it, made the call and asked for nothing,
+// so that f left at every call.
+func TestJITStackNearItsEnd(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// The arrays alive over the call have f's optimized frame end far past the one Go
+	// asks room for.
+	const n, runs = 1200, 60
+	var b strings.Builder
+	b.WriteString("function f(x) {\n")
+	for i := range n {
+		fmt.Fprintf(&b, "const a%d = [x, %d];\n", i, i)
+	}
+	b.WriteString("let t = Array.of(x)[0];\n")
+	for i := range n {
+		fmt.Fprintf(&b, "t += a%d[0] + a%d[1];\n", i, i)
+	}
+	fmt.Fprintf(&b, "return t }\nfunction drive() { let q = 0; for (let i = 0; i < %d; i++) q += f(i); return q }\ndrive(); drive()", runs)
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.ssaChecked = false })
+	// drive's frame begins room slots before the end native code checks.
+	var drive Value
+	r.defMethod(r.global, "near", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+		top := rt.stackTop
+		rt.stackTop = int(rt.jitStackEnd()) - int(args[0].Number())
+		defer func() { rt.stackTop = top }()
+		return rt.Call(drive, Undefined, nil)
+	})
+	if _, err := r.Run(compileForTest(t, b.String())); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	drive, err = r.GetProp(Obj(r.Global()), r.Intern("drive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := func() uint64 {
+		e := jitRegOfForTest(r, jitGlobalClosureForTest(r, "f"))
+		if e == nil || e.code == nil {
+			t.Fatal("f has no code")
+		}
+		return uint64(e.life.ssaStats.hosts + e.life.ssaStats.guards)
+	}
+	grew := 0
+	for room := 1600; room < 4000; room += 200 {
+		before := left()
+		v, err := r.Run(compileForTest(t, fmt.Sprintf("near(%d)", room)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := float64((n+1)*runs*(runs-1)/2 + runs*n*(n-1)/2); v.Number() != want {
+			t.Errorf("%d slots before the end: %v, want %v", room, v.Number(), want)
+		}
+		if n := left() - before; n > 3 {
+			t.Errorf("%d slots before the end f left native code %d times", room, n)
+		}
+		if len(r.stack) > stackFirst {
+			grew++
+		}
+		r.setStack(stackFirst)
+	}
+	if grew == 0 {
+		t.Error("the stack never grew: the test tests nothing")
+	}
+}
