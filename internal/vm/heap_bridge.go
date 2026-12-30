@@ -231,7 +231,6 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		}
 	}
 	h.OnVisitedWhole = r.visitedWhole
-	h.OnSeenRoots = r.seenRootsOf
 	st.SyncTop = func() (uint32, uint32) {
 		return uint32(r.stackTop), uint32(r.stackHigh)
 	}

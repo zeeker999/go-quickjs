@@ -1893,6 +1893,7 @@ func (r *Runtime) templateObject(fn *bytecode.Function, idx int) Object {
 	r.objSetOwnRaw(o, atomRaw, Obj(r.freezeArray(r.newArrayFrom(raw))), 0)
 	r.freezeArray(o)
 	cache[idx] = o
+	r.realmRootsNew.add(heap.Ref(o))
 	return o
 }
 

@@ -1031,7 +1031,6 @@ func vmBarrierRules() barrierRules {
 			"setMathFns, realmRecord.TraceRecord: atan2Fn":                             "the realm is being built, and is the current one",
 			"setMathFns, realmRecord.TraceRecord: hypotFn":                             "the realm is being built, and is the current one",
 			"Runtime.regThrow, moduleRecord.TraceRecord: Value":                        "the exception is its caller's, no object's payload",
-			"Runtime.templateObject, realmRecord.TraceRecord: objects":                 "the sites are the current realm's",
 		},
 	}
 }

@@ -27,7 +27,7 @@ func (r *Runtime) keepDuringJob(v Value) {
 func (r *Runtime) releaseKeptValues() {
 	if len(r.keptAlive) > 0 {
 		clear(r.keptAlive)
-		r.keptAlive = r.keptAlive[:0]
+		r.keptAlive, r.keptSeen = r.keptAlive[:0], 0
 	}
 }
 
@@ -209,6 +209,10 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		}
 	}
 	r.keyStringsNew = r.keyStringsNew[:0]
+	r.rootsNew.forget()
+	if r.atoms != nil {
+		r.atoms.symbolsNew.forget()
+	}
 	if r.json != nil && isMajor {
 		for i := range r.json.keys {
 			if r.json.keys[i] != 0 && deadAtom(r.json.keys[i]) {
@@ -220,6 +224,7 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		if re == nil || re.recordDead {
 			continue
 		}
+		re.realmRootsNew.forget()
 		if !isMajor && re.regexpExecDead != nil && sweepRegexpExecLeafHook != nil {
 			// A major's is its record's (realmRecord's SweepRecordWeak).
 			sweepRegexpExecLeafHook(re.regexpExecDead, isLive)

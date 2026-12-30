@@ -648,8 +648,12 @@ type runtimeTail struct {
 	// sets the runtime's then is lost (budgetTaken), and panics (setBackEdges).
 	codeBudget bool
 	// jobsSeen and unhandledSeen are how many of microtasks and of maybeUnhandled
-	// the last collection visited (seenRoots).
-	jobsSeen, unhandledSeen seenRoots
+	// the last collection visited (seenCount).
+	jobsSeen, unhandledSeen seenCount
+	// keptSeen is keptAlive's, and rootsNew what symbolRegistry and
+	// waitAsyncPromises were given since the last collection.
+	keptSeen seenCount
+	rootsNew newRoots
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1004,6 +1008,9 @@ type realmLast struct {
 	// regexpArgCall.
 	strSearchFn          Object
 	regexpSymSearchProps []builtinProp
+	// realmRootsNew is what finalizing and templateCache were given since the last
+	// collection.
+	realmRootsNew newRoots
 }
 
 // intrinsics holds the built-in prototypes and constructors.

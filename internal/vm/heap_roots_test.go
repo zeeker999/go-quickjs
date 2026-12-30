@@ -8,74 +8,258 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
-// rootLists are the runtime's lists of roots whose length a script decides: make
-// is a script that adds n entries to one, and leaves them there.
-var rootLists = []struct{ name, make string }{
-	{"jobs of reactions", `for (let i = 0; i < n; i++) Promise.resolve({i}).then(function (v) { return v })`},
-	{"jobs of thenables", `for (let i = 0; i < n; i++) Promise.resolve({}).constructor.resolve({then(f) { f({i}) }})`},
-	{"jobs of awaits", `async function f(o) { await o; return o } for (let i = 0; i < n; i++) f({i})`},
-	{"jobs of an async generator's", `async function* g(o) { yield o; yield {o} } for (let i = 0; i < n; i++) { const it = g({i}); it.next(); it.next() }`},
-	{"jobs of combinators", `for (let i = 0; i < n; i++) Promise.all([i, {i}])`},
-	{"microtasks", `for (let i = 0; i < n; i++) queueMicrotask(function () { return i })`},
-	{"rejections nobody takes", `for (let i = 0; i < n; i++) Promise.reject({i})`},
+// seenLists are the lists, of roots or of one owner, whose length a script
+// decides. make is a script that adds n entries to one, each, written n times, one
+// that adds one, and more one that has a minor collection told of the owner again.
+var seenLists = []struct {
+	name, make, each, more string
+	noRoot                 bool // a major collection is not given it by the roots
+}{
+	{name: "jobs of reactions", make: `for (let i = 0; i < n; i++) Promise.resolve({i}).then(function (v) { return v })`},
+	{name: "jobs of thenables", make: `for (let i = 0; i < n; i++) Promise.resolve({then(f) { f({i}) }})`},
+	{name: "jobs of awaits", make: `async function f(o) { await o; return o } for (let i = 0; i < n; i++) f({i})`},
+	{name: "jobs of async generators", make: `async function* g(o) { yield o; yield {o} } for (let i = 0; i < n; i++) { const it = g({i}); it.next(); it.next() }`},
+	{name: "jobs of combinators", make: `for (let i = 0; i < n; i++) Promise.all([i, {i}])`},
+	{name: "microtasks", make: `for (let i = 0; i < n; i++) queueMicrotask(function () { return i })`},
+	{name: "rejections nobody takes", make: `for (let i = 0; i < n; i++) Promise.reject({i})`},
+	{name: "registered symbols", make: `for (let i = 0; i < n; i++) Symbol.for("s" + i)`},
+	{name: "symbols that are keys", noRoot: true, make: `var kept = []; for (let i = 0; i < n; i++) { const s = Symbol(); kept.push(s); ({})[s] = 0 }`},
+	{name: "values kept for the job", make: `for (let i = 0; i < n; i++) new WeakRef({i})`},
+	{name: "waits of Atomics.waitAsync", make: `const a = new Int32Array(new SharedArrayBuffer(4)); for (let i = 0; i < n; i++) Atomics.waitAsync(a, 0, 0)`},
+	{name: "templates", make: `const t = function (s) { return s };`, each: "t`a`;"},
+	{name: "registries", make: `var kept = {}; for (let i = 0; i < n; i++) new FinalizationRegistry(function () {}).register(kept, i)`},
+
+	{name: "reactions of a promise", noRoot: true, make: `const p = new Promise(function () {}); for (let i = 0; i < n; i++) p.then(function () { return i })`, more: `p.then(function () {})`},
+	{name: "awaits of a promise", noRoot: true, make: `const p = new Promise(function () {}); async function f(o) { await p; return o } for (let i = 0; i < n; i++) f({i})`, more: `f({})`},
+	{name: "requests of an async generator", noRoot: true, make: `async function* g() { await new Promise(function () {}) } const it = g(); for (let i = 0; i < n; i++) it.next({i})`, more: `it.next({})`},
+	{name: "registrations of a registry", noRoot: true, make: `const kept = [], f = new FinalizationRegistry(function () {}); function add(i) { const o = {}; kept.push(o); f.register(o, {i}) } for (let i = 0; i < n; i++) add(i)`, more: `add(0)`},
+	{name: "results of a combinator", noRoot: true, make: `const has = []; Promise.all(Array.from({length: n + 2}, function () { return {then(f) { has.push(f) }} }));
+		Promise.resolve().then(function () {}).then(function () { for (let i = 0; i < n; i++) has[i]({i}) }).then(function () { collect(); has[n]({}) }).then(count)`},
+	{name: "results of a combinator with keys", noRoot: true, make: `const has = [], o = {}; for (let i = 0; i < n + 2; i++) o["k" + i] = {then(f) { has.push(f) }}; Promise.allSettledKeyed(o);
+		Promise.resolve().then(function () {}).then(function () { for (let i = n; i > 0; i--) has[i]({i}) }).then(function () { collect(); has[0]({}) }).then(count)`},
+	{name: "resources of a stack", noRoot: true, make: `const s = new DisposableStack(); for (let i = 0; i < n; i++) s.defer(function () { return i })`, more: `s.defer(function () {})`},
+	{name: "a chunk of an iterator", noRoot: true, make: `function* g() { for (let i = 0; i < n; i++) yield {i}; collect(); yield {}; count() } for (const c of g().chunks(n + 2));`},
+	{name: "what Iterator.concat has to open", noRoot: true, make: `const it = Iterator.concat(...Array.from({length: n + 3}, function () { return [1] })); it.next()`, more: `it.next(); it.next()`},
+	{name: "the iterators of Iterator.zip", noRoot: true, make: `Iterator.zip(function* () { for (let i = 0; i < n; i++) yield [i]; collect(); yield [1]; count() }())`},
+	{name: "index keys of an object", noRoot: true, make: `const o = {}; for (let i = 0; i < n; i++) o[i] = {i}`, more: `o[n >> 1] = {}`},
+	{name: "sparse index keys of an object", noRoot: true, make: `const o = {}; for (let i = 0; i < n; i++) o[i * 5000] = {i}`, more: `o[5000] = {}; o[3] = {}`},
 }
 
-// TestRootsOfAMinorDoNotGrow: what a minor collection reads as roots does not
-// grow with what waits in a list since before the last one, and what a major one
-// reads grows with it once.
-func TestRootsOfAMinorDoNotGrow(t *testing.T) {
+// TestSeenListsAreNotReadAgain: what a minor collection is given does not grow
+// with what a list has since before the last one, and what the roots give a major
+// one grows with it once. The half of n that a minor collection may be given more
+// is above the 256 texts of keyAtoms, which a program that makes names fills and
+// a major collection empties of those that nothing else has.
+func TestSeenListsAreNotReadAgain(t *testing.T) {
 	t.Parallel()
-	for _, l := range rootLists {
+	for _, l := range seenLists {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
 			const n = 1000
 			var minor, major [3]int
 			for i := range minor {
 				r := newTestRuntime(t, Config{})
-				stressRun(t, r, fmt.Sprintf(`{ const n = %d; %s }`, n*i, l.make))
-				r.heap.CollectMinor()
-				minor[i], major[i] = r.heap.RootsVisited(false), r.heap.RootsVisited(true)
+				counted := false
+				r.defMethod(r.global, "collect", 0, func(*Runtime, Value, []Value) (Value, error) {
+					r.heap.CollectMinor()
+					return Undefined, nil
+				})
+				r.defMethod(r.global, "count", 0, func(*Runtime, Value, []Value) (Value, error) {
+					minor[i], major[i], counted = r.heap.MinorVisits(), r.heap.MajorVisits(), true
+					return Undefined, nil
+				})
+				end := "collect(); " + l.more + "; count()"
+				if strings.Contains(l.make, "count()") {
+					end = ""
+				}
+				stressRun(t, r, fmt.Sprintf("{ const n = %d; %s\n%s\n%s }", n*i, l.make, strings.Repeat(l.each, n*i), end))
 				if err := r.DrainJobs(); err != nil {
 					t.Fatal(err)
 				}
+				if !counted {
+					t.Fatal("not counted")
+				}
 			}
-			if minor[2] > minor[0]+n/10 {
-				t.Errorf("a minor collection reads %v roots with 0, %d and %d entries", minor, n, 2*n)
+			if minor[2] > minor[0]+n/2 {
+				t.Errorf("a minor collection is given %v with 0, %d and %d entries", minor, n, 2*n)
 			}
-			if one, two := major[1]-major[0], major[2]-major[0]; one < n/2 || two > one*21/10 {
-				t.Errorf("a major collection reads %v roots with 0, %d and %d entries", major, n, 2*n)
+			if one, two := major[1]-major[0], major[2]-major[0]; one < n/2 != l.noRoot || two > max(one*21/10, n/10) {
+				t.Errorf("a major collection is given %v by the roots with 0, %d and %d entries", major, n, 2*n)
 			}
 		})
 	}
 }
 
-// TestSeenRootsAreChecked: a heap that checks what is remembered finds a young
-// object in an entry that the last collection visited, and in no other.
-func TestSeenRootsAreChecked(t *testing.T) {
+// TestSeenListsAreChecked: a heap that checks what is remembered finds a young
+// object in an entry that the last collection visited or that a table was given
+// without a word, and in no other.
+func TestSeenListsAreChecked(t *testing.T) {
 	t.Parallel()
+	obj := func(r *Runtime, name string) any {
+		v, err := r.getProp(r.global, r.atoms.intern(name), Obj(r.global))
+		if err != nil {
+			panic(err)
+		}
+		r.heap.ObjectBarrier(heap.Ref(v.Object()))
+		return r.objData(v.Object())
+	}
 	for _, c := range []struct {
-		list, make string
-		write      func(r *Runtime, i int, o Object)
+		list, make, in string
+		tells          func(r *Runtime, o Object) // nil if a script that does as make tells
+		fault          func(r *Runtime, o Object)
 	}{
-		{"the jobs that wait", `for (let i = 0; i < 10; i++) Promise.resolve({i}).then(function (v) { return v })`,
-			func(r *Runtime, i int, o Object) { r.microtasks[i].value = Obj(o) }},
-		{"the rejections nobody has taken", `for (let i = 0; i < 10; i++) Promise.reject({i})`,
-			func(r *Runtime, i int, o Object) { r.maybeUnhandled[i] = o }},
+		{"jobs", `for (let i = 0; i < 10; i++) Promise.resolve({i}).then(function (v) { return v })`, "",
+			func(r *Runtime, o Object) { r.microtasks[12].value = Obj(o) },
+			func(r *Runtime, o Object) { r.microtasks[3].value = Obj(o) }},
+		{"rejections", `for (let i = 0; i < 10; i++) Promise.reject({i})`, "",
+			func(r *Runtime, o Object) { r.maybeUnhandled[12] = o },
+			func(r *Runtime, o Object) { r.maybeUnhandled[3] = o }},
+		{"kept values", ``, "",
+			func(r *Runtime, o Object) {
+				r.releaseKeptValues()
+				for range 4 {
+					r.keptAlive = append(r.keptAlive, Obj(r.newObj(r.proto.object, ClassObject)))
+				}
+				r.heap.CollectMinor()
+				r.keptAlive = append(r.keptAlive, Obj(o))
+			},
+			func(r *Runtime, o Object) { r.keptAlive[1] = Obj(o) }},
+		{"registered symbols", `for (let i = 0; i < 10; i++) Symbol.for(i + ":" + Math.random())`, "", nil,
+			func(r *Runtime, _ Object) { r.symbolRegistry["fault"] = r.newRegisteredSymbol("fault") }},
+		{"waits", `for (let i = 0; i < 10; i++) Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0)`, "", nil,
+			func(r *Runtime, o Object) { r.waitAsyncPromises[2] = o }},
+		{"registries", `new FinalizationRegistry(function () {}).register({}, 0)`, "", nil,
+			func(r *Runtime, o Object) { r.finalizing[o] = struct{}{} }},
+		{"templates", "var kept = kept || function () { (function (s) { return s })`a` }; kept()", "", nil,
+			func(r *Runtime, o Object) {
+				for _, ts := range r.templateCache {
+					ts.objects[0] = o
+					return
+				}
+			}},
+		{"symbols that are keys", `for (let i = 0; i < 10; i++) ({})[Symbol()] = 0`, "", nil,
+			func(r *Runtime, _ Object) {
+				r.atoms.internSymbol(r.newSymbol("fault", true))
+				r.atoms.symbolsNew = r.atoms.symbolsNew[:len(r.atoms.symbolsNew)-1]
+			}},
+
+		{"reactions", `var p = p || new Promise(function () {}); for (let i = 0; i < 10; i++) p.then(function () { return i })`, " of its *vm.promiseData",
+			func(r *Runtime, o Object) { obj(r, "p").(*promiseData).reactions[12].result = o },
+			func(r *Runtime, o Object) { obj(r, "p").(*promiseData).reactions[3].result = o }},
+		{"registrations", `var kept = {}, f = f || new FinalizationRegistry(function () {}); for (let i = 0; i < 10; i++) f.register(kept, {i})`, " of its *vm.finalizationData",
+			func(r *Runtime, o Object) { obj(r, "f").(*finalizationData).cells[12].held = Obj(o) },
+			func(r *Runtime, o Object) { obj(r, "f").(*finalizationData).cells[3].held = Obj(o) }},
+		{"resources", `var s = s || new DisposableStack(); for (let i = 0; i < 10; i++) s.defer(function () { return i })`, " of its *vm.disposableStackData",
+			func(r *Runtime, o Object) { obj(r, "s").(*disposableStackData).cap.stack[12].method = Obj(o) },
+			func(r *Runtime, o Object) { obj(r, "s").(*disposableStackData).cap.stack[3].method = Obj(o) }},
 	} {
-		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}})
-		stressRun(t, r, c.make)
-		r.heap.CollectMinor()
-		stressRun(t, r, c.make) // which the next collection looks at
-		c.write(r, 12, r.newObj(r.proto.object, ClassObject))
-		if l := r.heap.Unremembered(); len(l) != 0 {
-			t.Errorf("%s: before the fault: %q", c.list, l)
+		t.Run(c.list, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}})
+			stressRun(t, r, c.make)
+			r.heap.CollectMinor()
+			stressRun(t, r, c.make) // which the next collection looks at
+			if c.tells != nil {
+				c.tells(r, r.newObj(r.proto.object, ClassObject))
+			}
+			if l := r.heap.Unremembered(); len(l) != 0 {
+				t.Errorf("before the fault: %q", l)
+			}
+			c.fault(r, r.newObj(r.proto.object, ClassObject))
+			want := "in what the next minor collection passes over" + c.in
+			if l := r.heap.Unremembered(); len(l) != 1 || !strings.Contains(l[0], want) {
+				t.Errorf("found %q, want one with %q", l, want)
+			}
+			r.heap.EndCollections()
+		})
+	}
+}
+
+// manyCollections are ways to have many collections come while a script runs.
+var manyCollections = []struct {
+	checks heap.Checks
+	steps  heap.StepMode
+}{
+	{checks: heap.Checks{Poison: true, Remembered: 1}},
+	{checks: heap.Checks{Poison: true, Remembered: 1}, steps: heap.StepMode{On: true, Small: true, Every: 1, Objects: 300, Hold: 4}},
+	{checks: heap.Checks{Poison: true, Remembered: 1}, steps: heap.StepMode{On: true, Small: true, Every: 1, Objects: 20, Hold: 2}},
+	// The mark has been everywhere at once, and stays open.
+	{checks: heap.Checks{Poison: true, Remembered: 1}, steps: heap.StepMode{On: true, Small: true, Every: 1, Objects: 1 << 20, Hold: 6}},
+	{checks: heap.Checks{Stress: heap.StressMinor, Every: 50, VerifyMinor: true, Remembered: 1}},
+	{checks: heap.Checks{Stress: heap.StressMajor, Every: 50, Remembered: 1}},
+}
+
+// TestListsOverCollections: what a list of one owner holds outlives the minor
+// collections that come as it grows, is written, cut and moved, those too that
+// come while a mark is open which has been at the owner, or has not. A box is
+// something that does not count as reached by the mark once a minor collection has
+// kept it (heap's promotable), so that the mark is to be told of it. Two of the
+// lists do not come to that: Iterator.concat's is made at once, with its owner,
+// and a frame has in its registers what its await using declarations hold.
+func TestListsOverCollections(t *testing.T) {
+	t.Parallel()
+	const n = 120
+	const all = n * (n - 1) / 2
+	for _, l := range []struct {
+		name, src string
+		want      int
+	}{
+		{"reactions", `var go, p = new Promise(function (f) { go = f });
+			each(function (i) { const o = {i}; p.then(function (v) { sum += o.i + v.i }) }); go({i: 1})`, all + n},
+		{"awaits", `var go, p = new Promise(function (f) { go = f }); async function f(o) { const q = {i: o.i}; const v = await p; sum += o.i + q.i + v.i }
+			each(function (i) { f({i}) }); go({i: 1})`, 2*all + n},
+		{"requests", `var go, p = new Promise(function (f) { go = f }); async function* g() { await p; for (let v = {i: 0}; ; ) { sum += v.i; v = yield {i: v.i} } }
+			const it = g(); each(function (i) { it.next({i}).then(function (r) { sum += r.value.i }) }); go();
+			p.then(function () { each(function (i) { it.next({i}) }) })`, 3 * all},
+		{"registrations", `var f = new FinalizationRegistry(function (h) { sum += h.i }), kept = [];
+			each(function (i) { const o = {}; kept.push(o); f.register(o, box(i), o); if (i % 9 == 8) f.unregister(kept[i - 8]) }); kept = null`,
+			all - 9*(13*12/2)},
+		{"results", `const has = []; class P extends Promise { static resolve(v) { return v } }
+			P.all(Array.from({length: n}, function () { return {then(f) { has.push(f) }} })).then(function (l) { for (const o of l) sum += o.i });
+			each(function (i) { has[i * 7 % n](box(i)) })`, all},
+		{"results with keys", `const has = [], o = {}; class P extends Promise { static resolve(v) { return v } }
+			for (let i = 0; i < n; i++) o["k" + i] = {then(f) { has.push(f) }};
+			P.allKeyed(o).then(function (l) { for (const k in l) sum += l[k].i });
+			each(function (i) { has[i * 7 % n](box(i)) })`, all},
+		{"resources", `let s = new DisposableStack(); Date.prototype[Symbol.dispose] = function () { sum += this.i };
+			each(function (i) { s.use(box(i)); if (i == 50) s = s.move() }); s.dispose()`, all},
+		{"async resources", `const s = new AsyncDisposableStack(); Date.prototype[Symbol.asyncDispose] = async function () { trash(); await null; sum += this.i };
+			each(function (i) { s.use(box(i)) }); s.disposeAsync()`, all},
+		{"await using", `Date.prototype[Symbol.asyncDispose] = async function () { trash(); await null; collect(); sum += this.i };
+			(async function () { await using a = box(1), b = box(2); trash(); collect(); await null; await using c = box(3); trash(); collect() })()`, 6},
+		{"chunks", `function* g() { for (let i = 0; i < n; i++) { trash(); if (i % 10 == 0) collect(); yield box(i) } }
+			for (const c of g().chunks(50)) for (const o of c) sum += o.i; for (const w of g().windows(40)) sum += w[0].i`, all + 81*80/2},
+		{"concat", `for (const o of Iterator.concat(...Array.from({length: n}, function (_, i) { return {*[Symbol.iterator]() { trash(); if (i % 10 == 0) collect(); yield {i} }} }))) sum += o.i`, all},
+		{"zip", `const src = function* () { for (let i = 0; i < n; i++) { trash(); if (i % 10 == 0) collect(); yield (function* () { if (i % 2) yield {i} })() } };
+			const pad = function* () { for (let i = 0; i < n; i++) { trash(); if (i % 10 == 0) collect(); yield box(i) } };
+			for (const l of Iterator.zip(src(), {mode: "longest", padding: pad()})) for (const o of l) sum += o.i`, all},
+		{"index keys", `const o = {}; each(function (i) { o[i] = {i: 0} }); each(function (i) { o[i * 7 % n] = box(i) }); delete o[0]; each(function (i) { sum += o[i] ? o[i].i : 0 })`, all},
+		{"sparse index keys", `const o = {}; each(function (i) { o[i * 5000] = {i: 0} }); each(function (i) { o[i * 7 % n * 5000] = box(i) }); delete o[0]; for (const k in o) sum += o[k].i`, all},
+	} {
+		for i, c := range manyCollections {
+			t.Run(fmt.Sprint(l.name, "/", i), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &c.checks, heapSteps: &c.steps}})
+				r.defMethod(r.global, "collect", 0, func(*Runtime, Value, []Value) (Value, error) {
+					r.heap.CollectMinor()
+					return Undefined, nil
+				})
+				stressRun(t, r, fmt.Sprintf(`var sum = 0, n = %d;
+					function box(i) { const d = new Date(0); d.i = i; return d }
+					function trash() { for (let k = 0; k < 20; k++) ({k}) }
+					function each(f) { for (let i = 0; i < n; i++) { f(i); trash(); if (i %% 10 == 0) collect() } }
+					{ %s }`, n, l.src))
+				for range 3 {
+					if err := r.DrainJobs(); err != nil {
+						t.Fatal(err)
+					}
+					r.heap.CollectMajor()
+				}
+				if got := stressRun(t, r, `String(sum)`); got != fmt.Sprint(l.want) {
+					t.Errorf("%+v: got %s, want %d", c, got, l.want)
+				}
+			})
 		}
-		c.write(r, 3, r.newObj(r.proto.object, ClassObject))
-		want := "in entry 3 of " + c.list
-		if l := r.heap.Unremembered(); len(l) != 1 || !strings.Contains(l[0], want) {
-			t.Errorf("found %q, want one with %q", l, want)
-		}
-		r.heap.EndCollections()
 	}
 }
 
@@ -84,15 +268,7 @@ func TestSeenRootsAreChecked(t *testing.T) {
 // down and filled again.
 func TestJobsOverCollections(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		checks heap.Checks
-		steps  heap.StepMode
-	}{
-		{checks: heap.Checks{Poison: true, Remembered: 1}},
-		{checks: heap.Checks{Poison: true, Remembered: 1}, steps: heap.StepMode{On: true, Small: true, Every: 1, Objects: 300, Hold: 4}},
-		{checks: heap.Checks{Stress: heap.StressMinor, Every: 50, VerifyMinor: true, Remembered: 1}},
-		{checks: heap.Checks{Stress: heap.StressMajor, Every: 50, Remembered: 1}},
-	} {
+	for _, c := range manyCollections {
 		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &c.checks, heapSteps: &c.steps}})
 		lost := 0
 		r.OnUnhandledRejection(func(reason, _ Value) {

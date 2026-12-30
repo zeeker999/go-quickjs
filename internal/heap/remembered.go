@@ -36,8 +36,9 @@ import (
 //     ephemeron table's are walked, since the collection reads its cards;
 //   - the process's immortal objects, whose pages are read only.
 //
-// It looks as well at what the runtime's own lists have that the next minor
-// collection passes over, as the last one visited it (OnSeenRoots).
+// It looks as well at what the next minor collection passes over in what it does
+// read, the roots, the payloads and the records that it was told of, because the
+// last one visited it (PassesSeen).
 type remembered struct {
 	h *Heap
 	v Visitor
@@ -268,7 +269,12 @@ func (h *Heap) Unremembered() []string {
 		for id := 1; id < len(h.records[table].slots); id++ {
 			s := &h.records[table].slots[id]
 			c.rec = recordRef{RecordTable(table), uint32(id)}
-			if !s.inUse || s.rec == nil || c.touched[c.rec] || c.records[c.rec] {
+			if !s.inUse || s.rec == nil || c.records[c.rec] {
+				continue
+			}
+			if c.touched[c.rec] {
+				c.passedOver(s.rec.TraceRecord)
+				c.report()
 				continue
 			}
 			s.rec.TraceRecord(&c.v)
@@ -286,34 +292,44 @@ func (h *Heap) Unremembered() []string {
 			}
 		}
 	}
-	if h.OnSeenRoots != nil {
-		h.OnSeenRoots(&c.v, func(list string, i int) {
-			if c.bad != RefNull {
-				c.in = fmt.Sprintf("entry %d of %s, which the last collection visited", i, list)
-				c.report()
-			}
-		})
+	if h.TraceRoots != nil {
+		c.passedOver(h.TraceRoots)
+		c.report()
 	}
 	return c.found
 }
 
-// RootsVisited is how many references and records a collection is given by what
-// it reads as roots, a major or a minor one, for a test of how that grows.
-func (h *Heap) RootsVisited(major bool) (n int) {
-	v := &Visitor{h: h, isMajor: major, asMajor: major, onVisitRef: func(Ref) { n++ }, onRecord: func(RecordTable, uint32) { n++ }}
-	if !major {
-		v.remembered = new(remembered)
+// MinorVisits is how many references and records the next minor collection is
+// given by the roots and by the payloads and records it was told of, but for what
+// these lead to, for a test of how that grows.
+func (h *Heap) MinorVisits() (n int) {
+	v := h.counting(false, &n)
+	h.traceNewTracedRefsMinor(v)
+	for _, ref := range h.remSet {
+		if p := (&remembered{h: h, owner: ref}).payload(); p != nil {
+			p.TracePayload(v)
+		}
 	}
+	h.traceTouchedRecordsMinor(v)
+	return n
+}
+
+// MajorVisits is how many a major collection is given by the roots.
+func (h *Heap) MajorVisits() (n int) {
+	h.counting(true, &n)
+	return n
+}
+
+// counting is a visitor that counts in n, which was given the roots.
+func (h *Heap) counting(major bool, n *int) *Visitor {
+	v := &Visitor{h: h, isMajor: major, asMajor: major, counts: true, onVisitRef: func(Ref) { *n++ }, onRecord: func(RecordTable, uint32) { *n++ }}
 	for _, st := range h.stacks {
 		st.prepareAndTrace(v, false)
 	}
 	h.prepareAndTraceHandles(v, false)
 	h.traceHostRoots(v)
 	h.TraceRoots(v)
-	if !major {
-		h.traceNewTracedRefsMinor(v)
-	}
-	return n
+	return v
 }
 
 // object looks at the object ref, unless it is young.
@@ -335,6 +351,10 @@ func (c *remembered) object(ref Ref) {
 		c.slots(ref)
 	default:
 		if c.logged[ref] {
+			if p := c.payload(); p != nil {
+				c.passedOver(p.TracePayload)
+				c.report()
+			}
 			return
 		}
 		h.scan(ref, &c.v)
@@ -345,6 +365,25 @@ func (c *remembered) object(ref Ref) {
 		return
 	}
 	c.report()
+}
+
+// passedOver looks for a young reference that trace gives a visitor and does not
+// give a minor collection's, or not as often: it may be in another place too, which
+// may be gone at the next one.
+func (c *remembered) passedOver(trace func(*Visitor)) {
+	given := map[Ref]int{}
+	trace(&Visitor{h: c.h, passes: true, onVisitRef: func(ref Ref) { given[ref]++ }})
+	trace(&Visitor{h: c.h, onVisitRef: func(ref Ref) {
+		if given[ref]--; given[ref] < 0 {
+			c.visit(ref)
+		}
+	}})
+	if c.bad == RefNull {
+		return
+	}
+	if c.in = "what the next minor collection passes over"; c.owner != RefNull {
+		c.in += " of " + c.payloadField()
+	}
 }
 
 // slots looks at the slots of store no barrier has told of.
