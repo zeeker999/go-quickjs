@@ -8,21 +8,21 @@ package vm
 // stores (the assembly pad's 32-byte slots), -1 for a pad left out, or a
 // data lever's variables.
 const (
-	layoutPadNA   = 70
+	layoutPadNA   = 486
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
 	layoutPadNAN  = 490
 	layoutPadNGAN = -1
 	layoutPadNMAN = -1
-	layoutPadNI   = 747
+	layoutPadNI   = 162
 	layoutPadNGI  = -1
 	layoutPadNMI  = -1
-	layoutPadNE   = 344
+	layoutPadNE   = 289
 	layoutPadNGE  = -1
 	layoutPadNME  = 230
 	layoutPadNT   = 144
 	layoutPadNGT  = -1
-	layoutPadNMT  = 833
+	layoutPadNMT  = 248
 	layoutPadNAP  = 857
 	layoutPadNGAP = -1
 	layoutPadNMAP = -1
@@ -50,7 +50,7 @@ const (
 	layoutPadNPS  = 405
 	layoutPadNGPS = -1
 	layoutPadNMPS = -1
-	layoutPadNPN  = 659
+	layoutPadNPN  = 1011
 	layoutPadNGPN = -1
 	layoutPadNMPN = -1
 	layoutPadNBM  = 500
@@ -65,7 +65,7 @@ const (
 	layoutPadNCB  = 323
 	layoutPadNGCB = -1
 	layoutPadNMCB = -1
-	layoutPadNC   = 774
+	layoutPadNC   = 747
 	layoutPadNGC  = -1
 	layoutPadNMC  = -1
 	layoutPadND   = 839
@@ -77,7 +77,7 @@ const (
 	layoutPadNHO  = 344
 	layoutPadNGHO = -1
 	layoutPadNMHO = -1
-	layoutPadNIN  = 577
+	layoutPadNIN  = 518
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
 	layoutPadNIT  = 421
@@ -149,7 +149,7 @@ const (
 	layoutPadNLR  = 564
 	layoutPadNGLR = -1
 	layoutPadNMLR = -1
-	layoutPadNU   = 623
+	layoutPadNU   = 436
 	layoutPadNGU  = -1
 	layoutPadNMU  = -1
 	layoutPadNY   = 153
@@ -158,7 +158,7 @@ const (
 	layoutPadNCS  = 467
 	layoutPadNGCS = -1
 	layoutPadNMCS = -1
-	layoutPadNV   = 637
+	layoutPadNV   = 642
 	layoutPadNGV  = -1
 	layoutPadNMV  = -1
 	layoutPadNVT  = 691
@@ -173,9 +173,9 @@ const (
 	layoutPadNPC  = 435
 	layoutPadNGPC = -1
 	layoutPadNMPC = -1
-	layoutPadNO   = 711
+	layoutPadNO   = 702
 	layoutPadNGO  = -1
-	layoutPadNMO  = 349
+	layoutPadNMO  = 728
 	layoutPadNPR  = 663
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
@@ -196,7 +196,7 @@ const (
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 1012
 	layoutPadNHJ  = -1
-	layoutPadNH   = 122
+	layoutPadNH   = 121
 	layoutPadNHT  = 192
 	layoutPadNDH  = 3
 	layoutPadNDW  = 1

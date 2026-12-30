@@ -17,7 +17,7 @@ const (
 	layoutPadNI   = 740
 	layoutPadNGI  = -1
 	layoutPadNMI  = -1
-	layoutPadNE   = 232
+	layoutPadNE   = 219
 	layoutPadNGE  = -1
 	layoutPadNME  = 438
 	layoutPadNT   = 228
@@ -50,7 +50,7 @@ const (
 	layoutPadNPS  = 991
 	layoutPadNGPS = -1
 	layoutPadNMPS = -1
-	layoutPadNPN  = 662
+	layoutPadNPN  = 1014
 	layoutPadNGPN = -1
 	layoutPadNMPN = -1
 	layoutPadNBM  = 502
@@ -62,10 +62,10 @@ const (
 	layoutPadNTR  = 822
 	layoutPadNGTR = -1
 	layoutPadNMTR = -1
-	layoutPadNCB  = 365
+	layoutPadNCB  = 356
 	layoutPadNGCB = -1
 	layoutPadNMCB = -1
-	layoutPadNC   = 717
+	layoutPadNC   = 694
 	layoutPadNGC  = -1
 	layoutPadNMC  = -1
 	layoutPadND   = 818
@@ -77,7 +77,7 @@ const (
 	layoutPadNHO  = 347
 	layoutPadNGHO = -1
 	layoutPadNMHO = -1
-	layoutPadNIN  = 328
+	layoutPadNIN  = 269
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
 	layoutPadNIT  = 434
@@ -89,7 +89,7 @@ const (
 	layoutPadNB   = 648
 	layoutPadNGB  = -1
 	layoutPadNMB  = -1
-	layoutPadNJB  = 415
+	layoutPadNJB  = 310
 	layoutPadNGJB = -1
 	layoutPadNMJB = 36
 	layoutPadNJU  = 296
@@ -149,7 +149,7 @@ const (
 	layoutPadNLR  = 557
 	layoutPadNGLR = -1
 	layoutPadNMLR = -1
-	layoutPadNU   = 40
+	layoutPadNU   = 434
 	layoutPadNGU  = -1
 	layoutPadNMU  = -1
 	layoutPadNY   = 424
@@ -158,12 +158,12 @@ const (
 	layoutPadNCS  = 347
 	layoutPadNGCS = -1
 	layoutPadNMCS = -1
-	layoutPadNV   = 598
+	layoutPadNV   = 18
 	layoutPadNGV  = -1
 	layoutPadNMV  = -1
 	layoutPadNVT  = 566
 	layoutPadNGVT = -1
-	layoutPadNMVT = 744
+	layoutPadNMVT = 159
 	layoutPadNK   = 551
 	layoutPadNGK  = 543
 	layoutPadNMK  = -1
@@ -173,9 +173,9 @@ const (
 	layoutPadNPC  = 749
 	layoutPadNGPC = -1
 	layoutPadNMPC = -1
-	layoutPadNO   = 648
+	layoutPadNO   = 639
 	layoutPadNGO  = -1
-	layoutPadNMO  = 475
+	layoutPadNMO  = 854
 	layoutPadNPR  = 612
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
@@ -199,7 +199,7 @@ const (
 	layoutPadNH   = 53
 	layoutPadNHT  = 116
 	layoutPadNDH  = 3
-	layoutPadNDW  = 1
+	layoutPadNDW  = 6
 	layoutPadNDG  = 0
 	layoutPadNDD  = 4
 	layoutPadNDF  = 54
