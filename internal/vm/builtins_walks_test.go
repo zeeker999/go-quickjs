@@ -191,3 +191,63 @@ func TestTypedArraySearchesOfNumbers(t *testing.T) {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
+
+// A stop as an array's elements are moved to be frozen or sealed leaves
+// the object as it was, to be used and frozen later.
+func TestStoppedFreezeLeavesTheObject(t *testing.T) {
+	t.Parallel()
+	const look = `[Object.isExtensible(o), Object.isFrozen(o), o.length, o[0], o[1], o[2], 2 in o, o[LEN - 1], o.name, Object.keys(o).length,
+		Object.getOwnPropertyNames(o).slice(-2), Object.getOwnPropertyDescriptor(o, 1).writable, JSON.stringify(o).length].join()`
+	for _, made := range []string{
+		`Array(LEN).fill(1)`,
+		`(() => { const a = Array(LEN).fill(1).map((x, i) => "s" + i); delete a[2]; a.name = "n"; return a })()`,
+		`(() => { const a = Array(LEN).fill({v: 1}); a[1e6] = 7; return a })()`,
+		`(function () { return arguments })(...Array(LEN).fill(2))`,
+		`(() => { class A extends Array {}; const a = new A(); for (let i = 0; i < LEN; i++) a.push(i); return a })()`,
+	} {
+		for _, how := range []string{"freeze", "seal"} {
+			t.Run(how+" "+made, func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				r.defMethod(r.global, "stop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+					cancel()
+					rt.fillCalls(interruptCheckInterval)
+					return Undefined, nil
+				})
+				run := func(src string) (string, error) {
+					v, err := r.Run(compileForTest(t, strings.ReplaceAll(src, "LEN", "20000")))
+					if err != nil {
+						return "", err
+					}
+					return r.strGo(v.String()), nil
+				}
+				must := func(src string) string {
+					s, err := run(src)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return s
+				}
+				must("var o = " + made + "; ''")
+				want := must(look)
+				r.SetContext(ctx)
+				if _, err := run("stop(); Object." + how + "(o); ''"); !errors.Is(err, context.Canceled) {
+					t.Fatalf("not stopped: %v", err)
+				}
+				r.ClearStop()
+				r.SetContext(context.Background())
+				if got := must(look); got != want {
+					t.Errorf("after the stop: %s, was %s", got, want)
+				}
+				must("Object.preventExtensions({}); o[LEN] = 'more'; o[0] = 'first'; delete o[LEN - 1]; ''")
+				r.heap.CollectMajor()
+				if got, want := must("Object."+how+"(o); [o[0], o[1], o[LEN], LEN - 1 in o, Object.isExtensible(o), Object.isFrozen(o)].join()"),
+					must("[o[0], o[1], 'more', false, false, "+map[string]string{"freeze": "true"}[how]+"].join()"); !strings.HasPrefix(got, strings.TrimSuffix(want, ",")) {
+					t.Errorf("done later: %s, want %s", got, want)
+				}
+			})
+		}
+	}
+}
