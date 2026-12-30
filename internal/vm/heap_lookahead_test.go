@@ -216,6 +216,7 @@ func TestMarksInStepsStayLevel(t *testing.T) {
 			// has found them gone, so that a look that went by its count, not by
 			// the clock, over so few would take more steps for each mark.
 			noGoCycles(t, r)
+			flushAge := jitStepFlushForTest(r)
 			level := func() int {
 				return r.heap.RecordCount(heap.RecordTemplate) + r.heap.RecordCount(heap.RecordShape)
 			}
@@ -229,9 +230,19 @@ func TestMarksInStepsStayLevel(t *testing.T) {
 				}
 			}
 			// left is what there is once what was made has had marks of its own, with
-			// nothing made meanwhile.
+			// nothing made meanwhile, and the JIT has let go of what it kept for the
+			// functions' next run (traceJITKeptTemplates): that goes by the program's
+			// time, which stands still in a test, and under QJS_JIT_STRESS, where
+			// every function has code from its first call, it is over a thousand.
 			left := func() int {
-				for range 3 {
+				for range 4 {
+					if r.jitCounting() {
+						// Without the JIT a turn's end is for the caches of what has not
+						// run while Go's collector, which other tests drive, made two
+						// cycles (idleLook), and they may go with it or not.
+						flushAge()
+						stressRun(t, r, "'the turn of the host'")
+					}
 					mark(false)
 				}
 				return level()
@@ -243,7 +254,13 @@ func TestMarksInStepsStayLevel(t *testing.T) {
 			// much as is there for good.
 			open := func() (least, most int) {
 				least = math.MaxInt
-				for range 10 {
+				for i := range 10 {
+					if i%5 == 0 {
+						// The program's time goes by: what makes the functions is
+						// compiled again, from what it knows of those it called
+						// last, whose code is parked by then.
+						flushAge()
+					}
 					mark(true)
 					least, most = min(least, level()), max(most, level())
 				}
