@@ -191,6 +191,9 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			r.stackHigh = max(r.stackHigh, top)
 		}
 		r.jitRegInlineOwnedDead(x.cl, x.wb, x.pc)
+		if verifyWindows || r.jitTest.poisonDead {
+			r.jitPoisonInlineDead(x.cl, x.wb, x.pc)
+		}
 		if n := r.jitTest.inlineLeftNote; n != nil {
 			n(r, x.cl, x.wb, x.pc)
 		}

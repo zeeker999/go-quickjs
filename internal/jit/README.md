@@ -5761,6 +5761,22 @@ interpreter writes one before it reads it, as liveness says. A live
 register a loop reassigns, whose slot holds its entry value, is not dead
 there; the loop's polls reach it (below).
 
+At an exit the state names the registers live at the first of the
+instructions made from the exit's register instruction, which the
+interpreter runs again from its start; the dead ones hold whatever was
+there. That the interpreter reads none of them is checked in three ways, by
+what `bytecode.RegCode.Regs` says each instruction reads, a handler's own
+reads among them (the native handlers of `inc` and `dec` step the register
+they write). Every program the VM's tests lower has those registers live at
+each instruction made from it (`checkReadsLive`). The tests' runtimes, and
+every runtime of a `quickjs_verify` build, write a poison to the dead
+registers of each frame that native code leaves, a number and an object at
+reference 0 in turn (`jitPoisonDead`), and Go's handlers panic at an operand
+that holds one (`checkDeadRead`). And `TestHandlersWriteOverAnything` puts a
+value in each register just before the instruction that writes it, which no
+answer of the native handlers, the Go table or the baseline tier's code may
+tell: a handler that reads more than `Regs` lists fails there.
+
 **Registers brought up to date at polls.** A live register a loop
 reassigns keeps, in its slot, the reference it held when native code was
 entered, which nothing the loop reads reaches once the register holds
