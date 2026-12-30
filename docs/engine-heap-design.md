@@ -284,12 +284,17 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   `TestLastStepLeavesPagesToMinors`, `TestLatePagesAreUsedFirst`). Where memory is
   short, or the heap is to be made small, all of it goes at once
   (`TestLatePagesGoAtOnceWhereMemoryIsShort`).
+- A major collection at a stroke leaves them no such work, since one is made as a turn
+  ends, after which the host may not call again. What it has too much of dead large objects
+  another goroutine gives back, 8 MB at a time (`trimAside`, `TestTrimmedAside`): the
+  system takes a millisecond or more for each, and a script that dropped arrays of 8 MB
+  had waited for 160 MB of them in a turn. Where memory is short it waits as before.
 - What is kept of the large objects goes back also where the runtime is no
   longer called, and so collects nothing. After each cycle of Go's collector, of
   which a process that does nothing makes one every two minutes, the goroutine
   of the cleanups looks at the heaps that keep such memory (`lookAtWarm`), and
-  gives back what its heap has not touched for ten seconds. It is the one thing
-  that another goroutine does to a heap: the list of these spans has a lock,
+  gives back what its heap has not touched for ten seconds. This and the piece
+  before are all that another goroutine does to a heap: the list of these spans has a lock,
   no object lies in them, and what else there is to account for waits for the
   heap to look for room or to collect (`settleWarm`,
   `TestIdleWarmMemoryGoesBack`, `TestWarmMemoryGivenBackInUse`).
@@ -2036,6 +2041,12 @@ and committing](#reserving-and-committing)), and a host may make hundreds of
 runtimes in that time. One that adds to it past the bound has those looked at
 that have not touched theirs since the last look, which then lose it
 (`TestWarmMemoryOfManyHeaps`).
+
+**What can wait reads no weak pointers while Go's collector marks.** Who reads one as that marking is about to end stands still until it has ended, on a
+busy machine for 30 to 270 ms, and collections of this heap come when Go marks, as
+dropped values are found by it. So neither the look above nor the lists of idle
+functions are gone through then
+(`TestWarmMemoryIsLeftWhileGoMarks`, `TestIdleListWaitsForNoMark`).
 
 **A runtime that is left alone is collected whole**, small garbage and all, on a timer's
 goroutine ([idle.go](../internal/vm/idle.go)), while [no call is in

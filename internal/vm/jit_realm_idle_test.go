@@ -895,3 +895,5 @@ func TestJITIdleStressLooks(t *testing.T) {
 		}
 	}
 }
+
+func init() { idleSeenForTest = func(k *idleKeep) (n, room int) { return len(k.seen), cap(k.seen) } }

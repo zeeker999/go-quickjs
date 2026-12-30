@@ -65,8 +65,8 @@ type jitIdleSeen struct {
 
 // jitNote notes that cc's function is given its register code, which with
 // the JIT it is once.
-func (k *idleKeep) jitNote(cc *closureCode) {
-	if len(k.seen) == cap(k.seen) {
+func (k *idleKeep) jitNote(r *Runtime, cc *closureCode) {
+	if len(k.seen) == cap(k.seen) && !r.heap.GoMarks() { // as idleNote's
 		live := k.seen[:0]
 		for _, x := range k.seen {
 			if x.cc.Value() != nil {

@@ -51,12 +51,14 @@ func (r *Runtime) idleNote(cc *closureCode) {
 	cc.regTaken = false
 	k := &r.weakMapRegistry().idle
 	if jitBuilt && r.jitCounting() {
-		k.jitNote(cc)
+		k.jitNote(r, cc)
 		return
 	}
-	if len(k.ran) == cap(k.ran) {
+	if len(k.ran) == cap(k.ran) && !r.heap.GoMarks() {
 		// A turn that goes on and on takes no look: what it made and
-		// dropped meanwhile is let go of here.
+		// dropped meanwhile is let go of here. Not while Go's collector marks,
+		// where the list grows: who reads a weak pointer as the marking is about
+		// to end waits for that end, and a turn had stood still for 30 ms and more.
 		k.ran = idleLive(k.ran)
 	}
 	k.ran = append(k.ran, weak.Make(cc))
