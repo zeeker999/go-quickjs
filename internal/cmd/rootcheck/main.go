@@ -207,7 +207,7 @@ func vmRules() rules {
 		parts:   set("iterState", "forInState", "zipState", "zipIter", "genRare", "disposeWalk", "disposeCapability", "usingScope"),
 		through: set("Obj", "Str", "Sym", "Value.Object", "Value.String", "Value.HeapValue", "arg", "Grow", "Runtime.viewArrayLike"),
 		pins: set("Heap.PinValue", "Heap.PinRef", "Heap.PinRecord", "Heap.PinAtom", "Heap.PinAtoms", "Runtime.pinKeys",
-			"Runtime.hold", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
+			"Runtime.hold", "Runtime.holdComplete", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
 			"Runtime.pinKey", "Runtime.HoldValue", "Runtime.HoldValues", "Runtime.HoldKeys", "Runtime.HoldUntil", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith", "Runtime.newShapedWith"),
 		closes: set("Runtime.closeIterator", "Runtime.closeZip"),
 		sinks: set("Runtime.callObject", "Runtime.callDirect", "Runtime.runReg", "Runtime.nativeRun", "Runtime.nativeLoop",

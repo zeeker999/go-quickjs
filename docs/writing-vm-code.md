@@ -85,8 +85,8 @@ payload or a record that no barrier is told of (section 3); `-views` and
 ## 2. What Go code holds
 
 What has a reference in Go's memory over such a call says so
-(`internal/vm/heldrefs.go`), and is read at each collection until the scope it
-said it in is closed:
+(`internal/vm/heldrefs.go`), and is kept until the scope it said it in is
+closed:
 
 ```go
 sc := r.openHeld()
@@ -103,10 +103,15 @@ for {
 
 - **`holdValues`** for a list whose length is settled, **`newHeldList`** for
   one that grows, **`hold`** for a structure that visits its own references
-  (`traceHeld`), **`holdPayload`** for the state of an object not made yet,
+  (`traceHeld`), **`holdComplete`** for one that nothing is written into while it
+  is held, **`holdPayload`** for the state of an object not made yet,
   **`holdThrown`** for the value of an exception, `r.heap.PinValue` and
   `r.heap.PinAtom` for one value or atom (`r.pinKey` for a property key, which
   may be an index and no atom).
+- **A held list is given nothing new but by `add`.** A minor collection reads
+  what came since the last one, so that a value stored into a list that is held,
+  which is held nowhere else, would be passed over. Moving its values about, as
+  a sort does, is no such store.
 - **A built-in has a scope**, that of its call: every call of one goes through
   `Runtime.callNative` (`TestBuiltinsRunInOnePlace`). A job and a host's entry
   have one too. Anything else opens one and closes it on every way out: an

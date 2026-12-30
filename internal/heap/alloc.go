@@ -141,6 +141,7 @@ type Heap struct {
 	stacks           []*ValueStack
 	handleVals       []Value
 	handleValHigh    int
+	handlesSeen      int // how many of handleVals the last collection visited
 	handleAtoms      []uint32
 	handleAtomHigh   int
 	hostRoots        hostRootTable

@@ -29,6 +29,16 @@ var seenLists = []struct {
 	{name: "templates", make: `const t = function (s) { return s };`, each: "t`a`;"},
 	{name: "registries", make: `var kept = {}; for (let i = 0; i < n; i++) new FinalizationRegistry(function () {}).register(kept, i)`},
 
+	{name: "a list being sorted", make: `let k = 0; Array.from({length: n + 2}, function (_, i) { return {i} }).sort(function (a, b) { if (++k == n + 1) { collect(); count() } return b.i - a.i })`},
+	{name: "a list being sorted in a copy", make: `let k = 0; Array.from({length: n + 2}, function (_, i) { return {i} }).toSorted(function (a, b) { if (++k == n + 1) { collect(); count() } return b.i - a.i })`},
+	{name: "a list being gathered", make: `function* g() { for (let i = 0; i < n; i++) yield {i}; collect(); yield {}; count() } g().toArray()`},
+	{name: "a typed array's values being gathered", make: `function* g() { for (let i = 0; i < n; i++) yield 10n ** 30n + BigInt(i); collect(); yield 1n; count() } new BigInt64Array(g())`},
+	{name: "arguments being gathered", make: `const a = {length: n + 1}; for (let i = 0; i < n; i++) a[i] = {i}; Object.defineProperty(a, n, {get() { collect(); count() }}); Reflect.apply(function () {}, null, a)`},
+	{name: "a set's entries", make: `const s = new Set(); for (let i = 0; i < n; i++) s.add({i}); s.union({size: 0, has() {}, *keys() { collect(); yield {}; count() }})`},
+	{name: "what JSON.parse remembers", make: `JSON.parse(JSON.stringify(Array(n / 25).fill(Array(25).fill("s"))), function (k, v, c) { if (k == "") { collect(); count() } return v })`},
+	{name: "what a clone has met", make: `clone({l: Array.from({length: n}, function (_, i) { return {i} }), get z() { collect(); count() }})`},
+	{name: "rejections being reported", make: `var left = n + 1; function report() { if (--left == 0) { collect(); count() } } for (let i = 0; i <= n; i++) Promise.reject({i})`},
+
 	{name: "reactions of a promise", noRoot: true, make: `const p = new Promise(function () {}); for (let i = 0; i < n; i++) p.then(function () { return i })`, more: `p.then(function () {})`},
 	{name: "awaits of a promise", noRoot: true, make: `const p = new Promise(function () {}); async function f(o) { await p; return o } for (let i = 0; i < n; i++) f({i})`, more: `f({})`},
 	{name: "requests of an async generator", noRoot: true, make: `async function* g() { await new Promise(function () {}) } const it = g(); for (let i = 0; i < n; i++) it.next({i})`, more: `it.next({})`},
@@ -67,6 +77,16 @@ func TestSeenListsAreNotReadAgain(t *testing.T) {
 				r.defMethod(r.global, "count", 0, func(*Runtime, Value, []Value) (Value, error) {
 					minor[i], major[i], counted = r.heap.MinorVisits(), r.heap.MajorVisits(), true
 					return Undefined, nil
+				})
+				defineClone(r)
+				r.OnUnhandledRejection(func(Value, Value) {
+					if f, err := r.getProp(r.global, r.atoms.intern("report"), Undefined); err != nil {
+						t.Error(err)
+					} else if r.isCallable(f) {
+						if _, err := r.call(f, Undefined, nil); err != nil {
+							t.Error(err)
+						}
+					}
 				})
 				end := "collect(); " + l.more + "; count()"
 				if strings.Contains(l.make, "count()") {
@@ -235,17 +255,33 @@ func TestListsOverCollections(t *testing.T) {
 			for (const l of Iterator.zip(src(), {mode: "longest", padding: pad()})) for (const o of l) sum += o.i`, all},
 		{"index keys", `const o = {}; each(function (i) { o[i] = {i: 0} }); each(function (i) { o[i * 7 % n] = box(i) }); delete o[0]; each(function (i) { sum += o[i] ? o[i].i : 0 })`, all},
 		{"sparse index keys", `const o = {}; each(function (i) { o[i * 5000] = {i: 0} }); each(function (i) { o[i * 7 % n * 5000] = box(i) }); delete o[0]; for (const k in o) sum += o[k].i`, all},
+		{"a sort", `const a = Array.from({length: n}, function (_, i) { return box(i * 7 % n) }); let k = 0;
+			a.sort(function (x, y) { a.length = 0; trash(); if (++k % 30 == 0) collect(); return x.i - y.i }); for (const o of a) sum += o.i`, all},
+		{"a sort in a copy", `const a = Array.from({length: n}, function (_, i) { return box(i * 7 % n) }); let k = 0;
+			for (const o of a.toSorted(function (x, y) { a.length = 0; trash(); if (++k % 30 == 0) collect(); return x.i - y.i })) sum += o.i`, all},
+		{"gathered", `for (const o of boxes().toArray()) sum += o.i`, all},
+		{"gathered numbers", `for (const v of new BigInt64Array(boxes().map(function (o) { return 10n ** 30n - 10n ** 30n + BigInt(o.i) }))) sum += Number(v)`, all},
+		{"arguments", `const a = {length: n}, it = boxes(); for (let i = 0; i < n; i++) Object.defineProperty(a, i, {get() { return it.next().value }});
+			Reflect.apply(function (...l) { for (const o of l) sum += o.i }, null, a)`, all},
+		{"a set's entries", `const s = new Set(boxes()); for (const o of s.union({size: 0, has() {}, *keys() { s.clear(); yield* boxes() }})) sum += o.i`, 2 * all},
+		{"a parsed text", `const l = Array.from({length: n}, function (_, i) { return "s" + i }); JSON.parse(JSON.stringify(l), function (k, v, c) {
+			if (k == 0) for (let i = 0; i < n; i++) this[i] = "s" + i; trash(); if (k % 10 == 0) collect(); if (c.source == '"s' + k + '"') sum += +k; return v })`, all},
+		{"a clone", `for (const o of clone(Array.from({length: n}, function (_, i) { return {get o() { trash(); if (i % 10 == 0) collect(); return {i} }} }))) sum += o.o.i`, all},
+		{"wrapped arguments", `sum = new ShadowRealm().evaluate("(function (...l) { let s = 0; for (const f of l) s += f(); return s })")(...boxes().map(function (o) { return function () { return o.i } }))`, all},
 	} {
 		for i, c := range manyCollections {
 			t.Run(fmt.Sprint(l.name, "/", i), func(t *testing.T) {
 				t.Parallel()
 				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &c.checks, heapSteps: &c.steps}})
+				r.SetEvaluator(captureEvaluator)
+				defineClone(r)
 				r.defMethod(r.global, "collect", 0, func(*Runtime, Value, []Value) (Value, error) {
 					r.heap.CollectMinor()
 					return Undefined, nil
 				})
 				stressRun(t, r, fmt.Sprintf(`var sum = 0, n = %d;
 					function box(i) { const d = new Date(0); d.i = i; return d }
+					function* boxes() { for (let i = 0; i < n; i++) { trash(); if (i %% 10 == 0) collect(); yield box(i) } }
 					function trash() { for (let k = 0; k < 20; k++) ({k}) }
 					function each(f) { for (let i = 0; i < n; i++) { f(i); trash(); if (i %% 10 == 0) collect() } }
 					{ %s }`, n, l.src))
@@ -319,4 +355,15 @@ func TestJobsOverCollections(t *testing.T) {
 			}
 		}
 	}
+}
+
+// defineClone defines clone, which copies a value as a message does.
+func defineClone(r *Runtime) {
+	r.defMethod(r.global, "clone", 1, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+		s, err := rt.Serialize(args[0], nil, nil)
+		if err != nil {
+			return Undefined, err
+		}
+		return rt.Deserialize(s, nil)
+	})
 }

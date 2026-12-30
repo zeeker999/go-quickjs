@@ -296,6 +296,8 @@ func (h *Heap) Unremembered() []string {
 		c.passedOver(h.TraceRoots)
 		c.report()
 	}
+	c.passedOver(func(v *Visitor) { h.prepareAndTraceHandles(v, false) })
+	c.report()
 	return c.found
 }
 

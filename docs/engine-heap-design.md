@@ -1191,6 +1191,15 @@ the iterators and the values an iterator helper has. What is written in no order
 an object's index keys and the results of `Promise.all`, notes which entries were
 given something (`writtenAt`), up to as many as there are.
 
+The handles are a list of their own: one that is set, or pinned where a scope was
+closed, is below what the last collection saw, and takes the number down
+(`handlesSeen`). What [Go's memory holds](#what-gos-memory-holds) says of itself what is new
+in it: a list whose length is settled, or that grows, by its `seenCount`, as a sort only
+moves the values that it has; a structure that is complete is read once
+(`holdComplete`); one that goes on being filled keeps a list of the new, as a clone does
+of the objects it has met. The lists that a host package holds it may write to at any time, so
+that they are read whole (`HoldValues`).
+
 A mark that is open is no collection, and has seen another part of such a list.
 [`handOn`](#marking-in-steps) says how it learns of the rest.
 
@@ -1206,8 +1215,8 @@ of the RegExps the runtime keeps (traced references), the texts of keys
 (`keyStringsNew`) and what the JIT's code names (`jitYoung`). The minor verifier
 looks at these, and the checks of traced references and of the JIT's lists.
 
-The handles, the slots of [public values](#public-values) and the lists behind weak
-references and registries are not among these: a minor collection reads them whole.
+The slots of [public values](#public-values) and the lists behind weak references and
+registries are not among these: a minor collection reads them whole.
 
 ### The value stack
 
@@ -1701,8 +1710,9 @@ reaches a safepoint, says so (internal/vm/heldrefs.go): `hold` a structure
 that visits its own references (`traceHeld`), `holdValues` a list whose
 length is settled, `newHeldList` one that grows, `holdPayload` the state of
 an object not made yet, `holdThrown` an exception's value, `heap.PinValue`
-one value. What is held is read at each collection until the scope it was
-held in is closed. A built-in's scope is that of its call: every call of one,
+one value. A structure that nothing is written into any more is held by
+`holdComplete`. What is held is kept until the scope it was held in is
+closed; a minor collection reads [what is new in it](#roots). A built-in's scope is that of its call: every call of one,
 from any tier, goes through `Runtime.callNative`
 (`TestBuiltinsRunInOnePlace`). Anything else opens a scope and closes it on
 every way out (`openHeld`, `closeHeld`); a host package does so by
