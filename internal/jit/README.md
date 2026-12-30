@@ -1471,10 +1471,15 @@ those asked by a state's PC (`Resumed`, `EntryGeneric`) at the learned
 resume and failed-entry positions and after cached recursive calls,
 with unlisted positions inside the register code answered false,
 of the function and of the callees it may inline, each a snapshot of
-its own, to `jitSnapDepth`, nothing of a callee no site inlines whatever its
-feedback (`ssa.NeverInlined`: too long, or of what `InlineCalls` refuses
-before it reads the callee's feedback), and of each leaf an answer names its
-kind and, at its call, its pool and its array made again (`askLeafCalls`) --
+its own, kept once a compile by what its answers depend on -- its closure,
+which all the functions of a template share, its function and, of a
+forwarder inlined with its call's arguments, the constructor the call
+constructs with and its count of arguments (`jitSnapCallee`;
+`TestJITBackgroundInlinesAsOnTheSpot`) -- to `jitSnapDepth`, nothing of a
+callee no site inlines whatever its feedback (`ssa.NeverInlined`: too long,
+or of what `InlineCalls` refuses before it reads the callee's feedback), and
+of each leaf an answer names its kind and, at its call, its pool and its
+array made again (`askLeafCalls`) --
 into a `jitRegSnapshot`, which has
 `jitRegFeedback`'s methods alone, generated from them (`snapgen`,
 `jit_snapshot_gen.go`), so that the build finds the same optional
