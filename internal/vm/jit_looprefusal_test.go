@@ -51,7 +51,8 @@ function g(n) {
 	return s
 }`
 	for mode, setup := range map[string]func(*Runtime){
-		"on the spot": func(r *Runtime) { r.SetJITBackground(false) },
+		"on the spot":       func(r *Runtime) { r.SetJITBackground(false) },
+		"in the background": func(r *Runtime) { r.SetJITBackground(true); r.jitTest.bgDone = true },
 	} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -69,10 +70,16 @@ function g(n) {
 			s := r.jitState()
 			setup(r)
 			r.jitTest.crashPanics = false
-			// Refused at the end of the build, with all asked of the feedback.
+			// Refused at the end of the build, with all asked of the feedback:
+			// on the spot here, in the background by the worker.
 			loops := false
 			r.jitTest.compileNote = func(_ *Runtime, _ *closure, osrAt int) { loops = osrAt != 0 }
 			r.jitTest.ssaCrash = func(_ int, optimize bool) bool { return optimize && loops }
+			r.jitTest.bgReplayed = func(j *jitRegJob) {
+				if j.osrAt != 0 {
+					panic("a refusal of a loop's code, a test's")
+				}
+			}
 			kept := func(l *jitEntry) *jitRegEntry {
 				for _, o := range l.osr {
 					if o.code == nil {

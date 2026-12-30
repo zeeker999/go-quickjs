@@ -2624,6 +2624,19 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 	cl := f.cl
 	var from *jitRegEntry
 	if forced {
+		if r.jitEnabled {
+			// The compiles in the background that are done are installed, as
+			// at every check, before anything is read of the code the frame
+			// goes on in, which an install may replace or let go of. A frame
+			// that leaves its code at each turn of a loop comes to no other
+			// check: no sample, whose budget of back edges this one made
+			// whole again, and no poll. The code compiled for it -- for the
+			// outer loop, where the inner's code leaves at each of its turns,
+			// or its function's again, for what the exits taught -- had
+			// waited, done, for the call's end, each turn left to the
+			// interpreter and entered again.
+			r.jitDrain()
+		}
 		from = s.regGoOnFrom
 		s.regGoOnFrom = nil
 	}
