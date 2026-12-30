@@ -685,7 +685,8 @@ arm64 with `-jitcode` and for the machine's own architecture without,
 and throws the second away: a `-jitheld` run's time, instructions and
 allocations are not an ordinary run's.
 
-Each compile's code is compared but for addresses and the code's ids --
+Each compile's code is compared but for addresses -- the machine's, and
+where a value lies on the engine's heap -- and the code's ids --
 the runtime's numbers for its codes, in its call markers and where it
 names itself to Go (`-jitcode`'s `Self`), which two runs that compiled
 in other orders give apart -- with its marks, SSA listing, spills and
