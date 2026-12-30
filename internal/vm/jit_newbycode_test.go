@@ -318,10 +318,17 @@ func TestJITNewByCodeForgotten(t *testing.T) {
 		}
 	}
 	run(`const made = [1, 2, 3].map(k => class { constructor(x) { this.a = x; this.k = k } });
-		function run(count) { let s = 0; for (let i = 0; i < count; i++) s += new made[i % 3](i).k; return s }
-		run(6)`)
+		function run(count) { let s = 0; for (let i = 0; i < count; i++) s += new made[i % 3](i).k; return s }`)
 	cl := jitGlobalClosureForTest(r, "run")
-	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return s.flags&jitFeedNewMet != 0 }) {
+	met := func() bool {
+		return slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return s.flags&jitFeedNewMet != 0 })
+	}
+	// A collection between two constructions empties the site's cache, and where one
+	// comes at each call that can fall between any two of a run.
+	for i := 0; i < 20 && !met(); i++ {
+		run(`run(6)`)
+	}
+	if !met() {
 		t.Fatal("the site did not note a second constructor of its code")
 	}
 	collectApart(r)
