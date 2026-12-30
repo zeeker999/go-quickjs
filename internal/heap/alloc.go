@@ -80,6 +80,7 @@ type losEntry struct {
 	raw      []byte // full OS mapping on 32-bit
 	allocSz  uint64 // object's allocSize
 	spanSize uint64 // OS page-aligned span size
+	at       uint64 // what the heap had allocated before it
 }
 
 // Heap is one runtime's StickyImmix engine heap and collector.
@@ -927,6 +928,7 @@ func (h *Heap) makeBlock(ch *cageChunk) *blockMeta {
 
 func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.askIfDue(size)
+	h.noteCycle()
 	ref, mem, raw, err := h.cage.allocLOSSpan(size, zero)
 	if err != nil && h.cage.unfence(0) {
 		ref, mem, raw, err = h.cage.allocLOSSpan(size, zero)
@@ -951,6 +953,7 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 		raw:      raw,
 		allocSz:  size,
 		spanSize: uint64(len(mem)),
+		at:       h.totalAllocated,
 	}
 	h.youngLOS = append(h.youngLOS, entry)
 	// LOS increments LargeObjectBytes (and allocSinceMinor for trigger),
@@ -964,6 +967,9 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 		h.profileAlloc(ref, size)
 	}
 	h.reconcileLimit()
+	if !h.majorDue && h.lookDue() {
+		h.RequestMajorGC()
+	}
 	if h.waitDue(2) {
 		h.caughtUp()
 	}

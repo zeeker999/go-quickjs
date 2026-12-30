@@ -93,6 +93,10 @@ func TestDroppedValuesDoNotPileUp(t *testing.T) {
 // 256 MB of its own alive on Go's heap, whose next cycle is due by that, and takes long.
 // The values may come to as much as that meanwhile, as they did on Go's heap, and the
 // host is held up for them some milliseconds at a time.
+//
+// It is also the case to run again for major collections that mark in steps, before they
+// do by default: with QJS_GC_STEPS=1 it has 549 to 618 MB in use at most on 4 CPUs, 221 to
+// 267 on one, but 694 to 946 on 2 (GOMAXPROCS=2), over the bound.
 func TestDroppedValuesBesideALargeGoHeap(t *testing.T) {
 	// Serial: goes by when Go's collector runs.
 	if testing.Short() {
@@ -125,8 +129,8 @@ func TestDroppedValuesBesideALargeGoHeap(t *testing.T) {
 	runtime.KeepAlive(own)
 	st := apitest.Heap(rt).MemoryStats()
 	t.Logf("%d MB in use at most, %d waits, the longest %v", most>>20, st.CatchUps, time.Duration(st.WaitedMost))
-	if most > 1000<<20 {
-		t.Errorf("%d MB in use, 1000 at most wanted", most>>20)
+	if most > 800<<20 {
+		t.Errorf("%d MB in use, 800 at most wanted", most>>20)
 	}
 	if st.CatchUps != 0 && time.Duration(st.WaitedMost) > 500*time.Millisecond {
 		t.Errorf("waited %v at a time, 10 ms and what the machine adds wanted", time.Duration(st.WaitedMost))

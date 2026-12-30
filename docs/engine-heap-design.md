@@ -2691,10 +2691,14 @@ longer drives. Four things go by its cycles all the same, and package
   dropped, turn by turn, none. By the heap's own goal alone each collection
   found the values alive that Go had not found dead, and went by them for the
   next: a host that dropped arrays of 8 MB came to gigabytes
-  (`TestDroppedValuesDoNotPileUp`). So that Go is told in time, a
-  major collection is due as well once the large objects have grown by three
-  quarters of what a cycle is due at, `GOGC` percent of what is alive here and
-  on Go's heap (`noteGoal`, `lookDue`). A cycle runs on a goroutine of its own,
+  (`TestDroppedValuesDoNotPileUp`). What the large
+  objects allocated since that cycle began come to is not known to be kept: the
+  cycle found them alive whether the host has them or not (`largeSince`,
+  `TestDroppedInACycleIsNotKept`). So that Go is told in time, a
+  major collection is due as well once what the host may have dropped has come
+  to three quarters of what a cycle is due at, `GOGC` percent of what is alive
+  here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large
+  object. A cycle runs on a goroutine of its own,
   comes late where other work has the CPUs, and takes long where much is alive
   on Go's heap. A host that has come to the goal by then, and to 64 MB, waits
   for it: 10 ms at a time, as it calls in or at a large allocation, and again

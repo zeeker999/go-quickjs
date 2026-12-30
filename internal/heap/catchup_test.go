@@ -147,3 +147,121 @@ func TestCatchUp(t *testing.T) {
 	}
 	runtime.KeepAlive(kept)
 }
+
+// TestDroppedInACycleIsNotKept: what a host was given while a cycle of Go's ran is alive
+// after it whether the host still has it or not. The collection for that cycle does not
+// take it for what is kept, by which the next cycle would be due later: one that began
+// after says what is.
+func TestDroppedInACycleIsNotKept(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	if goMemory {
+		t.Skip("the heap lies on Go's, whose collector is paced by it")
+	}
+	if gopace.Goal(0, 0) > 1<<40 {
+		t.Skip("Go's collector is off")
+	}
+	var gate sync.Mutex
+	h, err := New(Config{GoGC: func() { gate.Lock(); gate.Unlock(); runtime.GC() }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	const size = 4 << 20
+	text := strings.Repeat("x", size)
+	give := func(n int) (cells []*RootCell) {
+		for range n {
+			s, err := h.AllocFlatASCIIString(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cells = append(cells, h.NewHostRoot(StringValue(s)))
+		}
+		return cells
+	}
+	over := func() {
+		for !gopace.Await(waitMost) {
+		}
+	}
+	// cycle has one run that begins now, while during is called.
+	cycle := func(during func()) {
+		runtime.GC() // what the pace has asked for, or Go by itself, is over
+		over()
+		gate.Lock()
+		was := gopace.Begun()
+		if !gopace.Collect(h.goGC, nil) {
+			t.Fatal("a cycle is under way")
+		}
+		for gopace.Begun() == was {
+			runtime.Gosched()
+		}
+		during()
+		gate.Unlock()
+		over()
+		h.collectDropped()
+	}
+	dropped := give(20)
+	h.CollectMajor()
+	runtime.KeepAlive(dropped)
+	dropped = nil
+	var later []*RootCell
+	cycle(func() { later = give(10) })
+	if n := h.MemoryStats().LargeObjectBytes; n >= 20*size {
+		t.Errorf("%d MB in use, want the 40 given while the cycle ran", n>>20)
+	}
+	if n := h.hostRoots.own; n >= size {
+		t.Errorf("%d MB are taken for kept that the cycle said nothing of", n>>20)
+	}
+	cycle(func() {})
+	if n := h.hostRoots.own; n < 10*size {
+		t.Errorf("%d MB are known to be kept, want 40", n>>20)
+	}
+	runtime.KeepAlive(later)
+}
+
+// TestLookDueByAllThatHasGrown: a major collection that comes meanwhile, by the heap's own
+// goal, does not put off the one that tells the pace: that goes by all that may have been
+// dropped, and not by what has come since.
+func TestLookDueByAllThatHasGrown(t *testing.T) {
+	// Serial: asks for collections, which the process's pace answers one at a time.
+	if goMemory {
+		t.Skip("the heap lies on Go's, whose collector is paced by it")
+	}
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	const size = 4 << 20
+	text := strings.Repeat("x", size)
+	var cells []*RootCell
+	give := func(n int) {
+		for range n {
+			s, err := h.AllocFlatASCIIString(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cells = append(cells, h.NewHostRoot(StringValue(s)))
+		}
+	}
+	set := func() { h.hostRoots.goal, h.hostRoots.behind = 128<<20, false }
+	give(15)
+	h.CollectMajor()
+	set()
+	for !gopace.Await(waitMost) {
+	}
+	if h.lookDue() {
+		t.Error("due with nothing allocated since the last")
+	}
+	n := 0
+	for ; !h.lookDue(); n++ {
+		if n == 40 {
+			t.Fatal("not due with 160 MB more")
+		}
+		give(1)
+		set()
+	}
+	if n != 9 {
+		t.Errorf("due once %d MB may have been dropped, want 96 of a goal of 128", 60+4*n)
+	}
+	runtime.KeepAlive(cells)
+}
