@@ -84,6 +84,17 @@ sorts.sort()
 big64.sort()`)
 }
 
+// A conversion between bytes and text meets a host's stop.
+func TestBase64WalksMeetAStop(t *testing.T) {
+	t.Parallel()
+	testWalksMeetAStop(t, `u8.toBase64()
+u8.toHex()
+Uint8Array.fromBase64(base64)
+Uint8Array.fromHex(hex)
+u8.setFromHex(hex)
+new Uint8Array(LEN * 3).setFromBase64(base64)`)
+}
+
 // The searches of a view of BigInts compare elements as they lie: what they find is
 // what comparing each element with the target would.
 func TestTypedArraySearchesOfBigInts(t *testing.T) {
