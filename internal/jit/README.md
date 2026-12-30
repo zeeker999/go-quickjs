@@ -7867,8 +7867,10 @@ asked to inline and did not, once, with the last answer it gave there
 (`ssa.Func`'s `InlineRefusals`, the workspace's `RecordRefusals`): why --
 no callee learned, the size budget, too seldom, too deep, a generic site,
 the callee's code (too large, handlers, a derived constructor, a loop too
-large), its own calls not made, the frame's slots, the window's or the
-operands' form -- and the frame and instruction it is made at. The VM
+large), its own calls not made, the frame's slots (with the callee's more
+than `abi.MaxRecords`, 384, which every slot an exit's record names lies
+below), the window's or the operands' form -- and the frame and instruction
+it is made at. The VM
 counts the code it places by why and by the function compiled
 (`RegNativeStats`' `InlineRefused`, `InlineRefusedIn`), and `-jitreport`
 prints both after each benchmark. A build that does not report records
