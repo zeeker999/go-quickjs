@@ -1008,7 +1008,14 @@ func (r *Runtime) jitRegCallFramesOf(run *abi.Context, st *abi.CallState, window
 
 // jitRegInlinedFrames pushes the frames of the inlined frames ins, their
 // slots from first on in the VM's stack, of a call code c makes at its
-// register pc rpc (jitRegCallFrames).
+// register pc rpc (jitRegCallFrames). A frame's function is the one its call
+// checked (Callee) or, of a call that checked its code alone (ByCode), its
+// slot 0, which every state inside such a frame names. A callback the caller
+// makes itself has neither, its slot 0 whatever was there: it is given its
+// function where an exit's frames are made (jitRegInlined, from the loop's
+// operand), and never comes here, as no call is made natively from it, nor
+// from a frame inlined in it (ssa's noCalls;
+// TestJITCallFramesNameTheirFunction).
 func (r *Runtime) jitRegInlinedFrames(ins []abi.ExitInline, first int, c *regCode, rpc int, frames []*frame) []*frame {
 	caller, at := c, rpc
 	for k := range ins {
