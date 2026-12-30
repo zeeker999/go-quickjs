@@ -52,6 +52,7 @@ type stepMark struct {
 	// anew how many times they were read again for that once the look was done.
 	kept       uint64
 	anew       int
+	late       int  // how many times the stack was read for the last step's sake (stepStack)
 	looking    bool // the look ahead has begun, and the roots are not read again before the last step
 	ready      bool // the last step comes after the next minor collection
 	rounds     int  // how often the roots have been read since the list was empty
@@ -74,6 +75,7 @@ type stepMark struct {
 	began, ended         time.Duration // the last minor collection with a step after it, by stepNow
 	took                 time.Duration // and how long the two took
 	spent                time.Duration // in steps, which marked
+	again                time.Duration // of spent, in reading roots and the stack once more, which a mark at a stroke does not
 	before, round        time.Duration // spent once the roots were last read, and what marking took in the round before that
 	pace                 stepPace
 	alloc                uint64 // what has been allocated since it was opened
@@ -273,9 +275,9 @@ func (h *Heap) openMark() {
 	}
 	m.stats.Opened++
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
-	m.before, m.round, m.alloc = 0, 0, 0
+	m.before, m.round, m.again, m.alloc = 0, 0, 0, 0
 	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
-	m.kept, m.anew = 0, 0
+	m.kept, m.anew, m.late = 0, 0, 0
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
 	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
@@ -337,7 +339,10 @@ func (h *Heap) stepRoots() {
 	h.stepLoose(v)
 	h.endStep(v)
 	h.busy = false
-	h.steps.spent += h.stepNow() - start
+	took := h.stepNow() - start
+	if h.steps.spent += took; h.steps.rounds+h.steps.anew != 0 {
+		h.steps.again += took
+	}
 }
 
 // markRoots visits what is alive by itself, but for what the goroutine's stack
@@ -666,6 +671,11 @@ func (m *stepMark) diedBehind(was, last, now uint64) uint64 {
 // (lookAhead). It reports whether the last step is to come now.
 func (h *Heap) stepOn(most time.Duration) bool {
 	m, test, start := &h.steps, h.cfg.Steps.Every != 0, h.stepNow()
+	if m.ready && m.marksLeft() {
+		if h.step(most); m.marksLeft() {
+			return false
+		}
+	}
 	for !m.ready {
 		h.step(most - (h.stepNow() - start))
 		if m.marksLeft() {
@@ -703,6 +713,23 @@ func (h *Heap) stepOn(most time.Duration) bool {
 			return false
 		}
 	}
+	// A few words of the stack may lead to much that nothing else has led to: 23
+	// objects to 76,000. The last step reads it once more, whatever it finds, so that
+	// it is read here just before, where the marking can be cut short. Each read is
+	// followed by steps that have ever less to mark, and there are stepRounds of them
+	// at the most: the mark ends.
+	if m.late < stepRounds {
+		m.late++
+		h.stepStack()
+		if m.marksLeft() {
+			if h.step(most - (h.stepNow() - start)); m.marksLeft() {
+				return false
+			}
+		}
+		if m.ready && h.stepNow()-start >= stepShort {
+			return false // the pause was the marking's
+		}
+	}
 	if !m.ready && !test && h.stepNow()-m.began >= stepShort {
 		// The last step has the next pause to itself, and that soon: what has been
 		// allocated by then a minor collection is to look at first.
@@ -712,6 +739,20 @@ func (h *Heap) stepOn(most time.Duration) bool {
 		return false
 	}
 	return true
+}
+
+// stepStack puts what the goroutine's stack refers to on the open mark's list.
+func (h *Heap) stepStack() {
+	start := h.stepNow()
+	h.busy = true
+	h.beginStep()
+	v := &Visitor{h: h, isMajor: true, stepping: true}
+	h.scanGoStack(v)
+	h.stepLoose(v)
+	h.endStep(v)
+	h.busy = false
+	took := h.stepNow() - start
+	h.steps.spent, h.steps.again = h.steps.spent+took, h.steps.again+took
 }
 
 // goGrew reports whether the mark is waited for on Go's account and what is alive

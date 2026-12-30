@@ -959,6 +959,159 @@ func TestCollectorsLists(t *testing.T) {
 	alone("all dropped")
 }
 
+// What the goroutine's stack alone leads to, once the mark is ready for its last
+// step, is marked in steps, each as long as it is given, and the last step comes
+// when there is no more. It comes too where the stack leads to something else in
+// every pause.
+func TestLastStepLeavesTheStacksTreeToSteps(t *testing.T) {
+	t.Parallel()
+	for trees, objects := range map[int]int{1: 40000, 2 * stepRounds: 8000} {
+		// A goroutine each, whose stack has nothing of the other's heap.
+		t.Run(fmt.Sprint(trees), func(t *testing.T) {
+			t.Parallel()
+			now := time.Duration(0)
+			h, err := New(Config{Checks: Checks{Poison: true}, Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			if !h.ScansStack() {
+				t.Skip("the heap does not read the stack")
+			}
+			h.InFrame = func() bool { return true }
+			h.OpenHandleScope()
+			hidden := make([]uint64, trees)
+			for i := range hidden {
+				hidden[i] = scanOldTree(t, h, objects)
+			}
+			scanWipe()
+			if n := h.stats.MajorGCs; n != 0 {
+				t.Fatalf("%d major collections have let go of the trees", n)
+			}
+			h.markOpened()
+			for i := 0; !h.steps.ready; i++ {
+				if i == 1000 {
+					t.Fatal("the mark is not ready for its last step")
+				}
+				h.minorOnly()
+				h.stepOn(time.Hour)
+			}
+			for i, tree := range hidden {
+				if h.reachedYet(Ref(^tree)) {
+					t.Fatalf("tree %d of %d is reached before the stack has it", i, trees)
+				}
+			}
+			word := [1]uintptr{1}
+			pauses, steps := 0, h.steps.stats.Steps
+			for i := 0; ; i++ {
+				word[0] = uintptr(^hidden[min(i, trees-1)])
+				scanUse(&word)
+				h.minorOnly()
+				before := h.steps.liveCount
+				if h.stepOn(2 * time.Millisecond) {
+					break
+				}
+				if n := h.steps.liveCount - before; n > 21*stepObjects {
+					t.Errorf("a step of 2 ms, by a clock of 0.1 ms a look, marked %d objects", n)
+				}
+				if pauses++; pauses > 100*trees {
+					t.Fatalf("the last step has not come after %d pauses", pauses)
+				}
+			}
+			if h.steps.marksLeft() {
+				t.Error("the last step comes with marks left to it")
+			}
+			if n := h.steps.stats.Steps - steps; n < uint64(objects/(21*stepObjects))+1 {
+				t.Errorf("%d steps marked from the stack", n)
+			}
+			if h.steps.late > stepRounds || trees > 1 && h.steps.late != stepRounds {
+				t.Errorf("the stack was read %d times, want %d at most, and as often as that where it leads to more each time", h.steps.late, stepRounds)
+			}
+			first := Ref(word[0])
+			h.lastStep()
+			if n := scanChain(h, first); n != objects {
+				t.Errorf("%d objects are left of the one that the stack leads to, want %d", n, objects)
+			}
+			scanUse(&word)
+		})
+	}
+}
+
+// scanOldTree makes n old objects of which each refers to the next, and nothing to
+// the first, and returns the first's reference inverted.
+//
+//go:noinline
+func scanOldTree(t *testing.T, h *Heap, n int) uint64 {
+	scope := h.OpenHandleScope()
+	defer h.CloseHandleScope(scope)
+	root := stepsArray(t, h, KindValueArray, 1)
+	h.PinValue(ObjectValue(root))
+	for range n {
+		a := stepsArray(t, h, KindValueArray, 1)
+		h.StoreElem(a, 0, *h.ValueArraySlotPtr(root, 0))
+		h.StoreElem(root, 0, ObjectValue(a))
+	}
+	first := h.ValueArraySlotPtr(root, 0).Ref()
+	h.minorOnly()
+	return ^uint64(first)
+}
+
+// scanChain counts the objects of scanOldTree's from first on.
+func scanChain(h *Heap, first Ref) (n int) {
+	for v := ObjectValue(first); v.IsObject(); v = *h.ValueArraySlotPtr(v.Ref(), 0) {
+		n++
+	}
+	return n
+}
+
+// reachedYet reports whether the open mark has come to ref.
+func (h *Heap) reachedYet(ref Ref) bool {
+	h.beginStep()
+	defer h.endStep(&Visitor{h: h})
+	return h.isLiveMajor(ref)
+}
+
+// What a stroke would take is told from a mark in steps without the rounds of the roots
+// that this one makes and a stroke does not: a heap about as large as is worth steps
+// would else mark in steps again and again, for they cost more.
+func TestStrokeIsToldWithoutTheRounds(t *testing.T) {
+	t.Parallel()
+	const read = time.Millisecond // what reading the roots takes, and all else nothing
+	now, reads := time.Duration(0), 0
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var root Ref
+	h.TraceRoots = func(v *Visitor) {
+		if v.VisitRef(root); v.isMajor {
+			now, reads = now+read, reads+1
+		}
+	}
+	h.OpenHandleScope()
+	root = stepsArray(t, h, KindValueArray, 4)
+	h.CollectMajor()
+	for range 2 {
+		h.markOpened()
+		reads = 1 // as it was opened
+		for i := 0; !h.stepOn(time.Hour); i++ {
+			if i == 100 {
+				t.Fatal("the mark is not ready for its last step")
+			}
+			h.minorOnly()
+		}
+		h.minorOnly()
+		h.stats.MajorGCs = 0 // so that its cost is taken as it is (noteCosts)
+		h.lastStep()
+		// The last step reads them too, as a stroke does.
+		took := time.Duration(h.steps.markCost * float64(max(h.inUse(), 1<<16)))
+		if reads < 3 || took < read || took > 2*read+read/10 {
+			t.Errorf("the roots were read %d times, and marking at a stroke is thought to take %v, want 1 to 2 ms", reads, took)
+		}
+	}
+}
+
 // The last step has a pause to itself, after a minor collection of little: the
 // pause that ends the look ahead does not go on with it once it has taken a
 // millisecond, and the next comes soon.

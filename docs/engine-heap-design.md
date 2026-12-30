@@ -2253,6 +2253,14 @@ ms to mark. So the roots are read again, and followed in steps, where the minor
 collections since the round before have kept more than a megabyte
 (`TestLastStepFindsLittleNew`).
 
+A few words of the goroutine's stack may lead to much that nothing else has led to:
+in Web Tooling's tools to 120,000 objects, 2.6 ms of the last step. So the stack is
+read just before it, after the look ahead and in the pause that is to end the mark,
+and what it leads to is followed in steps, up to eight times in a mark, so that it
+ends (`TestLastStepLeavesTheStacksTreeToSteps`). A stroke has none of the readings
+after the first: they are left out of what one is thought to take, by which a small
+heap chooses between the two (`TestStrokeIsToldWithoutTheRounds`).
+
 It is the one step that cannot be cut short, and so has a pause to itself: the
 pause in which the look ahead (below) ends does not go on with it once it has taken
 a millisecond, and the next comes after a sixteenth of the nursery, with little for

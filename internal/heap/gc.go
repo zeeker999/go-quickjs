@@ -2195,6 +2195,7 @@ func (h *Heap) collectMajor() {
 	rest := h.stepNow() - began - marked
 	if h.steps.last = inSteps; inSteps {
 		rest += h.steps.spent
+		marked -= h.steps.again // what a stroke would take is asked of it (stroke)
 	}
 	h.steps.noteCosts(marked, max(rest, 0), wasInUse, h.inUse(), h.stats.MajorGCs == 1)
 	h.busy = false
