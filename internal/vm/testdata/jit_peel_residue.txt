@@ -123,7 +123,6 @@ octane/mandreel repeated peeled mandreel.js:24813:_ZN28btHashedOverlappingPairCa
 octane/mandreel memory missed mandreel.js:39090:_ZN16btCollisionWorld18addCollisionObjectEP17btCollisionObjectss, the loop at 22
 octane/gbemu first-turn missed gbemu-part2.js:4447:(anonymous), the loop at 3
 octane/gbemu first-turn missed gbemu-part2.js:5982:(anonymous), the loop at 3
-octane/deltablue inlined-argument missed deltablue.js:834:projectionTest, the loop at 18
 octane/crypto phi peeled crypto.js:1098:bnModPow, the loop at 174
 octane/crypto excused missed crypto.js:1477:pkcs1pad2, the loop at 38
 octane/crypto first-turn missed crypto.js:203:bnpFromString, the loop at 36
@@ -155,7 +154,6 @@ octane memory missed box2d.js:257:(anonymous), the loop at 412
 octane comparison missed box2d.js:59:(anonymous), the loop at 155
 octane excused missed crypto.js:1477:pkcs1pad2, the loop at 38
 octane first-turn missed crypto.js:203:bnpFromString, the loop at 36
-octane inlined-argument missed deltablue.js:834:projectionTest, the loop at 18
 octane first-turn missed gbemu-part2.js:4447:(anonymous), the loop at 3
 octane first-turn missed gbemu-part2.js:5982:(anonymous), the loop at 3
 octane address missed pdfjs.js:16752:decodeCharString, the loop at 31
