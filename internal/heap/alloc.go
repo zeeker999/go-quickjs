@@ -169,6 +169,7 @@ type Heap struct {
 	recordMarkGen     uint32
 	recordMajorActive bool
 	verifyRecordSeen  map[recordRef]bool
+	verified          verified
 	verifyRecordWork  []recordRef
 
 	// TracedRefs (e.g. WebAssembly references) and registered weak sweepers.

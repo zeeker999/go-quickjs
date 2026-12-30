@@ -3203,7 +3203,14 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
 5. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
    line maps agree; no old object with `logged = 0` refers to a young one; no
    weak table holds a dead `Ref`; every payload's slot in use has a live owner,
-   whose header has its address; S1 holds for the value stack.
+   whose header has its address; a scan of Go's stack finds where each live
+   object of the blocks begins; S1 holds for the value stack. It lists no
+   objects as the heap goes, so that a collection does with it what it does with
+   no check, as with none of those before: with marks held open (7) it is what
+   sees the loop that goes through what a minor collection keeps meanwhile
+   (`drainPromoted`). `TestMarkInSteps` runs scripts made for that so. The switch
+   is for hunting a fault, and in no job of CI: the short tests under it take
+   several times as long, and their scripts meet less of that loop.
 6. **Gaps** (`QJS_GC_GAPS`): the blocks are [filled between their
    objects](#allocation) from the first collection on.
 7. **Marks held open** (`QJS_GC_STEPS=every=N,objects=K,hold=M`, or `testConfig`'s
