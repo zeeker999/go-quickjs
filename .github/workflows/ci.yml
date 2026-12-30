@@ -695,34 +695,6 @@ jobs:
   # runner. The runner fails a run in which no test ran native code. On macOS,
   # which has no job to spare, the VM's own tests under the same stress are
   # in it; elsewhere they are the next job's.
-  # Once: what code's wait for every thread costs on arm64
-  # (docs/instruction-sync.md), Octane with it against Octane without it. It
-  # goes again with .github/fetchprice.sh when it has run.
-  fetch-price:
-    name: What code's wait for every thread costs (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, ubuntu-24.04-arm]
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 300
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-          cache: true
-
-      - name: Octane, five rounds in turns
-        run: bash .github/fetchprice.sh "$RUNNER_TEMP/fetchprice"
-
   jit-conformance:
     name: JIT test262 under stress, WebAssembly spec (${{ matrix.os }})
     needs: format # after the long jobs (above)
