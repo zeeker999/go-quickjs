@@ -184,17 +184,15 @@ func (g *nativeGen) addTransition(early Label, store ...Label) {
 func (g *nativeGen) getPropNext() {
 	a := g.a
 	g.decB(RDX)
-	g.object(RSI, R8, RDX, R9)
+	g.objectRef(R8, RDX, R9, g.exit)
 	for i := 0; i < 2; i++ {
 		g.site(RCX)
-		g.megaReadSlot()
+		g.megaReadValue()
 		if i == 0 {
-			a.Load(R9, RCX, 0)
-			g.objectFromVal(RSI, R8, R9, g.exit)
+			g.checkTagRef(R8, R9, RSI, objTagHigh, g.exit)
 			a.Load(RAX, RBX, 8)
 		}
 	}
-	a.Load(R9, RCX, 0)
 	a.OpImm(Add, RBX, 8, true)
 	g.storeRegA(R9)
 }

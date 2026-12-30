@@ -383,14 +383,21 @@ func (g *nativeGen) object(ptrDst, refDst, off, tmp Reg) {
 }
 
 func (g *nativeGen) objectOr(ptrDst, refDst, off, tmp Reg, miss Label) {
+	a := g.a
+	g.objectRef(refDst, off, tmp, miss)
+	base := g.cage(ptrDst)
+	a.LeaIdx(ptrDst, base, refDst, 8, 0)
+}
+
+// objectRef loads the reference of R[off], an object, into refDst, or jumps to
+// miss. tmp is scratch.
+func (g *nativeGen) objectRef(refDst, off, tmp Reg, miss Label) {
 	// The two halves by themselves: the tag, then the reference.
 	a := g.a
 	a.LoadU32Idx(tmp, R12, off, 4)
 	a.OpImm(Cmp, tmp, int32(objTagHigh), false)
 	a.Jcc(CondNE, miss)
 	a.LoadU32Idx(refDst, R12, off, 0)
-	base := g.cage(ptrDst)
-	a.LeaIdx(ptrDst, base, refDst, 8, 0)
 }
 
 // A tagHalf is the high half of a Value that has a reference, its tag; the low
@@ -657,14 +664,20 @@ func (g *nativeGen) ownSlot(slotDst, objPtr Reg, miss Label) {
 // slot address in RCX (or exiting). Handles ownShape, prototype holders (p1/p2/cell),
 // polymorphic entries (propPoly), megamorphic Realm.shared, and small-table own scan.
 func (g *nativeGen) readSlot(objPtr Reg) {
-	g.readSlotOr(objPtr, g.exit)
+	g.readSlotOr(objPtr, g.exit, false)
 }
 
-func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
+// readSlotOr is readSlot, or, with value set, the read itself: of the object
+// whose reference is in R8, the property's value in R9. An object the site has
+// met is read then with no address made of a reference on the way: a walk of a
+// list, which waits for each load, does so for no more than the loads. Its
+// address is in objPtr from a miss on, and RDX is scratch.
+func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label, value bool) {
 	a := g.a
 	miss, poly, checkEntry, hit, holder, checkCell, p2check, loadSlot :=
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	met, have := miss, a.NewLabel()
 	mega := onMiss
 	if g.megaMiss != 0 {
 		mega = g.megaMiss
@@ -672,16 +685,35 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
 	}
 
 	// Fast path: ownShape hit, as ownSlot's.
-	a.LoadU32(R9, objPtr, offHdrAux32)
-	a.CmpMem(R9, RCX, offPCOwnShapeID, false)
-	a.Jcc(CondNE, miss)
-	a.LoadU32(R8, objPtr, offObjVals)
-	a.LoadS32(R9, RCX, offPCIdx)
-	base := g.cage(RCX)
-	a.Op(Add, R8, R9, true)
-	a.LeaIdx(RCX, base, R8, 8, 0)
+	if value {
+		met = a.NewLabel()
+		base := g.cage(objPtr)
+		a.LoadU32IdxScaled(R9, base, R8, 3, offHdrAux32)
+		a.CmpMem(R9, RCX, offPCOwnShapeID, false)
+		a.Jcc(CondNE, met)
+		a.LoadU32IdxScaled(R8, base, R8, 3, offObjVals)
+		a.LoadS32(RDX, RCX, offPCIdx)
+		a.Op(Add, R8, RDX, true)
+		a.LoadIdx(R9, base, R8, 8, 0)
+	} else {
+		a.LoadU32(R9, objPtr, offHdrAux32)
+		a.CmpMem(R9, RCX, offPCOwnShapeID, false)
+		a.Jcc(CondNE, met)
+		a.LoadU32(R8, objPtr, offObjVals)
+		a.LoadS32(R9, RCX, offPCIdx)
+		base := g.cage(RCX)
+		a.Op(Add, R8, R9, true)
+		a.LeaIdx(RCX, base, R8, 8, 0)
+	}
 
 	g.late = append(g.late, func() {
+		if value {
+			a.Bind(hit)
+			a.Load(R9, RCX, 0)
+			a.Jmp(have)
+			a.Bind(met)
+			g.refToPtr(objPtr, R8, RDX)
+		}
 		// Check primary entry (may be prototype read) or poly entries.
 		a.Bind(miss)
 		a.Op(Test, R9, R9, false)
@@ -782,7 +814,11 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
 		a.LeaIdx(RCX, RCX, R9, 8, 0)
 		a.Jmp(hit)
 	})
-	a.Bind(hit)
+	if value {
+		a.Bind(have)
+	} else {
+		a.Bind(hit)
+	}
 }
 
 // arith emits float64 arithmetic: kind 0 = R[A]=R[B] op R[C], kind 1 = R[A]=R[B] op SC,
