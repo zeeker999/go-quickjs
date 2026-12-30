@@ -666,6 +666,9 @@ func (r *Runtime) setIntegrity(o Object, freeze bool) error {
 	defer r.heap.CloseHandleScope(sc)
 	r.pinKeys(keys)
 	for _, k := range keys {
+		if err := r.tick(); err != nil {
+			return err
+		}
 		d := &propDesc{configurable: false, hasConfigurable: true}
 		if freeze {
 			cur, err := r.ownPropDesc(o, k)
@@ -707,6 +710,9 @@ func (r *Runtime) testIntegrity(o Object, frozen bool) (bool, error) {
 	defer r.heap.CloseHandleScope(sc)
 	r.pinKeys(keys)
 	for _, k := range keys {
+		if err := r.tick(); err != nil {
+			return false, err
+		}
 		d, err := r.ownPropDesc(o, k)
 		if err != nil {
 			return false, err

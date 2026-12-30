@@ -95,6 +95,23 @@ u8.setFromHex(hex)
 new Uint8Array(LEN * 3).setFromBase64(base64)`)
 }
 
+// What goes over an object's keys meets a host's stop.
+func TestKeysWalksMeetAStop(t *testing.T) {
+	t.Parallel()
+	testWalksMeetAStop(t, `Object.keys(u8)
+Object.values(u8)
+Object.entries(u8)
+Object.assign({}, u8)
+Object.getOwnPropertyNames(u8)
+Object.getOwnPropertyDescriptors(u8)
+Reflect.ownKeys(u8)
+Object.freeze(plain)
+Object.isFrozen(Object.preventExtensions(u8))
+;({...u8})
+var {a, ...rest} = u8
+JSON.stringify(u8)`)
+}
+
 // The searches of a view of BigInts compare elements as they lie: what they find is
 // what comparing each element with the target would.
 func TestTypedArraySearchesOfBigInts(t *testing.T) {
