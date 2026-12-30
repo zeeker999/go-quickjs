@@ -709,6 +709,11 @@ func (r *Runtime) jitPlainDefine(cl *closure, in jitInstr, key Atom, obj, val Va
 // call's keep cell and reports whether it made the call.
 func (r *Runtime) jitLeafCall(ctx *abi.Context) bool {
 	fn := jitGoArg(ctx, 0)
+	if st := jitGoCallState(ctx); st != nil && st.Leaf != 0 {
+		// The one the code checked, as jitLeafGo takes it: a getter's call
+		// has no function among its operands (ssa.AccessorSite's Leaf).
+		fn = Obj(Object(st.Leaf))
+	}
 	if !fn.IsObject() {
 		return false
 	}

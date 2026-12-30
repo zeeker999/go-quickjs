@@ -9,7 +9,7 @@ package baselineroutines
 const size = 13878
 
 // Sum is the sum of the layout they were laid from.
-const Sum = 0xd06f8643a554f62a
+const Sum = 0x8025e7964432fddc
 
 var off = [...]uint32{
 	13264, 13293, 13423, 0, 326, 477, 880, 1320, 1191, 1789,

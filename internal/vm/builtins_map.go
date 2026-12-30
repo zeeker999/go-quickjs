@@ -756,6 +756,7 @@ func (r *Runtime) initMapBuiltins() {
 		}
 		return Int(m.size), nil
 	})
+	sizeLeaves(r, p, elemMapSize)
 	r.defMethod(p, "forEach", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassMap, "Map.prototype.forEach")
 		if err != nil {
@@ -863,6 +864,7 @@ func (r *Runtime) initSetBuiltins() {
 		}
 		return Int(m.size), nil
 	})
+	sizeLeaves(r, p, elemSetSize)
 	r.defMethod(p, "forEach", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassSet, "Set.prototype.forEach")
 		if err != nil {
