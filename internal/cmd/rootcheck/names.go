@@ -94,9 +94,10 @@ func vmNameRules() barrierRules {
 			"jitPolySiteAt", "Runtime.cacheTook", "Runtime.cacheListed", "Runtime.cacheMoved", "Runtime.regCallsHold", "Runtime.callsListed"),
 		lists: set("jitState.fill"),
 		keeps: set("slices.Clone", "slices.Clip", "slices.Delete", "slices.DeleteFunc", "jitLearnedLive", "jitInlinedLive"),
-		// A pool made where the JIT keeps nothing yet is in no list of its; and a
-		// template on the list is told of already.
-		certain:  set("r.jit != nil", "!regCallsYoung"),
+		// A pool made where the JIT keeps nothing yet is in no list of its; a
+		// template on the list is told of already; and with no template at a cache is
+		// its caller's own (regCtorThis).
+		certain:  set("r.jit != nil", "!regCallsYoung", "at != nil"),
 		barriers: map[string]bool{},
 		roots:    set("Runtime", "jitState"),
 		makers:   map[string]bool{},
@@ -123,7 +124,6 @@ func vmNameRules() barrierRules {
 			"regForget":                  away,
 			"jitState.regKeepOSR":        "the code was listed as it was placed (entry), and the last step goes by listed code to all it names",
 			"jitState.regOSRAtInstall":   away,
-			"Runtime.regCtorThis":        "the layout is the callee's own, which tells of it; and with no template the cache is its caller's",
 			"Runtime.regCallSlow":        "the site has a cache only where the template was listed as it was looked up, ahead of every write",
 			"Runtime.releaseRegCalls":    "what is kept was the cache's, which was listed as it was filled, and with a listed template its twin is looked at (sweepFilledCaches)",
 			"shapeTree.siteRoot":         "the layout has no number yet, and the site is listed as it gets one (flushPendingShapes)",
