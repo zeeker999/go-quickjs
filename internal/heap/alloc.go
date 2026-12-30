@@ -185,6 +185,7 @@ type Heap struct {
 	losTaken           uint64        // the memory of the large objects allocated since losWarm was set
 	losWarm            uint64        // what a major collection found worth keeping committed (warmLOS)
 	losBefore          uint64        // what was allocated of them before the last major collection
+	late               lateBack      // what the last step of a mark left to the minor collections after it to give back
 	losWarmAt          uint64        // totalAllocated then
 	lastMajorLiveBytes uint64
 	occupiedLineBytes  uint64

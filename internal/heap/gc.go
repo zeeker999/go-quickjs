@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"math"
 	"slices"
 	"time"
 	"unsafe"
@@ -1560,6 +1561,9 @@ func (h *Heap) collectMinor() {
 	h.youngExterns, h.replacedExterns = h.youngExterns[:0], h.replacedExterns[:0]
 
 	warmLOS := h.warmLOS(false)
+	if h.late.on {
+		h.late.large, warmLOS = warmLOS, math.MaxUint64
+	}
 	for _, e := range h.youngLOS {
 		if h.IsLive(e.ref) {
 			h.oldLOS = append(h.oldLOS, e)
@@ -1617,7 +1621,7 @@ func (h *Heap) collectMinor() {
 		switch blk.state {
 		case blockFree:
 			blk.chunk.usedBlks--
-			if blk.chunk.usedBlks == 0 && len(h.freeBlocks)+h.unmadeBlocks() >= warmFreeLimit {
+			if blk.chunk.usedBlks == 0 && !h.late.on && len(h.freeBlocks)+h.unmadeBlocks() >= warmFreeLimit {
 				if h.cage.decommitChunk(blk.chunk) {
 					decommittedAny = true
 				} else {
@@ -1638,6 +1642,9 @@ func (h *Heap) collectMinor() {
 	}
 	h.usedSinceGCBlocks = h.usedSinceGCBlocks[:0]
 
+	if h.late.on && h.giveBackLate() {
+		decommittedAny = true
+	}
 	if decommittedAny {
 		h.pruneFreeBlocksFromDecommitted()
 	}
@@ -2058,7 +2065,11 @@ func (h *Heap) collectMajor() {
 	// Release dead LOS spans across both young and old lists, and keep as many
 	// of them committed as are likely wanted.
 	warmLOS := h.warmLOS(true)
-	h.cage.trimWarm(warmLOS)
+	if h.late.on = inSteps && h.givesBackLate(); h.late.on {
+		h.late.large, warmLOS = warmLOS, math.MaxUint64
+	} else {
+		h.cage.trimWarm(warmLOS)
+	}
 	liveLOS := h.oldLOS[:0]
 	for _, e := range h.oldLOS {
 		if h.isLiveMajor(e.ref) {
@@ -2110,6 +2121,7 @@ func (h *Heap) collectMajor() {
 			warmFreeLimit = ChunkSize / BlockSize
 		}
 	}
+	h.late.blocks = warmFreeLimit
 	// Snapshot chunk slice because 32-bit decommitChunk removes unmapped chunks.
 	chunks := make([]*cageChunk, len(h.cage.chunks))
 	copy(chunks, h.cage.chunks)
@@ -2135,7 +2147,7 @@ func (h *Heap) collectMajor() {
 			}
 		}
 		if ch.usedBlks == 0 {
-			if len(h.freeBlocks) < warmFreeLimit || !h.cage.decommitChunk(ch) {
+			if h.late.on || len(h.freeBlocks) < warmFreeLimit || !h.cage.decommitChunk(ch) {
 				h.freeBlocks = append(h.freeBlocks, ch.blocks...)
 			}
 		} else {

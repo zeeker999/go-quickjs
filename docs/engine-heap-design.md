@@ -276,6 +276,14 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   last case the tables' spare room on Go's heap goes too
   (`TestCollectAllGivesBack`, `TestLargeObjectsMemoryIsUsedAgain`,
   `TestGrownObjectsMemoryIsUsedAgain`, `TestRuntimeGCAfterAPeak`).
+- The last step of a mark in steps gives nothing back, since each piece is a call
+  of the system: up to 160 of them were more than a millisecond of the longest
+  pauses. What is not to be kept stays committed, with the rest, and is allocated
+  from as that is; each minor collection after gives back 8 MB of it at most, where
+  what lay side by side is one piece ([lateback.go](../internal/heap/lateback.go),
+  `TestLastStepLeavesPagesToMinors`, `TestLatePagesAreUsedFirst`). Where memory is
+  short, or the heap is to be made small, all of it goes at once
+  (`TestLatePagesGoAtOnceWhereMemoryIsShort`).
 - What is kept of the large objects goes back also where the runtime is no
   longer called, and so collects nothing. After each cycle of Go's collector, of
   which a process that does nothing makes one every two minutes, the goroutine
