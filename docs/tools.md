@@ -1096,6 +1096,22 @@ milliseconds that its host is away (docs/writing-vm-code.md). 1 has them mark so
 at their own pace (docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
 which the heap overwrites what died, one of the root package's leaves out a
 figure of memory: such a heap lists its objects, in Go's.
+`QJS_HEAP_FENCES=1` has the heap make what it frees -- blocks and large
+objects' memory -- unreadable, and keep it out of use until 64 MB of it wait, so
+that a reference used after its object died stops the process there, on 64 bits
+too, where memory given back reads as zeros. It goes with the poison and
+without; without, nothing is overwritten, under stress either, and the collector
+runs the ways it has in production. A test that names its heap's checks has
+fences too, and `TestFencesStopADeadReference` fails in a run that would not stop
+a read of what died. A fault in a
+collection says when and by whom the memory was freed. For one elsewhere, native
+code included, `QJS_HEAP_FENCELOG=FILE` has internal/vm's tests write each
+part's history to FILE.PID, a line of 512 bytes with its addresses. The tests of
+internal/heap take `QJS_HEAP_FENCES` too; those of how much memory a heap keeps
+or gives back skip then, each with its reason. No more than 16,384 parts wait in
+a process, by the number of mappings a system allows; a run that left more than a
+tenth of what it freed readable ends with an error that says so, whatever its
+tests found.
 `QJS_GC_VERIFY_MINOR=1` marks all there is after a minor collection to check
 it: two of internal/vm's tests, which count what a collection looks at, stand
 aside then.

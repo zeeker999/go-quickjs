@@ -895,6 +895,7 @@ func TestLastStepFindsLittleNew(t *testing.T) {
 // only the map is left once the heap was left alone, and what lives goes as it does.
 func TestCollectorsLists(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, neither given back nor used")
 	h, err := New(Config{Steps: StepMode{On: true, Small: true}})
 	if err != nil {
 		t.Fatal(err)

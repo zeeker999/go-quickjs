@@ -1425,6 +1425,9 @@ const maxAdaptiveMinor = 8 << 20
 
 //go:noinline
 func (h *Heap) collectMinor() {
+	if h.cage.fences != nil {
+		defer h.explainFaults()()
+	}
 	if h.busy {
 		panic("heap: recursive collection")
 	}
@@ -1607,6 +1610,9 @@ func (h *Heap) collectMinor() {
 		switch blk.state {
 		case blockFree:
 			blk.chunk.usedBlks--
+			if h.fenceBlock(blk) {
+				break
+			}
 			if blk.chunk.usedBlks == 0 && !h.late.on && len(h.freeBlocks)+h.unmadeBlocks() >= warmFreeLimit {
 				if h.cage.decommitChunk(blk.chunk) {
 					decommittedAny = true
@@ -1634,6 +1640,7 @@ func (h *Heap) collectMinor() {
 	if decommittedAny {
 		h.pruneFreeBlocksFromDecommitted()
 	}
+	h.cage.unfence(h.cage.fences.keepsFenced())
 
 	// Step 5d: reset cycle accounting, adapt minorTrigger on high-survival
 	// workloads, update stats, reconcile limits.
@@ -1928,6 +1935,9 @@ func (h *Heap) unmarkAll() {
 			continue
 		}
 		for _, blk := range ch.blocks {
+			if blk.fenced {
+				continue
+			}
 			blk.clearLineMarks()
 			blk.markedLines = 0
 			blk.usedSinceGC = false
@@ -1989,6 +1999,9 @@ func (h *Heap) markAll(v *Visitor) {
 
 //go:noinline
 func (h *Heap) collectMajor() {
+	if h.cage.fences != nil {
+		defer h.explainFaults()()
+	}
 	if h.busy {
 		panic("heap: recursive collection")
 	}
@@ -2051,6 +2064,11 @@ func (h *Heap) collectMajor() {
 
 	// Release dead LOS spans across both young and old lists, and keep as many
 	// of them committed as are likely wanted.
+	if f := h.cage.fences; f != nil && h.cage.spent {
+		h.cage.unfence(0)
+		f.off = true
+		defer func() { f.off = false }()
+	}
 	warmLOS := h.warmLOS(true)
 	if h.late.on = inSteps && h.givesBackLate(); h.late.on {
 		h.late.large, warmLOS = warmLOS, math.MaxUint64
@@ -2119,10 +2137,17 @@ func (h *Heap) collectMajor() {
 		}
 		ch.usedBlks = 0
 		for _, blk := range ch.blocks {
+			if blk.fenced {
+				continue
+			}
+			wasFree := blk.state == blockFree
 			marked, _ := blk.sweepLines(poison)
 			blk.markedLines = marked
 			if marked == 0 {
 				blk.state = blockFree
+				if !wasFree {
+					h.fenceBlock(blk)
+				}
 				continue
 			}
 			ch.usedBlks++
@@ -2133,18 +2158,19 @@ func (h *Heap) collectMajor() {
 				h.fullBlocks = append(h.fullBlocks, blk)
 			}
 		}
-		if ch.usedBlks == 0 {
+		if ch.usedBlks == 0 && !h.cage.fences.holds() {
 			if h.late.on || len(h.freeBlocks) < warmFreeLimit || !h.cage.decommitChunk(ch) {
 				h.freeBlocks = append(h.freeBlocks, ch.blocks...)
 			}
 		} else {
 			for _, blk := range ch.blocks {
-				if blk.state == blockFree {
+				if blk.state == blockFree && !blk.fenced {
 					h.freeBlocks = append(h.freeBlocks, blk)
 				}
 			}
 		}
 	}
+	h.cage.unfence(h.cage.fences.keepsFenced())
 
 	if h.gapped = h.gapsWanted(v.liveBytes-min(v.liveBytes, h.largeObjectBytes), h.occupiedLineBytes); h.gapped {
 		h.fillGaps()
@@ -2155,7 +2181,7 @@ func (h *Heap) collectMajor() {
 		// at the edge would else collect at every safepoint and go on.
 		free := h.cage.free()
 		h.cage.spent = free < h.cage.reserve ||
-			free+uint64(len(h.freeBlocks)+h.unmadeBlocks())*BlockSize < 2*h.cage.reserve
+			free+(uint64(len(h.freeBlocks)+h.unmadeBlocks())+h.cage.fences.waiting())*BlockSize < 2*h.cage.reserve
 	}
 	behind := uint64(0)
 	if inSteps {

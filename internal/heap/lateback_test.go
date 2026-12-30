@@ -71,6 +71,7 @@ func lateSum(gave []uint64) (sum uint64) {
 // and what lies side by side in one piece.
 func TestLastStepLeavesPagesToMinors(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, and no page is left for later")
 	h, gave := lateHeap(t, true)
 	was := h.cage.committedBytes
 	h.lastStep()
@@ -131,6 +132,7 @@ func TestLastStepLeavesPagesToMinors(t *testing.T) {
 // blocks: the memory committed does not grow by it.
 func TestLatePagesAreUsedFirst(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, and no page is left for later")
 	h, _ := lateHeap(t, true)
 	h.lastStep()
 	was := h.cage.committedBytes
@@ -152,6 +154,7 @@ func TestLatePagesAreUsedFirst(t *testing.T) {
 // A heap that comes near its limit, or is to be made small, keeps nothing for later.
 func TestLatePagesGoAtOnceWhereMemoryIsShort(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, and no page is left for later")
 	for name, short := range map[string]func(h *Heap){
 		"near the limit": func(h *Heap) { h.nearLimit = true },
 		"reserve open":   func(h *Heap) { h.cage.spent = true },

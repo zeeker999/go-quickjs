@@ -24,6 +24,10 @@ type Checks struct {
 	// Stress does too. Its heap also says at each allocation past the trigger
 	// that the collection asked for before has not been made (OnOverdue).
 	Poison bool
+	// Fences has the blocks and the large objects' memory that the heap frees be
+	// unreadable, and out of use for a while (fences). It goes with Poison and
+	// without: the collector's ways are those of a heap that checks nothing then.
+	Fences bool
 	// Gaps has the blocks filled in the gaps between their objects from the
 	// first collection on, whatever is alive in them (gapsWanted).
 	Gaps bool
@@ -52,10 +56,16 @@ type CheckRuns struct {
 	StressMinor, StressMajor atomic.Uint64 // collections a safepoint made for Stress alone
 	Poison                   atomic.Uint64 // collections that overwrote a dead object
 	Gaps                     atomic.Uint64 // blocks given holes between their objects
+	Fences                   atomic.Uint64 // blocks and large objects made unreadable as they were freed
+	FencesRefused            atomic.Uint64 // and those that were not, for too many waiting or the system's refusal
 	VerifyMinor, VerifyHeap  atomic.Uint64
 	Remembered               atomic.Uint64 // minor collections that began with a look at every old object
 	Steps, StepLooks         atomic.Uint64 // marks in steps that were compared with one at a stroke, and steps after which all that was reached was looked at
 	StepsKept, StepsMore     atomic.Uint64 // the objects those marks kept, and those of them that the stroke did not find
+
+	// With the fences' two counts 64 bytes, so that the variables of Go's runtime that
+	// the linker lays out after these stay where the layout lock has them.
+	_ [6]uint64
 }
 
 // Ran are the process's. A run of tests that is to have a check prints them at
@@ -63,10 +73,20 @@ type CheckRuns struct {
 // what the check looks for.
 var Ran CheckRuns
 
+// FencesQuiet says so, "" else, where a heap with Fences left more than a tenth of what
+// it freed readable: a run of tests that found no use of it has shown little.
+func (c *CheckRuns) FencesQuiet() string {
+	done, refused := c.Fences.Load(), c.FencesRefused.Load()
+	if refused <= (done+refused)/10 {
+		return ""
+	}
+	return fmt.Sprintf("fences: %d parts of what was freed were fenced and %d were not, more than a tenth", done, refused)
+}
+
 // String is the counts in one line, each after its check's name.
 func (c *CheckRuns) String() string {
-	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d",
-		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load())
+	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, fences %d, fences-refused %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d",
+		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.Fences.Load(), c.FencesRefused.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load())
 }
 
 // Stress is the kind of collection a heap makes at every safepoint.
@@ -187,6 +207,9 @@ func (h *Heap) SetChecks(c Checks) {
 	h.reconcileConsumed()
 	h.cfg.Checks = c
 	h.stressSteps = 0
+	if c.Fences {
+		h.cage.startFences(h)
+	}
 	h.gapped = h.gapped || c.Gaps && h.goStack.on
 	if !h.lists() {
 		h.spans = spanSet{fresh: h.spans.fresh}
@@ -222,7 +245,7 @@ func (h *Heap) poisons() bool { return h.cfg.Poison || h.cfg.Stress != 0 && !h.c
 // Poisoned reports whether h has overwritten what ref referred to. It asks
 // only of a heap that poisons (Checks), and of one that does not says no.
 func (h *Heap) Poisoned(ref Ref) bool {
-	return h.poisons() && *(*uint64)(h.cage.ptrAt(ref)) == poisonWord()
+	return h.poisons() && (h.cage.fenced(ref) || *(*uint64)(h.cage.ptrAt(ref)) == poisonWord())
 }
 
 // OnStack reports whether a word of the goroutine's stack, as the last

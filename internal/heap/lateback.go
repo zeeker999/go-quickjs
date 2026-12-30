@@ -22,7 +22,7 @@ const lateBytes = 8 << 20
 // committed: not where memory is short, or the heap is to be made small, or where
 // what is dead is to fault.
 func (h *Heap) givesBackLate() bool {
-	return is64Bit == 1 && !h.poisons() && !h.nearLimit && !h.givingBack && !h.cage.spent && !h.steps.idle
+	return is64Bit == 1 && !h.poisons() && !h.nearLimit && !h.givingBack && !h.cage.spent && !h.steps.idle && h.cage.fences == nil
 }
 
 // giveBackLate is a minor collection's part of that, once its blocks are swept, and

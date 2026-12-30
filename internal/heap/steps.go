@@ -273,6 +273,11 @@ func (h *Heap) openMark() {
 	if m.on {
 		panic("heap: a mark is opened while one is open, whose list would be lost")
 	}
+	if (h.poisons() || h.cage.fences != nil) && (h.curBlock != nil || len(h.usedSinceGCBlocks)+len(h.youngLOS) != 0) {
+		// The minor collection after it would free young objects the mark has met,
+		// with the memory of live ones among them.
+		panic("heap: a mark is opened while something is young")
+	}
 	m.stats.Opened++
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
 	m.before, m.round, m.again, m.alloc = 0, 0, 0, 0
@@ -445,6 +450,9 @@ func (m *stepMark) marksLeft() bool {
 
 // step marks for about as long as it is given, or, in a test, as many objects.
 func (h *Heap) step(most time.Duration) {
+	if h.cage.fences != nil {
+		defer h.explainFaults()()
+	}
 	m := &h.steps
 	m.stats.Steps++
 	start := h.stepNow()
@@ -820,6 +828,9 @@ func (h *Heap) openedFor(quiet bool) bool {
 
 // lastStep ends the open mark, right after a minor collection.
 func (h *Heap) lastStep() {
+	if h.cage.fences != nil {
+		defer h.explainFaults()()
+	}
 	m := &h.steps
 	quiet, forGo, onGo, inUse := m.quiet, m.forGo, m.onGo, m.from
 	m.quiet, m.forGo = false, false
@@ -879,6 +890,9 @@ func (h *Heap) endMark() {
 			continue
 		}
 		for _, blk := range ch.blocks {
+			if blk.fenced {
+				continue
+			}
 			blk.reachedLines()
 		}
 	}

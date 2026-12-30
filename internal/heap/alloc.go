@@ -314,6 +314,9 @@ func New(cfg Config) (*Heap, error) {
 		remSet:       make([]Ref, 0, 1024),
 	}
 	c.owner.set.setPace(h.goPace)
+	if cfg.Fences || fencesDefault {
+		c.startFences(h)
+	}
 	for i := range h.records {
 		h.records[i] = newRecordTableState(cfg.Records[i])
 	}
@@ -869,6 +872,9 @@ func (h *Heap) acquireFreeBlock() (*blockMeta, error) {
 			return h.makeBlock(h.openChunk), nil
 		}
 		ch, err := h.cage.acquireChunk()
+		if err != nil && h.cage.unfence(0) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -922,6 +928,9 @@ func (h *Heap) makeBlock(ch *cageChunk) *blockMeta {
 func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.askIfDue(size)
 	ref, mem, raw, err := h.cage.allocLOSSpan(size, zero)
+	if err != nil && h.cage.unfence(0) {
+		ref, mem, raw, err = h.cage.allocLOSSpan(size, zero)
+	}
 	if err != nil && h.spaceSpent() {
 		if ref, mem, raw, err = h.cage.allocLOSSpan(size, zero); err != nil {
 			h.spaceSpent()
