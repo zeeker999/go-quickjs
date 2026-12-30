@@ -409,6 +409,8 @@ const (
 	strTagHigh = tagHalf(int64(heap.TagString>>32) - 1<<32)
 	symTagHigh = tagHalf(int64(heap.TagSymbol>>32) - 1<<32)
 	bigTagHigh = tagHalf(int64(heap.TagHeapBigInt>>32) - 1<<32)
+	// The hole's, which has no reference: no other Value has this half.
+	holeTagHigh = tagHalf(int64(heap.TagHole>>32) - 1<<32)
 )
 
 // objectFromVal is objectOr for the Value in val, which is kept unless refDst
@@ -622,6 +624,36 @@ func (g *nativeGen) propBarrierPtr(objPtr, idx, val, tmp Reg, done Label, on fun
 	})
 }
 
+// elemStoredPtr is elemBarrier for val, no number, stored at idx of the
+// elements whose reference is elems, and the next instruction after it. The
+// handler is no owned variant's.
+func (g *nativeGen) elemStoredPtr(elems, idx, val, tmp Reg) {
+	a := g.a
+	carded, slow, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.MovRR(tmp, val)
+	a.ShiftImm(Shr, tmp, 48, true)
+	a.OpImm(Cmp, tmp, int32(heapRefPrefix), false)
+	a.Jcc(CondNE, done)
+	a.LeaIdx(tmp, cageReg, elems, 8, -heapValueArrayHdrSize)
+	a.TestMem8(tmp, offHdrFlags, heapFlagCarded)
+	a.Jcc(CondNE, carded)
+	a.TestMem8(tmp, offHdrFlags, heapFlagLogged)
+	a.Jcc(CondE, slow)
+	a.Bind(done)
+	g.next()
+	g.late = append(g.late, func() {
+		a.Bind(slow)
+		a.OpImm(Sub, elems, heapValueArrayHdrSize>>3, false)
+		g.callRememberObj(elems, done)
+		a.Bind(carded)
+		// Young carded store: first scan covers every slot.
+		a.TestMem8(tmp, offHdrFlags, heapColorMask)
+		a.Jcc(CondE, done)
+		a.OpImm(Sub, elems, heapValueArrayHdrSize>>3, false)
+		g.callElemBarrier(elems, idx, done)
+	})
+}
+
 // elemBarrier runs the StickyImmix element write barrier on ValueArray
 // (storePtr, storeRef) for slot idx after storing val.
 func (g *nativeGen) elemBarrier(storePtr, storeRef, idx, val, tmp Reg, done Label) {
@@ -678,19 +710,21 @@ func (g *nativeGen) site(dst Reg) {
 	a.Op(Add, dst, R15, true)
 }
 
-// ownSlot puts in slotDst the address of the own property that site RCX names,
-// of the object whose reference is in ref, which is lost, where the object has
-// the site's layout, and goes to miss where not. R9 is scratch.
-func (g *nativeGen) ownSlot(slotDst, ref Reg, miss Label) {
+// ownSlot makes of ref, an object's reference, that of the own property's value
+// the site RCX names, to scale from the base it returns (cage, by tmp), where
+// the object has the site's layout, and goes to miss where not. A site that
+// remembers none has the number 0, which is no object's: one without a layout
+// has heap.NoLayout's. R9 is scratch.
+func (g *nativeGen) ownSlot(tmp, ref Reg, miss Label) (base Reg) {
 	a := g.a
-	base := g.cage(slotDst)
+	base = g.cage(tmp)
 	a.LoadU32IdxScaled(R9, base, ref, 3, offHdrAux32)
 	a.CmpMem(R9, RCX, offPCOwnShapeID, false)
 	a.Jcc(CondNE, miss)
 	a.LoadU32IdxScaled(ref, base, ref, 3, offObjVals)
 	a.LoadS32(R9, RCX, offPCIdx)
 	a.Op(Add, ref, R9, true)
-	a.LeaIdx(slotDst, base, ref, 8, 0)
+	return base
 }
 
 // readSlot resolves a property read at site RCX on objPtr (RSI), putting the
