@@ -143,7 +143,8 @@ func stackArgBytes() int64 {
 // callback of a few operations without a frame, calls nothing that it comes back
 // from before the body is done: what its loop has in registers would be in memory
 // all the time. It hands an operand that is no number to regLeafBig, and stores to
-// upvalues once the body has returned.
+// upvalues once the body has returned. And a kept callback's call goes to
+// pureCall, which may give up, by callPure, which it does not come back from.
 func TestRegLeafRunKeepsRegisters(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -157,13 +158,17 @@ func TestRegLeafRunKeepsRegisters(t *testing.T) {
 	if out, err := exec.Command(gotool, "build", "-o", exe, "../../cmd/qjs").CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
-	out, err := exec.Command(gotool, "tool", "objdump", "-s", `vm\.\(\*Runtime\)\.regLeafRun$`, exe).CombinedOutput()
-	if err != nil {
-		t.Fatalf("objdump: %v\n%s", err, out)
+	code := func(fn string) string {
+		out, err := exec.Command(gotool, "tool", "objdump", "-s", fn, exe).CombinedOutput()
+		if err != nil {
+			t.Fatalf("objdump: %v\n%s", err, out)
+		}
+		return string(out)
 	}
+	out := code(`vm\.\(\*Runtime\)\.regLeafRun$`)
 	call := regexp.MustCompile(`\tCALL (?:\S*/internal/)?(\S+)\(SB\)`)
 	ends := 0
-	for _, m := range call.FindAllStringSubmatch(string(out), -1) {
+	for _, m := range call.FindAllStringSubmatch(out, -1) {
 		switch fn := m[1]; {
 		case fn == "vm.(*Runtime).regLeafBig":
 			ends++
@@ -174,5 +179,17 @@ func TestRegLeafRunKeepsRegisters(t *testing.T) {
 	}
 	if ends == 0 {
 		t.Errorf("regLeafRun does not call regLeafBig, as its loop does for operands that are not numbers:\n%s", out)
+	}
+	ends = 0
+	for _, m := range call.FindAllStringSubmatch(code(`vm\.\(\*regCallback\)\.call$`), -1) {
+		switch fn := m[1]; {
+		case fn == "vm.(*regCallback).callPure":
+			ends++
+		case strings.HasPrefix(fn, "vm.(*Runtime).pureCall"):
+			t.Errorf("a kept callback's call calls %s, which it comes back from", fn)
+		}
+	}
+	if ends == 0 {
+		t.Error("a kept callback's call does not call callPure")
 	}
 }
