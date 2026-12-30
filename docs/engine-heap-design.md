@@ -2764,6 +2764,27 @@ longer drives. Four things go by its cycles all the same, and package
   It asks for the cycle as it ends, before more dies. So one heap collects for
   a cycle, of however many; an idle or a small one never does, and with
   `GOGC=off` none (`TestMajorBeforeGoCycle`, `TestMajorsForGo`).
+
+  Octane's CodeLoad pays for it most: it evaluates two programs a run, so that
+  Go's collector runs often and a collection of this heap with it. 300 runs with the
+  JIT on a Threadripper PRO 9985WX, ms a run, medians of 9:
+
+  | | wall | CPU | peak | majors | Go's cycles |
+  |---|---|---|---|---|---|
+  | the engine on Go's heap | 4.74 | 6.34 | 615 MB | 0 | 12 |
+  | now | 5.33 | 7.39 | 314 MB | 18 | 25 |
+  | without these collections | 5.14 | 6.51 | 408 MB | 15 | 16 |
+
+  On a Ryzen 5 3600, 100 runs take 7.86 ms each on Go's heap and 8.96 now, with
+  363 and 198 MB at the peak. On the script's thread the difference is the
+  collections and little else, 2.6 of 28.2 M cycles a run, and no part of them
+  stands out: tracing the templates takes 0.24, the sweep of their caches 0.15,
+  the look ahead 0.36, letting go of the trees 0.13, minor collections 0.74. Tried,
+  and of no use there: records that count once towards a minor collection, not
+  twice (a tenth fewer instructions in the collections and as many cycles); a growth
+  of an eighth or a quarter of what Go has alive, not a sixteenth (as many
+  collections); the trees let go of as a cycle comes near and the collection later
+  (265 MB, 4% more CPU time, the wall time the same).
 - **Runtimes dropped without `Close`.** One has a few hundred KB on Go's heap,
   however much its own holds, so that Go's goal may be hundreds of them away.
   What the engine heaps have come to hold since Go's last cycle -- blocks that
