@@ -161,6 +161,9 @@ var opSweepPlaces = []struct{ name, before, init, load, after string }{
 	{"args", "f@ = function (x, y) {", "", "arguments[0]", "return tell(r, x) };"},
 }
 
+// opSweepSteps is how many of opSweepForms are those of ++ and --, its first.
+const opSweepSteps = 8
+
 func opSweepForms() []opSweepForm {
 	var fs []opSweepForm
 	for _, s := range []string{"++L; r = 0;", "--L; r = 0;", "L++; r = 0;", "L--; r = 0;", "r = ++L;", "r = --L;", "r = L++;", "r = L--;"} {

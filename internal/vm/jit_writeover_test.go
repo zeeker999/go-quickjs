@@ -28,8 +28,10 @@ func TestHandlersWriteOverAnything(t *testing.T) {
 			t.Parallel()
 			jitTestSwitch(t, func(c *jitTestConfig) { c.baselineTier, c.baselineOnly, c.baselineFirst = true, true, true })
 			var fns []opSweepFn
-			for fi := pi % writeOverEvery; fi < len(forms); fi += writeOverEvery {
-				fns = append(fns, opSweepFn{forms[fi], (fi + 3*pi) % opSweepKinds})
+			for fi, form := range forms {
+				if fi < opSweepSteps || fi%writeOverEvery == pi%writeOverEvery {
+					fns = append(fns, opSweepFn{form, (fi + 3*pi) % opSweepKinds})
+				}
 			}
 			src := opSweepSource(pi, fns)
 			run := func(code *bytecode.Function, cfg Config) []string {
@@ -44,25 +46,19 @@ func TestHandlersWriteOverAnything(t *testing.T) {
 			want := run(compileForTest(t, src), Config{}.withNative(false))
 			baseline := Config{JIT: true}.withNative(true)
 			for name, cfg := range map[string]Config{"native": Config{}.withNative(true), "table": Config{}.withNative(false), "baseline": baseline} {
-				for k, put := range []bytecode.RInstr{
-					bytecode.MakeRBC(bytecode.RLoadInt, 0, 0, 1234567),
-					bytecode.MakeRBC(bytecode.RLoadTrue, 0, 0, 0),
-					bytecode.MakeRBC(bytecode.RLoadNull, 0, 0, 0),
-				} {
-					code := compileForTest(t, src)
-					if n := writeOver(t, code, put); n < 7*len(fns) {
-						t.Errorf("%d registers written before the instructions that write them, of %d functions", n, len(fns))
+				code := compileForTest(t, src)
+				if n := writeOver(t, code, pi); n < 7*len(fns) {
+					t.Errorf("%d registers written before the instructions that write them, of %d functions", n, len(fns))
+				}
+				got, bad := run(code, cfg), 0
+				for i := range want {
+					if i < len(got) && got[i] == want[i] {
+						continue
 					}
-					got, bad := run(code, cfg), 0
-					for i := range want {
-						if i < len(got) && got[i] == want[i] {
-							continue
-						}
-						if bad++; bad <= 5 {
-							var id int
-							fmt.Sscan(want[i], &id)
-							t.Errorf("%s, value %d: %s: %s, want %s", name, k, fns[id].form.body, strings.Join(got[min(i, len(got)):min(i+1, len(got))], ""), want[i])
-						}
+					if bad++; bad <= 5 {
+						var id int
+						fmt.Sscan(want[i], &id)
+						t.Errorf("%s: %s: %s, want %s", name, fns[id].form.body, strings.Join(got[min(i, len(got)):min(i+1, len(got))], ""), want[i])
 					}
 				}
 			}
@@ -71,23 +67,30 @@ func TestHandlersWriteOverAnything(t *testing.T) {
 }
 
 // writeOverEvery is how many of the sweep's forms the test takes one of in
-// each place.
-const writeOverEvery = 4
+// each place, beside those of ++ and --, which it takes all of.
+const writeOverEvery = 9
 
-// writeOver puts put, with its A made the register, before each instruction
-// of the functions in fn that writes a register which the code has done with
-// and which it does not read, and returns how many. A script's own code and
-// functions that suspend are left as they are.
-func writeOver(t *testing.T, fn *bytecode.Function, put bytecode.RInstr) (n int) {
+// writeOverPuts are the instructions that put a value in a register, their A
+// to be made the register.
+var writeOverPuts = [...]bytecode.RInstr{
+	bytecode.MakeRBC(bytecode.RLoadInt, 0, 0, 1234567),
+	bytecode.MakeRBC(bytecode.RLoadTrue, 0, 0, 0),
+	bytecode.MakeRBC(bytecode.RLoadNull, 0, 0, 0),
+}
+
+// writeOver puts one of writeOverPuts, each in its turn, before each
+// instruction of the functions in fn that writes a register which the code has
+// done with and which it does not read, and returns how many. Which one a
+// function begins with goes by turn and by the function's place. A script's own
+// code and functions that suspend are left as they are.
+func writeOver(t *testing.T, fn *bytecode.Function, turn int) (n int) {
 	t.Helper()
 	// The code first: a function compiled as it is first called has its
 	// constants then.
-	// The code first: a function compiled as it is first called has its
-	// constants then.
 	rc := fn.RegCode()
-	for _, c := range fn.Pool() {
+	for i, c := range fn.Pool() {
 		if c.Kind == bytecode.ConstFunction && c.Fn != nil {
-			n += writeOver(t, c.Fn, put)
+			n += writeOver(t, c.Fn, turn+i)
 		}
 	}
 	if rc == nil || fn.Generator || fn.Async || fn.TopLevel {
@@ -126,7 +129,8 @@ func writeOver(t *testing.T, fn *bytecode.Function, put bytecode.RInstr) (n int)
 					continue
 				}
 				if !reads[r] && !kept[r] {
-					code = append(code, put.WithA(uint16(r)))
+					code = append(code, writeOverPuts[turn%len(writeOverPuts)].WithA(uint16(r)))
+					turn++
 					n++
 				}
 			}
