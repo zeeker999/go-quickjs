@@ -2205,8 +2205,8 @@ unless `heap.Config`'s `Steps` says so (`QJS_GC_STEPS=1`); everything else of a
 major collection, the sweep among it, is made at once at the end.
 
 **Two colors while a mark is open.** `openMark` leaves the live color as it is:
-minor collections go on giving it to what survives, and it now means *old, and
-not reached yet*. The other color, `alsoLive`, is the mark's. A step swaps the
+it now means *old, and not reached yet*. The other color, `alsoLive`, is the
+mark's. A step swaps the
 two for its duration (`beginStep`), and its lists of work for the collector's
 own, so that `visit` and `scan` are the same code in both; `isLive` takes either.
 The last step swaps the colors for good. Until then nothing is dead that was
@@ -2242,8 +2242,32 @@ Nothing is needed for a reference that is taken away or overwritten. The mark
 keeps what it has reached, so that an object that dies meanwhile stays until the
 next major collection.
 
-**What is made while a mark is open** is born young, and is found by its holder's
-barrier or by the last step; so is a record, by whatever is given its number: the
+**What survives a minor collection while a mark is open** counts as reached
+([promoted.go](../internal/heap/promoted.go)): it gets the mark's color and both
+bits of its lines. The minor collection scans it, and looks at all that it
+refers to. What is young survives with it, and what is old and not reached yet, by a
+reference or by a number (a layout, a realm, a template), is noted and given to the
+mark by `handOn`, once, if it is one of the few that much of what is made names
+(`stepMark.told`). So everything that counts as reached refers only to what is
+reached, or is on the mark's lists, as after a step, and no object is scanned by the
+minor collection and by the mark again. In V8's Splay that was a third of all the
+mark scanned.
+
+It is so of the kinds whose references `drainPromoted` knows: objects, arrays,
+functions, their tables, captured variables, strings and numbers. An object with a
+payload, an exotic one, a symbol, an accessor and a table of weak keys name what only
+a major collection asks for, atoms for one. They get the color of what is not
+reached, and the mark comes to them by their owner, or is given them with what an
+owner that counts refers to (`TestPromotedCountsAsReached`). So does a table of
+properties whose object is old: it is read with its object.
+
+What survives so and dies before the mark is at its end is kept by it, until the next
+major collection. That is next to nothing more than without: the mark kept 22.6%
+more than one at a stroke would in Splay, for 22.2, and 12.3% for 12.4 in Web
+Tooling's tools.
+
+**What is made while a mark is open** is born young, and is found by the minor
+collection, by its holder's barrier or by the last step; so is a record, by whatever is given its number: the
 records of code that is evaluated keep its syntax tree, on Go's heap, and die
 soon. A traced reference is born marked, and what it names visited, and so is an
 atom as its number is given out, past the end of the marks too. An atom that is *found*
@@ -2279,8 +2303,8 @@ is given out again.
 What the program has made since the last round, and keeps, only the roots lead to: a
 tool that was parsing left the last step a tree of 190,000 objects, which it took 8
 ms to mark. So the roots are read again, and followed in steps, where the minor
-collections since the round before have kept more than a megabyte
-(`TestLastStepFindsLittleNew`).
+collections since the round before have kept more than a megabyte that does not count
+as reached (`TestLastStepFindsLittleNew`).
 
 A few words of the goroutine's stack may lead to much that nothing else has led to:
 in Web Tooling's tools to 120,000 objects, 2.6 ms of the last step. So the stack is
@@ -3192,7 +3216,8 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    With [poison](#checking-the-collector) two checks go with it. After each step
    every object, table and record that the mark has been at and that is not on
    its list may refer only to what is reached (`checkStep`): a store that no
-   barrier told of. At the end the heap is marked a second time, at a stroke, and
+   barrier told of. The same look is made before the sweep, of what is dead and
+   kept too (`checkReached`), and the heap is marked a second time, at a stroke:
    what that reaches the steps must have reached (`checkSteps`); how much more
    they kept is counted. `TestMarkInSteps` runs scripts that write in each way of
    the [table](#marking-in-steps), CI jobs all the VM's short tests, and those

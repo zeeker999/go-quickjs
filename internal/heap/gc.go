@@ -15,6 +15,7 @@ type Visitor struct {
 	isMajor    bool
 	liveBytes  uint64
 	liveCount  uint64
+	promoted   uint64      // of liveBytes, what counts as reached by an open mark (drainPromoted)
 	onVisitRef func(Ref)   // optional override used by VerifyMinor
 	probe      bool        // Probe's
 	skipsOld   bool        // a minor collection's, which passes over what inOldBlock says is old
@@ -593,6 +594,10 @@ func (h *Heap) drainWorklist(v *Visitor) {
 }
 
 func (h *Heap) drainMarks(v *Visitor) {
+	if h.steps.on && !v.isMajor {
+		h.drainPromoted(v)
+		return
+	}
 	for len(h.worklist) > 0 || len(h.recordWorklist) > 0 {
 		h.drainSome(v)
 		if len(h.recordWorklist) > 0 {
@@ -1649,7 +1654,7 @@ func (h *Heap) collectMinor() {
 		if h.steps.on {
 			// What a step's minor collection keeps says little of the program.
 			h.steps.alloc += allocThisMinor
-			h.steps.kept += v.liveBytes
+			h.steps.kept += v.liveBytes - v.promoted
 		} else if v.liveBytes*2 >= allocThisMinor {
 			// High survival (>=50%, e.g. anti-generational Splay): grow minor
 			// trigger up to the live working set (and maxAdaptiveMinor) so we
@@ -2039,6 +2044,7 @@ func (h *Heap) collectMajor() {
 		if h.lists() {
 			start := h.spanNow()
 			h.checkSteps()
+			h.checkReached(true)
 			h.notCounted(start)
 		}
 		h.endMark()
