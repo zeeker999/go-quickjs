@@ -970,8 +970,9 @@ and `big`, for one of gigabytes: it has half of `-memory`, where another's
 smaller share would start the collector though the test holds it off. A
 process that fails is followed by the command that repeats it. The jobs with
 a mark in steps held open have a second file after a comma,
-`.github/vm-held-times.txt`, of the CPU seconds the tests take there, and the
-root package's tests, which the first of those jobs runs too, one of their own,
+`.github/vm-held-times.txt`, of the CPU seconds the tests take there, and those
+where what died is left as it was have `.github/vm-left-times.txt`; the root
+package's tests, which the first of the held jobs runs too, have one of their own,
 `.github/root-held-times.txt`. The package comment has the rest.
 
 `-together` has the tests that call `t.Parallel` in one process, as many at
@@ -1094,7 +1095,10 @@ with `-tags quickjs_wasm`: the root package, stdlib, wasmjs, the inspector and
 engine. It runs them once more with every runtime collected each few
 milliseconds that its host is away (docs/writing-vm-code.md). Without the variable
 large heaps mark so at their own pace, and with 0 every heap marks at a stroke
-(docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
+(docs/engine-heap-design.md, "Marking in steps"). The "What died left as it was" jobs
+set `minor` with `QJS_HEAP_POISON=0`: the heap overwrites nothing that died, as
+internal/vm's tests have it do otherwise, and looks up each reference it visits. With
+`QJS_HEAP_POISON=1`, by
 which the heap overwrites what died, one of the root package's leaves out a
 figure of memory: such a heap lists its objects, in Go's.
 `QJS_HEAP_FENCES=1` has the heap make what it frees -- blocks and large
