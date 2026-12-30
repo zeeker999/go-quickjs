@@ -216,8 +216,12 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	if h.Poisons() {
 		r.cursorTurn = 1
 		h.OnBeforeMinor = func() {
-			r.checkCachesListed()
-			r.checkJITListed()
+			if r.checksAll() {
+				r.checkCachesListed()
+			}
+			if r.checksAll() {
+				r.checkJITListed()
+			}
 		}
 	}
 	h.OnVisitedWhole = r.visitedWhole
