@@ -75,6 +75,7 @@ type stepMark struct {
 
 	liveBytes, liveCount uint64
 	from, onGo           uint64        // inUse and onGo as it was opened
+	freed                uint64        // and how many of the host's values had been let go of
 	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
 	goNear               bool          // or for one that is near (goCycleNear)
 	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
@@ -291,6 +292,7 @@ func (h *Heap) openMark() {
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
 	m.took, m.noOf, m.goLive = 0, -1, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
+	m.freed = h.hostRoots.freed
 	// Of what the heap has grown by since the last major collection half is
 	// thought to be alive.
 	last := h.lastInUse()

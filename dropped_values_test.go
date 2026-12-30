@@ -94,9 +94,11 @@ func TestDroppedValuesDoNotPileUp(t *testing.T) {
 // The values may come to as much as that meanwhile, as they did on Go's heap, and the
 // host is held up for them some milliseconds at a time.
 //
-// It is also the case to run again for major collections that mark in steps, before they
-// do by default: with QJS_GC_STEPS=1 it has 549 to 618 MB in use at most on 4 CPUs, 221 to
-// 267 on one, but 694 to 946 on 2 (GOMAXPROCS=2), over the bound.
+// Major collections that mark in steps, as they do by default, are where this went wrong
+// last: another cycle of Go's ran before the mark that a first had been the reason for came
+// to its end, and all that was alive then was taken for kept (TestDroppedWhileAMarkIsOpenIsNotKept).
+// On 3 CPUs with three busy threads of others it had 503 to 877 MB in use at most, and has
+// 373 to 602, as at a stroke (QJS_GC_STEPS=0), 373 to 709.
 func TestDroppedValuesBesideALargeGoHeap(t *testing.T) {
 	// Serial: goes by when Go's collector runs.
 	if testing.Short() {

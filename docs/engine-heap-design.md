@@ -2248,7 +2248,8 @@ that the pause is that of the two together and not of the whole heap. Everything
 else of a major collection, the sweep among it, is made at once at the end. A small
 heap is marked at a stroke all the same (below), and so is every one where
 `heap.Config`'s `Steps` is not on: `QJS_GC_STEPS=0` has a process's runtimes do so,
-to compare the two, and to tell whether a fault is the steps'.
+to compare the two, and to tell whether a fault is the steps'. Where a test names a
+case to run before a default like this one changes, it is run then.
 
 What it is for is the longest time a script stands still. `internal/cmd/v8bench/pauses`
 times each turn of a small request's work beside records that live; on a Ryzen 9
@@ -2791,7 +2792,14 @@ longer drives. Four things go by its cycles all the same, and package
   (`TestDroppedValuesDoNotPileUp`). What the large
   objects allocated since that cycle began come to is not known to be kept: the
   cycle found them alive whether the host has them or not (`largeSince`,
-  `TestDroppedInACycleIsNotKept`). So that Go is told in time, a
+  `TestDroppedInACycleIsNotKept`). Where the collection
+  [marks in steps](#marking-in-steps) the host goes on until the mark ends, and
+  another cycle may run meanwhile. What the mark had reached before is alive at
+  its end, though that cycle found it dropped, and so is what came since. So
+  what is known goes by the cycle that the mark was opened for, and where the
+  host was found to have dropped more while it was open, no large object is known
+  to be kept (`noteLook`, `TestDroppedWhileAMarkIsOpenIsNotKept`). So that Go is
+  told in time, a
   major collection is due as well once what the host may have dropped has come
   to three quarters of what a cycle is due at, `GOGC` percent of what is alive
   here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large

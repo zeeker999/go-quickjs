@@ -512,6 +512,12 @@ var begun atomic.Uint64
 // Begun is how many cycles that were asked for have begun.
 func Begun() uint64 { return begun.Load() }
 
+// over is how many of them have ended.
+var over atomic.Uint64
+
+// Ended is how many cycles that were asked for have ended, their sweeps with them.
+func Ended() uint64 { return over.Load() }
+
 // asked is how many cycles Go's collector had run as the last was asked for.
 var asked atomic.Uint64
 
@@ -548,6 +554,7 @@ func start(gc, done func()) bool {
 		start := spanclock.Now()
 		begun.Add(1)
 		gc()
+		over.Add(1)
 		end := spanclock.Now()
 		rested.Store(int64(end + (end - start)))
 		if done != nil {

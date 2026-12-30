@@ -247,10 +247,12 @@ type hostRootTable struct {
 	heldThen         int    // how many there were then,
 	alive            uint64 // and what it found alive
 	own              uint64 // of which as much is known not to be what the host has dropped
-	looks            bool   // the next one is made to find that (droppedFreed)
+	looks            bool   // the next one, or the mark that is open, is to find that (noteLook)
+	lookAt           uint64 // and what had been allocated as the cycle of Go's it follows began
 	largeThen        uint64 // the large objects' bytes then
 	cycles           uint64 // the cycles asked for that had begun when last looked at (noteCycle),
-	cycleAt          uint64 // and what had been allocated as the last did, or none's: math.MaxUint64
+	cycleAt          uint64 // what had been allocated as the last did, or none's: math.MaxUint64
+	cycleWas         uint64 // and as the one before it did
 	goal             uint64 // by how much it may grow until a cycle of Go's is due (noteGoal)
 	behind           bool   // it has grown past that, and the cycle is late (noteGrown)
 	asked            bool   // the cycle last waited for began since the last major collection
@@ -265,8 +267,9 @@ func newHostRootTable() hostRootTable {
 		slots: make([]hostRootSlot, 1, 64),
 		queue: &rootCleanupQueue{},
 
-		cycles:  gopace.Begun(),
-		cycleAt: math.MaxUint64,
+		cycles:   gopace.Begun(),
+		cycleAt:  math.MaxUint64,
+		cycleWas: math.MaxUint64,
 	}
 }
 
@@ -380,12 +383,8 @@ func (h *Heap) noteAlive() {
 	t.alive = h.inUse()
 	switch {
 	case t.looks:
-		h.noteCycle()
-		unknown = min(h.largeSince(t.cycleAt), t.alive)
+		unknown = min(h.largeSince(t.lookAt), t.alive)
 		t.own, t.looks = t.alive-unknown, false
-		if !gopace.Collecting() {
-			t.cycleAt = math.MaxUint64
-		}
 	case t.given == t.givenThen:
 		// All it has grown by the script keeps.
 		t.own += t.alive - min(was, t.alive)
@@ -407,7 +406,31 @@ func (h *Heap) noteAlive() {
 func (h *Heap) noteCycle() {
 	t := &h.hostRoots
 	if n := gopace.Begun(); n != t.cycles {
-		t.cycles, t.cycleAt = n, h.totalAllocated
+		t.cycles, t.cycleAt, t.cycleWas = n, h.totalAllocated, t.cycleAt
+	}
+}
+
+// noteLook is that a cycle of Go's has told of what the host dropped, and that the next
+// major collection, or the mark in steps that is open, is to say what of the rest is
+// kept: of what was allocated since that cycle began it says nothing (noteAlive).
+//
+// A mark that is open has the host go on until it ends, and more cycles begin and end
+// meanwhile. What the mark reached before one told of it stays alive, dead as it is: the
+// heap had taken that for kept, 200 MB of arrays that a host had dropped, and put off
+// the next cycle by as much again.
+func (h *Heap) noteLook() {
+	t := &h.hostRoots
+	h.noteCycle()
+	at := &t.cycleAt
+	if gopace.Begun() != gopace.Ended() && t.cycleWas != math.MaxUint64 {
+		at = &t.cycleWas // the last is still under way, and was not the one that told
+	}
+	if !t.looks {
+		t.looks, t.lookAt = true, *at
+	}
+	*at = math.MaxUint64
+	if h.steps.on && t.freed != h.steps.freed {
+		t.lookAt = 0
 	}
 }
 
@@ -533,7 +556,7 @@ func (h *Heap) CatchUp() bool {
 // the cycle found goes at the next safepoint.
 func (h *Heap) caughtUp() {
 	if h.waitForGo() {
-		h.hostRoots.looks = true
+		h.noteLook()
 		h.bgGoGCDone.Store(true)
 		h.RequestMajorGC()
 	}
@@ -544,7 +567,7 @@ func (h *Heap) caughtUp() {
 // turn's safepoint has nothing more to do for that.
 func (h *Heap) collectDropped() bool {
 	h.SweepDroppedSinceCycle()
-	h.hostRoots.looks = true
+	h.noteLook()
 	h.goStack.enter()
 	open := h.steps.on
 	if h.openedFor(false) {
