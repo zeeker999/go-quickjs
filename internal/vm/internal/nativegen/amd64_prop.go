@@ -267,10 +267,7 @@ func (g *nativeGen) arrayLength(start, other Label) {
 	a.OpImm(Cmp, R8, int32(want), false)
 	a.Jcc(CondNE, g.exit)
 	// The value: a number whose uint32 is itself.
-	a.Load(R9, RDX, 0)
-	a.Op(Cmp, R9, R10, true)
-	a.Jcc(CondAE, g.exit)
-	a.LoadSD(1, RDX, 0)
+	g.numAt(1, RDX, 0, g.exit)
 	a.Cvttsd2si(R9, 1)
 	a.MovRR32(R8, R9)
 	a.Op(Cmp, R8, R9, true)

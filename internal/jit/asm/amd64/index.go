@@ -81,6 +81,13 @@ func (a *Asm) StoreSDIdx(base, index Reg, scale uint8, disp int32, src XReg) {
 	a.modrmIdx(byte(src), base, index, scale, disp)
 }
 
+// CmpIdx sets the flags for r - [base + index*scale + disp], 64 bits.
+func (a *Asm) CmpIdx(r, base, index Reg, scale uint8, disp int32) {
+	n := len(a.buf)
+	a.idx1(true, 0x3B, byte(r), base, index, scale, disp)
+	a.noteFuse(n)
+}
+
 // CmpIdx32Imm8 compares the 32 bits at [base + index*scale + disp] with
 // imm, sign-extended.
 func (a *Asm) CmpIdx32Imm8(base, index Reg, scale uint8, disp int32, imm int8) {

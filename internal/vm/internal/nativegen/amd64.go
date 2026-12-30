@@ -229,19 +229,33 @@ func (g *nativeGen) taken(off Reg) {
 }
 
 // num loads the float64 at register offset off into x, or exits if tagged.
-// It leaves the word in R9, and reads x from memory rather than from R9: a
-// number the last instruction stored comes from the store straight to x, where
-// through R9 a loop's counter waits some three or four cycles longer a turn.
+// It compares the word where it is and reads x from there, not through a
+// general register: a number the last instruction stored comes from the store
+// straight to x, where through one a loop's counter waits some three or four
+// cycles longer a turn.
 func (g *nativeGen) num(x XReg, off Reg) {
 	g.numOr(x, off, g.exit)
 }
 
 func (g *nativeGen) numOr(x XReg, off Reg, miss Label) {
+	g.numIdx(x, R12, off, 1, 0, miss)
+}
+
+// numIdx is numOr for the Value at base + index*scale + disp.
+func (g *nativeGen) numIdx(x XReg, base, index Reg, scale uint8, disp int32, miss Label) {
 	a := g.a
-	a.LoadIdx(R9, R12, off, 1, 0)
-	a.Op(Cmp, R9, R10, true)
-	a.Jcc(CondAE, miss)
-	a.LoadSDIdx(x, R12, off, 0)
+	a.CmpIdx(R10, base, index, scale, disp)
+	a.Jcc(CondBE, miss)
+	shift := map[uint8]uint8{1: 0, 2: 1, 4: 2, 8: 3}[scale]
+	a.LoadSDIdxScaled(x, base, index, shift, disp)
+}
+
+// numAt is numOr for the Value at base + disp.
+func (g *nativeGen) numAt(x XReg, base Reg, disp int32, miss Label) {
+	a := g.a
+	a.CmpMem(R10, base, disp, true)
+	a.Jcc(CondBE, miss)
+	a.LoadSD(x, base, disp)
 }
 
 // numMem loads the float64 at register offset off into x, or jumps to miss if
@@ -1022,10 +1036,7 @@ func (g *nativeGen) cmpU(cond Cond) {
 	g.decB(RCX)
 	a.ShiftImm(Shr, RCX, 3, true)
 	g.upvalSlot(RSI, R8, R9, RCX)
-	a.Load(R9, RSI, 0)
-	a.Op(Cmp, R9, R10, true)
-	a.Jcc(CondAE, big)
-	a.LoadSD(1, RSI, 0)
+	g.numAt(1, RSI, 0, big)
 	a.SSEOp(UcomiSD, 1, 0)
 	a.Jcc(cond, tk)
 	g.next()
@@ -1071,10 +1082,7 @@ func (g *nativeGen) stepCmp(kind int, cond Cond, dec bool) {
 		a.LeaIdx(R8, base, R9, 8, 0)
 		a.LoadU32(R9, R8, offHdrAux32)
 		a.LeaIdx(RSI, base, R9, 8, 0)
-		a.Load(R9, RSI, 0)
-		a.Op(Cmp, R9, R10, true)
-		a.Jcc(CondAE, partner)
-		a.LoadSD(1, RSI, 0)
+		g.numAt(1, RSI, 0, partner)
 	}
 	if dec {
 		// jgt_imm / jge_imm: compare A vs B
