@@ -108,7 +108,8 @@ With `-jit` (a build with `-tags quickjs_jit`):
   next (see compilediff native below).
 - `-jitonce`, with `-jitheld`, leaves out the second making of each compile
   that `-jitheld` adds, which has all of them made on the spot, so that
-  `-jitbackground` takes effect beside it: `jitdiff -modes` runs so.
+  `-jitbackground` takes effect beside it: `jitdiff -modes` runs so. The
+  two without `-jitonce` are refused.
 - `-randomseed N` starts every runtime's Math.random at the state the seed
   gives (`WithRandomSeed`, node's `--random-seed`). It changes the
   program's Math.random sequence, so its results, and what the JIT makes
