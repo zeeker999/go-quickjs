@@ -1450,7 +1450,10 @@ these ways, whatever it looks like (`scanWord`, `TestStackScanForms`):
   half way between two multiples of 4 GiB (`cageBase`), so that beside an
   address of the value stack or of the first chunks, which a frame has most, no
   small number of either sign leads to an object
-  (`TestStackScanNumberBesideAddress`);
+  (`TestStackScanNumberBesideAddress`). Alone, a small number is a place and a
+  reference below the first chunk, which lies 512 MB in or further
+  (`firstChunk`); a cage of less than 8 GiB, as a process with thousands of
+  runtimes has, reserves a quarter of its size more for that (`lowRoom`);
 - as an address in the Go structure of an object or a record;
 - as an atom, in either half, in a major collection.
 
