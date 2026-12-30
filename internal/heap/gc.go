@@ -965,6 +965,52 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 
 		case KindConsString, KindThinString:
 			cs := (*ConsStringObj)(ptr)
+			if fastMark {
+				// A rope built a piece at a time is a chain of nodes, each with a
+				// piece: they are marked here, one after another, not by visit and
+				// the worklist.
+				for {
+					next := RefNull
+					for _, r := range [2]Ref{cs.Left, cs.Right} {
+						if r == RefNull {
+							continue
+						}
+						cp := unsafe.Add(basePtr, uintptr(r)<<refShift)
+						ch := (*Header)(cp)
+						if marked&(1<<(ch.Flags&ColorMask)) != 0 {
+							continue
+						}
+						if ch.Kind != KindConsString {
+							markSlow(r)
+							continue
+						}
+						ch.Flags = (ch.Flags &^ (ColorMask | FlagLogged)) | liveColor
+						if scanning {
+							h.noteStart(r)
+						}
+						off := (uintptr(r) << refShift) & BlockMask
+						bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
+						bh.lineMarks[off>>LineShift] |= lineMark
+						bh.lineMarks[(off+ConsStringSize-1)>>LineShift] |= lineMark
+						addLiveBytes += ConsStringSize
+						addLiveCount++
+						if next != RefNull {
+							h.worklist = append(h.worklist, next)
+						}
+						next = r
+					}
+					if next == RefNull {
+						break
+					}
+					if left == 0 {
+						h.worklist = append(h.worklist, next)
+						break
+					}
+					left--
+					cs = (*ConsStringObj)(unsafe.Add(basePtr, uintptr(next)<<refShift))
+				}
+				continue
+			}
 			if cs.Left != RefNull {
 				col := h.Header(cs.Left).Flags & ColorMask
 				if marked&(1<<col) == 0 {
