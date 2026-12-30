@@ -131,14 +131,20 @@ func TestIdleRuntimeIsCollected(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := hostaccess.VM(rt).HeapStats()
+		// A mark in steps that the script has left open is ended, and as it has kept
+		// what the script let go of after it was opened, another made (CollectIdle).
+		want := uint64(1)
+		if hostaccess.VM(rt).Heap().MarkOpen() {
+			want = 2
+		}
 		time.Sleep(7 * time.Second)
 		if n := hostaccess.VM(rt).HeapStats().GivenBack - before.GivenBack; n != 0 {
 			t.Errorf("collected %d times within 7 seconds", n)
 		}
 		time.Sleep(time.Minute)
 		after := hostaccess.VM(rt).HeapStats()
-		if n := after.GivenBack - before.GivenBack; n != 1 || after.CommittedHeapBytes > before.CommittedHeapBytes*3/4 && before.OccupiedLineBytes > 4<<20 { // of a heap under stress it is gone before
-			t.Errorf("collected %d times in a minute, %d KB committed of %d", n, after.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
+		if n := after.GivenBack - before.GivenBack; n != want || after.CommittedHeapBytes > before.CommittedHeapBytes*3/4 && before.OccupiedLineBytes > 4<<20 { // of a heap under stress it is gone before
+			t.Errorf("collected %d times in a minute, want %d, %d KB committed of %d", n, want, after.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
 		}
 	})
 	rt := quickjs.New()
