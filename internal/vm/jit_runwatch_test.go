@@ -159,8 +159,15 @@ func jitWatchRun(r *Runtime, after time.Duration) *jitRunWatch {
 		taken := make(chan []byte, 1)
 		from := time.Now()
 		go func() {
-			buf := make([]byte, 1<<20)
-			taken <- buf[:runtime.Stack(buf, true)]
+			// All of them: the package's paused tests alone, some 1,500 goroutines,
+			// fill a megabyte, and the run's may be the last.
+			for size := 1 << 20; ; size *= 2 {
+				buf := make([]byte, size)
+				if n := runtime.Stack(buf, true); n < size || size >= 1<<26 {
+					taken <- buf[:n]
+					return
+				}
+			}
 		}()
 		select {
 		case w.stacks = <-taken:

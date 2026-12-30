@@ -14,12 +14,19 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
-// hostRuntime makes a runtime and returns it with its VM runtime.
+// hostRuntime makes a runtime and returns it with its VM runtime, which the test
+// has until its end (BeginUse): it calls the hooks outside any call of the host's,
+// and has values in variables, where a collection of an idle runtime might come.
 func hostRuntime(t *testing.T, opts ...quickjs.Option) (*quickjs.Runtime, *vm.Runtime) {
 	t.Helper()
 	rt := quickjs.New(opts...)
-	t.Cleanup(func() { rt.Close() })
-	return rt, hostaccess.VM(rt)
+	r := hostaccess.VM(rt)
+	r.BeginUse()
+	t.Cleanup(func() {
+		r.EndUse()
+		rt.Close()
+	})
+	return rt, r
 }
 
 // hostEval evaluates src and returns its result as a string.
@@ -574,6 +581,8 @@ func TestHostKeysInManyRuntimes(t *testing.T) {
 			rt := quickjs.New()
 			defer rt.Close()
 			r := hostaccess.VM(rt)
+			r.BeginUse() // as in hostRuntime
+			defer r.EndUse()
 			_, err := rt.Eval(fmt.Sprintf(`for (let i = 0; i < %d; i++) globalThis["own" + i] = i`, 5*k))
 			oVal := rt.NewObject()
 			o := hostaccess.Unwrap(oVal).Object()
