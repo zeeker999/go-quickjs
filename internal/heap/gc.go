@@ -503,7 +503,7 @@ func (h *Heap) visit(ref Ref, v *Visitor) {
 	} else {
 		ptr = h.cage.ptrAt(ref)
 	}
-	if h.poisons() {
+	if h.lists() {
 		if err := h.CheckRef(ref); err != nil {
 			panic(err)
 		}
@@ -624,7 +624,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 	basePtr := h.cage.basePtr
 	shapeSlots := h.records[RecordShape].slots
 	markGen := h.recordMarkGen
-	fastMark := is64Bit == 1 && !h.poisons()
+	fastMark := is64Bit == 1 && !h.lists() // visit checks each
 	lineMark := h.lineMark
 	var addLiveBytes, addLiveCount uint64
 
@@ -1042,7 +1042,7 @@ func (h *Heap) scanObjectVals(objRef Ref, oh *ObjectHeader, hdrSize uintptr, v *
 	}
 	n := storeHdr.InitLen
 	base := h.cage.ptrAt(oh.Vals)
-	marks := v.onVisitRef == nil && !h.poisons()
+	marks := v.onVisitRef == nil && !h.lists()
 	for i := uint32(0); i < n; i++ {
 		val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
 		if marks && val.IsHeapRef() {
@@ -1483,7 +1483,7 @@ func (h *Heap) collectMinor() {
 	h.ephemerons = h.ephemerons[:0]
 	var remEphemerons []Ref
 
-	v := &Visitor{h: h, isMajor: false, skipsOld: !h.poisons()}
+	v := &Visitor{h: h, isMajor: false, skipsOld: !h.lists()}
 	h.beginGoStack(false)
 
 	// Step 1: clear stale stack/handle slots (S1), drain queued host-root

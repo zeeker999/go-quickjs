@@ -500,7 +500,11 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   something else keeps the value alive, which hides most missing barriers from
   a check of what died. With `1` the minor collection's marks are also compared
   with all that can be reached. It costs as much as the heap is large each
-  time: for long tests, a larger N, with `QJS_GC_STRESS=minor,every=M`.
+  time: for long tests, a larger N, with `QJS_GC_STRESS=minor,every=M`. With any
+  N a collection panics at a reference to where no object begins, as with
+  poison. Stress poisons: to leave dead objects as they were, which shows a word
+  whose tracer asks an object's kind first, set a large N and
+  `QJS_GC_STEPS=every=1,objects=5000,hold=4,nursery=64`.
 
 A regression test for a heap bug gives its runtime alone the checks
 (`Config{test: &testConfig{heapChecks: &heap.Checks{Stress: heap.StressMajor}}}`,

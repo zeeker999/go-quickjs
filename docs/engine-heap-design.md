@@ -3087,7 +3087,11 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    bindings it lists (`listUnboundThis`), and weak references but an ephemeron
    table's, whose lists `checkCachesListed` and `checkJITListed` check. The
    immortal objects are on pages that cannot be written. The heap lists its
-   objects one by one for it, as it does to poison them.
+   objects one by one for it, as it does to poison them, and one that does looks
+   up each reference a collection visits (`CheckRef`): where no object begins, it
+   panics. Without poison that finds a reference to a dead object which a tracer
+   passes over once the object is overwritten, because it asks its kind first. With a
+   large N there is this check and hardly any look.
    `TestUnrememberedIsFound`, `TestPlantedStoresAreFound` and
    `TestJITPlantedStoresAreFound` take the barrier from a store of each kind,
    `TestLayoutsAreTold` and `TestJITLayoutsAreTold` from each way of giving an

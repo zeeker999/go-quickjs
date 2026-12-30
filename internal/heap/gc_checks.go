@@ -34,7 +34,9 @@ type Checks struct {
 	// with a look at every old object, record and traced reference for a young
 	// one that no barrier told of, whether or not something else keeps it
 	// alive (Unremembered). Only a heap made with it, or with Poison or
-	// Stress, knows its objects one by one, as that needs.
+	// Stress, knows its objects one by one, as that needs. One that does fails at
+	// a reference to where no object begins as it is marked (CheckRef): with this
+	// alone, and N large, though what died is as it was.
 	Remembered int
 	// VerifyHeap checks heap invariants after every collection.
 	VerifyHeap bool
@@ -325,12 +327,13 @@ func (s *refSet) bytes() uint64 {
 	return n
 }
 
-// CheckRef says what is wrong with ref, of a heap that poisons what dies: an
-// object a collection has freed, or an address at which none begins, which a
-// word that is no reference comes to where a map or a slot says it is one.
-// Of any other heap it knows nothing, and finds nothing wrong.
+// CheckRef says what is wrong with ref, of a heap that knows its objects one by
+// one (lists), whether or not it poisons what dies: an object a collection has
+// freed, or an address at which none begins, which a word that is no reference
+// comes to where a map or a slot says it is one. Of any other heap it knows
+// nothing, and finds nothing wrong.
 func (h *Heap) CheckRef(ref Ref) error {
-	if !h.poisons() || ref == RefNull {
+	if !h.lists() || ref == RefNull {
 		return nil
 	}
 	s := &h.spans
