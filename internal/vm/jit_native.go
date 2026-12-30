@@ -5480,8 +5480,9 @@ made:
 	// Pin v, callee, this, and first across post-call learning and pool
 	// refills (e.g. jitRegGenMakeSeen -> jitRefillPool -> jitFillGens), which
 	// can trigger a collection before v is published into *jitGoKept(ctx).
+	// The scope is closed by hand at each return: a function of so many
+	// has Go keep its defers in a list, which took 50 instructions a call.
 	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
 	r.heap.PinValue(v.HeapValue())
 	r.heap.PinValue(callee.HeapValue())
 	r.heap.PinValue(this.HeapValue())
@@ -5542,13 +5543,16 @@ made:
 		r.jitRegForEachSeen(f, run.e, rpc, callee, this, first, argc)
 	}
 	if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
+		r.heap.CloseHandleScope(sc)
 		return false
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(run, err)}
+		r.heap.CloseHandleScope(sc)
 		return false
 	}
 	*jitGoKept(ctx) = v
+	r.heap.CloseHandleScope(sc)
 	return true
 }
 
