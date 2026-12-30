@@ -98,14 +98,23 @@ func TestJITGetterLeafRefuses(t *testing.T) {
 					}
 				}
 			}
-			// The last reads alone, as the rest of the script calls leaves too. How
-			// many of them the interpreter makes is by when its code is judged to
-			// pay.
-			fast := r.jit.leafFast
-			for i := 0; i < 100 && c.leaf != "refuses" && r.jit.leafFast == fast; i++ {
+			// The last reads alone, as the rest of the script calls leaves too:
+			// nearly all of a run's, but where the code was judged slow, as
+			// collections forced within it have it, and the interpreter makes
+			// some.
+			fast, least := uint64(0), uint64(2900)
+			for i := 0; i < 100 && c.leaf != "refuses" && fast < least; i++ {
+				at := r.jit.leafFast
 				stressRun(t, r, "read(o, 3000)")
+				fast = max(fast, r.jit.leafFast-at)
+				if r.jit.slowJudged != ([2]uint64{}) {
+					least = 1
+				}
 			}
-			if fast = r.jit.leafFast - fast; fast != 0 != (c.leaf == "answers") || r.jit.leafRefused != 0 != (c.leaf == "refuses") {
+			if c.leaf != "answers" {
+				least = 0
+			}
+			if fast < least || least == 0 && fast != 0 || r.jit.leafRefused != 0 != (c.leaf == "refuses") {
 				t.Errorf("the leaf %s: it answered %d reads in native code, and leaves refused %d times", c.leaf, fast, r.jit.leafRefused)
 			}
 		})
