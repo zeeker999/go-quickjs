@@ -502,8 +502,7 @@ func (g *nativeGen) objBarrier(objPtr, objRef, val, tmp Reg, done Label) {
 	a := g.a
 	slow := a.NewLabel()
 	a.TestMem8(objPtr, offHdrFlags, heapFlagLogged)
-	a.Jcc(CondNE, done)
-	a.Jmp(slow)
+	a.Jcc(CondE, slow)
 	g.late = append(g.late, func() {
 		a.Bind(slow)
 		a.Op(Cmp, val, R10, true)
@@ -536,21 +535,57 @@ func (g *nativeGen) layoutBarrier(objPtr, objRef Reg, done Label) {
 	})
 }
 
-// propBarrier runs the StickyImmix property write barrier on objPtr after
-// storing val into property slot idx (uint32). Handles both inline/uncarded
-// objects and >512-slot carded PropStores (Valn == 255). Computes objRef
-// lazily in the cold paths so the hot path avoids cage-base arithmetic.
+// propBarrier is the barrier of a store to a property: val stored at idx of
+// objPtr's values. Clobbers tmp, and every scratch register where Go is told.
+// It goes on after it, done bound there. The common store is of a number, or
+// of a pointer to an object already told of: that one is out of line, so that
+// a number's falls through.
 func (g *nativeGen) propBarrier(objPtr, idx, val, tmp Reg, done Label) {
+	g.propBarrierTo(objPtr, idx, val, tmp, done, func() { g.a.Jmp(done) })
+}
+
+// propStored is propBarrier and the next instruction after it, which a
+// pointer's store goes to with no jump back.
+func (g *nativeGen) propStored(objPtr, idx, val, tmp Reg) {
+	done := g.a.NewLabel()
+	g.propBarrierTo(objPtr, idx, val, tmp, done, g.next)
+	g.a.Bind(done)
+	g.next()
+}
+
+// propStoredPtr is propStored of a val known to be no number.
+func (g *nativeGen) propStoredPtr(objPtr, idx, val, tmp Reg) {
+	done := g.a.NewLabel()
+	g.propBarrierPtr(objPtr, idx, val, tmp, done, g.next)
+	g.outOfLine(func() {
+		g.a.Bind(done)
+		g.next()
+	})
+}
+
+// propBarrierTo is propBarrier with what follows a pointer's store that tells
+// Go nothing.
+func (g *nativeGen) propBarrierTo(objPtr, idx, val, tmp Reg, done Label, on func()) {
+	a := g.a
+	ptr := a.NewLabel()
+	a.Op(Cmp, val, R10, true)
+	a.Jcc(CondAE, ptr)
+	g.late = append(g.late, func() {
+		a.Bind(ptr)
+		g.propBarrierPtr(objPtr, idx, val, tmp, done, on)
+	})
+}
+
+// propBarrierPtr is propBarrierTo's part for a val that is no number.
+func (g *nativeGen) propBarrierPtr(objPtr, idx, val, tmp Reg, done Label, on func()) {
 	a := g.a
 	slow, ool := a.NewLabel(), a.NewLabel()
-	a.Op(Cmp, val, R10, true)
-	a.Jcc(CondB, done)
 	a.LoadU8(tmp, objPtr, offObjValn)
 	a.OpImm(Cmp, tmp, 255, false)
 	a.Jcc(CondE, ool)
 	a.TestMem8(objPtr, offHdrFlags, heapFlagLogged)
-	a.Jcc(CondNE, done)
-	a.Jmp(slow)
+	a.Jcc(CondE, slow)
+	on()
 	g.late = append(g.late, func() {
 		a.Bind(slow)
 		a.MovRR(tmp, val)
@@ -601,8 +636,7 @@ func (g *nativeGen) elemBarrier(storePtr, storeRef, idx, val, tmp Reg, done Labe
 	a.TestMem8(storePtr, offHdrFlags, heapFlagCarded)
 	a.Jcc(CondNE, carded)
 	a.TestMem8(storePtr, offHdrFlags, heapFlagLogged)
-	a.Jcc(CondNE, done)
-	a.Jmp(slow)
+	a.Jcc(CondE, slow)
 	g.late = append(g.late, func() {
 		a.Bind(slow)
 		g.callRememberObj(storeRef, done)
@@ -644,20 +678,19 @@ func (g *nativeGen) site(dst Reg) {
 	a.Op(Add, dst, R15, true)
 }
 
-// ownSlot checks objPtr's shape recordID against site RCX's ownShape.recordID
-// and puts the property slot address in slotDst, or jumps to miss.
-// Uses R8, R9 as scratch. A site which remembers none has the number 0, which is
-// no object's: one without a layout has heap.NoLayout's.
-func (g *nativeGen) ownSlot(slotDst, objPtr Reg, miss Label) {
+// ownSlot puts in slotDst the address of the own property that site RCX names,
+// of the object whose reference is in ref, which is lost, where the object has
+// the site's layout, and goes to miss where not. R9 is scratch.
+func (g *nativeGen) ownSlot(slotDst, ref Reg, miss Label) {
 	a := g.a
-	a.LoadU32(R8, objPtr, offHdrAux32)
-	a.CmpMem(R8, RCX, offPCOwnShapeID, false)
-	a.Jcc(CondNE, miss)
-	a.LoadU32(R8, objPtr, offObjVals)
-	a.LoadS32(R9, RCX, offPCIdx)
 	base := g.cage(slotDst)
-	a.Op(Add, R8, R9, true)
-	a.LeaIdx(slotDst, base, R8, 8, 0)
+	a.LoadU32IdxScaled(R9, base, ref, 3, offHdrAux32)
+	a.CmpMem(R9, RCX, offPCOwnShapeID, false)
+	a.Jcc(CondNE, miss)
+	a.LoadU32IdxScaled(ref, base, ref, 3, offObjVals)
+	a.LoadS32(R9, RCX, offPCIdx)
+	a.Op(Add, ref, R9, true)
+	a.LeaIdx(slotDst, base, ref, 8, 0)
 }
 
 // readSlot resolves a property read at site RCX on objPtr (RSI), putting the

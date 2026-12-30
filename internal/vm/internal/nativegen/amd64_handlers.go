@@ -68,26 +68,26 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.exitStub()
 	}
 
-	// siteSlot resolves the cached global binding's value slot pointer into RCX,
-	// owner object ptr in RSI, prop idx in R8, for a site whose epoch is the
-	// global one: it was filled with a binding the object has, and since then
-	// that object's table has only been appended to (regNoteGlobal). A cache
-	// that a collection has emptied names no object, and exits.
-	siteSlot := func() {
+	// siteSlot resolves the cached global binding's value slot into RSI, a
+	// reference to scale from the base it returns (cage), with the owner
+	// object's reference in R9 and the property's index in R8, for a site whose
+	// epoch is the global one: it was filled with a binding the object has, and
+	// since then that object's table has only been appended to (regNoteGlobal).
+	// A cache that a collection has emptied names no object, and exits.
+	siteSlot := func() Reg {
 		g.site(RCX)
 		a.LoadU32(R9, RCX, offPCP1)
 		a.Op(Test, R9, R9, false)
 		a.Jcc(CondE, g.exit)
 		a.LoadS32(R8, RCX, offPCIdx)
 		base := g.cage(RCX)
-		a.LeaIdx(RSI, base, R9, 8, 0)
-		a.LoadU32(R9, RSI, offObjVals)
-		a.Op(Add, R9, R8, true)
-		a.LeaIdx(RCX, base, R9, 8, 0)
+		a.LoadU32IdxScaled(RSI, base, R9, 3, offObjVals)
+		a.Op(Add, RSI, R8, true)
+		return base
 	}
-	// globalSlot validates global epoch for site C and puts slot ptr in RCX,
-	// owner object ptr in RSI, prop idx in R8.
-	globalSlot := func(constCheck Label) {
+	// globalSlot validates the global epoch for site C and resolves its slot as
+	// siteSlot does.
+	globalSlot := func(constCheck Label) Reg {
 		a.MovRR(RCX, RAX)
 		a.ShiftImm(Shr, RCX, 48, true)
 		a.Load(R8, RDI, ncCC)
@@ -105,7 +105,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		} else {
 			a.Jcc(CondNE, g.exit)
 		}
-		siteSlot()
+		return siteSlot()
 	}
 
 	h(bytecode.RNop, func() { g.next() })
@@ -123,8 +123,8 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.storeRegA(R9)
 	})
 	h(bytecode.RGetGlobal, func() {
-		globalSlot(0)
-		a.Load(R9, RCX, 0)
+		base := globalSlot(0)
+		a.LoadIdx(R9, base, RSI, 8, 0)
 		g.storeRegA(R9)
 	})
 	h(bytecode.RLoadInt, func() {
@@ -162,26 +162,33 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	h(bytecode.RSetGlobal, func() {
 		// Written; or, of a constant binding whose epoch the site negated
 		// (closureCode.regEpochs), compared bit-for-bit as rhSetGlobal does.
-		done, same := a.NewLabel(), a.NewLabel()
+		same := a.NewLabel()
 		g.late = append(g.late, func() {
 			a.Bind(same)
 			a.Op(Add, RCX, RSI, true)
 			a.Jcc(CondNE, g.exit)
-			siteSlot()
-			a.Load(R9, RCX, 0)
+			base := siteSlot()
+			a.LoadIdx(R9, base, RSI, 8, 0)
 			g.decA(RDX)
 			a.LoadIdx(RSI, R12, RDX, 1, 0)
 			a.Op(Cmp, R9, RSI, true)
 			a.Jcc(CondNE, g.exit)
 			g.next()
 		})
-		globalSlot(same)
+		base := globalSlot(same)
 		g.decA(RDX)
-		a.LoadIdx(R9, R12, RDX, 1, 0)
-		a.Store(RCX, 0, R9)
-		g.propBarrier(RSI, R8, R9, RCX, done)
-		a.Bind(done)
+		a.LoadIdx(RAX, R12, RDX, 1, 0)
+		a.StoreIdx(base, RSI, 8, 0, RAX)
+		ptr := a.NewLabel()
+		a.Op(Cmp, RAX, R10, true)
+		a.Jcc(CondAE, ptr)
 		g.next()
+		g.late = append(g.late, func() {
+			a.Bind(ptr)
+			a.LeaIdx(RSI, base, R9, 8, 0)
+			a.MovRR(R9, RAX)
+			g.propStoredPtr(RSI, R8, R9, RCX)
+		})
 	})
 	for _, imm := range []bool{false, true} {
 		op := bytecode.RAddProp
@@ -190,7 +197,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		}
 		h(op, func() {
 			g.decA(RDX)
-			g.object(RSI, R8, RDX, R9)
+			g.objectRef(R8, RDX, R9, g.exit)
 			if imm {
 				g.immSB(R9)
 				a.Cvtsi2sd(1, R9, true)
@@ -199,7 +206,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 				g.num(1, RDX)
 			}
 			g.site(RCX)
-			g.ownSlot(RDX, RSI, g.exit)
+			g.ownSlot(RDX, R8, g.exit)
 			g.numAt(0, RDX, 0, g.exit)
 			a.SSEOp(AddSD, 0, 1)
 			g.canon(0)
@@ -508,30 +515,50 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	h(bytecode.RGetProp, getProp)
 	h(bytecode.RGetMethod, getProp)
 	h(bytecode.RSetProp, func() {
-		poly, ownStore, add, trans, length, mega, store, indexed, deep, done :=
+		poly, ownStore, add, trans, length, mega, store, indexed, deep :=
 			a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
 			a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
-			a.NewLabel(), a.NewLabel()
+			a.NewLabel()
+		// The object is read and written by its reference, scaled, as a met
+		// property's read does it (readSlotOr): its address is made for a
+		// pointer's barrier and past a miss alone.
+		ptr, miss := a.NewLabel(), a.NewLabel()
 		g.decA(RDX)
-		g.object(RSI, R8, RDX, R9)
+		g.objectRef(R8, RDX, R9, g.exit)
 		g.decB(RDX)
-		a.Op(Add, RDX, R12, true) // &regs[B] stays in RDX for poly/add/length/mega
 		g.site(RCX)
-		a.LoadU32(R8, RSI, offHdrAux32)
-		a.CmpMem(R8, RCX, offPCOwnShapeID, false)
-		a.Jcc(CondNE, add)
-		a.Bind(ownStore)
-		a.Load(R9, RDX, 0)
-		a.LoadU32(RAX, RSI, offObjVals)
-		a.LoadS32(R8, RCX, offPCIdx)
-		base := g.cage(RCX)
-		a.LeaIdx(RDX, base, RAX, 8, 0)
-		a.StoreIdx(RDX, R8, 8, 0, R9)
-		g.propBarrier(RSI, R8, R9, RCX, done)
-		a.Bind(done)
+		base := g.cage(RSI)
+		a.LoadU32IdxScaled(RAX, base, R8, 3, offHdrAux32)
+		a.CmpMem(RAX, RCX, offPCOwnShapeID, false)
+		a.Jcc(CondNE, miss)
+		a.LoadIdx(R9, R12, RDX, 1, 0)
+		a.LoadU32IdxScaled(RAX, base, R8, 3, offObjVals)
+		a.LoadS32(RDX, RCX, offPCIdx)
+		a.Op(Add, RAX, RDX, true)
+		a.StoreIdx(base, RAX, 8, 0, R9)
+		a.Op(Cmp, R9, R10, true)
+		a.Jcc(CondAE, ptr)
 		g.next()
 		g.noteMegaEntry(mega)
 		g.late = append(g.late, func() {
+			a.Bind(ptr)
+			a.LeaIdx(RSI, base, R8, 8, 0)
+			a.MovRR(R8, RDX)
+			g.propStoredPtr(RSI, R8, R9, RCX)
+			a.Bind(ownStore)
+			a.Load(R9, RDX, 0)
+			a.LoadU32(RAX, RSI, offObjVals)
+			a.LoadS32(R8, RCX, offPCIdx)
+			a.LeaIdx(RDX, g.cage(RCX), RAX, 8, 0)
+			a.StoreIdx(RDX, R8, 8, 0, R9)
+			g.propStored(RSI, R8, R9, RCX)
+			a.Bind(miss)
+			// The layout's number in R8, &regs[B] in RDX and the instruction
+			// for what follows.
+			a.LeaIdx(RSI, base, R8, 8, 0)
+			a.MovRR(R8, RAX)
+			a.Load(RAX, RBX, 0)
+			a.Op(Add, RDX, R12, true)
 			a.Bind(add)
 			a.LoadU32(R9, RCX, offPCShapeID)
 			a.Op(Cmp, R8, R9, false)
@@ -1270,16 +1297,13 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.storeRegA(R9)
 	})
 	h(bytecode.RSetPrivate, func() {
-		done := a.NewLabel()
 		g.decA(RSI)
 		g.object(RSI, R8, RSI, R9)
 		privateSlot()
 		g.decB(RDX)
 		a.LoadIdx(R9, R12, RDX, 1, 0)
 		a.Store(RCX, 0, R9)
-		g.propBarrier(RSI, R8, R9, RCX, done)
-		a.Bind(done)
-		g.next()
+		g.propStored(RSI, R8, R9, RCX)
 	})
 	h(bytecode.RYield, func() {
 		g.genYield()
