@@ -542,6 +542,11 @@ of every variable live over one whether it is rooted
 (docs/engine-heap-design.md, "What Go's memory holds"). Its test holds the list
 empty, plain and with the JIT.
 
+It runs go once for what it reads, in the module's root and with the flag spelled
+`-m=1`: the build cache has the answer for the next run, with files' names relative
+to where go first ran, so that a build of one's own with `-m`, made elsewhere, must
+not be what answers. Its tests read each set of tags once between them (`loaded`).
+
 `-outside` checks the packages that use package vm instead, read together with
 it: the public package, `stdlib`, `wasm/wasmjs`, `inspector` and `cmd/qjs`. A call
 of the host's code there -- a function or an interface it gave, a value printed

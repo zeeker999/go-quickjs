@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/constant"
 	"go/types"
 	"maps"
@@ -13,6 +14,47 @@ import (
 	"sync"
 	"testing"
 )
+
+// loads has what loaded read, for all the package's tests: most of them ask about
+// package vm, whose types take seconds to check, and nothing a rule does changes
+// what was read.
+var loads struct {
+	sync.Mutex
+	of map[string]func() (*pkgInfo, error)
+	// vm is held by what may have to compile package vm, as nearly every load does:
+	// two go commands that need the same package at once both compile it.
+	vm [2]sync.Mutex // without and with the JIT
+}
+
+// loaded is loadAll of the package in dir and of those outside, each named from the
+// module's root, read once for each set of tags.
+func loaded(tags, dir string, outside ...string) (*pkgInfo, error) {
+	loads.Lock()
+	key := fmt.Sprint(tags, "|", dir, outside)
+	f := loads.of[key]
+	if f == nil {
+		f = sync.OnceValues(func() (*pkgInfo, error) {
+			from := func(d string) string { return filepath.Join("..", "..", "..", filepath.FromSlash(d)) }
+			dirs := make([]string, len(outside))
+			for i, d := range outside {
+				dirs[i] = from(d)
+			}
+			vm := &loads.vm[0]
+			if strings.Contains(tags, "quickjs_jit") {
+				vm = &loads.vm[1]
+			}
+			vm.Lock()
+			defer vm.Unlock()
+			return loadAll(from(dir), tags, dirs...)
+		})
+		if loads.of == nil {
+			loads.of = map[string]func() (*pkgInfo, error){}
+		}
+		loads.of[key] = f
+	}
+	loads.Unlock()
+	return f()
+}
 
 // TestNoReferenceHeldInGoMemory fails for each reference package vm's Go
 // code holds in Go's heap over a call that may collect the engine's, where
@@ -30,7 +72,7 @@ func TestNoReferenceHeldInGoMemory(t *testing.T) {
 	for _, tags := range []string{"", "quickjs_jit"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
-			p, err := load(filepath.Join("..", "..", "vm"), tags)
+			p, err := loaded(tags, "internal/vm")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,12 +91,7 @@ func TestNoReferenceHeldInGoMemory(t *testing.T) {
 }
 
 // around are the packages that use vm, which the check reads with it.
-func around() (dirs []string) {
-	for _, d := range []string{".", "stdlib", "wasm/wasmjs", "inspector", "cmd/qjs"} {
-		dirs = append(dirs, filepath.Join("..", "..", "..", filepath.FromSlash(d)))
-	}
-	return dirs
-}
+var around = []string{".", "stdlib", "wasm/wasmjs", "inspector", "cmd/qjs"}
 
 // TestNoReferenceHeldOutside is TestNoReferenceHeldInGoMemory of the packages
 // around package vm: the public one, the standard library, WebAssembly's
@@ -70,7 +107,7 @@ func TestNoReferenceHeldOutside(t *testing.T) {
 	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
-			p, err := loadAll(filepath.Join("..", "..", "vm"), tags, around()...)
+			p, err := loaded(tags, "internal/vm", around...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,7 +136,7 @@ func TestRulesName(t *testing.T) {
 		t.Skip("type-checks package vm and those that use it")
 	}
 	t.Parallel()
-	p, err := loadAll(filepath.Join("..", "..", "vm"), "quickjs_jit,quickjs_wasm", around()...)
+	p, err := loaded("quickjs_jit,quickjs_wasm", "internal/vm", around...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +288,7 @@ func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
 		} {
 			t.Run(c.dir+",tags="+c.tags, func(t *testing.T) {
 				t.Parallel()
-				p, err := load(filepath.Join("..", "..", "..", filepath.FromSlash(c.dir)), c.tags)
+				p, err := loaded(c.tags, c.dir)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -296,7 +333,7 @@ func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
 		for _, tags := range []string{"", "quickjs_jit"} {
 			t.Run("tags="+tags, func(t *testing.T) {
 				t.Parallel()
-				p, err := load(filepath.Join("..", "..", "vm"), tags)
+				p, err := loaded(tags, "internal/vm")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -440,7 +477,7 @@ func TestSharedFunctions(t *testing.T) {
 		for _, tags := range []string{"", "quickjs_jit"} {
 			t.Run("tags="+tags, func(t *testing.T) {
 				t.Parallel()
-				p, err := load(filepath.Join("..", "..", "vm"), tags)
+				p, err := loaded(tags, "internal/vm")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -554,7 +591,7 @@ func TestViewsStayOnTheStack(t *testing.T) {
 	t.Parallel()
 	used := map[string]bool{}
 	for _, tags := range []string{"", "quickjs_jit"} {
-		p, err := load(filepath.Join("..", "..", "vm"), tags)
+		p, err := loaded(tags, "internal/vm")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -624,7 +661,7 @@ func TestInnerReferences(t *testing.T) {
 	for _, c := range []struct{ dir, tags string }{
 		{"internal/heap", ""}, {"internal/vm", ""}, {"internal/vm", "quickjs_jit"}, {"wasm/wasmjs", "quickjs_wasm"}, {"inspector", ""}, {".", ""},
 	} {
-		p, err := load(filepath.Join("..", "..", "..", filepath.FromSlash(c.dir)), c.tags)
+		p, err := loaded(c.tags, c.dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -673,7 +710,7 @@ func TestRecordNumbers(t *testing.T) {
 	}
 	t.Parallel()
 	for _, tags := range []string{"", "quickjs_jit"} {
-		p, err := load(filepath.Join("..", "..", "vm"), tags)
+		p, err := loaded(tags, "internal/vm")
 		if err != nil {
 			t.Fatal(err)
 		}
