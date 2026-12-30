@@ -1854,6 +1854,21 @@ the `TraceRecord` of a record only if the record is touched. So:
    (`settleAwaitState`), and what one payload reaches through another is the
    other's to tell of.
 
+**What a larger table replaces** lies dead until the next major collection, and a word
+left on the goroutine's stack may still lead to it, so that it must name nothing that a
+minor collection frees. Of a young value stored into it just before, it is enough that
+the store was told of as the table's own: the minor collection then keeps the value.
+
+| Replaced | Its stores are told of as | What the old one keeps |
+|---|---|---|
+| a table of properties | the object's | nothing: `ObjReserveProps` leaves it empty (`TestTableThatWasLeftIsEmpty`), and clears the slots inside the object that it moves |
+| an array's elements | the store's own (`ElementBarrier`) | its values, which live as long as it does |
+| a store that arrays share | none: it is not written | the same |
+| a `Map`'s or `Set`'s entries | the store's own | the same |
+| a weak table | the table's own | the same, of the pairs whose key lives; those of a dead key are cleared, since a table that was written is looked at |
+| a record of a few index keys (`KindRecordWord`) | the record's own (`putRecordVal`) | the same |
+| index keys in order, a generator's frame, a string builder's parts, any payload | the object's | nothing the collector comes to: it is on Go's heap, and a collection reads the payload there is |
+
 `internal/cmd/rootcheck -barriers` finds a write that is told of nowhere, too
 late or only under a condition of the barrier's own, with the fields taken from the tracers themselves
 ([tools.md](tools.md#rootcheck)). `TestEveryPayloadWriteTellsABarrier` holds
