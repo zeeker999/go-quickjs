@@ -342,19 +342,52 @@ var nativeBLPropFn func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int
 
 // Each of these three has the back-edge budget its code left in the context,
 // where the code reads it again after the call: the runtime's is set to it
-// before what may run script or allocate, and it to the runtime's after, so
-// that the back edges of the script are counted, and a check made due
+// before what may run script or allocate (budgetTaken), and it to the runtime's
+// after (budgetGiven), so that the back edges of the script are counted, and a check made due
 // meanwhile -- a collection's (collectSoon) -- comes at the code's next back
 // edge. Left apart, the check was lost, until the budget ran out, and the
-// clock (edgeClock) went back by what the check had cut.
+// clock (edgeClock) went back by what the check had cut. The build with
+// quickjs_verify panics there (codeBudget).
 func init() {
-	nativeBLBigFn = nativeBLBig
+	nativeBLBigFn = blCalled(nativeBLBig)
 	blLayout.BLBigFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLBigFn)))
-	nativeBLCompareFn = nativeBLCompare
+	nativeBLCompareFn = blCalled(nativeBLCompare)
 	blLayout.BLCompareFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLCompareFn)))
-	nativeBLPropFn = nativeBLProp
+	nativeBLPropFn = blCalled(nativeBLProp)
 	blLayout.BLPropFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLPropFn)))
 	blRoutinesUse()
+}
+
+// budgetTaken has the runtime count the back edges, in place of the baseline code that
+// called Go with ctx, and budgetGiven has the code count them again.
+func (r *Runtime) budgetTaken(ctx *nativeCtx) {
+	r.backEdges = int(ctx.budget)
+	if verifyWindows {
+		r.codeBudget = false
+	}
+}
+
+func (r *Runtime) budgetGiven(ctx *nativeCtx) {
+	ctx.budget = int64(r.backEdges)
+	if verifyWindows {
+		r.codeBudget = true
+	}
+}
+
+// blCalled is f, a function that baseline code calls and that is to take the
+// budget from it before what may set it. In the build with quickjs_verify it notes
+// that the code has the budget when f begins.
+func blCalled(f func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int) func(*[1 << 16]Value, bytecode.RInstr, int, *nativeCtx) int {
+	if !verifyWindows {
+		return f
+	}
+	return func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) int {
+		r := ctx.st.r
+		r.codeBudget = true
+		n := f(regs, w, pc, ctx)
+		r.codeBudget = false
+		return n
+	}
 }
 
 // nativeBLProp is get_prop or set_prop at a site that has given up its
@@ -381,7 +414,7 @@ func nativeBLProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCt
 		r.jit.blGoProps++
 	}
 	var err error
-	r.backEdges = int(ctx.budget)
+	r.budgetTaken(ctx)
 	if w.Op() == bytecode.RSetProp {
 		err = r.regSetProp(st.cl, st.c, w, regs[w.A()], regs[w.B()])
 	} else {
@@ -390,7 +423,7 @@ func nativeBLProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCt
 			regs[w.A()] = v
 		}
 	}
-	ctx.budget = int64(r.backEdges)
+	r.budgetGiven(ctx)
 	if err != nil {
 		st.pend, st.pendJump, st.pendPC = err, false, pc
 		return 3
@@ -455,9 +488,9 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))
 		}
 	}
-	r.backEdges = int(ctx.budget)
+	r.budgetTaken(ctx)
 	res, err := r.regCompare(k.op, a, b)
-	ctx.budget = int64(r.backEdges)
+	r.budgetGiven(ctx)
 	if err != nil {
 		st.pend, st.pendJump, st.pendPC = err, false, pc
 		return 3
@@ -540,7 +573,7 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	}
 	// Each allocates, and what the heap then asks for sets the budget
 	// (collectSoon), which the code has in a register.
-	r.backEdges = int(ctx.budget)
+	r.budgetTaken(ctx)
 	v, word := pureBigArith[struct{}](r, op, a, b)
 	var err error
 	if !word {
@@ -553,7 +586,7 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 			v, err = r.bigOp(op, a, b)
 		}
 	}
-	ctx.budget = int64(r.backEdges)
+	r.budgetGiven(ctx)
 	if err != nil {
 		return 0
 	}
