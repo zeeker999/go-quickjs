@@ -696,6 +696,10 @@ func (t *slotTable) all(f func(Atom, int32)) {
 	}
 }
 
+// add puts key at i. It alone writes the index (del takes a name out), and writes
+// slots and recent together: find believes recent that a name is absent, and the
+// baseline code's store takes one for absent that is not at the place recent says,
+// and adds it, a second time if slots knew of it elsewhere.
 func (x *propIndex) add(key Atom, i int32) {
 	x.slots.set(key, i)
 	x.recent[key&15] = recentKey{key, i}

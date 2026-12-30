@@ -2985,11 +2985,40 @@ func (r *Runtime) checkShape(o Object) {
 				panic("index disagrees with table")
 			}
 		}
+		// An own index names keys of the table alone. One borrowed from a shared
+		// layout names what the object has deleted since as well: find compares the
+		// key at the place and looks whether it is deleted, and an addition makes the
+		// object an index of its own.
+		own := s.unique && !s.borrowed
 		x.slots.all(func(key Atom, j int32) {
 			if j < s.n && keys[j].key != key && keys[j].flags&propDeleted == 0 {
 				panic("index names another key in the table")
 			}
+			if own && (j >= s.n || keys[j].key != key || keys[j].flags&propDeleted != 0) {
+				panic("an own index names a key that is not in the table")
+			}
 		})
+		// The keys asked for last: what is said of a name the index has is its place,
+		// never that it is absent nor another place. find believes the first unseen,
+		// and compiled stores the second too: they take a name they do not meet at
+		// the place said for one to be added, and do not ask the index. One deleted
+		// since still has its place there, where the names are compared, and one that
+		// was not there has none. That is no name anyone keeps: the next to have its
+		// number is not in the table either until it is added, which writes it here.
+		//
+		// A name has one entry, by its last bits. The others begin as the empty
+		// string's at 0, whose own is the first, and no lookup reads them as such.
+		for i, c := range x.recent {
+			if int(c.key&15) != i {
+				if c != (recentKey{}) {
+					panic("a key asked for last is where no lookup reads it")
+				}
+				continue
+			}
+			if j, ok := x.slots.get(c.key); ok && j != c.idx {
+				panic("index disagrees with the keys asked for last")
+			}
+		}
 	}
 	if s.unique || s.loose {
 		return
