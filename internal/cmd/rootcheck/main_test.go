@@ -467,7 +467,7 @@ func TestNativeCodesPools(t *testing.T) {
 
 // TestSharedFunctions holds what the functions of a template share to its
 // rules: written by no function but those that vmShareRules names, and its
-// address compared to tell one function from another by none.
+// address told one function from another by, compared or a map's key, by none.
 func TestSharedFunctions(t *testing.T) {
 	t.Parallel()
 	r, used := vmShareRules(), map[string]bool{}
@@ -494,7 +494,7 @@ func TestSharedFunctions(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() {
-		for _, m := range []map[string]string{r.writes, r.compares} {
+		for _, m := range []map[string]string{r.writes, r.compares, r.keys} {
 			for f, why := range m {
 				if !used[f] {
 					t.Errorf("%s needs no exception (%s)", f, why)
@@ -525,7 +525,8 @@ func TestSharesSample(t *testing.T) {
 	}
 	found, used := checkShares(p, shareRules{
 		data: set("data", "extra"), ids: set("data", "closure"), setters: set("setHome"), owns: set("Runtime.own"),
-		writes: map[string]string{"plan": "a sample's"}, compares: map[string]string{},
+		writes: map[string]string{"plan": "a sample's"}, compares: map[string]string{"known": "a sample's"},
+		keys: map[string]string{"tables.known": "a sample's"},
 	})
 	for _, f := range found {
 		got = append(got, strconv.Itoa(p.fset.Position(f.pos).Line))
@@ -536,8 +537,10 @@ func TestSharesSample(t *testing.T) {
 			t.Log(f.String(p))
 		}
 	}
-	if !used["plan"] {
-		t.Error("the exception is not needed")
+	for _, f := range []string{"plan", "known", "tables.known"} {
+		if !used[f] {
+			t.Errorf("the exception %s is not needed", f)
+		}
 	}
 }
 
