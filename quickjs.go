@@ -1105,6 +1105,9 @@ func init() {
 	hostaccess.FunctionBody = func(paramsEnd int) any {
 		return CompileOption(func(c *compileConfig) { c.functionBody, c.paramsEnd = true, paramsEnd })
 	}
+	hostaccess.ScriptsText = func() any {
+		return CompileOption(func(c *compileConfig) { c.own, c.scriptsText = true, true })
+	}
 }
 
 // evalIn runs a script in a realm, or in the runtime's own when re is nil, and
@@ -1313,7 +1316,7 @@ func compileScript(src, name string, c compileConfig, nodeQuirks, debug bool) (*
 	}
 	fn, err := compiler.Compile(prog, compiler.Options{
 		Source: name, Text: src, NodeQuirks: nodeQuirks, Debug: debug,
-		LineOffset: c.line, ColumnOffset: c.column, Own: c.own, HostText: c.own, Uncalled: c.uncalled,
+		LineOffset: c.line, ColumnOffset: c.column, Own: c.own, HostText: c.own && !c.scriptsText, Uncalled: c.uncalled,
 	})
 	if err != nil {
 		return nil, newSyntaxError(err, name, c.line, c.column)

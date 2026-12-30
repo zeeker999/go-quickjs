@@ -3305,7 +3305,8 @@ the next safepoint makes.
   where the script gave it, and not where the host had it evaluated
   (`HostText`): the host has it anyhow, may give one text to many runtimes, and no
   script can make it grow. A module's counts, though a host's loader gives it,
-  since a script can import one file under ever new names. The syntax trees of
+  since a script can import one file under ever new names; so does what node:vm
+  is given and what `qjs`'s `require` reads (`hostaccess.ScriptsText`). The syntax trees of
   functions not called yet do not count in code the host had evaluated: they go
   after some of Go's cycles (`regcomp.ASTAge`), and no script can make them grow.
   `Function.Kept` says what a function takes, and

@@ -63,8 +63,8 @@ type compileConfig struct {
 	functionBody bool
 	paramsEnd    int
 	// own says that one runtime alone is to run the code, whose text the host
-	// gave.
-	own bool
+	// gave but where scriptsText is set (hostaccess.ScriptsText).
+	own, scriptsText bool
 	// uncalled is the Runtime's.
 	uncalled regcomp.Uncalled
 }
