@@ -1394,3 +1394,40 @@ func TestAskNamesItsOwn(t *testing.T) {
 		}
 	}
 }
+
+// Between two turns a step is due once four times as long has passed as the last took.
+// That is asked several times a turn, and of the clock once.
+func TestStepDueLooksOnceATurnAtTheClock(t *testing.T) {
+	t.Parallel()
+	now, reads := time.Duration(0), 0
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { reads++; return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	h.PinValue(ObjectValue(stepsArray(t, h, KindValueArray, 10)))
+	h.minorOnly()
+	h.openMark()
+	if !h.stepDue() {
+		t.Error("no step is due at the turn after the mark was opened")
+	}
+	h.steps.took, h.steps.ended, reads = time.Millisecond, now, 0
+	for turn := 1; turn <= 40; turn++ {
+		now += 100 * time.Microsecond
+		h.Polled()
+		for range 3 {
+			if due := h.stepDue(); due != (turn == 40) {
+				t.Fatalf("after %d turns of 0.1 ms a step is due: %v", turn, due)
+			}
+		}
+		if turn < 40 && reads != turn {
+			t.Fatalf("%d looks at the clock in %d turns", reads, turn)
+		}
+	}
+	h.steps.ended = now // a step in the same turn, after which it is asked anew
+	reads = 0
+	if h.stepDue() || reads != 1 {
+		t.Errorf("a step is due right after one, or the clock was not asked: %d looks", reads)
+	}
+}

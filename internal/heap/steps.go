@@ -81,6 +81,8 @@ type stepMark struct {
 	goLive               uint64        // what Go's last cycle before it was opened had found alive
 	began, ended         time.Duration // the last minor collection with a step after it, by stepNow
 	took                 time.Duration // and how long the two took
+	noOf                 time.Duration // ended, as stepDue last said no by the clock
+	noTurn               uint32        // and the turn that was in (Heap.turns)
 	spent                time.Duration // in steps, which marked
 	again                time.Duration // of spent, in reading roots and the stack once more, which a mark at a stroke does not
 	before, round        time.Duration // spent once the roots were last read, and what marking took in the round before that
@@ -287,7 +289,7 @@ func (h *Heap) openMark() {
 	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
 	m.kept, m.anew, m.late, m.promoted, m.grown = 0, 0, 0, 0, 0
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
-	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
+	m.took, m.noOf, m.goLive = 0, -1, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
 	// Of what the heap has grown by since the last major collection half is
 	// thought to be alive.
@@ -801,9 +803,25 @@ func (h *Heap) notCounted(start time.Duration) { h.steps.checking += h.spanNow()
 // or a cycle of Go's has run that found much more alive (AfterGoCycle). A mark that
 // CollectIdle opened goes on by that: a host that calls often and allocates little is
 // not to make its steps, nor its end.
+//
+// It is asked several times a turn, some of which are hardly longer than a look at the
+// clock: the first no holds for the turn, unless a step is made in it.
 func (h *Heap) stepDue() bool {
 	m := &h.steps
-	return m.on && !m.byIdle && h.cfg.Steps.Every == 0 && (m.cycled || h.stepNow()-m.ended >= 4*m.took)
+	if !m.on || m.byIdle || h.cfg.Steps.Every != 0 {
+		return false
+	}
+	if m.cycled {
+		return true
+	}
+	if m.noTurn == h.turns && m.noOf == m.ended {
+		return false
+	}
+	if h.stepNow()-m.ended >= 4*m.took {
+		return true
+	}
+	m.noTurn, m.noOf = h.turns, m.ended
+	return false
 }
 
 // openedFor has a major collection that is due, but which nobody waits for, be
