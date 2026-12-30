@@ -18646,7 +18646,9 @@ type frameCall struct {
 // writes them, for the call of Go to find the frames the call is made from
 // by (the VM's jitGoFrameCall). Without it, Go had read the word as the
 // last call the run's levels made left it: every level runs in the run's
-// context, and a callee's call had written it over.
+// context, and a callee's call had written it over. The registers the call
+// saves, which the state reads in their slots, it stores first: most ways to
+// the call of Go leave the native one before it has.
 func (c *compiler) frameCallOut(v *ssa.Value) {
 	for _, fc := range c.frameCalls {
 		if fc.v == v {
@@ -18654,6 +18656,7 @@ func (c *compiler) frameCallOut(v *ssa.Value) {
 			if fc.late {
 				return
 			}
+			c.storeSaves(v)
 			c.callRecords(v, c.frameRecs[fc.lo:fc.hi])
 			c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(fc.st))))
 			c.a.Store(regCtx, abi.OffCallState, scratchA)

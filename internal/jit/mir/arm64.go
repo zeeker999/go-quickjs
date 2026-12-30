@@ -16028,8 +16028,8 @@ func (c *a64Compiler) storeSaves(v *ssa.Value) {
 	}
 }
 
-// frameCallOut is amd64's: a call made from inlined frames writes its
-// state's records and address before its call of Go.
+// frameCallOut is amd64's: a call made from inlined frames stores its saves
+// and writes its state's records and address before its call of Go.
 func (c *a64Compiler) frameCallOut(v *ssa.Value) {
 	for _, fc := range c.frameCalls {
 		if fc.v == v {
@@ -16037,6 +16037,7 @@ func (c *a64Compiler) frameCallOut(v *ssa.Value) {
 			if fc.late {
 				return
 			}
+			c.storeSaves(v)
 			c.callRecords(v, c.frameRecs[fc.lo:fc.hi])
 			c.movImm(a64A, uint64(uintptr(unsafe.Pointer(fc.st))))
 			c.a.Store(a64Ctx, abi.OffCallState, a64A)
