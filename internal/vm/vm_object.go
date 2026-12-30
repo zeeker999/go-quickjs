@@ -858,7 +858,11 @@ func (r *Runtime) objInsertProp(o Object, at int, p Property) {
 	r.objInsertVal(o, at, p.value)
 	s := r.objShape(o)
 	r.keyTold(s)
+	room := cap(s.keys)
 	s.keys = slices.Insert(s.keys[:s.n], at, propKey{p.key, p.flags})
+	if cap(s.keys) != room && !s.loose {
+		s.keysMade()
+	}
 	s.n = int32(r.objValn(o))
 	if r.shapeIndex(o) != nil || int(r.objValn(o)) > linearScanLimit {
 		r.objBuildIndex(o)

@@ -1332,16 +1332,31 @@ const (
 // seen reports whether a cache has remembered s (shapeSeen).
 func (s *shape) seen() bool { return s.marks&shapeSeen != 0 }
 
-// newUniqueShape makes a shape of its own for an object of the given keys,
-// keeping its index.
+// newUniqueShape makes a shape of its own for an object of the given keys, in
+// an array made for it, keeping its index.
 func newUniqueShape(t *shapeTree, proto Object, keys []propKey, index *propIndex) *shape {
+	u := newUniqueShapeOn(t, proto, keys, index)
+	if len(keys) != 0 {
+		u.keysMade()
+	}
+	return u
+}
+
+// keysMade counts the array of s's keys, just made (layoutTables): once, however
+// many layouts have it one after another.
+func (s *shape) keysMade() {
+	if s.tree != nil && s.tree.rt != nil {
+		s.tree.rt.layoutGrew(uint64(cap(s.keys)) * uint64(unsafe.Sizeof(propKey{})))
+	}
+}
+
+// newUniqueShapeOn is newUniqueShape for keys in the array of the layout that
+// the object leaves, its own too.
+func newUniqueShapeOn(t *shapeTree, proto Object, keys []propKey, index *propIndex) *shape {
 	u := &shape{tree: t, proto: proto, unique: true, n: int32(len(keys)), keys: keys, index: index}
 	if t != nil {
 		u.num = t.nextNum()
 		t.registerNewShape(u)
-		if t.rt != nil && len(keys) != 0 {
-			t.rt.layoutGrew(uint64(cap(keys)) * uint64(unsafe.Sizeof(propKey{})))
-		}
 	}
 	return u
 }
@@ -1570,14 +1585,18 @@ func (r *Runtime) shapeAdded(o Object, k propKey) {
 	if s.unique {
 		s.protoChanged()
 		if s.seen() && (s.tree == nil || !s.tree.building) {
-			ns := newUniqueShape(s.tree, s.proto, s.keys[:s.n], s.index)
+			ns := newUniqueShapeOn(s.tree, s.proto, s.keys[:s.n], s.index)
 			ns.borrowed, ns.parent = s.borrowed, s.protoRoot()
 			ns.side, s.side = s.side, nil
 			s = ns
 			r.objSetShape(o, s)
 		}
 		r.keyTold(s)
+		room := cap(s.keys)
 		s.keys = append(s.keys[:s.n], k)
+		if cap(s.keys) != room {
+			s.keysMade()
+		}
 		s.n = int32(n)
 		if s.index != nil && !s.borrowed {
 			s.index.add(k.key, int32(n-1))
@@ -1679,11 +1698,12 @@ func (r *Runtime) layoutChanged(o Object) {
 		return
 	}
 	index := s.index
-	keys := s.keys[:s.n]
-	if !s.unique {
-		keys = slices.Clone(keys)
+	var ns *shape
+	if s.unique {
+		ns = newUniqueShapeOn(s.tree, s.proto, s.keys[:s.n], index)
+	} else {
+		ns = newUniqueShape(s.tree, s.proto, slices.Clone(s.keys[:s.n]), index)
 	}
-	ns := newUniqueShape(s.tree, s.proto, keys, index)
 	ns.borrowed = s.borrowed || !s.unique && index != nil
 	if s.unique {
 		passSide[struct{}](ns, s)
