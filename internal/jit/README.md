@@ -8506,9 +8506,19 @@ ends the process.
   to a fault by itself. So the handler is added with the first range, and a
   process has none that runs neither, whatever it was built with. It stays then:
   neither a runtime's `Close` nor the last range's end removes it.
-- The system writes the processor's state on the goroutine's stack for it, 4 KB,
-  and about 12 with AMX, for which a stack may have no room. The process ends
-  then, as it does at any other address (`TestFaultInNativeCode`).
+- The system writes the processor's state on the goroutine's stack for it. Go
+  leaves some 5 KB of the stack free, enough for the 4 KB of a CPU with AVX-512.
+  On one with AMX it is some 11.6 KB, for which a stack that has not grown yet
+  has no room, and the process ends then, as at any other address. That is so of
+  a nil dereference in Go's own code too (golang/go#81238). A check for more room
+  at each entry would be three to five instructions there, for a bug that no
+  program should meet, and would do nothing for Go's code; a Go that sizes what
+  it leaves by the CPU mends both.
+- `TestFaultInNativeCode` asks the system how large the state is and has native
+  code fault only where the stack has that much: at the depths of a new
+  goroutine's stack that do, and on one grown first, everywhere. It does so for
+  AMX's size too, whatever the CPU, and holds that the process ends where there
+  is no room.
 
 So a backend bug can take down the host. The defences are verification and
 differential testing (see [Validation](#validation)).
