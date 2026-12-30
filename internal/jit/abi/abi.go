@@ -2379,8 +2379,9 @@ type ObjectPool struct {
 	// code reads neither.
 	Filled  uint16
 	Drained uint8
-	// Listed is whether the next minor collection looks at the pool (the VM's
-	// jitYoung), which native code does not read either.
+	// Listed is whether the next collection looks at the pool (the VM's
+	// jitYoung). Native code that gives an object back has Go list the pool
+	// where it is not (regexpgen's giveAndReturn).
 	Listed bool
 }
 
