@@ -26,8 +26,11 @@ import (
 // exceeded".
 
 // defaultStackSize is the number of value slots available to all frames
-// together, 4 MiB of address space where a slot has 8 bytes.
-const defaultStackSize = 512 * 1024
+// together: 128 for each frame of the default depth limit, so that the JIT's
+// frames, which hold the slots of the callees their code inlined too, reach that
+// limit as the interpreter's do. At 8 bytes a slot it takes 8 MiB of address space,
+// which the system backs only as deep as a script's calls have reached.
+const defaultStackSize = 128 * defaultCallDepthLimit
 
 // stackFirst is how many slots the system is asked for as a runtime is made, 512 KB
 // where a slot has 8 bytes: room for some 8,000 calls of small functions.

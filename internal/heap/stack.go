@@ -2,6 +2,10 @@ package heap
 
 import "unsafe"
 
+// StackInGo is whether a value stack's memory is of Go's heap, all of it from the first
+// (goMemory).
+const StackInGo = goMemory
+
 // ValueStack is a reserved, non-swept region of 8-byte Values (used for the
 // VM value stack and argStack). On 64-bit it lives inside the compressed cage
 // so open Cells can reference stack slots by 32-bit Ref; on 32-bit it is a
