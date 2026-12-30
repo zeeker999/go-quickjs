@@ -293,6 +293,28 @@ func (h *Heap) Close() {
 	pace.heaps = pace.heaps[:last]
 }
 
+// behindAsked counts the reads of Go's figures that Behind made.
+var behindAsked atomic.Uint64
+
+// BehindAsked is how often Behind has read Go's figures.
+func BehindAsked() uint64 { return behindAsked.Load() }
+
+// Behind reports whether a heap of whose memory own is known to be alive, and grown
+// may be a host's dropped values, onGo of both on Go's heap, has got so far ahead of
+// the cycles asked for it that its host is to wait for one: at four times the growth
+// that asks for one, and 32 MB. A cycle is on a goroutine of its own, which may wait for
+// a CPU while the host goes on; Go's own collector has who allocates help it.
+func Behind(grown, own, onGo uint64) bool {
+	if grown < 8*goMinHeap {
+		return false
+	}
+	behindAsked.Add(1)
+	r := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/heap/live:bytes"}}
+	metrics.Read(r)
+	percent, live := r[0].Value.Uint64(), r[1].Value.Uint64()
+	return percent != math.MaxUint64 && grown/4 >= mulPercent64(addSat64(own, live-min(live, onGo)), percent)
+}
+
 // Live is what Go's last cycle found live, in bytes, over the process.
 func Live() uint64 {
 	pace.mu.Lock()

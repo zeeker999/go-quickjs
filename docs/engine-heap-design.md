@@ -2673,7 +2673,10 @@ longer drives. Four things go by its cycles all the same, and package
   dropped, turn by turn, none. By the heap's own goal alone each collection
   found the values alive that Go had not found dead, and went by them for the
   next: a host that dropped arrays of 8 MB came to gigabytes
-  (`TestDroppedValuesDoNotPileUp`).
+  (`TestDroppedValuesDoNotPileUp`). A cycle runs on a goroutine of its own, and
+  comes late where other work has the CPUs. So a host that has got ahead of it
+  by four times the growth that asks for one, and 32 MB, waits at its next call
+  for a cycle (`CatchUp`, `gopace.Behind`).
 - **Where the heaps lie on Go's** ([above](#reserving-and-committing)), Go's
   collector is paced by them as by the rest, and is told nothing of them. On
   WebAssembly a script waits for a cycle it asked for: no other goroutine runs

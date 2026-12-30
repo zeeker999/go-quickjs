@@ -3,6 +3,7 @@ package quickjs_test
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"runtime/metrics"
 	"testing"
 	"time"
@@ -17,7 +18,8 @@ import (
 // finds a value dropped, which to it is a handle of a few words, and was not asked to.
 //
 // The bounds, in MB, are far above what is measured, 236 at most here and up to 347 with
-// values of 8 MB, since a busy machine's cycles come late; and below what the fault made
+// values of 8 MB, since a busy machine's cycles come late: up to 704 with 12 busy
+// processes on 8 CPUs and marks in steps. And they are below what the fault made
 // of the strings, arrays and closures: 1,176 to 1,600 at once, 856 to 1,600 with pauses,
 // 816 to 1,600 with ten held, and of eight runtimes' arrays and closures 817 and 853.
 func TestDroppedValuesDoNotPileUp(t *testing.T) {
@@ -42,14 +44,18 @@ func TestDroppedValuesDoNotPileUp(t *testing.T) {
 		}{
 			{"at once", 1, 0, 0, 800},
 			{"with pauses", 1, 0, time.Millisecond, 400},
-			{"ten held", 1, 10, 0, 700},
-			{"eight runtimes", 8, 0, 0, 700},
+			{"ten held", 1, 10, 0, 800},
+			{"eight runtimes", 8, 0, 0, 800},
 		} {
 			t.Run(c.name+"/"+use.name, func(t *testing.T) {
 				// Serial: goes by when Go's collector runs.
 				if testing.Short() && use.name != "at once" {
 					t.Skip("allocates 1.6 GB")
 				}
+				// What the case before left on Go's heap is alive to its last cycle,
+				// and the next is due by it.
+				runtime.GC()
+				runtime.GC()
 				var rts []*quickjs.Runtime
 				for range use.runtimes {
 					rt := quickjs.New()

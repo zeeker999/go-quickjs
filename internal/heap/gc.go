@@ -223,6 +223,7 @@ func (h *Heap) AfterGoCycle() bool {
 	inUse := h.inUse()
 	dropped := h.hostRoots.dropped
 	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) && !freed {
+		h.noteBehind()
 		return false
 	}
 	h.hostRoots.looks = true

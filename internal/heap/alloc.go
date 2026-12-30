@@ -64,6 +64,7 @@ type MemoryStats struct {
 	GapMajors             uint64 // major collections after which gaps are filled (fillGaps)
 	GivenBack             uint64 // how often memory was given back after one (CollectAll, CollectIdle, Polled)
 	HostRootGoGCs         uint64
+	CatchUps              uint64 // how often the host waited for a cycle of Go's (CatchUp)
 	MinorSurvivorBytes    uint64
 	LastMajorLiveCount    uint64
 	CardsScanned          uint64

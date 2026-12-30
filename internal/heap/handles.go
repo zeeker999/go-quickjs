@@ -246,6 +246,7 @@ type hostRootTable struct {
 	alive            uint64 // and what it found alive
 	own              uint64 // of which as much is known not to be what the host has dropped
 	looks            bool   // the next one is made to find that (droppedFreed)
+	behind           bool   // what CatchUp answers
 	queue            *rootCleanupQueue
 	drainScratch     []rootCleanupEntry
 	initialGenForSet uint32 // 0 normally; tests may set near MaxUint32 for saturation tests
@@ -375,6 +376,7 @@ func (h *Heap) noteAlive() {
 	}
 	t.own, t.givenThen = min(t.own, t.alive), t.given
 	t.heldThen, t.freedThen = t.liveCount, t.freed
+	h.noteBehind()
 	if !goMemory {
 		// What lies on Go's heap its collector counts itself.
 		h.goPace.Found(h.occupiedLineBytes+h.largeObjectBytes, t.given)
@@ -393,6 +395,39 @@ func (h *Heap) droppedFreed() bool {
 	t := &h.hostRoots
 	freed := t.freed - t.freedThen
 	return freed != 0 && 2*freed >= uint64(t.heldThen) && t.alive-t.own >= max(t.own, h.cfg.MajorMinBytes)
+}
+
+// CatchUp is called between turns. Where what may be the host's dropped values has
+// come to far more than the cycles of Go's that were asked for it have kept up with
+// (noteBehind), it has Go collect, waits for that, and collects, and reports true. A
+// host whose turns leave much had the memory of 200 of them on a machine with other work
+// for its CPUs, and as many again before the next cycle's end.
+func (h *Heap) CatchUp() bool {
+	if !h.hostRoots.behind || h.closed {
+		return false
+	}
+	h.catchUp()
+	return true
+}
+
+func (h *Heap) catchUp() {
+	h.stats.CatchUps++
+	h.goGC()
+	h.SweepDroppedSinceCycle()
+	h.hostRoots.looks = true
+	onGo := h.onGo()
+	h.CollectMajor()
+	if now := h.onGo(); now < onGo {
+		gopace.Dropped(onGo - now)
+	}
+}
+
+// noteBehind settles what CatchUp answers until it is called again: after a major
+// collection and after a cycle of Go's, which alone change what it goes by. Each
+// call into the runtime asks CatchUp, and Go's figures cost more than a short one.
+func (h *Heap) noteBehind() {
+	t := &h.hostRoots
+	t.behind = !goMemory && gopace.Behind(t.alive-t.own, t.own, h.externs.goBytes)
 }
 
 // DroppedFound is asked between turns while Go's collector marks, and so nothing can
