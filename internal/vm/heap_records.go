@@ -497,7 +497,9 @@ func (rec *templateRecord) KillRecord() {
 		// Its sites' caches name what died with it, and are left as they are:
 		// nothing runs a template without a record, and few are ever given
 		// another, which empties them (registerTemplateClosure). To empty all
-		// was the most of what the pause that finds many dead took for them.
+		// was the most of what the pause that finds many dead took for them. Its
+		// function has died with it (someFn), of which no list tells.
+		cc.someFn = 0
 		cc.recordDead = true
 		cc.recordID = 0
 		cc.codeRecordID = 0
