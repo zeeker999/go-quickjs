@@ -799,7 +799,14 @@ func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
   the section's end asks again.
 - The JIT also has pools: a call of Go makes many objects of one site at once
   (`AllocObjectBatch` and its like), and native code takes them one by one. A
-  collection lets go of what is left in most pools.
+  collection, minor or major, empties the pools, whoever names one: code, what a
+  function learned, or a compile under way, which has a pool traced as a pool and
+  never what waits in it by itself. So an object just taken is new, and its first
+  stores need no barrier (mir's `isTold`). Two kinds keep what they have, and
+  native code takes neither's for new: a regular expression literal's, which is
+  given its objects back (`poolKeeps`), and that of a call's cells. No collection
+  begins while a pool is filled. A checked heap asks this of every pool at the end
+  of each collection (`jitYoung.checkPools`).
 
 **Filling the gaps.** No object is moved, and a line stays while one object
 on it lives. A script that keeps one small object of the many it makes has

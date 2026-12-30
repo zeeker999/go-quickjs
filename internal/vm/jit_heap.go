@@ -341,6 +341,13 @@ func poolGrown(pool *abi.ObjectPool) uint64 {
 	return min(2*pool.Size, abi.PoolCapacity)
 }
 
+// poolKeeps reports whether pool keeps its objects through a collection: a regular
+// expression literal's, which are given back to it. Native code takes no object of
+// such a pool for a new one (ssa.LiteralSite's Reused).
+func poolKeeps(pool *abi.ObjectPool) bool {
+	return pool.Source != nil && (*jitPoolSource)(pool.Source).lit != nil
+}
+
 // traceObjectPool visits metadata roots of pool and drains idle pre-allocated
 // objects so GC never promotes unused pooled objects into old gen (which would
 // clear FlagLogged and force write-barrier traps on first field initialization):
@@ -362,8 +369,7 @@ func traceObjectPool(s *jitState, v *heap.Visitor, pool *abi.ObjectPool) {
 	if n > abi.PoolCapacity {
 		n = abi.PoolCapacity
 	}
-	keep := (s != nil && pool == s.fillingPool) ||
-		(pool.Source != nil && (*jitPoolSource)(pool.Source).lit != nil)
+	keep := (s != nil && pool == s.fillingPool) || poolKeeps(pool)
 	if keep || v.IsVerifying() || v.IsChecking() {
 		for i := 0; i < n; i++ {
 			if ref := heap.Ref(pool.Refs[i]); ref != 0 {
@@ -2515,6 +2521,9 @@ func (r *Runtime) traceJITRoots(v *heap.Visitor) {
 			for _, val := range l.refs {
 				v.VisitValue(val.HeapValue())
 			}
+			for _, pool := range l.pools {
+				traceObjectPool(s, v, pool)
+			}
 		}
 	}
 	// Synchronous builds in progress on the runtime's goroutine.
@@ -2838,7 +2847,10 @@ func (r *Runtime) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool) {
 	if !isMajor && r.heap.MarkOpen() {
 		s.young.handOn()
 	}
-	s.young.forget()
+	s.young.forget(s.fillingPool)
+	if r.heap.Checked() {
+		s.young.checkPools(isMajor)
+	}
 }
 
 // jitCodeLost notes that code of l's function is gone and its learning stays, a
@@ -3687,6 +3699,12 @@ func scrubJITContext(r *Runtime, c *abi.Context, isLive func(heap.Ref) bool) {
 // (jitRefLists): a compile's holds some hundreds of references.
 type jitRefList struct {
 	refs []Value
+	// pools are the pools it names, by themselves: a collection that visited the
+	// objects waiting in one, as it does refs, would make them old where they
+	// wait, and the code, once installed, takes them for new (mir's isTold).
+	// The compile may be all that has a pool still: its site's learning may
+	// have come to another meanwhile.
+	pools []*abi.ObjectPool
 	// seen is what was listed last at each place a reference hashes to, and
 	// walked the structure whose references were, by its address: most are
 	// named many times over, by the snapshot's caches, its lists and those of
@@ -3720,6 +3738,8 @@ func (l *jitRefList) met(p unsafe.Pointer) bool {
 func (j *jitRegJob) refsDone() {
 	if l := j.list; l != nil {
 		j.list = nil
+		clear(l.pools)
+		l.pools = l.pools[:0]
 		jitRefLists.Put(l)
 	}
 }
@@ -3794,23 +3814,7 @@ func (j *jitRegJob) collectRefs() {
 		if pool == nil || l.met(unsafe.Pointer(pool)) {
 			return
 		}
-		n := int(pool.Count)
-		if n > abi.PoolCapacity {
-			n = abi.PoolCapacity
-		}
-		for i := 0; i < n; i++ {
-			if ref := pool.Refs[i]; ref != 0 {
-				l.add(Value(heap.ObjectValue(heap.Ref(ref))))
-			}
-			if pool.Cells > 0 && pool.Objects[i] != nil {
-				cells := unsafe.Slice((*upvalue)(pool.Objects[i]), int(pool.Cells))
-				for _, u := range cells {
-					if u != 0 {
-						l.add(Value(heap.ObjectValue(heap.Ref(u))))
-					}
-				}
-			}
-		}
+		l.pools = append(l.pools, pool)
 		if pool.ProtoRef != 0 {
 			addObj(Object(pool.ProtoRef))
 		}
