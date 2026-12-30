@@ -102,6 +102,7 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `verify` | A module of its own that checks the code `mir` makes for both targets against `golang.org/x/arch`'s disassemblers, and `jitprof`, which joins a CPU profile with the code. |
 | `entry_amd64.s`, `entry_arm64.s` | Entry from Go (`enterSSA`, `enterRaw`), the calls of Go native code makes (`callGo`), and the store of a Go pointer through Go's barrier (`storeRef`). |
 | `memory_unix.go`, `memory_windows.go`, `memory_windows_amd64.s` | Executable memory: `mmap` and `mprotect`, `VirtualAlloc` and `VirtualProtect`. |
+| `fault_windows_amd64.go`, `fault_windows_amd64.s` | Windows' handler that gives Go a fault near address zero in native code as the program's own (see [The execution boundary](#the-execution-boundary)). |
 | `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance (darwin's by `sys_icache_invalidate`, `memory_darwin.go`). |
 | `coderange.go` | An arena's code ranges: reserved for its budget, committed and decommitted a chunk at a time, the chunks' liveness words the walk reads (`CodeWord`), the spare chunks. |
 | `memory_darwin.go`, `libsystem_darwin_arm64.s` | darwin's code in MAP_JIT memory, written in a thread's window (`pthread_jit_write_protect_np`), reached without cgo; a megabyte a chunk. An ad-hoc-signed binary needs no entitlement; a hardened-runtime process is refused, entitled or not (`policy_darwin.go`). |
@@ -8484,12 +8485,27 @@ its callbacks callees that left at every call, each called by Go.
 The back-edge budget, and the calls of Go, bound how long the goroutine can
 delay a stop-the-world pause.
 
-**Faults kill the process.** Go cannot recover a fault at a PC outside its
-text:
+**Most faults kill the process.** Go makes a panic only of a memory fault at an
+address below 4096, which `Runtime`'s recover turns into an error; any other
+ends the process.
 
-- on Windows the exception goes unhandled;
-- on Unix it is fatal, except a nil-page access, which `Runtime`'s recover
-  turns into an error.
+- On Unix that is so wherever the instruction is.
+- On Windows Go asks that it be in the program's text, and the exception of one
+  in native code went unhandled. A handler of ours is asked first
+  (`fault_windows_amd64.s`): where an access violation below 4096 was at an
+  instruction in a code range, it writes the address of a function of the
+  program's in the instruction's place, and Go's handler makes the panic. Native
+  code never moves SP, so that the panic is of the function that entered it. The
+  ranges are a list that the handler reads without a lock (`codeSpans`).
+- The ranges are those of every arena: the JIT's and, as its compiler places
+  code in arenas of the same kind, the WebAssembly engine's. The interpreter's
+  native handlers and the linked routines are the program's text, where Go sees
+  to a fault by itself. So the handler is added with the first range, and a
+  process has none that runs neither, whatever it was built with. It stays then:
+  neither a runtime's `Close` nor the last range's end removes it.
+- The system writes the processor's state on the goroutine's stack for it, 4 KB,
+  and about 12 with AMX, for which a stack may have no room. The process ends
+  then, as it does at any other address (`TestFaultInNativeCode`).
 
 So a backend bug can take down the host. The defences are verification and
 differential testing (see [Validation](#validation)).
