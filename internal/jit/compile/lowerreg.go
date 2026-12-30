@@ -2588,10 +2588,18 @@ func liveRegsWithScratch(p *ir.Program, rc *bytecode.RegCode, keepParams bool, l
 				aliased(rc.Code[p.Origin[i]].Op())
 			}
 			if ins.Op == ir.Update {
-				if w := rc.Code[p.Origin[i]]; w.Op() == bytecode.RAddIndexK {
+				switch w := rc.Code[p.Origin[i]]; w.Op() {
+				case bytecode.RAddIndexK:
 					// The step of o[1]++ is its operation's own (addOrStep),
 					// and in a register too, which Go's reads at an exit.
 					gen(int(w.B()))
+				case bytecode.RInc, bytecode.RDec:
+					// The handlers of native code, and the baseline tier's
+					// code, step the register that they write, which holds
+					// what the one read was converted from. Left out of an
+					// exit's state it held whatever a call before had left
+					// there, a number, and r = o.k++ stored that and 1.
+					gen(int(w.A()))
 				}
 			}
 			if ins.Check {
