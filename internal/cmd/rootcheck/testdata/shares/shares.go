@@ -94,9 +94,13 @@ type tables struct {
 	byClosure map[*closure]int // want
 	byKey     map[key]int      // want
 	byPair    map[[2]*data]int // want
-	known     map[key]int
-	byObject  map[Object]*closure
-	byCode    map[int][]*closure
+	// Its remark stands above it.
+	// sharecheck: a sample's, in
+	// two lines
+	known    map[key]int
+	unknown  map[key]int // want
+	byObject map[Object]*closure
+	byCode   map[int][]*closure
 }
 
 var all map[*data]bool // want
@@ -129,3 +133,22 @@ func structures(a, b key, c, e *closure) bool {
 }
 
 func known(a, b key) bool { return a == b }
+
+// A remark is for one comparison, and not for one of something else.
+func remarked(a, b, c key, d, e *data, o, p Object) bool {
+	if a == b { // sharecheck: a sample's
+		return false
+	}
+	// sharecheck: a sample's, of the first alone
+	if b == c || d == e { // want
+		return false
+	}
+	// sharecheck: a sample's, with nothing to be for // want
+	if o == p {
+		return false
+	}
+	if a == c { // sharecheck: // want
+		return false
+	}
+	return a == (key{}) || (key{}) == b
+}

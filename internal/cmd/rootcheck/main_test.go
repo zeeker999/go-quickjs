@@ -494,7 +494,7 @@ func TestSharedFunctions(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() {
-		for _, m := range []map[string]string{r.writes, r.compares, r.keys} {
+		for _, m := range []map[string]string{r.writes, r.compares} {
 			for f, why := range m {
 				if !used[f] {
 					t.Errorf("%s needs no exception (%s)", f, why)
@@ -526,7 +526,6 @@ func TestSharesSample(t *testing.T) {
 	found, used := checkShares(p, shareRules{
 		data: set("data", "extra"), ids: set("data", "closure"), setters: set("setHome"), owns: set("Runtime.own"),
 		writes: map[string]string{"plan": "a sample's"}, compares: map[string]string{"known": "a sample's"},
-		keys: map[string]string{"tables.known": "a sample's"},
 	})
 	for _, f := range found {
 		got = append(got, strconv.Itoa(p.fset.Position(f.pos).Line))
@@ -537,7 +536,7 @@ func TestSharesSample(t *testing.T) {
 			t.Log(f.String(p))
 		}
 	}
-	for _, f := range []string{"plan", "known", "tables.known"} {
+	for _, f := range []string{"plan", "known"} {
 		if !used[f] {
 			t.Errorf("the exception %s is not needed", f)
 		}

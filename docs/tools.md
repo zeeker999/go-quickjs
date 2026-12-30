@@ -628,11 +628,15 @@ go run ./internal/cmd/rootcheck -shares -tags quickjs_jit
 
 With `-shares` it lists instead what goes against the functions of a template
 sharing their data (docs/engine-heap-design.md, "Functions"): each write into a
-`funcData` or a `funcExtra` that may be shared, and each comparison of two
-functions' data or closures, which are the same for all of them. A write is in
-order into what the function made itself or `ownFn` gave it. `vmShareRules` in
-shares.go names the functions that may do either, each with its reason;
-`testdata/shares` is its sample, with a fault of each kind.
+`funcData` or a `funcExtra` that may be shared, each comparison of two
+functions' data or closures, which are the same for all of them, and each map
+by such pointers. A write is in order into what the function made itself or
+`ownFn` gave it. A comparison or a map that is in order says why in a remark on
+its line or right above it, `// sharecheck: reason`, which covers that one
+alone; a remark beside nothing that needs it is listed too. `vmShareRules` in
+shares.go names older functions that may write or compare, each with its
+reason: a new one gets a remark, not an entry there. `testdata/shares` is its
+sample, with a fault of each kind.
 
 ```sh
 go run ./internal/cmd/rootcheck -views -tags quickjs_jit
