@@ -2818,6 +2818,13 @@ type jitState struct {
 	// from: the package's tests' and the verifier's build's.
 	deadPoisons uint64
 	deadLowered map[*bytecode.RegCode]*ir.Program
+	// roomPools are the pools of blank objects of the constructions known by
+	// their function's code, nil until there is one: past the fields the
+	// handlers read.
+	roomPools *jitRoomPools
+	// freshNews are constructions given up at a class that looked made for
+	// one object (jitRegFreshNew).
+	freshNews []jitFreshNew
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2929,6 +2936,9 @@ func jitPoolBytes(pool *abi.ObjectPool) int {
 		// A function's cells (jitFillCells): the 4-byte refs, then the 16-byte cells.
 		return n + int(pool.Size)*int(pool.Cells)*(4+16)
 	}
+	if src := (*jitPoolSource)(pool.Source); src != nil && src.byCode {
+		return 0 // the runtime's (sharedBytes)
+	}
 	if src := (*jitPoolSource)(pool.Source); src != nil && src.tmpl != 0 && src.tmpl.templateID() != 0 {
 		// A closure's functions (jitFillClosures): function object + upvalue refs.
 		return n + int(pool.Size)*(int(objectSize)+32)
@@ -2973,6 +2983,12 @@ func (s *jitState) sharedBytes() int {
 	n := int(unsafe.Sizeof(*s)) + s.ctxCounted()*jitContextShare + jitCapBytes(s.hints) +
 		jitCapBytes(s.hintFree) + jitCapBytes(s.victims) +
 		jitCapBytes(s.goPinned) + jitCapBytes(s.arrayRooms)
+	if p := s.roomPools; p != nil {
+		n += int(unsafe.Sizeof(*p)) + len(p.marks)*jitPoolFixed
+		for _, pool := range p.pools {
+			n += jitPoolBytes(pool)
+		}
+	}
 	if s.regexpHost != nil {
 		if s.seesCollections() {
 			n += s.regexpHost.Held()
@@ -3363,6 +3379,9 @@ func (s *jitState) flush() {
 	s.regFlush(tick, s.epoch())
 	s.blFlush(tick)
 	jitFlushRealms[struct{}](s)
+	if s.roomPools != nil {
+		s.roomPoolsIdle()
+	}
 	s.keepWithin()
 }
 

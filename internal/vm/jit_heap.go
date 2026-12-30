@@ -2411,6 +2411,11 @@ func (r *Runtime) traceJITRoots(v *heap.Visitor) {
 			traceObjectPool(s, v, s.copies[i].pool)
 		}
 	}
+	if s.roomPools != nil {
+		for _, pool := range s.roomPools.pools {
+			traceObjectPool(s, v, pool)
+		}
+	}
 	if s.rx != nil && s.rx.inRefill {
 		visitStrRef(v, s.rx.saveOut)
 		visitObjRef(v, s.rx.saveArrObj)

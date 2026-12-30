@@ -2503,7 +2503,13 @@ type CallSite struct {
 	// enclosing function makes at each of its calls is a new object each
 	// time, the same function, as V8's calls check the function's code, not
 	// the closure.
+	//
+	// A construction's (Pool) takes its object from the pool that Rooms, the
+	// address of the runtime's pools of blank objects by the room each has
+	// for properties, holds at the index the function's own layout says
+	// (abi.Encoding's ShapePoolRoom), and Pool only marks it.
 	ByCode, Env, Realm uintptr
+	Rooms              uintptr
 	// NewTarget, of a construction (Pool) or a super() (Super), says the
 	// callee's code keeps its new.target in its header (abi's
 	// LevelNewTarget): a derived constructor's, and one that reads

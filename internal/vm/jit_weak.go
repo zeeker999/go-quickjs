@@ -140,11 +140,12 @@ func (x *jitInline) dead() bool {
 // DeltaBlue's Vector.forEach, twice as slow in the runs where it did). What
 // it keeps is the function's code, environment and realm, by their
 // addresses (jitWeakClosure's): nothing of a closure, nor of what it
-// captured. Not a construction's (pool), a call through
+// captured. Not a construction's learned by its object (pool), whose place
+// the next function takes; a call through
 // Function.prototype.call's (via), nor one of a class with no constructor
 // of its own (parent), which their objects name.
 func (x *jitInline) retirable() bool {
-	if x.pool != nil || x.via || x.parent.set() || x.tmpl == nil {
+	if x.pool != nil && !x.byCode || x.via || x.parent.set() || x.tmpl == nil {
 		return false
 	}
 	if x.forEach {

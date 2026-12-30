@@ -145,6 +145,7 @@ var nameTwice = map[string]string{
 	"jitState.regUnparkFailed, s.young.pool":         "what was parked is put back by the addresses kept of its places",
 	"jitRegExpRefill, r.jit.young.pool":              "native code wrote (regexpgen's giveAndReturn)",
 	"Runtime.jitFillNumbers, r.jit.filled":           "the heap fills the places (AllocFlatASCIIBatch)",
+	"Runtime.jitFillBlank, r.jit.filled":             "the heap fills the places (AllocObjectBatch)",
 	"jitFillStrPool, r.jit.filled":                   "the heap fills the places (AllocFlatASCIIBatch)",
 	"jitFillRopePool, r.jit.filled":                  "the heap fills the places (AllocStringBatch)",
 	"jitFillSlicePool, r.jit.filled":                 "the heap fills the places (AllocStringBatch)",

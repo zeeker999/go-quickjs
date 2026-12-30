@@ -4580,17 +4580,18 @@ its object at each closure met, a function a caller makes at each run had
 been a target more a run until the call held its four, all dead: a function
 of 40 such calls was compiled 7 to 12 times.
 
-A construction goes the same way, but that V8's own construction feedback
-has no feedback cell to go to and turns megamorphic at a site's second
-constructor: ours holds up to `jitCallTargets` constructors of different
-codes, each by its object, since a construction takes its object's shape
-from the constructor's own prototype (its pool); a second constructor of one
-code -- a class or a function made anew -- makes the site Go's
-(`jitRegGenericNew`), whether the interpreter meets it, which notes it on
-the site's feedback for the next compile (`regNewMet`, `jitFeedNewMet`,
-`jitRegNewsMet`), or native code does (`jitRegCallSeenOf`). A function of
-40 sites that each derive a class and construct with it had learned one
-constructor a site, dead by the next run, and was compiled 49 times.
+A construction goes the same way, where V8's own construction feedback has no
+feedback cell to go to and turns megamorphic at a site's second constructor:
+ours holds up to `jitCallTargets` constructors of different codes, each by its
+object, whose objects are from a pool of the constructor's own; from the second
+constructor of one code on -- a class or a function made anew -- it knows that
+code's by the code ("A construction by code" below), whether the interpreter
+meets it, which notes it on the site's feedback for the next compile
+(`regNewMet`, `jitFeedNewMet`, `jitRegNewsMet`), or native code does
+(`jitRegNewOfCode`). A second class of one code with no constructor of its own,
+whose parent is another at each, makes the site Go's (`jitRegGenericNew`). A
+function of 40 sites that each derive a class and construct with it had learned
+one constructor a site, dead by the next run, and was compiled 49 times.
 
 Code checked by its callee's code keeps nothing of the closure
 it was learned from but its function, whose register code it compares callees'
@@ -6973,6 +6974,35 @@ a pool (`ssa.CallSite`'s `Alloc`). A callee native callers call that has no
 code is compiled at their first call of it through Go
 (`jitRegNativeCallee`): a function of host operations alone is lowered
 for them (`LowerRegInline`).
+
+**A construction by code.** A construction that knows its function by the
+function's code is one target however many closures of the code there are. Its
+objects are from the runtime's pools of blank objects (`jitRoomPools`), one pool
+for each room objects have, whichever constructions take from it: a blank object
+has no layout and no properties, and native code writes on it the layout the
+function the check found starts its objects from (`mir`'s `constructRoot`,
+`Encoding`'s `FuncCtorRoot`), where that is of the prototype the function has
+now. The layout says the pool (`shape`'s `poolRoom`, `ssa.CallSite`'s `Rooms`),
+so that code compiled while the function's objects had another room takes them
+from the pool of the room they have now, and each function's have the room it
+needs, whatever the others of its code or its site do. A function that has no
+such layout yet, or whose layout names no pool, has its next object made by Go,
+which makes both (`jitCodeRoom`), so the first object of each closure is Go's;
+so is every one of a room past `maxBlockRoom`.
+
+Go learns a function's room as a pool is filled again (`jitBlankLearn`): the
+filling counts as one of its first objects does, and until its own have settled
+its room, those of its code's other closures say how much past the properties
+its body names it is given (`closureCode`'s `ctorSpare`). A collection empties
+the pools, as every pool of objects, and one that had no filling since the last
+goes with a flush age (`roomPoolsIdle`).
+
+A code whose closures construct one object each -- a class a function makes,
+constructs with once and drops -- is not known so (`closureCode`'s
+`freshProtos`): each object would be such a first one. The construction is Go's
+then, and is learned again, once, where a closure of the code constructs a
+second object (`jitCodeKept`), as a dozen classes of one code used in turn do
+only after each its first.
 
 **Derived constructions.** A derived class's own constructor is
 constructed natively too, its instance from the class's pool, in the

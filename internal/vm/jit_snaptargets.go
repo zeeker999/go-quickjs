@@ -177,6 +177,7 @@ type jitTargetReg struct {
 // jitTargetConstruct is a construction's facts with o of argc arguments.
 type jitTargetConstruct struct {
 	o    Object
+	pool *abi.ObjectPool
 	argc int
 	c    jitCallConstruct
 }
@@ -414,14 +415,21 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// (jitCallCtx's callSite, allocSite), and its pool's root
 			// (jitSnapshot's pools).
 			t.rooms = append(t.rooms, jitTargetRoom{x.pool, x.pool.Room})
-			s.root.pools = append(s.root.pools, x.pool)
+			if !byCode {
+				s.root.pools = append(s.root.pools, x.pool)
+			}
 			if xcl == nil {
 				continue
 			}
-			c := r.jitRegConstructOf(o, argc)
-			t.constructs = append(t.constructs, jitTargetConstruct{o, argc, c})
+			var c jitCallConstruct
+			if byCode {
+				c = r.jitRegConstructOfCode(xcl, x.pool, argc)
+			} else {
+				c = r.jitRegConstructOf(o, argc)
+			}
+			t.constructs = append(t.constructs, jitTargetConstruct{o, x.pool, argc, c})
 			reg := t.regOf(s, r, xcl)
-			if reg.rc != nil {
+			if reg.rc != nil && !byCode {
 				t.factsOf(r, reg, o, reg.rc)
 			}
 			if c.ok && c.cl == xcl && c.parent == parent && reg.rc != nil && reg.link == nil {
@@ -744,9 +752,9 @@ func (c jitCallCopy) now(rpc int, w bytecode.RInstr, method bool) (Object, *clos
 	return x.now, x.cl, x.rc
 }
 
-func (c jitCallCopy) construct(o Object, argc int) jitCallConstruct {
+func (c jitCallCopy) construct(o Object, cl *closure, pool *abi.ObjectPool, argc int) jitCallConstruct {
 	for _, x := range c.data().constructs {
-		if x.o == o && x.argc == argc {
+		if x.o == o && (o != 0 || x.c.cl == cl && x.pool == pool) && x.argc == argc {
 			return x.c
 		}
 	}

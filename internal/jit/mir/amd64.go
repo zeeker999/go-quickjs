@@ -2026,7 +2026,16 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(it.l1)
 	case amd64ColdPoolRefill:
 		c.a.Bind(it.l0)
-		c.storeImm(regCtx, abi.OffGoArgs+goArgRef, it.op, scratchA)
+		if it.op == 0 {
+			// The one the construction found (constructRoot), and the
+			// function it constructs with, whose objects' room Go learns.
+			c.a.Load(scratchA, regCtx, abi.OffCallPool)
+			c.a.Store(regCtx, abi.OffGoArgs+goArgRef, scratchA)
+			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgRef, scratchA)
+		} else {
+			c.storeImm(regCtx, abi.OffGoArgs+goArgRef, it.op, scratchA)
+		}
 		c.callGo(it.v, uint64(ssa.GoRefill), 0)
 		c.a.Load(scratchB, regCtx, abi.OffGoStatus)
 		c.a.Op(amd64.Test, scratchB, scratchB, true)
@@ -3950,7 +3959,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			guard.jump(amd64.CondNE)
 		}
 		if t.Pool != 0 {
-			c.constructGuards(t, guard)
+			if t.ByCode != 0 && generic {
+				// One whose layout Go has yet to make, or of a prototype
+				// since replaced: Go's, from native code.
+				c.constructGuards(t, guardLabel(c, goCall()))
+			} else {
+				c.constructGuards(t, guard)
+			}
 		}
 		done()
 	}
@@ -4478,7 +4493,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			// its parent's code (ssa.CallSite's Parent), has that function
 			// in register 0.
 			c.nextCtx(calleeCtx)
-			c.movImm(tmp, uint64(t.Pool))
+			c.sitePool(t, tmp)
 			c.a.Load(top, tmp, abi.OffPoolCount)
 			c.a.OpImm(amd64.Sub, top, 1, true)
 			c.a.Store(tmp, abi.OffPoolCount, top)
@@ -4491,7 +4506,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 				c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, high2)
 				c.a.Store(locals, cs.vs+c.enc.NumOffset, high2)
 				c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
-				c.movImm(top, uint64(t.Callee))
+				c.siteCallee(t, top)
 				c.a.Store(calleeCtx, abi.OffNewTarget, top)
 				if t.Parent != 0 {
 					c.movImm(tmp, uint64(t.Parent))
@@ -4505,7 +4520,8 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, high2)
 				c.a.Store(locals, cs.vs+c.enc.NumOffset, high2)
 				if t.NewTarget {
-					c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+					c.siteCallee(t, top)
+					c.a.Store(calleeCtx, abi.OffNewTarget, top)
 				}
 				if t.Parent != 0 {
 					c.movImm(tmp, c.enc.TagObject|uint64(uint32(t.Parent)))
@@ -4593,7 +4609,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 	}
 	if t.Pool != 0 {
 		// The receiver: the pool's last object, its cell cleared.
-		c.movImm(tmp, uint64(t.Pool))
+		c.sitePool(t, tmp)
 		c.a.Load(top, tmp, abi.OffPoolCount)
 		c.a.OpImm(amd64.Sub, top, 1, true)
 		c.a.Store(tmp, abi.OffPoolCount, top)
@@ -4608,13 +4624,15 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			// it is, whose parent its super() constructs with.
 			c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, high2)
 			c.storeImm(calleeCtx, abi.OffThis+c.enc.NumOffset, c.enc.Uninitialized, tmp)
-			c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), tmp)
+			c.superFunction(t, tmp)
+			c.a.Store(calleeCtx, abi.OffFunction, tmp)
 		} else {
 			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, high2)
 		}
 		if t.NewTarget {
 			// A construction's new.target, for its code's header.
-			c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+			c.siteCallee(t, top)
+			c.a.Store(calleeCtx, abi.OffNewTarget, top)
 		}
 	} else if t.Super {
 		// A super()'s: the instance its construction made, the
@@ -7225,15 +7243,25 @@ func (c *compiler) superParent(sites []*ssa.CallSite, x *ssa.Value, miss amd64.L
 	}
 }
 
-// superFunction has dst be the function whose code t, a super()'s parent,
-// runs: the parent its checks found (abi.Context's CallCallee), of one
+// superFunction has dst be the function whose code t, a super()'s parent
+// or a derived class constructed, runs: the one its checks found, of one
 // checked by its code, else the one it names (derivedFunction).
 func (c *compiler) superFunction(t *ssa.CallSite, dst amd64.Reg) {
+	if t.ByCode != 0 {
+		c.siteCallee(t, dst)
+		return
+	}
+	c.movImm(dst, uint64(derivedFunction(t)))
+}
+
+// siteCallee has dst be the function t calls: the one its checks found
+// (abi.LevelCallCallee), of one checked by its code, else the one it names.
+func (c *compiler) siteCallee(t *ssa.CallSite, dst amd64.Reg) {
 	if t.ByCode != 0 {
 		c.a.Load(dst, c.kvr(), c.hvo(abi.LevelCallCallee))
 		return
 	}
-	c.movImm(dst, uint64(derivedFunction(t)))
+	c.movImm(dst, uint64(t.Callee))
 }
 
 // closureTake makes call v, a closure Go makes from its pool natively
@@ -11604,11 +11632,87 @@ func (c *compiler) allocLength(v, x *ssa.Value) {
 	c.a.Store32(scratchA, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchB)
 }
 
+// constructRoot finds the pool that t, a construction checked by its
+// function's code, takes its object from, and gives the pool's next object
+// the layout that the objects of the function it met (LevelCallCallee) start
+// from: its root's (abi.Encoding's FuncCtorRoot), if it has one, of the
+// prototype its own property holds now. The root says which of the site's
+// Rooms the pool is (ShapePoolRoom): of blank objects with the room its own
+// come to need, whichever of the code's closures it is of. The pool's
+// address is left in the context (CallPool) for the call's frame, or for Go
+// to fill it. A call that is not made after all leaves the object with the
+// layout, which the next writes over, or a collection, which empties the
+// pool, forgets. It uses every scratch register.
+func (c *compiler) constructRoot(t *ssa.CallSite, guard guardTo) {
+	c.a.LoadU32(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
+	c.refToPtr(scratchC, refC)
+	c.heapObjPropsLen(scratchB, scratchC, scratchA)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(t.ProtoIndex), true)
+	guard.jump(amd64.CondBE)
+	c.a.LoadU32(scratchB, scratchC, c.enc.HeaderAux32)
+	c.heapShapeOf(scratchB, scratchA)
+	guard.jump(amd64.CondE)
+	c.a.Load(scratchB, scratchB, c.enc.ShapeKeys)
+	c.a.LoadU32(scratchB, scratchB, int32(t.ProtoIndex)*c.enc.KeySize+c.enc.PropertyKey)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(t.ProtoKey), false)
+	guard.jump(amd64.CondNE)
+	c.heapObjPropsPtr(scratchB, scratchC)
+	c.a.Load(scratchB, scratchB, int32(t.ProtoIndex)*c.enc.ValueSize)
+	c.heapExternDataAt(scratchC, scratchC, c.enc.FuncExtern)
+	c.a.Load(scratchC, scratchC, c.enc.FuncCtorRoot)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	guard.jump(amd64.CondE)
+	c.a.LoadU32(scratchA, scratchC, c.enc.ShapeProto)
+	c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
+	guard.jump(amd64.CondNE)
+	c.a.LoadU8(scratchB, scratchC, c.enc.ShapePoolRoom)
+	c.movImm(scratchA, uint64(t.Rooms))
+	c.a.LoadIdx(scratchA, scratchA, scratchB, 8, 0)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	guard.jump(amd64.CondE)
+	c.a.Store(regCtx, abi.OffCallPool, scratchA)
+	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	c.refillOnEmpty(0, guard)
+	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeRecordID)
+	c.a.ShiftImm(amd64.Shl, scratchB, 2, true)
+	c.a.Op(amd64.Add, scratchA, scratchB, true)
+	c.a.LoadU32(scratchA, scratchA, abi.OffPoolRefs-4)
+	if verifyPools {
+		// One taken already is no object to write to.
+		held := c.a.NewLabel()
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondNE, held)
+		c.a.Ud2()
+		c.a.Bind(held)
+	}
+	c.refToPtr(scratchA, refA)
+	c.a.Store32(scratchA, c.enc.HeaderAux32, scratchC)
+	c.heapLayoutBarrier(false)
+}
+
+// sitePool puts in dst the address of the pool that t, a construction whose
+// checks were made (constructGuards), takes its object from.
+func (c *compiler) sitePool(t *ssa.CallSite, dst amd64.Reg) {
+	if t.ByCode != 0 {
+		c.a.Load(dst, regCtx, abi.OffCallPool)
+		return
+	}
+	c.movImm(dst, uint64(t.Pool))
+}
+
 // constructGuards checks a construction can take its receiver from its
 // pool (abi.ObjectPool): the pool has one, and the function, whose Ref
 // is in scratchC, has the prototype the pool's were made with still, its
 // own property where it was. It uses every scratch register.
+//
+// A construction checked by its function's code (ssa.CallSite's ByCode) has
+// its object from one of the runtime's pools (constructRoot).
 func (c *compiler) constructGuards(t *ssa.CallSite, guard guardTo) {
+	if t.ByCode != 0 {
+		c.constructRoot(t, guard)
+		return
+	}
 	c.movImm(scratchA, uint64(t.Pool))
 	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
 	c.refillOnEmpty(t.Pool, guard)

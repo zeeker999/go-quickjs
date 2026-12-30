@@ -876,8 +876,8 @@ func jitMadeAnew(caller, cl *closure) bool {
 // learned it by its code. Learned by their objects, each run's closures
 // had been a target more, and the code compiled for them had kept each
 // run's closures, and what they captured, for as long as it lived. Not a
-// construction's
-// (pool), a call through Function.prototype.call's (via) or a loop's
+// construction's (pool), a super()'s of a class with no constructor of its own
+// (parent), a call through Function.prototype.call's (via) or a loop's
 // (forEach), whose objects their code reads.
 func jitRegSameTemplate(list []jitInline, rpc int32, o Object, cl *closure) int {
 	if cl == nil {
@@ -885,7 +885,7 @@ func jitRegSameTemplate(list []jitInline, rpc int32, o Object, cl *closure) int 
 	}
 	for i := range list {
 		x := &list[i]
-		if x.pc != rpc || x.pool != nil || x.via || x.forEach {
+		if x.pc != rpc || x.pool != nil || x.via || x.forEach || x.parent.set() {
 			continue
 		}
 		if (x.byCode || !x.obj.is(o)) && x.sameCode(cl) {
@@ -1023,6 +1023,9 @@ func jitRegCallKnown(l *jitEntry, rpc int32, o Object) bool {
 // (jitRegReopt); up to jitCallTargets functions a call. It reports whether
 // it learned one.
 func (r *Runtime) jitRegCallSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, callee Value) bool {
+	if rpc < len(c.rc.Code) && regAt(c.code, rpc).Op() == bytecode.RNewW && r.jitRegNewKnown(e, rpc, callee) {
+		return false
+	}
 	return r.jitRegCallSeenOf(f, c, e, rpc, callee, false)
 }
 
@@ -1251,11 +1254,15 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		if cl, parent, ok = r.jitRegConstructTarget(o, int(w.X())); !ok {
 			return false
 		}
+		if learned, done := r.jitRegNewOfCode(f, e, l, rpc, w.C(), o, parent, cl); done {
+			return learned
+		}
 	default:
 		return false
 	}
 	if w.Op() == bytecode.RNewW {
-		// A second constructor of one code: Go's from here on (regNewMet).
+		// A second class of one code with no constructor of its own: Go's
+		// from here on.
 		for i := range l.nativeCalls {
 			if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.pool != nil && !x.obj.is(o) {
 				if p := x.object(); p != 0 && r.jitSameFunction(o, p) && jitRegGenericNew(l, rpc) {
@@ -2633,7 +2640,7 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		}
 	}
 	var facts jitCallFacts
-	protoIndex, protoShape := -1, (*shape)(nil)
+	protoIndex, protoShape, rooms := -1, (*shape)(nil), (*jitRoomPools)(nil)
 	if pool == nil {
 		if facts = src.target(o, cl, rc); !facts.callable(cl, rc, argc, realm.quirks) {
 			return ssa.CallSite{}, false
@@ -2645,18 +2652,20 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// construction was compiled as a call of Go, which fills no pool,
 		// for good: RayTrace's IntersectionInfo's, by the hundred thousand
 		// in a run, at random runs.
-		c := src.construct(o, argc)
+		c := src.construct(o, cl, pool, argc)
 		if !c.ok || c.cl != cl || c.parent != parent || rc != src.reg(cl) {
 			return ssa.CallSite{}, false
 		}
-		facts, protoIndex, protoShape = src.target(o, cl, rc), c.protoIndex, c.protoShape
+		if !byCode {
+			facts = src.target(o, cl, rc)
+		}
+		protoIndex, protoShape, rooms = c.protoIndex, c.protoShape, c.rooms
 	}
 	arrow, this := facts.arrow, cl.fn.UsesThis
 	l := src.link(cl, rc)
 	k := src.keep()
 	k.links = append(k.links, l)
-	checkCode := byCode && pool == nil
-	if !checkCode {
+	if !byCode {
 		k.holders = append(k.holders, o)
 	}
 	site := ssa.CallSite{
@@ -2675,7 +2684,7 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// another's level (jitRegLevelCallee).
 		ReadsFunction: true, // its captures lie in it
 	}
-	if checkCode {
+	if byCode {
 		// Checked by its code, its environment and its realm, not its
 		// object: the closure is the callee's at run time (mir's byCode).
 		// Nothing of the closure the call was learned from is the code's:
@@ -2723,6 +2732,7 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// the pool's are of (mir's constructGuards).
 		k.pools = append(k.pools, pool)
 		site.Pool, site.ProtoIndex, site.ProtoKey = uintptr(unsafe.Pointer(pool)), protoIndex, uint32(atomPrototype)
+		site.Rooms = uintptr(unsafe.Pointer(rooms))
 		if protoShape != nil {
 			site.ProtoShape = atomic.LoadUint32(&protoShape.recordID)
 			k.shapes = append(k.shapes, protoShape)
@@ -2947,7 +2957,8 @@ func jitRegArrowBeforeSuper(rc *bytecode.RegCode, fn *bytecode.Function) bool {
 // on (regSuperSites): by its object, or, the second closure of one code the
 // super() met, by its code, as a call's function is (jitRegCallSeenOf), up
 // to jitCallTargets of them. One past those, Go goes on constructing with,
-// called from native code.
+// called from native code, and the super() learns no more (jitLearned's
+// genericCalls).
 func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int) {
 	if e == nil || e.invalid || f.callee == 0 || rpc >= len(c.rc.Code) || regAt(c.code, rpc).Op() != bytecode.RSuperCall {
 		return
@@ -2961,7 +2972,10 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 		return
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
-	l.pruneTargets(r.jit)
+	generic := slices.Contains(l.genericCalls, int32(rpc))
+	if !generic {
+		l.pruneTargets(r.jit)
+	}
 	n := 0
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
@@ -2980,17 +2994,21 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 			n++
 		}
 	}
+	if generic {
+		return
+	}
 	skip, cl := r.jitRegSuperTarget(p, fd.closure, int(regAt(c.code, rpc).B()))
 	if cl == nil || cl.reg == nil {
 		return
 	}
-	at := -1
+	byCode, at := false, -1
 	if skip == 0 {
-		at = slices.IndexFunc(l.nativeCalls, func(x jitInline) bool {
-			return int(x.pc) == rpc && x.super && !x.parent.set() && x.sameCode(cl)
-		})
+		byCode, at = jitLearnsByCode(f.cl, l, int32(rpc), p, cl)
 	}
 	if at < 0 && n >= jitCallTargets {
+		// Learned here, which asks nothing more of the next: the code, whose
+		// misses are Go's calls already, is as it was.
+		jitRegGenericNew(l, rpc)
 		return
 	}
 	r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
@@ -3000,7 +3018,7 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 		l.nativeCalls = jitLearnedByCode(l.nativeCalls, at, cl, p)
 	} else {
 		x := jitLearn(int32(rpc), cl, p)
-		x.parent, x.super = jitWeakObjOf(skip), true
+		x.parent, x.super, x.byCode = jitWeakObjOf(skip), true, byCode && x.tmpl != nil
 		l.nativeCalls = append(l.nativeCalls, x)
 	}
 	r.jitRegReopt(f.cl, e)

@@ -224,6 +224,8 @@ var jitEncoding = abi.Encoding{
 	GenIterIterIdx:     int32(unsafe.Offsetof(genIterationCache{}.iter) + unsafe.Offsetof(ownProp{}.i)),
 	FuncData:           jitTypeWord((*funcData)(nil)),
 	FuncClosure:        int32(unsafe.Offsetof(funcData{}.closure)),
+	FuncCtorRoot:       int32(unsafe.Offsetof(funcData{}.ctorRoot)),
+	ShapePoolRoom:      int32(unsafe.Offsetof(shape{}.poolRoom)),
 	FuncOwnProps:       int32(unsafe.Offsetof(funcData{}.propsMaterialized)),
 	FuncLength:         int32(unsafe.Offsetof(funcData{}.length)),
 	FuncName:           int32(unsafe.Offsetof(funcData{}.name) + unsafe.Offsetof(funcName{}.v)),
@@ -2792,7 +2794,7 @@ func jitHostCall(ctx *abi.Context) bool {
 				if r.gcYield.on && r.gcMarking() {
 					r.gcYieldNow()
 				}
-				return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+				return r.jitGoRefill(ctx)
 			case ssa.GoAdd:
 				// String concatenation or BigInt addition: reads operands alone,
 				// makes no frames or views.
@@ -3125,8 +3127,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoConcat:
 		return r.jitGoConcat(ctx)
 	case ssa.GoRefill:
-		// The pool's address, a constant of the code's, which keeps it.
-		return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+		return r.jitGoRefill(ctx)
 	case ssa.GoIterResult:
 		// A call of next's result object (mir's genNextCall), of the value
 		// and the done; its pool, the code's, filled again if it ran out.
@@ -6066,6 +6067,13 @@ type jitPoolSource struct {
 	// sampled says the pool is in the JIT's arraySampled, which lets go of
 	// its samples at the turn's end (jitArraySamplesLetGo).
 	sampled bool
+	// blank marks a pool of blank objects, one of the runtime's
+	// (jitRoomPools); byCode, what a construction known by its function's
+	// code has for its pool (jitCodePool), which holds nothing, protoIndex
+	// being where in the table of every closure of the code its prototype
+	// property is.
+	blank, byCode bool
+	protoIndex    int32
 	// gen is the generator function a call's pool of generators is of
 	// (jitFillGens).
 	gen Object
@@ -6117,6 +6125,9 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 	if src != nil && src.numbers {
 		// The runtime's blank strings (jitFillNumbers).
 		return r.jitFillNumbers(pool)
+	}
+	if src != nil && src.blank {
+		return r.jitFillBlank(pool)
 	}
 	if src != nil && src.made != ssa.MadeNone {
 		// A rest parameter's arrays, or arguments objects (mir's
@@ -6208,7 +6219,8 @@ func (r *Runtime) jitRefillPoolsOf(e *jitEntry, pc int, o Object) (refilled bool
 	// Both lists, without making one of them: this runs at every exit at
 	// a construction.
 	for _, x := range jitTargets(e) {
-		if int(x.pc) != pc || x.pool == nil || !x.obj.is(o) {
+		if int(x.pc) != pc || x.pool == nil || !x.obj.is(o) || x.byCode {
+			// One by its code native code fills again itself.
 			continue
 		}
 		if x.pool.Count == 0 {
