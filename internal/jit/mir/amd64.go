@@ -1508,6 +1508,69 @@ func (c *compiler) stubLabel(s *ssa.FrameState, kind uint64) amd64.Label {
 	return l
 }
 
+// edgeSpare has a poll that found the budget spent give another in place of the
+// call of Go that follows, where the last was not long ago (abi.EdgeTicks).
+// spent jumps to its label where something else than counting ended the budget,
+// and leaves the counter's address in scratchB; give gives the budget, whose
+// credit the clock of back edges has then, and goes on. Where the call is made
+// the counter's low half is the runtime's stamp for the next. It uses every
+// scratch register.
+func (c *compiler) edgeSpare(spent func(poll amd64.Label), give func()) {
+	if c.enc.EdgeClock == abi.EdgeClockNone || c.enc.CallGo == 0 {
+		return
+	}
+	poll, late, stamp := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	spent(poll)
+	switch c.enc.EdgeClock {
+	case abi.EdgeClockStopped:
+		c.movImm(scratchA, 1<<20)
+	case abi.EdgeClockCredit:
+		c.a.LoadU32(scratchA, scratchB, abi.EdgeCreditDisp)
+		c.a.ShiftImm(amd64.Shl, scratchA, abi.EdgeCreditShift, false)
+	default:
+		// It writes RAX, scratchA, and RDX.
+		c.a.MovRR(scratchC, amd64.RDX)
+		c.a.Rdtsc()
+		c.a.MovRR(amd64.RDX, scratchC)
+		if c.enc.EdgeClock == abi.EdgeClockCoarse {
+			c.a.OpImm(amd64.And, scratchA, -1<<20, false)
+		}
+	}
+	c.a.OpImm(amd64.Or, scratchA, 1, false)
+	c.a.LoadU32(scratchC, scratchB, abi.EdgeStampDisp)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, stamp)
+	c.a.Op(amd64.Sub, scratchA, scratchC, false)
+	c.a.OpImm(amd64.Sub, scratchA, abi.EdgeTickLeast, false)
+	c.a.OpImm(amd64.Cmp, scratchA, abi.EdgeTicks, false)
+	c.a.Jcc(amd64.CondAE, late)
+	c.a.Load(scratchA, scratchB, abi.EdgeCreditDisp)
+	c.a.OpImm(amd64.Add, scratchA, abi.EdgeBudget, true)
+	c.a.Store(scratchB, abi.EdgeCreditDisp, scratchA)
+	give()
+	c.a.Bind(late)
+	c.a.Op(amd64.Add, scratchA, scratchC, false)
+	c.a.OpImm(amd64.Add, scratchA, abi.EdgeTickLeast, false)
+	c.a.Bind(stamp)
+	c.a.Store32(scratchB, abi.EdgeStampDisp, scratchA)
+	c.a.Bind(poll)
+}
+
+// memorySpare is edgeSpare of a budget in memory, going on at on. The counts
+// alone leave it 0; a host's stop, which writes 0, is one below by the next. A
+// stop written between that count and the look here is lost with the budget:
+// the next poll asks for the stop itself (the VM's checkInterruptNow).
+func (c *compiler) memorySpare(on amd64.Label) {
+	c.edgeSpare(func(poll amd64.Label) {
+		c.a.Load(scratchB, regCtx, abi.OffBackEdges)
+		c.a.CmpMemImm8(scratchB, 0, 0)
+		c.a.Jcc(amd64.CondNE, poll)
+	}, func() {
+		c.a.StoreImm(scratchB, 0, abi.EdgeBudget)
+		c.a.Jmp(on)
+	})
+}
+
 // budgetStore stores the back-edge budget a loop counts in register r
 // back where Go reads it (abi.Context's BackEdges), and budgetLoad loads
 // it there. Each uses scratchB.
@@ -1880,6 +1943,7 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdEntryPoll:
 		state := it.v.State
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			stub := c.stubLabel(state, abi.ExitPoll)
 			c.goSaving(uint64(ssa.GoPoll), &stub)
@@ -1903,6 +1967,19 @@ func (c *compiler) runCold(i int) {
 		c.a.OpImm(amd64.Sub, r, 1, true)
 		c.a.Jcc(amd64.CondG, it.l1)
 		c.a.Bind(exhausted)
+		c.edgeSpare(func(poll amd64.Label) {
+			// Spent by its turns, and the count in memory, which the
+			// register was loaded from, not written by a stop since. A
+			// check Go made due leaves 1 there, and no stamp.
+			c.a.Op(amd64.Test, r, r, true)
+			c.a.Jcc(amd64.CondNE, poll)
+			c.a.Load(scratchB, regCtx, abi.OffBackEdges)
+			c.a.CmpMemImm8(scratchB, 0, 0)
+			c.a.Jcc(amd64.CondLE, poll)
+		}, func() {
+			c.movImm(r, abi.EdgeBudget)
+			c.a.Jmp(it.l1)
+		})
 		c.budgetStore(r)
 		c.setCtx(-1)
 		if c.enc.CallGo != 0 {
@@ -1919,6 +1996,7 @@ func (c *compiler) runCold(i int) {
 		to := it.b
 		header := to.Header
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			// Go gives the loop another budget (ssa.GoPoll): a native
 			// callee's poll had left native code, and Go finished every

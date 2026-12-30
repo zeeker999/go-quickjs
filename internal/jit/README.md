@@ -2221,7 +2221,8 @@ same (`jitRegShape`).
 (`edgeCredit`), which takes up every change of the budget that no back edge
 made -- a check's new budget, and the budget a check made due at once throws
 away, in Go (`setBackEdges`), in the native handlers (nativegen's
-`feedbackEdgeAMD64`, `blDueAMD64`) and in the baseline tier's code that
+`feedbackEdgeAMD64`, `blDueAMD64`), where optimized code gives itself a budget
+(mir's `edgeSpare`) and in the baseline tier's code that
 counts its edges for its template (`laySpent`; typed code counts none, and
 throws no budget away). So the clock falls by one at each back edge, whichever tier
 runs it and whichever way its function was called -- by the handlers,
@@ -8310,6 +8311,27 @@ back edge, once it has brought the frame's registers up to date (see
 [Native code on the register frame](#native-code-on-the-register-frame)).
 The call is the budget's alone: the collector's marking changes nothing of
 it.
+
+For a while after a poll that found nothing to do, the code gives itself the
+budgets it spends (mir's `edgeSpare`, out of line; `abi.EdgeTicks`, some 30
+microseconds): a loop of a few instructions comes to the end of one every half
+microsecond, and the call of Go there was a seventh of its time. It does so
+where the count ended by counting: it is 0 then, or, where a register has it,
+the word in memory is still what it was loaded from. The while is time, not
+turns, by the processor's counter (amd64's time-stamp counter, arm64's
+virtual one), read where a budget is spent alone: Go's collector waits for
+native code to come to Go before it stops the world, and a loop whose turns
+miss the cache polls at every budget as it would with none of this. A counter
+that stands still or is too coarse to tell a budget's time gives none either.
+A virtual machine that traps the read, as few do, makes it cost more than the
+call it saves.
+The poll's code leaves the counter in the runtime's stamp (`Runtime`'s
+`edgeStamp`) for the next to compare with, and Go keeps it there only where
+nothing is due (the VM's `jitEdgesSpared`): it is 0, and the next spent budget a
+poll, once anything makes a check due (`setBackEdges`), a host's function was
+called, which may have cancelled the run, or the host set a context or a
+channel. A stop from another goroutine, which writes 0 to the counter of back
+edges, is met at the end of the budget under way.
 
 At a poll the code goes on after, Go does once each time the collector has
 run what an interpreted back edge does (the VM's `jitPollSweep`,

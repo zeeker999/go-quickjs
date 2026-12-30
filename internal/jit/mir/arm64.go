@@ -1546,6 +1546,63 @@ func (c *a64Compiler) budgetLoad(r arm64.Reg) {
 	c.a.Load(r, r, 0)
 }
 
+// edgeSpare is amd64's, by the virtual counter, whose frequency says the while
+// (abi.EdgeTickShift): 0 on a machine that does not give it, and no budget.
+func (c *a64Compiler) edgeSpare(spent func(poll arm64.Label), give func()) {
+	if c.enc.EdgeClock == abi.EdgeClockNone || c.enc.CallGo == 0 {
+		return
+	}
+	poll, stamp := c.a.NewLabel(), c.a.NewLabel()
+	spent(poll)
+	switch c.enc.EdgeClock {
+	case abi.EdgeClockStopped:
+		c.movImm(a64A, 1<<20)
+	case abi.EdgeClockCredit:
+		c.a.LoadU32(a64A, a64B, abi.EdgeCreditDisp)
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, abi.EdgeCreditShift, false)
+	default:
+		c.a.CounterTicks(a64A)
+		if c.enc.EdgeClock == abi.EdgeClockCoarse {
+			c.a.ShiftImm(arm64.Lsr, a64A, a64A, 20, true)
+			c.a.ShiftImm(arm64.Lsl, a64A, a64A, 20, true)
+		}
+	}
+	c.movImm(a64C, 1)
+	c.a.Op(arm64.Orr, a64A, a64A, a64C, false)
+	c.a.LoadU32(a64C, a64B, abi.EdgeStampDisp)
+	c.a.Cbz(a64C, stamp, false)
+	c.a.Op(arm64.Sub, a64C, a64A, a64C, false)
+	c.a.AddImm(a64C, a64C, -abi.EdgeTickLeast, false)
+	if c.enc.EdgeClock == abi.EdgeClockCredit {
+		c.movImm(a64D, abi.EdgeTicks)
+	} else {
+		c.a.CounterFreq(a64D)
+		c.a.ShiftImm(arm64.Lsr, a64D, a64D, abi.EdgeTickShift, true)
+	}
+	c.a.Op(arm64.Subs, arm64.ZR, a64C, a64D, false)
+	c.a.BCond(arm64.HS, stamp)
+	c.a.Load(a64A, a64B, abi.EdgeCreditDisp)
+	c.a.AddImm(a64A, a64A, abi.EdgeBudget, true)
+	c.a.Store(a64B, abi.EdgeCreditDisp, a64A)
+	give()
+	c.a.Bind(stamp)
+	c.a.Store32(a64B, abi.EdgeStampDisp, a64A)
+	c.a.Bind(poll)
+}
+
+// memorySpare is amd64's.
+func (c *a64Compiler) memorySpare(on arm64.Label) {
+	c.edgeSpare(func(poll arm64.Label) {
+		c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
+		c.a.Load(a64A, a64B, 0)
+		c.a.Cbnz(a64A, poll, true)
+	}, func() {
+		c.movImm(a64A, abi.EdgeBudget)
+		c.a.Store(a64B, 0, a64A)
+		c.a.B(on)
+	})
+}
+
 // budgetStart and budgetFlush are amd64's.
 func (c *a64Compiler) budgetStart(r arm64.Reg) { c.a.MovRR(r, arm64.ZR) }
 
@@ -1888,6 +1945,7 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdEntryPoll:
 		state := it.v.State
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			stub := c.stubLabel(state, abi.ExitPoll)
 			c.goSaving(uint64(ssa.GoPoll), &stub)
@@ -1911,6 +1969,16 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.CmpImm(r, 0, true)
 		c.a.BCond(arm64.GT, it.l1)
 		c.a.Bind(exhausted)
+		c.edgeSpare(func(poll arm64.Label) {
+			c.a.Cbnz(r, poll, true)
+			c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
+			c.a.Load(a64A, a64B, 0)
+			c.a.CmpImm(a64A, 0, true)
+			c.a.BCond(arm64.LE, poll)
+		}, func() {
+			c.movImm(r, abi.EdgeBudget)
+			c.a.B(it.l1)
+		})
 		c.budgetStore(r)
 		c.setCtx(-1)
 		if c.enc.CallGo != 0 {
@@ -1927,6 +1995,7 @@ func (c *a64Compiler) runCold(i int) {
 		to := it.b
 		header := to.Header
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			// Go gives the loop another budget (ssa.GoPoll).
 			stub := c.stubLabel(header, abi.ExitPoll)
