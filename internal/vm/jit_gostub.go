@@ -1387,6 +1387,10 @@ func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op byteco
 // jitCmpFindWay is the way o converts and the method it calls, p's caches
 // filled for them, those the way reads all of o's layout, which the routine
 // compares an object's with once; not ok where the routine has no way for it.
+// The caches of an operand stay of one layout: only the learning writes them,
+// which keeps all of them or none (jitCmpLearnOperand), and a collection that
+// finds what any of them names dead empties the operand whole (sweepJITCmps),
+// also where it comes while they are filled, sym then of no layout here.
 func (r *Runtime) jitCmpFindWay(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op, o Object) (m Value, way uint8, ok bool) {
 	m, way, ok = r.jitCmpSearch(c, p, op, o)
 	s := p.sym.shape
