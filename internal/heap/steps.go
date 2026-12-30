@@ -507,7 +507,12 @@ func (h *Heap) stepSome(v *Visitor, n int) int {
 		}
 		base := unsafe.Add(h.cage.ptrAt(ref), ValueArrayHdrSize)
 		for i := from; i < to; i++ {
-			v.VisitValue(*(*Value)(unsafe.Add(base, uintptr(i)*ValueSize)))
+			val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
+			if val.IsNumber() {
+				i += uint32(numbersFrom(unsafe.Add(base, uintptr(i+1)*ValueSize), int(to-i-1)))
+				continue
+			}
+			v.VisitValue(val)
 		}
 	case len(m.tables) != 0:
 		at := len(m.tables) - 1

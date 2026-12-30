@@ -903,6 +903,8 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 							}
 						}
 					}
+				} else if cnt-i > numbersLeast && val.IsNumber() {
+					i += uint32(numbersFrom(unsafe.Add(base, uintptr(i+1)*ValueSize), int(cnt-i-1)))
 				}
 			}
 
