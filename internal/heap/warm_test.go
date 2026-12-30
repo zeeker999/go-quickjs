@@ -215,8 +215,8 @@ func TestTrimmedAside(t *testing.T) {
 		running = w.aside
 		w.mu.Unlock()
 	}
-	if w.gone == nil {
-		t.Error("nothing went back on another goroutine")
+	if !h.givesBackAside() {
+		t.Error("the heap leaves nothing to another goroutine")
 	}
 	h.cage.settleWarm()
 	if got, want := h.cage.committedBytes, atOnce.cage.committedBytes; got != want {
