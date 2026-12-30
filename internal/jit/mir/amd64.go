@@ -4493,15 +4493,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			// its parent's code (ssa.CallSite's Parent), has that function
 			// in register 0.
 			c.nextCtx(calleeCtx)
-			c.sitePool(t, tmp)
-			c.a.Load(top, tmp, abi.OffPoolCount)
-			c.a.OpImm(amd64.Sub, top, 1, true)
-			c.a.Store(tmp, abi.OffPoolCount, top)
-			c.a.ShiftImm(amd64.Shl, top, 2, true)
-			c.a.Op(amd64.Add, top, tmp, true)
-			c.a.LoadU32(high2, top, abi.OffPoolRefs)
-			c.a.StoreImm32(top, abi.OffPoolRefs, 0)
-			c.a.OpMem(amd64.Or, high2, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+			c.sitePoolTop(t, top, high2, tmp)
 			if t.Derived {
 				c.a.Store(calleeCtx, abi.OffInstance+c.enc.NumOffset, high2)
 				c.a.Store(locals, cs.vs+c.enc.NumOffset, high2)
@@ -4608,16 +4600,8 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		c.storeImm(calleeCtx, abi.OffFrameThis, 0, top)
 	}
 	if t.Pool != 0 {
-		// The receiver: the pool's last object, its cell cleared.
-		c.sitePool(t, tmp)
-		c.a.Load(top, tmp, abi.OffPoolCount)
-		c.a.OpImm(amd64.Sub, top, 1, true)
-		c.a.Store(tmp, abi.OffPoolCount, top)
-		c.a.ShiftImm(amd64.Shl, top, 2, true)
-		c.a.Op(amd64.Add, top, tmp, true)
-		c.a.LoadU32(high2, top, abi.OffPoolRefs)
-		c.a.StoreImm32(top, abi.OffPoolRefs, 0)
-		c.a.OpMem(amd64.Or, high2, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+		// The receiver: the pool's last object, or none.
+		c.sitePoolTop(t, top, high2, tmp)
 		if t.Derived {
 			// A derived constructor's: its instance, its this unbound
 			// until its super() binds it, and the function whose code
@@ -7225,8 +7209,9 @@ func (c *compiler) appendElem(v *ssa.Value, slow amd64.Label) {
 // function running (abi.Context's Function), read at every super(), as the
 // VM's parentConstructorOf reads it. It jumps to miss, the call Go's, where
 // the this, x, is bound -- a second super(), which runs the parent and then
-// throws -- or, for a site that looks into the parent (ByCode), there is
-// none. It uses scratchA.
+// throws -- where the frame has no object (ssa.CallSite's Unmade) and one of
+// sites is a base constructor, which is given it, or, for a site that looks
+// into the parent (ByCode), where there is none. It uses scratchA.
 func (c *compiler) superParent(sites []*ssa.CallSite, x *ssa.Value, miss amd64.Label) {
 	if remat(x) {
 		c.materialize(x, scratchA)
@@ -7235,6 +7220,11 @@ func (c *compiler) superParent(sites []*ssa.CallSite, x *ssa.Value, miss amd64.L
 		c.cmpWord(c.gpr(x, scratchA), c.enc.Uninitialized)
 	}
 	c.a.Jcc(amd64.CondNE, miss)
+	if anyBase(sites) {
+		// Its upper half, where an object's value has its Ref in the lower.
+		c.a.CmpMem32Imm(c.ownBase(abi.LevelInstanceNum), c.ownDisp(abi.LevelInstanceNum, abi.OffInstance)+4, int32(c.enc.TagObject>>32))
+		c.a.Jcc(amd64.CondNE, miss)
+	}
 	c.a.Load(scratchA, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
 	c.loadProtoPlain(scratchC, refA)
 	if anyByCode(sites) {
@@ -11691,6 +11681,26 @@ func (c *compiler) constructRoot(t *ssa.CallSite, guard guardTo) {
 	c.heapLayoutBarrier(false)
 }
 
+// sitePoolTop has obj be the receiver of construction t: the last object of
+// its pool, which has one (constructGuards), its cell cleared; undefined
+// where the constructor's super() makes the object (ssa.CallSite's Unmade),
+// and the pool holds none. It uses top and tmp.
+func (c *compiler) sitePoolTop(t *ssa.CallSite, top, obj, tmp amd64.Reg) {
+	if t.Unmade {
+		c.movImm(obj, c.enc.Undefined)
+		return
+	}
+	c.sitePool(t, tmp)
+	c.a.Load(top, tmp, abi.OffPoolCount)
+	c.a.OpImm(amd64.Sub, top, 1, true)
+	c.a.Store(tmp, abi.OffPoolCount, top)
+	c.a.ShiftImm(amd64.Shl, top, 2, true)
+	c.a.Op(amd64.Add, top, tmp, true)
+	c.a.LoadU32(obj, top, abi.OffPoolRefs)
+	c.a.StoreImm32(top, abi.OffPoolRefs, 0)
+	c.a.OpMem(amd64.Or, obj, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+}
+
 // sitePool puts in dst the address of the pool that t, a construction whose
 // checks were made (constructGuards), takes its object from.
 func (c *compiler) sitePool(t *ssa.CallSite, dst amd64.Reg) {
@@ -11704,11 +11714,15 @@ func (c *compiler) sitePool(t *ssa.CallSite, dst amd64.Reg) {
 // constructGuards checks a construction can take its receiver from its
 // pool (abi.ObjectPool): the pool has one, and the function, whose Ref
 // is in scratchC, has the prototype the pool's were made with still, its
-// own property where it was. It uses every scratch register.
+// own property where it was. One that makes no object (ssa.CallSite's
+// Unmade) has nothing to check. It uses every scratch register.
 //
 // A construction checked by its function's code (ssa.CallSite's ByCode) has
 // its object from one of the runtime's pools (constructRoot).
 func (c *compiler) constructGuards(t *ssa.CallSite, guard guardTo) {
+	if t.Unmade {
+		return
+	}
 	if t.ByCode != 0 {
 		c.constructRoot(t, guard)
 		return

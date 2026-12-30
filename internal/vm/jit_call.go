@@ -2741,7 +2741,9 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// this unbound until its super() binds it (ssa.CallSite's Derived);
 		// a class's with no constructor of its own, run with its parent's
 		// code, while o's prototype is still that parent (Parent).
+		// One of a built-in makes no object, its super() the one to.
 		site.Derived = cl.fn.Kind == bytecode.KindDerivedConstructor
+		site.Unmade = site.Derived && !byCode && jitPoolUnmade(pool)
 		site.NewTarget = site.Derived || cl.fn.UsesNewTarget
 		if parent != 0 {
 			site.Parent = uintptr(parent)

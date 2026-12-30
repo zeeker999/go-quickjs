@@ -2948,6 +2948,9 @@ func jitPoolBytes(pool *abi.ObjectPool) int {
 		// A closure's functions (jitFillClosures): function object + upvalue refs.
 		return n + int(pool.Size)*(int(objectSize)+32)
 	}
+	if src := (*jitPoolSource)(pool.Source); src != nil && src.unmade {
+		return n
+	}
 	if c := pool.Count; c > 0 && c <= abi.PoolCapacity {
 		n += int(pool.Size) * int(objectSize)
 	}

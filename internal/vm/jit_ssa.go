@@ -5781,6 +5781,12 @@ func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o Object) {
 		pool.Size = abi.PoolSize
 	}
 	n := int(pool.Size)
+	if src != nil && src.unmade {
+		// One, for Go never to find the pool run out; native code takes
+		// none (mir's constructGuards).
+		pool.Count = 1
+		return
+	}
 	if o == r.proto.arrayCtor {
 		// `new Array()`: an empty array, of the realm's prototype, with the
 		// layout a property cache gives an array it meets (ensureShape),
@@ -6015,9 +6021,18 @@ func (r *Runtime) jitPoolRoot(root *shape, proto Object, i int) *shape {
 
 // jitNewPool is a pool of objects for constructions with o, filled.
 func (r *Runtime) jitNewPool(o Object) *abi.ObjectPool {
-	pool := &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{ctor: o})}
+	fd := r.objFn(o)
+	pool := &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{ctor: o,
+		unmade: fd != nil && fd.ctorKind == ctorDerived && r.extendsNative(o)})}
 	r.jitFillPool(pool, o)
 	return pool
+}
+
+// jitPoolUnmade reports whether pool is a construction's that makes no
+// object (jitPoolSource's unmade).
+func jitPoolUnmade(pool *abi.ObjectPool) bool {
+	src := (*jitPoolSource)(pool.Source)
+	return src != nil && src.unmade
 }
 
 // jitPoolSource is what an object pool is filled from (abi.ObjectPool's
@@ -6067,6 +6082,13 @@ type jitPoolSource struct {
 	// sampled says the pool is in the JIT's arraySampled, which lets go of
 	// its samples at the turn's end (jitArraySamplesLetGo).
 	sampled bool
+	// unmade marks a construction's that makes no object before its class's
+	// constructor runs, its super() to make it (ssa.CallSite's Unmade): the
+	// pool, which only marks the site a construction, holds nothing. It is
+	// decided when the pool is made and never again, for the code compiled
+	// for either: a class given another parent since is constructed as
+	// rightly, its super()'s object made by Go.
+	unmade bool
 	// blank marks a pool of blank objects, one of the runtime's
 	// (jitRoomPools); byCode, what a construction known by its function's
 	// code has for its pool (jitCodePool), which holds nothing, protoIndex

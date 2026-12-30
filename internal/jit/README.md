@@ -7055,10 +7055,22 @@ a super() (`jitRegArrowBeforeSuper`), whose binding the arrow shares, one of
 a parent of fields or that reads nothing native callers construct. Go gives
 a derived frame it enters the code with that context at each entry
 (`jitRegDerivedContext`), and binds the frame's this from it after
-(`jitBindThis`). A frame with no instance to give, whose `super()` is to
-make its object (`constructUnmade`, or after a `super()` that threw:
-docs/calls.md), it does not run in the code until `super()` has bound its
-this (`jitRegUnmade`): the interpreter goes on with it at the handler.
+(`jitBindThis`). A frame may have no instance to give: its `super()` is to
+make the object (`constructUnmade`, or after a `super()` that threw:
+docs/calls.md). Its `Instance` is undefined then, which a `super()` hands
+to a derived parent as it is; where one of the parents it may call is a
+base constructor, which would be given it for its receiver, `superParent`
+checks that it is an object, and Go makes the `super()` otherwise.
+
+A construction whose class ended in a built-in when the site learned it
+(`extendsNative`) makes no object (`ssa.CallSite`'s `Unmade`): the built-in
+makes its own, and one from the class's pool had been let go of. Its
+instance is undefined, it takes nothing from its pool, which only marks the
+site a construction (`jitPoolSource`'s `unmade`), and does not check the
+class's prototype property, which the built-in's construction reads. Code
+compiled so stays right for a class given another parent, whose object Go's
+`super()` then makes, as does code compiled before for one with an instance.
+A construction known by its function's code (`ByCode`) still takes an object.
 
 **new.target.** Code that reads `new.target`, or makes an arrow that does,
 keeps the function its construction gave it in its level's header, 0 for none

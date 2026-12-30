@@ -2792,8 +2792,11 @@ type CallSite struct {
 	// constructor's (ir.Program's DerivedConstructor): the pool's object is
 	// the callee's instance, not its receiver -- its this is unbound until
 	// its super() binds it (abi.Context's Instance) -- and its result is
-	// always an object.
-	Derived bool
+	// always an object. Unmade marks one with no object: the constructors
+	// its super() comes to end in a built-in, which makes it. Its instance
+	// is undefined, nothing is taken from Pool, which only marks a
+	// construction, nor the callee's prototype property read.
+	Derived, Unmade bool
 	// Captures, of a closure Go makes (GoClosure) that has a Pool, says
 	// natively: the closure is the pool's next object, made as the VM
 	// makes the function, its captured bindings' cells unwritten, and

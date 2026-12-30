@@ -4803,8 +4803,8 @@ func (c *a64Compiler) sameCode(t *ssa.CallSite, other, fail a64Guard) {
 }
 
 // superParent is amd64's: the parent of the function running in C, or
-// miss where the this is bound or a site that looks into the parent would
-// find none. It uses A and B.
+// miss where the this is bound, a base parent would be given no object, or
+// a site that looks into the parent would find none. It uses A and B.
 func (c *a64Compiler) superParent(sites []*ssa.CallSite, x *ssa.Value, miss arm64.Label) {
 	w := a64A
 	if remat(x) {
@@ -4815,6 +4815,12 @@ func (c *a64Compiler) superParent(sites []*ssa.CallSite, x *ssa.Value, miss arm6
 	c.movImm(a64B, c.enc.Uninitialized)
 	c.a.Cmp(w, a64B, true)
 	c.a.BCond(arm64.NE, miss)
+	if anyBase(sites) {
+		c.a.LoadU32(a64A, c.ownBase(abi.LevelInstanceNum), c.ownDisp(abi.LevelInstanceNum, abi.OffInstance)+4)
+		c.movImm(a64B, c.enc.TagObject>>32)
+		c.a.Cmp(a64A, a64B, false)
+		c.a.BCond(arm64.NE, miss)
+	}
 	c.a.Load(a64A, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
 	c.loadProtoPlain(a64C, a64A)
 	if anyByCode(sites) {
@@ -6771,18 +6777,10 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		if t.Pool != 0 {
 			// As amd64's: a construction's receiver, the pool's last
 			// object, its cell cleared, in the window's register 1 and
-			// the callee's context's This, its new.target there.
+			// the callee's context's This, its new.target there; none
+			// where its super() makes the object (Unmade).
 			c.nextCtx(calleeCtx)
-			c.sitePool(t, tmp)
-			c.a.Load(top, tmp, abi.OffPoolCount)
-			c.a.AddImm(top, top, -1, true)
-			c.a.Store(tmp, abi.OffPoolCount, top)
-			c.a.ShiftImm(arm64.Lsl, top, top, 2, true)
-			c.a.Op(arm64.Add, top, top, tmp, true)
-			c.a.LoadU32(high2, top, abi.OffPoolRefs)
-			c.a.Store32(top, abi.OffPoolRefs, arm64.ZR)
-			c.movImm(tmp, c.enc.TagObject)
-			c.a.Op(arm64.Orr, high2, high2, tmp, true)
+			c.sitePoolTop(t, top, high2, tmp)
 			if t.Derived {
 				// As amd64's: a derived constructor's instance, its
 				// this unbound, the function whose code it is.
@@ -6887,17 +6885,8 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		c.a.Store(calleeCtx, abi.OffFrameThis, arm64.ZR)
 	}
 	if t.Pool != 0 {
-		// As amd64's: the pool's last object, its cell cleared.
-		c.sitePool(t, tmp)
-		c.a.Load(top, tmp, abi.OffPoolCount)
-		c.a.AddImm(top, top, -1, true)
-		c.a.Store(tmp, abi.OffPoolCount, top)
-		c.a.ShiftImm(arm64.Lsl, top, top, 2, true)
-		c.a.Op(arm64.Add, top, top, tmp, true)
-		c.a.LoadU32(high2, top, abi.OffPoolRefs)
-		c.a.Store32(top, abi.OffPoolRefs, arm64.ZR)
-		c.movImm(tmp, c.enc.TagObject)
-		c.a.Op(arm64.Orr, high2, high2, tmp, true)
+		// As amd64's: the pool's last object, or none.
+		c.sitePoolTop(t, top, high2, tmp)
 		if t.Derived {
 			// As amd64's: a derived constructor's instance, its this
 			// unbound, the function whose code it is.
@@ -7577,6 +7566,25 @@ func (c *a64Compiler) allocLength(v, x *ssa.Value) {
 	c.a.Bind(noElems)
 }
 
+// sitePoolTop is amd64's: the receiver of construction t into obj, the last
+// object of its pool, its cell cleared, or undefined. It uses top and tmp.
+func (c *a64Compiler) sitePoolTop(t *ssa.CallSite, top, obj, tmp arm64.Reg) {
+	if t.Unmade {
+		c.movImm(obj, c.enc.Undefined)
+		return
+	}
+	c.sitePool(t, tmp)
+	c.a.Load(top, tmp, abi.OffPoolCount)
+	c.a.AddImm(top, top, -1, true)
+	c.a.Store(tmp, abi.OffPoolCount, top)
+	c.a.ShiftImm(arm64.Lsl, top, top, 2, true)
+	c.a.Op(arm64.Add, top, top, tmp, true)
+	c.a.LoadU32(obj, top, abi.OffPoolRefs)
+	c.a.Store32(top, abi.OffPoolRefs, arm64.ZR)
+	c.movImm(tmp, c.enc.TagObject)
+	c.a.Op(arm64.Orr, obj, obj, tmp, true)
+}
+
 // constructRoot is amd64's: the pool in the context's CallPool, its next
 // object given the layout of the function met. It uses A, B, C, D and X27.
 func (c *a64Compiler) constructRoot(t *ssa.CallSite, guard a64Guard) {
@@ -7646,6 +7654,9 @@ func (c *a64Compiler) sitePool(t *ssa.CallSite, dst arm64.Reg) {
 // constructGuards checks a construction can take its receiver from its
 // pool, as amd64's does; the function's Ref is in C. It uses A, B, C and D.
 func (c *a64Compiler) constructGuards(t *ssa.CallSite, guard a64Guard) {
+	if t.Unmade {
+		return
+	}
 	if t.ByCode != 0 {
 		c.constructRoot(t, guard)
 		return

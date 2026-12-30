@@ -3073,15 +3073,6 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 	if d.resume == 0 && r.jitArgumentsAliased(d.e, d.f) {
 		return r.jitDriveArgumentsMade(d)
 	}
-	if d.resume == 0 && jitRegUnmade(d.f) {
-		// At the handler of a super() that threw.
-		if r.jit.reporting {
-			r.jit.regEndWhy = "super() threw"
-		}
-		pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
-		r.jit.regUnhold(d.held)
-		return 0, pc, Undefined, false, nil, true, false
-	}
 	// gone: Go goes on inside a loop d's code peeled, after a call of Go
 	// that left only for a compile due (jitGoPending's due). An entry
 	// there, learned, would leave the loop unpeeled in every compile after
@@ -3336,17 +3327,6 @@ func (r *Runtime) jitRegThisBound(f *frame, wb int) bool {
 // function can: another's frames are asked nothing more.
 func (r *Runtime) jitArgumentsAliased(e *jitRegEntry, f *frame) bool {
 	return e.mapsArgs && r.argumentsAreOut(f)
-}
-
-// jitRegUnmade reports whether f, a derived constructor's frame, has yet to
-// call a super() that is to make its object: none was made for it
-// (constructUnmade), or a super() that threw had it (regCatch). Native code
-// does not run it until super() has bound its this: the super() that code
-// makes hands its parent the frame's instance (jitRegDerivedContext), and
-// there is none.
-func jitRegUnmade(f *frame) bool {
-	b := f.thisRef
-	return b != nil && !b.init && !b.value.IsObject()
 }
 
 // jitArgumentsMade reports whether the frame whose window is at wb has had
@@ -4782,9 +4762,11 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry, n uint64) bool {
 // in, a derived constructor's frame, whose words hdr finds, what a native
 // construction's entry takes into it (ssa.CallSite's Derived, mir's
 // derivedEntry): its this binding, the uninitialized value until its
-// super() binds it (abi.LevelThisNum, the code's this slot), its instance,
-// new.target and function, which its super() reads. Each is a value,
-// written plainly: the frame needs no barrier.
+// super() binds it (abi.LevelThisNum, the code's this slot), its instance
+// -- undefined where super() is to make it (constructUnmade), which a
+// super() native code makes looks at (mir's superParent) -- new.target and
+// function, which its super() reads. Each is a value, written plainly: the
+// frame needs no barrier.
 func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 	if f.thisRef == nil || f.callee == 0 || !f.newTarget.IsObject() || f.cl.fn.Kind != bytecode.KindDerivedConstructor || si < 0 {
 		return
@@ -4792,8 +4774,6 @@ func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 	this := uninitialized
 	if f.thisRef.init {
 		this = f.thisRef.value
-	} else if verifyShapes && !f.thisRef.value.IsObject() {
-		panic("jit: a derived constructor's frame entered with no object for its super()")
 	}
 	st := r.stack
 	if ns := fr.Header[abi.LevelThisNum]; ns >= 0 {
