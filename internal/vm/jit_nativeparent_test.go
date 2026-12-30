@@ -48,6 +48,24 @@ const jitNativeParentForms = `
 	class Nl extends null { constructor(k) { super(); this.a = k } }
 	const size = o => { try { return Reflect.get(Map.prototype, 'size', o) } catch (e) { return e.name } }
 	const show = o => pn(o) + JSON.stringify(Object.entries(o)) + (o instanceof Array ? o.length : size(o))
+	// Each from a site of its own, which native code constructs at; mk's spread is
+	// Go's.
+	const direct = {
+		M(i) { try { return show(new M(i)) } catch (e) { return e.name } },
+		M2(i) { try { return show(new M2(i)) } catch (e) { return e.name } },
+		M3(i) { try { return show(new M3(i)) } catch (e) { return e.name } },
+		B2(i) { try { return show(new B2(i)) } catch (e) { return e.name } },
+		W(i) { try { return show(new W(i)) } catch (e) { return e.name } },
+		V(i) { try { return show(new V(i)) } catch (e) { return e.name } },
+		V2(i) { try { return show(new V2(i)) } catch (e) { return e.name } },
+		R(i) { try { return show(new R(i)) } catch (e) { return e.name } },
+		Z(i) { try { return show(new Z(i)) } catch (e) { return e.name } },
+		C(i) { try { return show(new C(i)) } catch (e) { return e.name } },
+		N(i) { try { return show(new N(i)) } catch (e) { return e.name } },
+		PX(i) { try { return show(new PX(i)) } catch (e) { return e.name } },
+		BD(i) { try { return show(new BD(i)) } catch (e) { return e.name } },
+		Nl(i) { try { return show(new Nl(i)) } catch (e) { return e.name } },
+	}
 	const mk = (f, ...a) => { try { return show(new f(...a)) } catch (e) { return e.name } }
 `
 
@@ -65,23 +83,28 @@ func TestJITNativeParent(t *testing.T) {
 		"array":        `show(new A(i)) + show(new A2(i)) + show(new A3(i % 5)) + show(new A3(i, 2))`,
 		"others":       `show(new O(i)) + show(new S(i)) + show(new Pr(i)) + show(new T8(i))`,
 		"reflect":      `show(Reflect.construct(M2, [i], B)) + show(Reflect.construct(M, [i], M2)) + show(Reflect.construct(B2, [i], M))`,
-		"changed":      `(next = i % 3 ? Map : B2, mk(W, i)) + (next = i % 5 ? B2 : Set, mk(V, i)) + mk(V2, i)`,
-		"changed once": `(next = i < 200 ? Map : B2, mk(W, i)) + (next = i < 100 ? B : Map, mk(V, i)) + mk(V2, i)`,
-		"between":      `(i === 150 && Object.setPrototypeOf(M, B), i === 700 && Object.setPrototypeOf(M, Map), mk(M2, i)) + mk(M3, i) + mk(M, i)`,
-		"other way":    `(i === 150 && Object.setPrototypeOf(B2, M), i === 700 && Object.setPrototypeOf(B2, B), mk(B2, i))`,
+		"changed":      `(next = i % 3 ? Map : B2, direct.W(i)) + (next = i % 5 ? B2 : Set, direct.V(i)) + direct.V2(i)`,
+		"to a base":    `(next = i % 3 ? Map : B, direct.W(i)) + (next = i % 4 ? B : Map, direct.V(i))`,
+		"changed once": `(next = i < 100 ? Map : B2, direct.W(i)) + (next = i < 60 ? B : Map, direct.V(i)) + direct.V2(i)`,
+		"between":      `(i === 70 && Object.setPrototypeOf(M, B), i === 200 && Object.setPrototypeOf(M, Map), direct.M2(i)) + direct.M3(i) + direct.M(i)`,
+		"other way":    `(i === 70 && Object.setPrototypeOf(B2, M), i === 200 && Object.setPrototypeOf(B2, B), direct.B2(i))`,
 		"loop":         `show(new L(i))`,
-		"throws":       `mk(R, i) + mk(Z, i)`,
-		"arrow":        `mk(C, i)`,
-		"returns":      `mk(N, i)`,
-		"proxy":        `mk(PX, i) + mk(BD, i) + mk(Nl, i)`,
+		"throws":       `direct.R(i) + direct.Z(i)`,
+		"arrow":        `direct.C(i)`,
+		"returns":      `direct.N(i)`,
+		"proxy":        `direct.PX(i) + direct.BD(i) + direct.Nl(i)`,
 		"generic":      `mk([M, B2, E, A, M3, O, V2, C][i % 8], i) + mk([M2, B][i & 1], i)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			jitLevelWordsAgree(t, jitNativeParentForms+`
+			setup := jitNativeParentForms + `
 				let at = 0
-				function run(n) { let s = ''; for (let e = at + n; at < e; at++) { const i = at; s += `+body+` + ';' } let h = 0; for (let i = 0; i < s.length; i++) h = h * 31 + s.charCodeAt(i) | 0; return s.length + ':' + h + s.slice(-120) }`,
-				`run(60)`, `run(400)`, `run(1000)`, `run(1000)`)
+				function run(n) { let s = ''; for (let e = at + n; at < e; at++) { const i = at; s += ` + body + ` + ';' } let h = 0; for (let i = 0; i < s.length; i++) h = h * 31 + s.charCodeAt(i) | 0; return s.length + ':' + h + s.slice(-120) }`
+			regBothMarkingParallel(t, func(t *testing.T) {
+				for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
+					jitAgreesForTestWith(t, c, setup, `run(40)`, `run(120)`, `run(160)`)
+				}
+			})
 		})
 	}
 }

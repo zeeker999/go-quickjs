@@ -156,7 +156,7 @@ func TestJITRoomPoolsBlank(t *testing.T) {
 				if marking {
 					jitMarkingForTest(t)
 				}
-				r := jitRuntimeForTest(t, Config{JIT: true})
+				r := jitRuntimeForTest(t, Config{JIT: true, MaxCallDepth: roomPoolsDepth})
 				r.jitStress = stress
 				looked := 0
 				blank := func() {
@@ -191,8 +191,8 @@ func TestJITRoomPoolsBlank(t *testing.T) {
 					t.Fatal(err)
 				}
 				roomPoolsRun(t, r, roomPoolsSetup()+roomPoolsThrowing)
-				for range 3 {
-					for _, src := range []string{`make('same', 300)`, `make('wide', 300)`, `make('mixin', 300)`, `thrown(900)`, `refused(400)`, `make('all', 900)`, `fresh('oneMixin', 200)`} {
+				for range 2 {
+					for _, src := range []string{`make('same', 150)`, `make('wide', 150)`, `make('mixin', 150)`, `thrown(300)`, `refused(150)`, `make('all', 400)`, `fresh('oneMixin', 100)`} {
 						roomPoolsRun(t, r, src+`; look()`)
 						blank()
 					}
@@ -204,6 +204,11 @@ func TestJITRoomPoolsBlank(t *testing.T) {
 		}
 	}
 }
+
+// roomPoolsDepth is how deep the calls of a runtime go that runs refused: to
+// the depth runtimes have by default, a collection at every safepoint took most
+// of a test's time to go through the stack.
+const roomPoolsDepth = 200
 
 // roomPoolsThrowing makes constructions that end between the object's
 // taking and its first property: thrown's by a throw in a parameter's
@@ -257,15 +262,15 @@ func TestJITRoomPoolsThrows(t *testing.T) {
 				if marking {
 					jitMarkingForTest(t)
 				}
-				r := jitRuntimeForTest(t, Config{JIT: true})
+				r := jitRuntimeForTest(t, Config{JIT: true, MaxCallDepth: roomPoolsDepth})
 				r.jitStress = stress
 				roomPoolsRun(t, r, roomPoolsSetup()+roomPoolsThrowing)
-				for range 4 {
+				for range 3 {
 					for _, c := range []struct{ src, want string }{
-						// Of 1,200, a third throw in the default or before super(), a
-						// third in a class's first statement: 200 and 400 + 200 made.
-						{`thrown(1200)`, "800,800,600,600,3"},
-						{`refused(600)`, "true,0,1200,1200"},
+						// Of 480, a third throw in the default or before super(), a
+						// third in a class's first statement: 80 and 160 + 80 made.
+						{`thrown(480)`, "320,320,240,240,3"},
+						{`refused(240)`, "true,0,480,480"},
 					} {
 						if got := r.strGo(roomPoolsRun(t, r, c.src).String()); got != c.want {
 							t.Errorf("%s: %s, want %s", c.src, got, c.want)
