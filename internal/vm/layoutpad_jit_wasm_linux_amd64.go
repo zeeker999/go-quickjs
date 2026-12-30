@@ -77,7 +77,7 @@ const (
 	layoutPadNHO  = 347
 	layoutPadNGHO = -1
 	layoutPadNMHO = -1
-	layoutPadNIN  = 429
+	layoutPadNIN  = 406
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
 	layoutPadNIT  = 434
@@ -89,7 +89,7 @@ const (
 	layoutPadNB   = 648
 	layoutPadNGB  = -1
 	layoutPadNMB  = -1
-	layoutPadNJB  = 502
+	layoutPadNJB  = 475
 	layoutPadNGJB = -1
 	layoutPadNMJB = 36
 	layoutPadNJU  = 296
@@ -98,10 +98,10 @@ const (
 	layoutPadNJF  = 415
 	layoutPadNGJF = -1
 	layoutPadNMJF = -1
-	layoutPadNJG  = 328
+	layoutPadNJG  = 315
 	layoutPadNGJG = -1
 	layoutPadNMJG = -1
-	layoutPadNJ   = 589
+	layoutPadNJ   = 575
 	layoutPadNGJ  = -1
 	layoutPadNMJ  = -1
 	layoutPadNJL  = 516
@@ -122,7 +122,7 @@ const (
 	layoutPadNCC  = 827
 	layoutPadNGCC = -1
 	layoutPadNMCC = -1
-	layoutPadNN   = 580
+	layoutPadNN   = 589
 	layoutPadNGN  = -1
 	layoutPadNMN  = -1
 	layoutPadNBU  = 296
@@ -176,7 +176,7 @@ const (
 	layoutPadNO   = 676
 	layoutPadNGO  = -1
 	layoutPadNMO  = 488
-	layoutPadNPR  = 635
+	layoutPadNPR  = 630
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
 	layoutPadNSH  = 726
@@ -188,7 +188,7 @@ const (
 	layoutPadNR   = 237
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
-	layoutPadNS   = 379
+	layoutPadNS   = 360
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
 	layoutPadNZ   = 671
@@ -198,11 +198,11 @@ const (
 	layoutPadNHJ  = 159
 	layoutPadNH   = 53
 	layoutPadNHT  = 35
-	layoutPadNDH  = 0
-	layoutPadNDW  = 4
+	layoutPadNDH  = 7
+	layoutPadNDW  = 3
 	layoutPadNDG  = 0
 	layoutPadNDD  = 4
-	layoutPadNDF  = 56
+	layoutPadNDF  = 54
 )
 
 // layoutPadHJ is an assembly pad, in
