@@ -6348,12 +6348,12 @@ func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, opera
 			return false
 		}
 		jitHintInsert(&e.bigwide, key, &e.hintSteps)
-		e.reopt = true
+		e.reopt, r.edgeStamp = true, 0
 		e.reoptAsks++
 		return true
 	}
 	jitHintInsert(&e.bigints, key, &e.hintSteps)
-	e.reopt = true
+	e.reopt, r.edgeStamp = true, 0
 	e.reoptAsks++
 	if !native {
 		return false
@@ -8108,12 +8108,13 @@ var _ [-abi.EdgeStampDisp - (unsafe.Offsetof(Runtime{}.backEdges) - unsafe.Offse
 // jitEdgesSpared reports whether the poll just made leaves native code to give
 // itself budgets for a while (Runtime.edgeStamp): nothing is due, as a budget of 1 says;
 // the memory limit, which only the checks see passed, is not set; and no test
-// counts the polls or has work at each. Whether the collector marks it does not
+// counts the polls or has work at each, as a heap has whose collections or
+// marks are forced (heap.Heap.Forced). Whether the collector marks it does not
 // ask: native code calls Go no more often for that.
 func jitEdgesSpared[_ any](r *Runtime) bool {
 	s, t := r.jit, &r.jitTest
 	return r.backEdges > 1 && r.edgesHeld == 0 && r.stopped == nil && r.meter == nil &&
-		s.stressBudget == 0 && t.goCallWork == nil && t.breaks == nil
+		s.stressBudget == 0 && t.goCallWork == nil && t.breaks == nil && !r.heap.Forced()
 }
 
 // makeClosure builds a closure from a nested function template

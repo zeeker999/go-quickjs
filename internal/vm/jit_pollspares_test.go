@@ -5,9 +5,11 @@ package vm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -46,7 +48,10 @@ func TestJITPollSpares(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	const n = 1 << 20
+	n, stressed := 1<<18, jitStressDefault.budget != 0 || newTestRuntime(t, Config{}).heap.Forced()
+	if stressed {
+		n = 1 << 15 // each budget is of a few turns, and leaves native code
+	}
 	run := func(t *testing.T, name string, by uint8) (v Value, polls uint64, clock int, took time.Duration) {
 		r := newTestRuntime(t, Config{JIT: true})
 		t.Cleanup(r.Close)
@@ -60,7 +65,7 @@ func TestJITPollSpares(t *testing.T) {
 		}
 		for range 6 {
 			before, at, start := uint64(r.jitState().budgets), r.edgeClock(), time.Now()
-			got, err := r.Call(fn, Undefined, []Value{Float(n)})
+			got, err := r.Call(fn, Undefined, []Value{Float(float64(n))})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,6 +90,11 @@ func TestJITPollSpares(t *testing.T) {
 					t.Errorf("clock %d: the edges' clock fell by %d, by %d with a poll of Go's at each budget", by, fell, clock)
 				}
 				switch {
+				case stressed:
+					// The JIT's stress has each of its own budgets a poll.
+					if polls < all*3/4 {
+						t.Errorf("clock %d: %d polls of Go's for %d under stress", by, polls, all)
+					}
 				case by == abi.EdgeClockCredit:
 					if polls > budgets*2/3 || polls < budgets/4 {
 						t.Errorf("clock %d: %d polls of Go's for %d budgets", by, polls, budgets)
@@ -99,6 +109,33 @@ func TestJITPollSpares(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A heap that is collected at each so many back edges (heap.Checks' Stress) is
+// collected as often whether or not native code could give itself budgets.
+func TestJITPollSparesNoneOfStress(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const n, every = 1 << 16, 200
+	var made [2]uint64
+	for i, by := range []uint8{abi.EdgeClockNone, abi.EdgeClockCredit} {
+		r := newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Stress: heap.StressMinor, Every: every}}})
+		r.jitState().enc.EdgeClock = by
+		if _, err := r.Run(compileForTest(t, pollSparesSrc+"; induction(1e5); induction(1e5)")); err != nil {
+			t.Fatal(err)
+		}
+		fn := compileForTest(t, fmt.Sprintf("induction(%d)", n))
+		before := r.heap.MemoryStats().MinorGCs
+		if _, err := r.Run(fn); err != nil {
+			t.Fatal(err)
+		}
+		made[i] = uint64(r.heap.MemoryStats().MinorGCs - before)
+	}
+	if want := uint64(n / every); made[0] < want*9/10 || made[1] < made[0]*9/10 {
+		t.Errorf("%d and %d collections in %d turns, want one to %d", made[0], made[1], n, every)
 	}
 }
 
