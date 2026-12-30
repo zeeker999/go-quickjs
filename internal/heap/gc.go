@@ -82,6 +82,11 @@ func (v *Visitor) IsVerifying() bool { return v.onVisitRef != nil && v.remembere
 // check makes.
 func (v *Visitor) Sweeps() bool { return v.onVisitRef == nil && !v.stepping }
 
+// IsChecking reports whether this visitor marks once more what a mark in steps has
+// marked (checkSteps): it is to be given what is there, and nothing is to be let go
+// of for it, which would hide what the steps did not reach.
+func (v *Visitor) IsChecking() bool { return v.h.steps.known != nil }
+
 // Probe is a visitor that marks nothing: it calls f with each reference it is
 // given, and passes over records.
 func (h *Heap) Probe(f func(Ref)) *Visitor { return &Visitor{h: h, onVisitRef: f, probe: true} }
