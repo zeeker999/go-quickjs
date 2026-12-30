@@ -5,9 +5,11 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 // --- HandleScope (rooted Go code) ---
@@ -246,7 +248,11 @@ type hostRootTable struct {
 	alive            uint64 // and what it found alive
 	own              uint64 // of which as much is known not to be what the host has dropped
 	looks            bool   // the next one is made to find that (droppedFreed)
-	behind           bool   // what CatchUp answers
+	largeThen        uint64 // the large objects' bytes then
+	goal             uint64 // by how much it may grow until a cycle of Go's is due (noteGoal)
+	behind           bool   // it has grown past that, and the cycle is late (noteGrown)
+	asked            bool   // the cycle last waited for began since the last major collection
+	waitedAt         uint64 // what had been allocated when the host last waited for one
 	queue            *rootCleanupQueue
 	drainScratch     []rootCleanupEntry
 	initialGenForSet uint32 // 0 normally; tests may set near MaxUint32 for saturation tests
@@ -375,8 +381,9 @@ func (h *Heap) noteAlive() {
 		t.own += t.alive - min(was, t.alive)
 	}
 	t.own, t.givenThen = min(t.own, t.alive), t.given
-	t.heldThen, t.freedThen = t.liveCount, t.freed
-	h.noteBehind()
+	t.heldThen, t.freedThen, t.asked = t.liveCount, t.freed, false
+	t.largeThen = h.largeObjectBytes
+	h.noteGoal()
 	if !goMemory {
 		// What lies on Go's heap its collector counts itself.
 		h.goPace.Found(h.occupiedLineBytes+h.largeObjectBytes, t.given)
@@ -394,40 +401,128 @@ func (h *Heap) noteAlive() {
 func (h *Heap) droppedFreed() bool {
 	t := &h.hostRoots
 	freed := t.freed - t.freedThen
-	return freed != 0 && 2*freed >= uint64(t.heldThen) && t.alive-t.own >= max(t.own, h.cfg.MajorMinBytes)
+	return freed != 0 && 2*freed >= uint64(t.heldThen) && h.grown() >= max(t.own, h.cfg.MajorMinBytes)
 }
 
-// CatchUp is called between turns. Where what may be the host's dropped values has
-// come to far more than the cycles of Go's that were asked for it have kept up with
-// (noteBehind), it has Go collect, waits for that, and collects, and reports true. A
-// host whose turns leave much had the memory of 200 of them on a machine with other work
-// for its CPUs, and as many again before the next cycle's end.
-func (h *Heap) CatchUp() bool {
-	if !h.hostRoots.behind || h.closed {
+// noteGoal settles by how much the heap may grow with what may be the host's dropped
+// values until a cycle of Go's is due for them, after a major collection and after a
+// cycle of Go's, which alone change it.
+func (h *Heap) noteGoal() {
+	t := &h.hostRoots
+	t.goal = math.MaxUint64
+	if !goMemory {
+		t.goal = gopace.Goal(t.own, h.externs.goBytes)
+	}
+	h.noteGrown()
+}
+
+// grown is how much of the heap may be the host's dropped values: what the last major
+// collection found alive beyond the script's own, and by how much the large objects have
+// grown since, of which a minor one has freed the young that died.
+func (h *Heap) grown() uint64 {
+	t := &h.hostRoots
+	if t.given == t.givenThen {
+		return t.alive - t.own
+	}
+	return t.alive - t.own + h.largeObjectBytes - min(h.largeObjectBytes, t.largeThen)
+}
+
+const (
+	// lookLeast is the least that large objects grow by for a major collection to be due
+	// that tells what of them is alive (lookDue).
+	lookLeast = 16 << 20
+	// behindLeast is the least that may be the host's dropped values for it to wait.
+	behindLeast = 64 << 20
+	// waitMost is the longest it waits at a time.
+	waitMost = 10 * time.Millisecond
+)
+
+// noteGrown is after each collection. A host is behind once what it may have dropped has
+// come to the goal, and behindLeast: the cycle asked for on the way there is late.
+func (h *Heap) noteGrown() {
+	t := &h.hostRoots
+	n := h.grown()
+	t.behind = t.goal != math.MaxUint64 && n >= max(t.goal, behindLeast)
+}
+
+// lookDue reports, after a minor collection, whether a major one is due to tell the pace
+// what is alive: the large objects have grown by three quarters of the goal, and the host
+// has been given values since the last. By the heap's own size it comes at up to three
+// times what that one found.
+func (h *Heap) lookDue() bool {
+	t := &h.hostRoots
+	return t.given != t.givenThen && h.largeObjectBytes-min(h.largeObjectBytes, t.largeThen) >= max(t.goal/4*3, lookLeast)
+}
+
+// waitDue reports whether the host is to wait for Go's collector: it is behind, and
+// turns times a thirty-second of the goal, or of MajorMinBytes at the least, has been
+// allocated since it last waited, so that a host of short calls does not wait at each,
+// nor one whose turn leaves so much twice in it. A cycle is on a goroutine of its own,
+// which may wait for a CPU while the host goes on, and takes as long as much on Go's heap
+// has it take. Go's own collector has who allocates help it.
+func (h *Heap) waitDue(turns uint64) bool {
+	t := &h.hostRoots
+	return t.behind && h.totalAllocated-t.waitedAt >= turns*max(t.goal/32, h.cfg.MajorMinBytes)
+}
+
+// waitForGo waits for the cycle under way that was asked for, or asks for one, for no
+// longer than waitMost, and reports whether it is over and has told of the values there
+// are. One that marked before they were dropped, and has been sweeping since, tells
+// nothing of them: the next is to be waited for.
+func (h *Heap) waitForGo() bool {
+	t := &h.hostRoots
+	h.stats.CatchUps++
+	if gopace.Collect(h.goGC, nil) {
+		t.asked = true
+	}
+	start := spanclock.Now()
+	over := gopace.Await(waitMost)
+	h.stats.WaitedMost = max(h.stats.WaitedMost, uint64(spanclock.Now()-start))
+	t.waitedAt = h.totalAllocated
+	if !over {
 		return false
 	}
-	h.catchUp()
-	return true
+	h.SweepDroppedSinceCycle()
+	return t.asked || h.droppedFreed()
 }
 
-func (h *Heap) catchUp() {
-	h.stats.CatchUps++
-	h.goGC()
+// CatchUp is called between turns, and has a host wait that is behind Go's collector
+// (waitDue). It reports whether the heap was collected for what the cycle found.
+func (h *Heap) CatchUp() bool {
+	return h.waitDue(1) && !h.closed && h.waitForGo() && h.collectDropped()
+}
+
+// caughtUp is CatchUp at an allocation of a large object, in a turn that goes on: what
+// the cycle found goes at the next safepoint.
+func (h *Heap) caughtUp() {
+	if h.waitForGo() {
+		h.hostRoots.looks = true
+		h.bgGoGCDone.Store(true)
+		h.RequestMajorGC()
+	}
+}
+
+// collectDropped makes the major collection that what the host dropped goes with, a cycle
+// of Go's having found it dead, or opens a mark in steps for it, and reports whether the
+// turn's safepoint has nothing more to do for that.
+func (h *Heap) collectDropped() bool {
 	h.SweepDroppedSinceCycle()
 	h.hostRoots.looks = true
+	h.goStack.enter()
+	open := h.steps.on
+	if h.openedFor(false) {
+		// Where one was open already the turn's safepoint makes a step of it: a
+		// host whose every turn comes after a cycle would else see it end late, or
+		// never, and Go's heap grow meanwhile.
+		h.steps.cycled = open
+		return !open
+	}
 	onGo := h.onGo()
 	h.CollectMajor()
 	if now := h.onGo(); now < onGo {
 		gopace.Dropped(onGo - now)
 	}
-}
-
-// noteBehind settles what CatchUp answers until it is called again: after a major
-// collection and after a cycle of Go's, which alone change what it goes by. Each
-// call into the runtime asks CatchUp, and Go's figures cost more than a short one.
-func (h *Heap) noteBehind() {
-	t := &h.hostRoots
-	t.behind = !goMemory && gopace.Behind(t.alive-t.own, t.own, h.externs.goBytes)
+	return true
 }
 
 // DroppedFound is asked between turns while Go's collector marks, and so nothing can

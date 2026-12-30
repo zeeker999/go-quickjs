@@ -67,7 +67,8 @@ type MemoryStats struct {
 	GapMajors             uint64 // major collections after which gaps are filled (fillGaps)
 	GivenBack             uint64 // how often memory was given back after one (CollectAll, CollectIdle, Polled)
 	HostRootGoGCs         uint64
-	CatchUps              uint64 // how often the host waited for a cycle of Go's (CatchUp)
+	CatchUps              uint64 // how often the host waited for a cycle of Go's (waitForGo)
+	WaitedMost            uint64 // the longest of those waits, in nanoseconds
 	MinorSurvivorBytes    uint64
 	LastMajorLiveCount    uint64
 	CardsScanned          uint64
@@ -954,6 +955,9 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 		h.profileAlloc(ref, size)
 	}
 	h.reconcileLimit()
+	if h.waitDue(2) {
+		h.caughtUp()
+	}
 	return ref, nil
 }
 

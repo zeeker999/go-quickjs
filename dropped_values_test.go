@@ -88,3 +88,47 @@ func TestDroppedValuesDoNotPileUp(t *testing.T) {
 		}
 	}
 }
+
+// TestDroppedValuesBesideALargeGoHeap is TestDroppedValuesDoNotPileUp where the host has
+// 256 MB of its own alive on Go's heap, whose next cycle is due by that, and takes long.
+// The values may come to as much as that meanwhile, as they did on Go's heap, and the
+// host is held up for them some milliseconds at a time.
+func TestDroppedValuesBesideALargeGoHeap(t *testing.T) {
+	// Serial: goes by when Go's collector runs.
+	if testing.Short() {
+		t.Skip("takes a gigabyte")
+	}
+	percent := []metrics.Sample{{Name: "/gc/gogc:percent"}}
+	if metrics.Read(percent); percent[0].Value.Uint64() != 100 {
+		t.Skip("goes by GOGC=100")
+	}
+	type node struct{ a, b, c, d *node }
+	var tree func(depth int) *node
+	tree = func(depth int) *node {
+		if depth == 0 {
+			return new(node)
+		}
+		return &node{a: tree(depth - 1), b: tree(depth - 1)}
+	}
+	own := tree(22)
+	runtime.GC()
+	rt := quickjs.New()
+	defer rt.Close()
+	most := uint64(0)
+	for range 400 {
+		if _, err := rt.Eval(`new Array(1e6).fill(1.5)`); err != nil {
+			t.Fatal(err)
+		}
+		st := apitest.Heap(rt).MemoryStats()
+		most = max(most, st.OccupiedLineBytes+st.SmallAllocatedSinceGC+st.LargeObjectBytes)
+	}
+	runtime.KeepAlive(own)
+	st := apitest.Heap(rt).MemoryStats()
+	t.Logf("%d MB in use at most, %d waits, the longest %v", most>>20, st.CatchUps, time.Duration(st.WaitedMost))
+	if most > 1000<<20 {
+		t.Errorf("%d MB in use, 1000 at most wanted", most>>20)
+	}
+	if st.CatchUps != 0 && time.Duration(st.WaitedMost) > 500*time.Millisecond {
+		t.Errorf("waited %v at a time, 10 ms and what the machine adds wanted", time.Duration(st.WaitedMost))
+	}
+}

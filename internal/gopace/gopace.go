@@ -293,26 +293,39 @@ func (h *Heap) Close() {
 	pace.heaps = pace.heaps[:last]
 }
 
-// behindAsked counts the reads of Go's figures that Behind made.
-var behindAsked atomic.Uint64
+// goalsAsked counts the reads of Go's figures that Goal made.
+var goalsAsked atomic.Uint64
 
-// BehindAsked is how often Behind has read Go's figures.
-func BehindAsked() uint64 { return behindAsked.Load() }
+// GoalsAsked is how often Goal has read Go's figures.
+func GoalsAsked() uint64 { return goalsAsked.Load() }
 
-// Behind reports whether a heap of whose memory own is known to be alive, and grown
-// may be a host's dropped values, onGo of both on Go's heap, has got so far ahead of
-// the cycles asked for it that its host is to wait for one: at four times the growth
-// that asks for one, and 32 MB. A cycle is on a goroutine of its own, which may wait for
-// a CPU while the host goes on; Go's own collector has who allocates help it.
-func Behind(grown, own, onGo uint64) bool {
-	if grown < 8*goMinHeap {
-		return false
-	}
-	behindAsked.Add(1)
+// Goal is how much a heap of whose memory own is known to be alive, onGo of it on Go's
+// heap, may grow by with what may be a host's dropped values before a cycle of Go's is
+// due for them: GOGC percent of that and of what is alive on Go's heap. It is
+// math.MaxUint64 with GOGC=off.
+func Goal(own, onGo uint64) uint64 {
+	goalsAsked.Add(1)
 	r := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/heap/live:bytes"}}
 	metrics.Read(r)
 	percent, live := r[0].Value.Uint64(), r[1].Value.Uint64()
-	return percent != math.MaxUint64 && grown/4 >= mulPercent64(addSat64(own, live-min(live, onGo)), percent)
+	if percent == math.MaxUint64 {
+		return percent
+	}
+	return max(mulPercent64(addSat64(own, live-min(live, onGo)), percent), mulPercent64(goMinHeap, percent))
+}
+
+// Await waits until no cycle asked for is under way, for as long as most at the
+// longest, and reports whether none is. It lets others run and looks again, as
+// helpSweep: a goroutine that sleeps, or waits for a channel with a timer, is woken up to
+// 20 ms late while the collector's workers have all CPUs. One of them that gets this
+// goroutine's CPU for a yield may keep it for some 7 ms, by which the wait is longer.
+func Await(most time.Duration) bool {
+	for start := spanclock.Now(); Collecting(); runtime.Gosched() {
+		if time.Duration(spanclock.Now()-start) >= most {
+			return false
+		}
+	}
+	return true
 }
 
 // Live is what Go's last cycle found live, in bytes, over the process.
@@ -385,8 +398,10 @@ func (h *Heap) settle() bool {
 		if n > o.then && o != h && !o.busy.Load() {
 			grown = n - o.then
 		}
-		if o.given != o.givenYet && o.alive-o.least > grown {
-			held, grown = min(held, o.least), o.alive-o.least
+		if o.given != o.givenYet && (o.alive-o.least)/3*4 > grown {
+			// Asked for at three quarters of the way, as Go begins its own cycles
+			// before their goal: more is dropped until it is over.
+			held, grown = min(held, o.least), (o.alive-o.least)/3*4
 		}
 		pace.all += n
 		pace.held += held
