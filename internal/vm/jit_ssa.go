@@ -2666,11 +2666,11 @@ type jitInline struct {
 	// extends, whose constructor cl is: the call checks obj's prototype is
 	// still it (ssa.CallSite's Parent).
 	parent jitWeakObj
-	// active, for a super() native code makes, is the class whose
-	// constructor's super() it is, whose prototype obj is: the parent,
-	// which cl's code -- obj's, or, obj a class with no constructor of its
-	// own, parent's -- constructs with (jitRegSuperTarget).
-	active jitWeakObj
+	// super marks a super() native code makes: obj is the parent it
+	// constructs with, whose code cl's is -- or, obj a class with no
+	// constructor of its own, parent's (jitRegSuperTarget) -- whichever
+	// class's constructor, a closure of the code that learned it, made it.
+	super bool
 	// tmpl is a closure of cl's template -- cb's, a loop's -- that
 	// captures nothing (jitTemplateClosure), held strongly: what a compile
 	// asks of the function a call learned by its code (byCode), whichever
@@ -7873,7 +7873,7 @@ func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel) {
 // jitSuperBound binds f's this to what a super() native code made gave
 // (ssa.CallSite's Super), its parent finished by Go: its result if an
 // object, else the instance, as superCall binds it -- a second super()
-// native code does not make (mir's superGuards), and the class has no
+// native code does not make (mir's superParent), and the class has no
 // fields for it to give (jitRegSuperTarget). The binding is the result.
 func jitSuperBound(f *frame, v Value) Value {
 	if f.thisRef == nil {

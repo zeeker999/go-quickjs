@@ -4650,10 +4650,11 @@ it those handlers. A throw from what Go does there -- a call, an operation,
 a throw statement -- is unwound to its handler as the interpreter unwinds it
 (on a register frame, `regCatch`), and native code goes on at the handler,
 an entry of its own, as V8's code goes on at a handler. A throw from a call
-of Go the code's own frame makes -- a call Go makes, a property read or
-write, an instruction run whole, the frame's or a native callee's -- never
-leaves native code where the handler in force at the call takes it: the
-call's description has the offset of its continuation there
+of Go the code's own frame makes -- a call Go makes, a super() that finds
+this bound, a property read or write, an instruction run whole, the frame's
+or a native callee's -- never leaves native code where the handler in force
+at the call takes it: the call's description has the offset of its
+continuation there
 (`abi.GoCallState`'s `Catch`, mir's `catchStub`), Go puts what was thrown
 in the call's keep cell and reports that it did not make the call, with
 `GoStatus` `abi.GoCaught` (`jitRegCaughtValue`) -- the status is asked only
@@ -7001,10 +7002,17 @@ makes it, `load_undef` moved to its register, which the lowering finds
 (`undefinedAt`) -- read it checked, and leave to Go, which throws the
 `ReferenceError`, where it is unbound; `derived_ret` of anything else is
 Go's. Its `super_call` (`ssa.CallSite`'s `Super`, the builder's
-`superCall`) is a window call of the parent the code learned it constructs
-with at its calls of Go and its exits (`jitRegSuperSeen`), checked to be
-the running function's prototype (`mir`'s `superGuards`, of the context's
-`Function`): the parent's window made with the function
+`superCall`) is a window call of a parent the code learned it constructs
+with at its calls of Go and its exits (`jitRegSuperSeen`), up to
+`jitCallTargets` of them: the running function's prototype (`mir`'s
+`superParent`, of the context's `Function`), read at every super(), is
+compared with each in turn, by its object, or, for a parent of which the
+super() has met a second closure of one code -- a mixin's class, made anew at
+each call -- by its code (`ssa.CallSite`'s `ByCode`), the function called then
+the one the check found (`superFunction`). A super() of any other parent is a
+call of Go on the frame, as one of a this already bound is, whose parent
+makes an object of its own before it throws; past `jitCallTargets` parents the
+super() learns no more. The parent's window is made with the function
 whose code runs in register 0 and the instance in 1, its context given the
 instance -- a derived parent's to bind, its this unbound -- new.target and
 that function (`mir`'s `windowSuper`), on both backends. The this it binds
@@ -9760,7 +9768,7 @@ context's otherwise; amd64.go, arm64 alike):
 |---|---|---|
 | this | slotAddr, runCold, sourceAddr (LevelThisNum); lexThisAt | header: only a derived constructor has a this slot, laid under ssa.Func's This; every other level's this is its window's register 1, which arrows take (LexThisReg, the VM's jit_ops.go) |
 | instance | callSetupSite, windowSuper (LevelInstanceNum) | header: super() only, a derived constructor's |
-| function | superGuards (LevelFunction) | header: a derived constructor's |
+| function | superParent (LevelFunction) | header: a derived constructor's |
 | tail frame, frame's this | tailDeep (LevelTailFrame, LevelFrameThis) | header, under hdrTailsSelf |
 | argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry (the count a caller gives with `abi.ArgcInPlace` set, the bit taken off); a level Go entered reads `InWords.RootArgc`/`RootArgs` written by `jitForwardEntry` (ownArgs, loadOwnArgc), separate from `Context.Argc`/`Args` which native calls share as a transit buffer |
 | upvalues, cells, closure, loop, depth | everywhere | header words only |

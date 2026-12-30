@@ -2770,6 +2770,17 @@ type CallSite struct {
 	// instruction's Left, the result its Dest's, register 1's and the this
 	// slot's (superCall); natively, the parent's window is made with the
 	// function whose code runs in register 0 and the instance in 1.
+	//
+	// One native code makes (Go 0) has a site for each parent it met, up to
+	// as many as a call's functions: the parent is the prototype of the
+	// function running (abi.Context's Function), whichever closure of the
+	// code's that is, read at every super(), and is the site's Callee, whose
+	// own prototype is Parent past a class with no constructor of its own;
+	// or it runs the site's code (ByCode). Its code is called as a
+	// construction's, its this the instance (abi.Context's Instance), or, a
+	// derived parent's, unbound with that instance; the result, an object
+	// or else the instance, is the this it binds. A parent none of the sites
+	// is, and a second super(), Go's (GoCall), from native code.
 	Super bool
 	// Derived marks a construction (Pool) whose callee's code is a derived
 	// constructor's (ir.Program's DerivedConstructor): the pool's object is
@@ -2777,16 +2788,6 @@ type CallSite struct {
 	// its super() binds it (abi.Context's Instance) -- and its result is
 	// always an object.
 	Derived bool
-	// Active, for a super() native code makes (Super, Go 0), is the
-	// function object the code was compiled for, whose prototype --
-	// Callee, Parent past a class with no constructor of its own -- the
-	// super() constructs with, its code at Closure: the call checks the
-	// running one (abi.Context's Function) is Active, and its prototype
-	// Callee. The parent's code is called as a construction's, its this
-	// the instance (abi.Context's Instance), or, a derived parent's,
-	// unbound with that instance; the result, an object or else the
-	// instance, the this it binds.
-	Active uintptr
 	// Captures, of a closure Go makes (GoClosure) that has a Pool, says
 	// natively: the closure is the pool's next object, made as the VM
 	// makes the function, its captured bindings' cells unwritten, and

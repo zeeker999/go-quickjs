@@ -4795,25 +4795,10 @@ func (c *a64Compiler) sameCode(t *ssa.CallSite, other, fail a64Guard) {
 	c.a.Cmp(a64A, a64C, true)
 }
 
-// arrowThis is amd64's: the address of the this arrow t captured, the
-// callee in C unless t checks its function, or next, the callee in C again.
-// superGuards is amd64's: the function running and its prototype as the
-// code was compiled for, the this unbound. It uses A and B.
-func (c *a64Compiler) superGuards(t *ssa.CallSite, x *ssa.Value, guard a64Guard) {
-	c.a.Load(a64A, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
-	c.movImm(a64B, uint64(t.Active))
-	c.a.Cmp(a64A, a64B, true)
-	guard.jump(arm64.NE)
-	c.loadProtoPlain(a64A, a64A)
-	c.movImm(a64B, uint64(t.Callee))
-	c.a.Cmp(a64A, a64B, true)
-	guard.jump(arm64.NE)
-	if t.Parent != 0 {
-		c.loadProtoPlain(a64A, a64A)
-		c.movImm(a64B, uint64(t.Parent))
-		c.a.Cmp(a64A, a64B, true)
-		guard.jump(arm64.NE)
-	}
+// superParent is amd64's: the parent of the function running in C, or
+// miss where the this is bound or a site that looks into the parent would
+// find none. It uses A and B.
+func (c *a64Compiler) superParent(sites []*ssa.CallSite, x *ssa.Value, miss arm64.Label) {
 	w := a64A
 	if remat(x) {
 		c.materialize(x, a64A)
@@ -4822,7 +4807,21 @@ func (c *a64Compiler) superGuards(t *ssa.CallSite, x *ssa.Value, guard a64Guard)
 	}
 	c.movImm(a64B, c.enc.Uninitialized)
 	c.a.Cmp(w, a64B, true)
-	guard.jump(arm64.NE)
+	c.a.BCond(arm64.NE, miss)
+	c.a.Load(a64A, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
+	c.loadProtoPlain(a64C, a64A)
+	if anyByCode(sites) {
+		c.a.Cbz(a64C, miss, true)
+	}
+}
+
+// superFunction is amd64's.
+func (c *a64Compiler) superFunction(t *ssa.CallSite, dst arm64.Reg) {
+	if t.ByCode != 0 {
+		c.a.Load(dst, c.kvr(), c.hvo(abi.LevelCallCallee))
+		return
+	}
+	c.movImm(dst, uint64(derivedFunction(t)))
 }
 
 // arrowBound is amd64's.
@@ -4843,6 +4842,8 @@ func (c *a64Compiler) arrowBound(ref, extra arm64.Reg, miss, done arm64.Label) {
 	c.a.B(done)
 }
 
+// arrowThis is amd64's: the address of the this arrow t captured, the
+// callee in C unless t checks its function, or next, the callee in C again.
 func (c *a64Compiler) arrowThis(t *ssa.CallSite, next arm64.Label) {
 	miss, done := c.a.NewLabel(), c.a.NewLabel()
 	if t.ByCode == 0 {
@@ -6125,6 +6126,13 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		} else {
 			guard.jump(arm64.EQ)
 		}
+	} else if site.Super {
+		// As amd64's: the parent, by the function running.
+		miss := stub
+		if generic {
+			miss = goCall()
+		}
+		c.superParent(sites, v.Args[0], miss)
 	} else if callee == nil {
 		c.movImm(a64C, uint64(site.Callee))
 	} else {
@@ -6170,7 +6178,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// receiver Go coerces, Go's.
 	forwardGo := site.Forward && generic
 	miss := stub
-	if forwardGo && (site.Generic || site.Spread) || site.FromPair && generic {
+	if forwardGo && (site.Generic || site.Spread) || (site.FromPair || site.Super) && generic {
 		miss = goCall()
 	}
 	var grow arm64.Label
@@ -6203,7 +6211,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.BCond(arm64.NE, next)
 		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
-		} else if !(t.Super && len(sites) == 1) {
+		} else {
 			c.movImm(a64B, uint64(want))
 			c.a.Cmp(a64C, a64B, true)
 			c.a.BCond(arm64.NE, next)
@@ -6219,8 +6227,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if t.ArrowThis {
 			c.arrowThis(t, next)
 		}
-		if t.Super {
-			c.superGuards(t, v.Args[0], guard)
+		if t.Super && t.Parent != 0 {
+			// As amd64's: the class it extends still that one.
+			c.loadProtoPlain(a64A, a64C)
+			c.movImm(a64B, uint64(t.Parent))
+			c.a.Cmp(a64A, a64B, true)
+			c.a.BCond(arm64.NE, miss)
 		}
 		if t.Pop {
 			c.popGuards(t, v.Args[0], v.Known, guard)
@@ -6896,7 +6908,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 			c.a.Store(calleeCtx, abi.OffNewTarget, top)
 		}
-		c.movImm(top, uint64(derivedFunction(t)))
+		c.superFunction(t, top)
 		c.a.Store(calleeCtx, abi.OffFunction, top)
 	} else if t.ArrowThis {
 		// As amd64's: the this it captured.
@@ -7606,7 +7618,6 @@ func (c *a64Compiler) directOperand(v, x *ssa.Value, base arm64.Reg, disp int32)
 // context, ctx, what a super()'s has. It uses a and b.
 func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
-	fn := derivedFunction(t)
 	c.a.MovRR(ctx, a64Ctx)
 	c.a.Load(a, c.ownBase(abi.LevelInstanceNum), c.ownDisp(abi.LevelInstanceNum, abi.OffInstance))
 	c.a.Store(locals, vs, a)
@@ -7617,9 +7628,10 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 	} else {
 		c.a.Store(ctx, abi.OffThis, a)
 	}
-	c.movImm(b, c.enc.TagObject|uint64(uint32(fn)))
-	c.a.Store(locals, 0, b)
-	c.movImm(b, uint64(fn))
+	c.superFunction(t, b)
+	c.movImm(a, c.enc.TagObject)
+	c.a.Op(arm64.Orr, a, a, b, true)
+	c.a.Store(locals, 0, a)
 	c.a.Store(ctx, abi.OffFunction, b)
 	if t.NewTarget {
 		c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))

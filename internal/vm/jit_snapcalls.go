@@ -601,9 +601,9 @@ type jitCallSrc interface {
 	// genMake is what a call at register pc rpc of o, a generator
 	// function its code learned it calls, makes natively (jitGenMakeFact).
 	genMake(rpc int, o Object) jitGenMakeFact
-	// superTarget is jitRegSuperTarget's answer for a super() of active's
-	// of argc arguments.
-	superTarget(active Object, argc int) (p, skip Object, cl *closure)
+	// superTarget is jitRegSuperTarget's answer for a super() of argc
+	// arguments that finds its parent p, or one of cl's code.
+	superTarget(p Object, cl *closure, argc int) (skip Object, _ *closure)
 	// arrayProtos is what a push native code makes reads of the realm's
 	// array prototypes (jitCallProtos), their shapes remembered.
 	arrayProtos() jitCallProtos
@@ -823,8 +823,8 @@ func (l jitCallLive) genMake(rpc int, o Object) jitGenMakeFact {
 	return l.f.regGenMakeOf(rpc, o)
 }
 
-func (l jitCallLive) superTarget(active Object, argc int) (Object, Object, *closure) {
-	return l.f.fb.r.jitRegSuperTarget(active, argc)
+func (l jitCallLive) superTarget(p Object, cl *closure, argc int) (Object, *closure) {
+	return l.f.fb.r.jitRegSuperTarget(p, cl, argc)
 }
 
 func (l jitCallLive) arrayProtos() jitCallProtos { return l.f.fb.r.jitArrayProtos() }

@@ -58,6 +58,8 @@ func vmShareRules() shareRules {
 			"Runtime.jitRegKnownCallee":   "whether Go just entered code of the template",
 			"Runtime.jitRegTargetFree":    "whether the data is of the code asked of",
 			"jitCallCtx.callSite":         "a construction's closure, found by its function",
+			"jitCallCtx.superSite":        "a parent's closure, found by its function, or by its code where any of it will do",
+			"jitCallCopy.superTarget":     "what the gather asked with the same closure, its function compared first",
 			"Runtime.jitRegPlainReceiver": "whose code a frame runs, of a function the caller knows",
 			"jitState.jitEntryFrom":       "a count of entries by code",
 			"Runtime.jitRegCalleeOf":      "a compile's feedback, the template's",

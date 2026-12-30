@@ -6779,8 +6779,11 @@ func (r *Runtime) jitRegDefineMade(ctx *abi.Context, idx int, run *jitRegRun, rp
 // binding, and the arguments; the parent constructed by superCall, which
 // binds the frame's this, the this it bound the result, and the context's
 // This, which a native super() binds. The parent it constructed with is
-// learned (jitRegSuperSeen). What threw, or after which the code is
-// invalid, Go finishes at the exit native code then takes (regPending).
+// learned (jitRegSuperSeen). What a super() that found this bound threw
+// goes to the frame's handler in native code (jitRegCaught): this is as it
+// was. What another threw, for which no this was bound, what no handler
+// takes there, and that after which the code is invalid, Go finishes at
+// the exit native code then takes (regPending).
 func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
 	s := r.jit
 	f, c := run.f, run.c
@@ -6793,6 +6796,7 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 		// Bound by a super() native code made, which this one finds bound.
 		f.this, f.thisRef.value, f.thisRef.init = this, this, true
 	}
+	bound := f.thisRef.init
 	r.jitRegSuperSeen(f, c, run.e, rpc)
 	args := make([]Value, argc) // gcroot: the context has them, the operands of the call
 	for i := range args {
@@ -6806,6 +6810,9 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, f)
+	}
+	if err != nil && bound && r.jitRegCaught(ctx, &run, idx, rpc, err) {
+		return false
 	}
 	v := f.this
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
