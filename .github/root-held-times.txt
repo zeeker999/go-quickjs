@@ -9,6 +9,7 @@ TestGoRecursionIsBounded 56
 TestMajorsForGo 42
 TestUnwoundRuntimeGivesItsMemoryBack 41
 TestASTsGoWithTheEnginesCycles 29
+TestDroppedValuesDoNotPileUp 23
 TestEveryMethodBesideACollection 21
 TestLongAsyncGeneratorQueue 18
 TestCallbackWithNoScriptBetween 16
