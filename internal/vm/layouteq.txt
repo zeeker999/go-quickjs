@@ -385,7 +385,6 @@ eq type:.eq.M16SM8
 eq type:.eq.M16SSM16EES
 eq type:.eq.M16SSM40
 eq type:.eq.M16[15M32]
-eq type:.eq.M172K4M88
 eq type:.eq.M17K7M20K4M8
 eq type:.eq.M17K7M48
 eq type:.eq.M17K7M84
@@ -1007,7 +1006,6 @@ eq type:.eq.M16SM8
 eq type:.eq.M16SSM16EES
 eq type:.eq.M16SSM40
 eq type:.eq.M16[15M32]
-eq type:.eq.M172K4M88
 eq type:.eq.M17K7M20K4M8
 eq type:.eq.M17K7M48
 eq type:.eq.M17K7M84
@@ -1680,7 +1678,6 @@ eq type:.eq.M16SM8
 eq type:.eq.M16SSM16EES
 eq type:.eq.M16SSM40
 eq type:.eq.M16[15M32]
-eq type:.eq.M172K4M88
 eq type:.eq.M17K7M12
 eq type:.eq.M17K7M20K4M8
 eq type:.eq.M17K7M48
@@ -2409,7 +2406,6 @@ eq type:.eq.M16SM8
 eq type:.eq.M16SSM16EES
 eq type:.eq.M16SSM40
 eq type:.eq.M16[15M32]
-eq type:.eq.M172K4M88
 eq type:.eq.M17K7M12
 eq type:.eq.M17K7M20K4M8
 eq type:.eq.M17K7M48

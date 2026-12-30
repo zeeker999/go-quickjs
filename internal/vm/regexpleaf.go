@@ -75,7 +75,7 @@ var regexpLeafOnce sync.Once
 func regexpLeaves[_ any](r *Runtime, p Object, search NativeFunc) {
 	o := r.defMethod(p, "search", 1, search)
 	r.objFn(o).callOp = callOpStrSearchRegExp
-	r.jitRecordStrSearch(o)
+	r.strSearchFn = o
 	if v := r.objGetOwn(p, r.atoms.intern("replaceAll")).value(); v.IsObject() {
 		r.strReplaceAllFn = v.Object()
 	}

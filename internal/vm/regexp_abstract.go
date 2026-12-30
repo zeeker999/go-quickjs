@@ -483,6 +483,9 @@ func (r *Runtime) regExpSymbolSearch(rx Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
+	if r.regexpAsMade(rx) {
+		return r.searchAsMade(rx, s)
+	}
 	previous, err := r.getValueProp(rx, atomLastIndex)
 	if err != nil {
 		return Undefined, err
@@ -523,6 +526,27 @@ func (r *Runtime) regExpSymbolSearch(rx Value, args []Value) (Value, error) {
 		return Int(index), nil
 	}
 	return r.getValueProp(result, atomIndex)
+}
+
+// searchAsMade is regExpSymbolSearch of a RegExp regexpAsMade says it of, whose exec
+// is the built-in and whose lastIndex is its first property, which can be written.
+func (r *Runtime) searchAsMade(rx Value, s String) (Value, error) {
+	o := rx.Object()
+	previous := r.objValAt(o, 0)
+	if previous != Int(0) {
+		r.storeProp(o, 0, Int(0))
+	}
+	caps, err := r.execMatch(rx, s)
+	if err != nil {
+		return Undefined, err
+	}
+	if r.objValAt(o, 0) != previous {
+		r.storeProp(o, 0, previous)
+	}
+	if caps == nil {
+		return Int(-1), nil
+	}
+	return Int(caps[0]), nil
 }
 
 // regExpSymbolSplit implements RegExp.prototype[Symbol.split].
