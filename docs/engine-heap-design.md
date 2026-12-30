@@ -1882,10 +1882,13 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   use that one left, where all did, and at three times, the most, where half or
   less did (`TestMajorGoesByWhatDied`). A program that loads keeps most of what
   it makes, and a collection at each doubling marked all of it for little.
-  Records and payloads on Go's heap count in full, though Go's collector gives
-  them room of its own too: a collection marks what the records hold and walks
-  the records, so that it costs by all that is alive. A program that has loaded
-  much would else pay for all of it again at each small piece of work.
+  Records and payloads on Go's heap count in full up to a growth of 96 MiB
+  (`goGrowth`), though Go's collector gives them room of its own too: a
+  collection marks what the records hold and walks the records, so that it costs
+  by all that is alive. A larger heap grows by what it has of its own, or by half
+  of what all of it would give, if that is more: without the JIT the process's
+  peak goes by it. With the JIT it goes by Go's heap, and they count in full
+  whatever the size (`Config.CountGos`).
 - The bytes in use are the sum of `OccupiedLineBytes`, `LargeObjectBytes`,
   `GoExternalBytes` and `RecordBytes`
   ([what these are](#statistics)). *Live bytes* is always something else: the
