@@ -10,7 +10,7 @@ import (
 )
 
 // goClock are the functions of the heap, of what paces Go's collector and of the
-// JIT that read Go's own clock, each with why the 15 ms it may stand on Windows
+// JIT that read Go's own clock, as time.Now or as Coarse, each with why the 15 ms it may stand on Windows
 // are nothing to it. What a collection, a step or a compile takes is a span of
 // microseconds, and goes by Now.
 var goClock = map[string]string{
@@ -21,6 +21,12 @@ var goClock = map[string]string{
 	"heap.Heap.nextMajor":    "as long as a collection took after its end, near the limit",
 	"heap.askWarmLook":       "ten seconds",
 	"heap.Heap.StartProfile": "a seed",
+
+	// Now, a call of the system on Windows, at each poll of native code is a
+	// cost in every small loop.
+	"vm.jitState.running":      "every poll asks, in steps of 50 ms",
+	"vm.jitState.compileBegin": "taken from running's time, by the same clock",
+	"vm.jitState.compileEnd":   "taken from running's time, by the same clock",
 }
 
 // TestShortSpansGoByNow fails for a use of Go's clock in those packages that
@@ -58,10 +64,16 @@ func TestShortSpansGoByNow(t *testing.T) {
 				}
 				ast.Inspect(d, func(n ast.Node) bool {
 					s, ok := n.(*ast.SelectorExpr)
-					if !ok || s.Sel.Name != "Now" && s.Sel.Name != "Since" {
+					if !ok {
 						return true
 					}
-					if id, ok := s.X.(*ast.Ident); !ok || id.Name != "time" {
+					id, ok := s.X.(*ast.Ident)
+					if !ok {
+						return true
+					}
+					switch id.Name + "." + s.Sel.Name {
+					case "time.Now", "time.Since", "spanclock.Coarse":
+					default:
 						return true
 					}
 					if found[in] = true; goClock[in] == "" {

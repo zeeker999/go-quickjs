@@ -2329,7 +2329,10 @@ All of this goes by [spanclock](../internal/spanclock/spanclock.go), and so does
 every short span of which a cost is learned, here, in `gopace` and in the JIT: on
 Windows Go's own clock may stand still for as long as 15 ms, so that a step would
 not know that its time is up, and a collection would be thought to take nothing
-(`TestCostsByACoarseClock`, `TestShortSpansGoByNow`).
+(`TestCostsByACoarseClock`, `TestShortSpansGoByNow`). What is
+asked often and goes in long steps, as the age of the JIT's code at each poll of a
+loop, stays with Go's clock (`spanclock.Coarse`): the other is a call of the system
+on Windows.
 
 - Every byte allocated counts, also what the next minor collection frees. What
   makes the heap grow would say too little: a program may drop much of its old
