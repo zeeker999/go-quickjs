@@ -1087,9 +1087,16 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 	}
 }
 
-// string counts a string in r.heap: a flat one's bytes, a slice's parent, or a rope's nodes.
+// string counts a string in r.heap: a flat one's bytes, a slice's parent, a
+// rope's nodes, or, of a rope written out, its node and the text it was
+// written to, which has the code units (CachedUnits16View finds them for the
+// node too).
 func (m *memoryMeter) string(r *Runtime, s String) {
 	m.total += int64(r.heap.AllocSize(heap.Ref(s)))
+	if text, ok := r.heap.ThinStringText(heap.Ref(s)); ok {
+		m.addString(String(text))
+		return
+	}
 	if r.heap.CachedUnits16View(heap.Ref(s)) != nil {
 		m.total += int64(allocsize.Of(r.strLen(s) * 2))
 	}

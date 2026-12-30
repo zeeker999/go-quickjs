@@ -222,6 +222,16 @@ func (h *Heap) StringConsParts(ref Ref) (left, right Ref) {
 	}
 }
 
+// ThinStringText returns the flat string a KindThinString, a rope that has
+// been written out, stands for.
+func (h *Heap) ThinStringText(ref Ref) (Ref, bool) {
+	ptr := h.cage.ptrAt(ref)
+	if (*Header)(ptr).Kind != KindThinString {
+		return RefNull, false
+	}
+	return (*ConsStringObj)(ptr).Left, true
+}
+
 // StringRootRef unwraps ThinString and SliceString forwarding pointers to
 // return the underlying flat or external string Ref.
 func (h *Heap) StringRootRef(ref Ref) Ref {
