@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 )
@@ -71,29 +72,37 @@ func TestMemoryMeterCountsWhatIsKeptToFindAgain(t *testing.T) {
 	}
 }
 
-// TestMemoryLimitHoldsPatternsOfLiterals: a script that evaluates one long
-// RegExp literal after another, and keeps none, goes on for as long as it likes,
-// the runtime keeping no more of their patterns than the limit has room for.
-func TestMemoryLimitHoldsPatternsOfLiterals(t *testing.T) {
+// TestMemoryLimitHoldsPatterns: a script that evaluates one long RegExp literal
+// after another, or makes RegExps so, and keeps none, goes on for as long as it
+// likes, and one that keeps them is stopped: whichever, what is held of patterns
+// stays within the limit, each being charged as it is compiled.
+func TestMemoryLimitHoldsPatterns(t *testing.T) {
 	// Serial: measures Go's heap.
 	const limit = 16 << 20
-	r := newTestRuntime(t, Config{MemoryLimit: limit})
-	r.SetEvaluator(captureEvaluator)
-	at, held := liveBytes(r), int64(0)
-	r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+	for _, c := range []struct {
+		name, src string
+		want      error
+	}{
+		{"literals", `new Function("s", "return /" + "ab".repeat(1e5) + i + "/.test(s)")("abc")`, nil},
+		{"RegExps", `new RegExp("ab".repeat(1e5) + i).test("abc")`, nil},
+		{"RegExps kept", `keep.push(new RegExp("ab".repeat(1e5) + i))`, ErrMemoryLimit},
+	} {
+		r := newTestRuntime(t, Config{MemoryLimit: limit})
+		r.SetEvaluator(captureEvaluator)
+		at, held := liveBytes(r), int64(0)
+		r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			held = max(held, liveBytes(r)-at)
+			return Undefined, nil
+		})), propDefault)
+		_, err := r.Run(compileForTest(t, `var keep = []; for (let i = 0; i < 100; i++) { `+c.src+`; if (i % 20 == 19) look() }`))
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
 		held = max(held, liveBytes(r)-at)
-		return Undefined, nil
-	})), propDefault)
-	// The turns of the inner loop have the limit looked at.
-	if _, err := r.Run(compileForTest(t, `for (let i = 0; i < 200; i++) {
-		new Function("s", "return /" + "ab".repeat(5e4) + i + "/.test(s)")("abc");
-		for (let k = 0; k < 2000; k++);
-		if (i % 40 == 39) look()
-	}`)); err != nil {
-		t.Error(err)
-	}
-	t.Logf("%.1f MB held", float64(held)/(1<<20))
-	if held > limit*5/4 {
-		t.Errorf("%d bytes held under a limit of %d", held, limit)
+		t.Logf("%s: %.1f MB held", c.name, float64(held)/(1<<20))
+		if held > limit*5/4 {
+			t.Errorf("%s: %d bytes held under a limit of %d", c.name, held, limit)
+		}
+		r.Close()
 	}
 }
