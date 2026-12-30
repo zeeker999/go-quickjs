@@ -840,12 +840,22 @@ func (g *nativeGen) bitImm(body func(), unsigned ...bool) {
 	g.storeA(0)
 }
 
-func (g *nativeGen) bitReg(body func(), unsigned ...bool) {
+// bitReg is R[A] = R[B] op R[C] of two numbers' int32s, by body, and of two
+// BigInts by bigBits; op is OpUShr for none, which they do not have.
+func (g *nativeGen) bitReg(op bytecode.Op, body func(), unsigned ...bool) {
 	a := g.a
+	big := g.exit
+	if op != bytecode.OpUShr {
+		big = a.NewLabel()
+		g.outOfLine(func() {
+			a.Bind(big)
+			g.bigBits(op)
+		})
+	}
 	g.decB(RSI)
-	g.num(0, RSI)
+	g.numOr(0, RSI, big)
 	g.decC(RDX)
-	g.num(1, RDX)
+	g.numOr(1, RDX, big)
 	g.toInt32(R9, 0)
 	g.toInt32(RCX, 1)
 	body()
@@ -888,11 +898,15 @@ func (g *nativeGen) arithI32(op SSE, imm bool) {
 
 func (g *nativeGen) binOp() {
 	a := g.a
-	div, rem := a.NewLabel(), a.NewLabel()
+	div, rem, big := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.outOfLine(func() {
+		a.Bind(big)
+		g.bigBin()
+	})
 	g.decB(RDX)
-	g.num(0, RDX)
+	g.numOr(0, RDX, big)
 	g.decC(RSI)
-	g.num(1, RSI)
+	g.numOr(1, RSI, big)
 	a.MovRR32(R8, RAX)
 	a.ShiftImm(Shr, R8, 8, false)
 	a.OpImm(And, R8, 0xFF, false)
