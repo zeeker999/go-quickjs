@@ -2059,7 +2059,9 @@ of the loop (`FeedbackVector::SetOptimizedOsrCode`), whatever code of its
 own the function is given. The function's code installed -- compiled for
 the first time, again for what it learned, or after a deoptimization --
 lets go of the code for its loops built from less than it learned at its
-exits (`jitRegEntry`'s `learned`, `jitLearnedCount` when it was compiled;
+exits (`jitRegEntry`'s `learned`, `jitLearnedCount` when it was compiled, a
+count that never falls: a call learned by its object and called by its code
+since, and one let go of as its function died, are in it too;
 `regOSRAtInstall`), which would leave where the new code does not, and of
 the refusals, asked again of the new code; the rest stays, and a frame at
 its loop goes on in it from the new code. Code for a loop built from all
