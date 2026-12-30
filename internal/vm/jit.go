@@ -2022,7 +2022,7 @@ type jitState struct {
 	budgetSeed   uint32
 	stressBudget int
 	// charCodeAtKey is the atom jitStringMethod looks charCodeAt up by,
-	// once charCodeAtKnown.
+	// once charCodeAtKnown: one never freed, a built-in's name.
 	charCodeAtKey   Atom
 	charCodeAtKnown bool
 	// Room, so that no field past it moves.
@@ -2264,7 +2264,8 @@ type jitState struct {
 	// (jitCopyFast), made the first time one is learned.
 	copies *[jitCopyEntries]jitCopyEntry
 	// arrayIter is where arrays find their iteration's methods, to spread
-	// them by their elements (jitArrayIterates).
+	// them by their elements (jitArrayIterates), of the realm last asked, with
+	// which it goes (sweepJITWeak).
 	arrayIter jitArrayIter
 	// The cache's clocks' time (running): from clockFrom, less
 	// compileTime, what the compiles took, and, compiling, the compile
