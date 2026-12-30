@@ -5154,7 +5154,7 @@ made:
 			// made at every read and write Go makes for native code, a
 			// number's o.a = 1 at most turns of carried_every_2's loop,
 			// the call cost those loops 4 to 6%.
-			r.jitRegAccessorSeen(f, recv, key, op == bytecode.RSetProp)
+			r.jitRegAccessorSeen(f, &f.cl.ic[w.C()], recv, key, op == bytecode.RSetProp)
 		}
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)
@@ -6884,20 +6884,27 @@ func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj,
 	return r.getValueProp(obj, key)
 }
 
-// jitRegAccessorSeen asks, after Go made for f's native code the read or
-// the write of recv's key, for code native callers may call of its getter
-// or setter, written in script (jitRegKnownCallee) -- recv's own, not
-// its site's cache's, which holds one of those a site has met -- as a
-// call's callee is asked for: the read's native call of it
-// (ssa.AccessorSite's Call) is Go's while its link has no code, and its
-// runs by Go, which run it in the interpreter, count no native caller's.
-// Only one a native call was compiled for, which made its link: a
-// megamorphic site's misses, which Go reads, call no accessor natively.
-func (r *Runtime) jitRegAccessorSeen(f *frame, recv Value, key Atom, write bool) {
+// jitRegAccessorSeen asks, after Go made for f's native code the read or the
+// write of recv's key, for code native callers may call of its getter or
+// setter, written in script (jitRegKnownCallee) -- recv's own, which its
+// site's cache c names where a prototype holds it and c is of recv's shape,
+// and which is looked up otherwise: c holds one of those a site has met -- as
+// a call's callee is asked for: the read's native call of it
+// (ssa.AccessorSite's Call) is Go's while its link has no code, and its runs
+// by Go, which run it in the interpreter, count no native caller's. Only one
+// a native call was compiled for, which made its link: a megamorphic site's
+// misses, which Go reads, call no accessor natively.
+func (r *Runtime) jitRegAccessorSeen(f *frame, c *propCache, recv Value, key Atom, write bool) {
 	if !recv.IsObject() || key.IsIndex() {
 		return
 	}
 	o := recv.Object()
+	if c.shape != noShape && r.objShape(o) == c.shape {
+		if fn := r.jitCacheAccessorUp(c, write); fn != 0 {
+			r.jitRegKnownAccessor(f, fn)
+			return
+		}
+	}
 	for range jitAddDepth + 1 {
 		if !shapeClass(r.objClass(o)) || r.objSynthesizes(o, key) {
 			return
