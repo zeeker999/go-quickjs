@@ -6778,8 +6778,9 @@ of either -- of what is no function, or of a bound function on the Go
 table, whose misses note nothing -- is a call of Go at the next compile,
 not a deoptimization at each. A site whose function a turn's end kept
 weakly and the collector took since ran all the same (`jitFeedRan`, from
-the site's tag `regSeenDied`): what the code is compiled with does not
-depend on when the collector ran. An inlined callee's copy of such a call
+the site's tag `regSeenDied`), and so did one whose cache a collection of the
+engine's heap emptied, its function dead (`regCallDied`): what the code is
+compiled with does not depend on when either collector ran. An inlined callee's copy of such a call
 makes the call of Go still. A construction is such a call too: the
 interpreter fills `new_w`'s cache only for a base constructor of its own
 register code and a derived one, and notes any other construction it

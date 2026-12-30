@@ -535,6 +535,9 @@ func (w *cacheSweep) calls(cc *closureCode) {
 	for i := range cc.regCalls {
 		rc := &cc.regCalls[i]
 		if w.deadObj(rc.callee) || (rc.this.IsHeapRef() && !w.isLive(rc.this.HeapValue().Ref())) || w.deadShape(rc.protoShape) {
+			if jitBuilt && rc.kind != 0 {
+				cc.regCallDied(i)
+			}
 			*rc = regCallCache{}
 			continue
 		}
