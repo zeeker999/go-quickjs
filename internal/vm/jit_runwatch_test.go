@@ -160,8 +160,9 @@ func jitWatchRun(r *Runtime, after time.Duration) *jitRunWatch {
 		from := time.Now()
 		go func() {
 			// All of them: the package's paused tests alone, some 1,500 goroutines,
-			// fill a megabyte, and the run's may be the last.
-			for size := 1 << 20; ; size *= 2 {
+			// fill a megabyte, and the run's may be the last. In one go, if it can be: the
+			// world stops for each.
+			for size := max(1<<20, runtime.NumGoroutine()<<11); ; size *= 2 {
 				buf := make([]byte, size)
 				if n := runtime.Stack(buf, true); n < size || size >= 1<<26 {
 					taken <- buf[:n]
@@ -247,6 +248,9 @@ func jitWatchName(e *jitRegEntry) string {
 	return "?"
 }
 
+// jitWatchLate is what a report says of stacks that show nothing of the run.
+const jitWatchLate = "taken only after the run ended"
+
 // report says what the watch saw, the code ids of the contexts native
 // calls ran in named by the entries r has for them now (jitState's
 // regSelves); read on the runtime's goroutine, once the run has ended.
@@ -305,7 +309,7 @@ func (w *jitRunWatch) report() string {
 	}
 	how := "taken"
 	if w.waiting {
-		how = "taken only after the run ended"
+		how = jitWatchLate
 	}
 	fmt.Fprintf(&b, "\n\tgoroutines' stacks, %s, the world stopped after %v:\n%s", how, w.wait.Round(time.Millisecond), w.stacks)
 	return b.String()
@@ -357,9 +361,19 @@ func TestJITRunWatchSaysWhere(t *testing.T) {
 	t.Run("Go", func(t *testing.T) {
 		// Serial: reads time against a deadline (the run's).
 		r := jitRuntimeForTest(t, Config{JIT: true})
-		got, took, why := jitRunWatched(t, r, `(7n ** 10000000n).toString().length`, 100*time.Millisecond)
-		if got != jitTimedOut {
-			t.Fatalf("a long toString gave %q in %v, want %q", got, took, jitTimedOut)
+		var why string
+		// On a loaded machine the world may stop only once a short run has ended. The
+		// account says so then, and a longer run is watched: the last must be told of.
+		for window := 100 * time.Millisecond; window <= 1600*time.Millisecond; window *= 2 {
+			var got string
+			var took time.Duration
+			got, took, why = jitRunWatched(t, r, `(7n ** 10000000n).toString().length`, window)
+			if got != jitTimedOut {
+				t.Fatalf("a long toString gave %q in %v, want %q", got, took, jitTimedOut)
+			}
+			if !strings.Contains(why, jitWatchLate) {
+				break
+			}
 		}
 		want := append(common, "internal/bignum.")
 		if !raceDetector {
