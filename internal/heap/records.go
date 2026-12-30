@@ -318,7 +318,8 @@ func (h *Heap) newLook() *recordLook {
 
 func (l *recordLook) isLive(ref Ref) bool {
 	if !l.dead && !l.h.isLiveMajor(ref) {
-		l.dead, l.ref = true, ref
+		// Neither names the record of an earlier question (Ask's helper).
+		l.dead, l.ref, l.rec = true, ref, recordRef{}
 	}
 	return true
 }

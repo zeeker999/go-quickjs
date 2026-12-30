@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"fmt"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -994,6 +995,29 @@ func TestLastStepHasAPauseToItself(t *testing.T) {
 			t.Errorf("mark %d ended in a pause that had other steps", ends)
 		} else if most := h.cfg.MinorTrigger/16 + 1<<20; made > most {
 			t.Errorf("mark %d ended after %d KB were allocated, want %d at most", ends, made>>10, most>>10)
+		}
+	}
+}
+
+// Ask names what the question it was given found dead, and says of what was gone
+// before, an object of no reference, just that, whatever the question before it
+// had found.
+func TestAskNamesItsOwn(t *testing.T) {
+	t.Parallel()
+	h, _ := stepsHeap(t, StepMode{})
+	h.CollectMajor()
+	id := h.RegisterRecord(RecordTemplate, &testShapeRecord{}) // which nothing reaches
+	record := func(_ func(Ref) bool, isRecordLive func(RecordTable, uint32) bool) { isRecordLive(RecordTemplate, id) }
+	gone := func(isLive func(Ref) bool, _ func(RecordTable, uint32) bool) { isLive(RefNull) }
+	nothing := func(func(Ref) bool, func(RecordTable, uint32) bool) {}
+	want := fmt.Sprintf("the record %d of table %d", id, RecordTemplate)
+	h.markOpened()
+	for i, c := range []struct {
+		ask  func(func(Ref) bool, func(RecordTable, uint32) bool)
+		want string
+	}{{record, want}, {gone, GoneBefore}, {record, want}, {nothing, ""}, {gone, GoneBefore}} {
+		if got := h.Ask(c.ask); got != c.want {
+			t.Errorf("question %d: %q, want %q", i, got, c.want)
 		}
 	}
 }
