@@ -8514,11 +8514,10 @@ ends the process.
   at each entry would be three to five instructions there, for a bug that no
   program should meet, and would do nothing for Go's code; a Go that sizes what
   it leaves by the CPU mends both.
-- `TestFaultInNativeCode` asks the system how large the state is and has native
-  code fault only where the stack has that much: at the depths of a new
-  goroutine's stack that do, and on one grown first, everywhere. It does so for
-  AMX's size too, whatever the CPU, and holds that the process ends where there
-  is no room.
+- `TestFaultInNativeCode` does not run where the CPU has AMX and Windows has
+  enabled it (`amxEnabled`). The skip is to go once the lowest Go this module
+  builds with has that mend. Everywhere else it holds all of this, and that the
+  process ends where the stack has no room.
 
 So a backend bug can take down the host. The defences are verification and
 differential testing (see [Validation](#validation)).
