@@ -284,7 +284,16 @@ jobs:
           go-version: "1.27"
           cache: true
 
+      # With major collections marked at a stroke (QJS_GC_STEPS=0), in large
+      # heaps too, which mark in steps otherwise: a heap near its limit, one
+      # that the host has collected and every small one do so everywhere, and
+      # a fault of a large one's would show here alone. This job and the CPU
+      # variant without AVX were taken since each runs a whole suite that
+      # another job runs in steps on the same system: this one the
+      # interpreter's, as "Test (ubuntu-latest)", that one the JIT's.
       - name: Run tests
+        env:
+          QJS_GC_STEPS: "0"
         run: go test -count=1 ./...
 
       - name: The stack's scan, without optimizations and on 386
@@ -1017,7 +1026,7 @@ jobs:
         shell: bash
         env:
           QJS_GC_IDLE: eager
-          QJS_GC_STEPS: "1"
+          QJS_GC_STEPS: ""
           QJS_GC_STRESS: ""
         run: |
           go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
@@ -1071,11 +1080,13 @@ jobs:
             others: ./internal/jit/...
           - os: ubuntu-latest
             variant: no AVX, BMI2, SSE4.1 or SSE4.2
+            steps: "0"
             shard: 1/2
             padjcc: ""
             godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off,cpu.bmi2=off
           - os: ubuntu-latest
             variant: no AVX, BMI2, SSE4.1 or SSE4.2
+            steps: "0"
             shard: 2/2
             padjcc: ""
             godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off,cpu.bmi2=off
@@ -1089,6 +1100,9 @@ jobs:
       CGO_ENABLED: "0"
       QUICKJS_REQUIRE_JIT: "1"
       QJS_JIT_PADJCC: ${{ matrix.padjcc }}
+      # "0" has every major collection mark at a stroke (the job with the newest
+      # Go says why).
+      QJS_GC_STEPS: ${{ matrix.steps }}
     steps:
       # Where testslow writes which of the VM's tests ran and skipped, for the
       # last job (skipped-tests).

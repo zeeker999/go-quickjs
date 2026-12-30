@@ -1092,8 +1092,9 @@ a script allocates. The first runs the packages around the engine so as well,
 with `-tags quickjs_wasm`: the root package, stdlib, wasmjs, the inspector and
 `qjs`, whose Go code holds references in variables where it calls into the
 engine. It runs them once more with every runtime collected each few
-milliseconds that its host is away (docs/writing-vm-code.md). 1 has them mark so
-at their own pace (docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
+milliseconds that its host is away (docs/writing-vm-code.md). Without the variable
+large heaps mark so at their own pace, and with 0 every heap marks at a stroke
+(docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
 which the heap overwrites what died, one of the root package's leaves out a
 figure of memory: such a heap lists its objects, in Go's.
 `QJS_HEAP_FENCES=1` has the heap make what it frees -- blocks and large

@@ -2238,11 +2238,35 @@ Callbacks of a host or of script never run while marking or sweeping.
 
 ### Marking in steps
 
-A major collection's marking may be made in steps
+A major collection's marking is made in steps
 ([steps.go](../internal/heap/steps.go)), each right after a minor collection, so
-that the pause is that of the two together and not of the whole heap. It is off
-unless `heap.Config`'s `Steps` says so (`QJS_GC_STEPS=1`); everything else of a
-major collection, the sweep among it, is made at once at the end.
+that the pause is that of the two together and not of the whole heap. Everything
+else of a major collection, the sweep among it, is made at once at the end. A small
+heap is marked at a stroke all the same (below), and so is every one where
+`heap.Config`'s `Steps` is not on: `QJS_GC_STEPS=0` has a process's runtimes do so,
+to compare the two, and to tell whether a fault is the steps'.
+
+What it is for is the longest time a script stands still. `internal/cmd/v8bench/pauses`
+times each turn of a small request's work beside records that live; on a Ryzen 9
+9950X3D2 under Windows, medians of three processes of 200,000 turns or more:
+
+| Records alive | A turn, middle | Longest, at a stroke | Longest, in steps | Longest, objects on Go's heap |
+|---|---:|---:|---:|---:|
+| 10 MB | 5 us | 3.7 ms | 3.1 ms | 2.2 ms |
+| 50 MB | 5 us | 28.1 ms | 2.5 ms | 0.9 ms |
+| 200 MB | 5 us | 147.9 ms | 5.6 ms | 0.5 ms |
+| 10 MB, with the JIT | 3 us | 3.9 ms | 3.0 ms | 2.7 ms |
+| 50 MB, with the JIT | 3 us | 23.9 ms | 1.8 ms | 0.9 ms |
+| 200 MB, with the JIT | 3 us | 121.5 ms | 5.2 ms | 0.6 ms |
+
+The last column is of the engine at `6bca8126b`, whose objects were Go's: its collector
+marks on other CPUs, which were free here, and took about three times as much of their
+time as the script ran (four with the JIT), whose middle turn was 9 to 11 us (7 to 8).
+
+Of the turns 99.9% take under 0.3 ms either way. It costs some of the time that all
+takes: V8's Splay without the JIT, which keeps nearly all it makes, scores 2.7% less in
+steps than at a stroke on a Ryzen 5 3600 (6,556 and 6,736), 2.3% less than when objects
+were Go's.
 
 **Two colors while a mark is open.** `openMark` leaves the live color as it is:
 it now means *old, and not reached yet*. The other color, `alsoLive`, is the
@@ -3268,7 +3292,9 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    what that reaches the steps must have reached (`checkSteps`); how much more
    they kept is counted. `TestMarkInSteps` runs scripts that write in each way of
    the [table](#marking-in-steps), CI jobs all the VM's short tests, and those
-   of the packages around the engine.
+   of the packages around the engine. Two jobs have marks made at a stroke
+   (`QJS_GC_STEPS=0`), one for the interpreter and one for the JIT, as every small
+   heap's are, and large ones' too where memory is short.
 8. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
    entry that ends with more held than it began with, in every test.
 
