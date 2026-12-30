@@ -1009,7 +1009,7 @@ func latency(op ssa.Op) int {
 	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf, ssa.OpElemRead, ssa.OpBigElemRead, ssa.OpElemCell,
 		ssa.OpLength, ssa.OpPropRead, ssa.OpPropCell, ssa.OpLoadCell, ssa.OpStringProp,
 		ssa.OpStringCode, ssa.OpStringChar, ssa.OpCodeChar, ssa.OpCodeCharOr, ssa.OpTypeofCell, ssa.OpSubstringChar, ssa.OpStringCodePointOr, ssa.OpStringAtOr, ssa.OpCursorCell,
-		ssa.OpUpvalueCell, ssa.OpLocalCell, ssa.OpGlobalCell, ssa.OpLexCell, ssa.OpBindingCell, ssa.OpHolderCell:
+		ssa.OpUpvalueCell, ssa.OpLocalCell, ssa.OpGlobalCell, ssa.OpLexCell, ssa.OpBindingCell, ssa.OpHolderCell, ssa.OpNewTarget:
 		return 4
 	case ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpMaxF64, ssa.OpMinF64, ssa.OpSignF64,
 		ssa.OpMulI32, ssa.OpMulI64, ssa.OpMulW, ssa.OpMulU64:
@@ -2856,7 +2856,7 @@ func (c *core) scan(sc *scanState) {
 				return 0, false
 			}
 			switch x.Op {
-			case ssa.OpCall, ssa.OpMathCall, ssa.OpKeep, ssa.OpKept, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell:
+			case ssa.OpCall, ssa.OpMathCall, ssa.OpKeep, ssa.OpKept, ssa.OpBigBox, ssa.OpNewTarget, ssa.OpCallCell, ssa.OpBigCell:
 				return 0, false
 			}
 			return edgeWeights[min(bits.OnesCount64(masks[r.def-1]), 3)], true
@@ -3912,7 +3912,7 @@ func (c *core) allocate() error {
 					}
 				}
 				continue // made only at a state, which uses its operands there
-			case ssa.OpCall, ssa.OpKeep, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell, ssa.OpMathCall, ssa.OpJoinCheck:
+			case ssa.OpCall, ssa.OpKeep, ssa.OpBigBox, ssa.OpNewTarget, ssa.OpCallCell, ssa.OpBigCell, ssa.OpMathCall, ssa.OpJoinCheck:
 				kv = append(kv, v)
 				if v.Op == ssa.OpCallCell && c.isLazy(v) {
 					if w := v.Args[0]; w.ID < nv {

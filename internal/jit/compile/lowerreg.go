@@ -1541,7 +1541,7 @@ func regHostOnly(p *ir.Program, rc *bytecode.RegCode, fn *bytecode.Function, m l
 		switch in.Op {
 		case ir.Nop, ir.Copy, ir.CopyPair, ir.StoreLoad, ir.Swap, ir.Unary, ir.Update, ir.Jump, ir.Branch, ir.Return,
 			ir.ArrayRead, ir.ArrayWrite, ir.ArrayLength, ir.ArrayKey, ir.ArrayUpdate, ir.UpvalueRead, ir.UpvalueWrite,
-			ir.Coercible, ir.StringMethod, ir.StringCode, ir.Rethrow, ir.ArgumentRead, ir.StringFreeze, ir.StringAdd:
+			ir.Coercible, ir.StringMethod, ir.StringCode, ir.Rethrow, ir.ArgumentRead, ir.StringFreeze, ir.StringAdd, ir.NewTarget:
 		case ir.Binary:
 			host = host || in.Operator == ir.Mod || in.Operator == ir.Pow
 		default:
@@ -2266,7 +2266,15 @@ func (l *regLowering) lowerCold(pc int, w bytecode.RInstr) {
 		// undefined returned: the this binding, checked bound -- Go's
 		// where not, which throws.
 		l.emit(ir.Instruction{Op: ir.Copy, Dest: int(a), Left: ir.Slot(l.this), Check: true, CheckSlot: l.this}, false)
-	case bytecode.RRestParam, bytecode.RNewTarget:
+	case bytecode.RNewTarget:
+		if l.fn.Generator || l.fn.Async {
+			// A generator's, undefined, and an async function's, which its
+			// frame has at each resumption: Go's, from the frame.
+			l.emit(ir.Instruction{Op: ir.Host, Frame: true, Dest: int(a)}, false)
+			break
+		}
+		l.emit(ir.Instruction{Op: ir.NewTarget, Dest: int(a)}, false)
+	case bytecode.RRestParam:
 		// Go's, from the frame (ir's Frame).
 		l.emit(ir.Instruction{Op: ir.Host, Frame: true, Dest: int(a)}, false)
 	case bytecode.RCloseRegs:

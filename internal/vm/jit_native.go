@@ -7565,6 +7565,15 @@ func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegE
 		// and what its super() natively needs, as a native construction's
 		// context has them (ssa.CallSite's Super).
 		jitRegDerivedContext(r, si, fr, f)
+	} else if slot := fr.Header[abi.LevelNewTarget]; slot >= 0 {
+		// Its new.target, of code that reads it (ssa.Func's NewTarget),
+		// none for a call's.
+		if k := si + int(slot); uint(k) < uint(len(st)) {
+			st[k] = 0
+			if f.newTarget.IsObject() {
+				st[k] = Value(f.newTarget.Object())
+			}
+		}
 	}
 	if slot := fr.Header[abi.LevelArgc]; slot >= 0 && !compact {
 		// Code that keeps its arguments: its frame here has no argument

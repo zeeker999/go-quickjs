@@ -2488,6 +2488,14 @@ type CallSite struct {
 	// time, the same function, as V8's calls check the function's code, not
 	// the closure.
 	ByCode, Env, Realm uintptr
+	// NewTarget, of a construction (Pool) or a super() (Super), says the
+	// callee's code keeps its new.target in its header (abi's
+	// LevelNewTarget): a derived constructor's, and one that reads
+	// new.target or makes an arrow that does. The call writes it to its
+	// callee's context (abi.Context's NewTarget), which the callee's entry
+	// takes it from and leaves with none, so that a call, which writes
+	// nothing, gives its callee undefined.
+	NewTarget bool
 	// MakersNewTarget, with ByCode, says the function is an arrow that
 	// reads new.target, its maker's: undefined for one made in a call,
 	// which is what native code gives it, and for one made in a
@@ -5317,6 +5325,14 @@ func (b *builder) hostOf(pc int) bool {
 			return !b.goCalls()
 		}
 		return !b.cur.site.ReadsArguments && !(b.cur.site.Window && b.cur.site.Arguments) || b.generic(pc)
+	case ir.NewTarget:
+		// The function's own, a value with a keep cell of its own; an
+		// inlined callee's what its call makes it, the function its
+		// window's register 0 holds, or undefined.
+		if b.cur == b.root {
+			return !b.p.NewTarget || b.f.Keeps >= b.f.keepLimit()
+		}
+		return !b.cur.site.Window
 	case ir.IterStep:
 		// A call of Go (GoCall, Step), where the VM answers it. Register
 		// code's loop step writes its register only where the loop goes
@@ -10863,7 +10879,7 @@ func (b *builder) plan() error {
 		case ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.BindingRead,
 			ir.StringMethod, ir.StringCode, ir.BindingWrite, ir.BindingCheck, ir.Resolved, ir.ObjectLiteral, ir.FieldDefine,
 			ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Closure, ir.CloseUpvalues, ir.HasProperty,
-			ir.DeleteProperty, ir.ArgumentRead:
+			ir.DeleteProperty, ir.ArgumentRead, ir.NewTarget:
 			// What native code does not do exits to Go, which resumes after
 			// it. A fixed global's check only deoptimizes: the binding can
 			// never move, so it never fails, and what follows sees its
@@ -11046,7 +11062,7 @@ func (b *builder) plan() error {
 			b.edge(blk, b.blockAt[end+1])
 		case ir.Host, ir.Call, ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.BindingRead, ir.BindingWrite, ir.BindingCheck,
 			ir.ObjectLiteral, ir.FieldDefine, ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.UpvalueRead, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Rethrow,
-			ir.Closure, ir.CloseUpvalues, ir.HasProperty, ir.DeleteProperty, ir.ArgumentRead:
+			ir.Closure, ir.CloseUpvalues, ir.HasProperty, ir.DeleteProperty, ir.ArgumentRead, ir.NewTarget:
 			if fr := b.inlined[end]; fr != nil {
 				// Into the callee, whose returns go to the block after it.
 				blk.Kind = BlockPlain
@@ -14049,6 +14065,24 @@ func (b *builder) instruction(blk *Block, pc int) {
 		no.Const = ir.Bool(false)
 		gd.guard(OpCheckTrue, None, ir.GuardExit, no)
 		b.assign(in.Dest, blk, operand(in.Left))
+	case ir.NewTarget:
+		if b.host(pc) {
+			blk.ExitKind = ir.HostExit
+			blk.State = state()
+			blk.State.addUse()
+			break
+		}
+		if b.cur == b.root {
+			b.assign(in.Dest, blk, b.kept(blk, f.newValue(blk, OpNewTarget, Tagged)))
+			break
+		}
+		if b.cur.site.Construct {
+			b.assign(in.Dest, blk, b.read(b.cur.base, blk))
+			break
+		}
+		v := f.newValue(blk, OpConst, Tagged)
+		v.Const = ir.Value{Kind: ir.Undefined}
+		b.assign(in.Dest, blk, v)
 	case ir.DeleteProperty:
 		if !b.goCalls() {
 			blk.ExitKind = ir.HostExit

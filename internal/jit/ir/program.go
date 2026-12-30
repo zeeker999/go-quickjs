@@ -296,10 +296,16 @@ const (
 	// Raw is an operation of typed code on raw slots (Program's Kinds),
 	// which Instruction's Raw names (raw.go).
 	Raw
+	// NewTarget is new_target, the frame's new.target at Dest, of a
+	// function that is no generator nor async function: the function a
+	// construction or a super() was made with, or undefined for a call,
+	// which the code's header holds (Program's NewTarget), and an inlined
+	// call's what the call makes it.
+	NewTarget
 )
 
 // LastOp is the last Op: a table by Op has LastOp+1 entries.
-const LastOp = Raw
+const LastOp = NewTarget
 
 // RethrowNormal and RethrowReturn are the kinds a normal completion's
 // record, and a return's, have (Rethrow).
@@ -665,7 +671,7 @@ func (in *Instruction) Writes() (int, int) {
 	switch in.Op {
 	case Copy, Binary, StringAdd, Unary, StringMethod, TypeTest, BindingCheck, Resolved, HasProperty, DeleteProperty,
 		ArgumentRead, ObjectLiteral, StringConst, BigIntConst, Closure, ParamInit, ParamDefault, ArrayLiteral, StringPart,
-		StringConcat, StringCode, ArrayRead, ArrayKey, ArrayLength, PropertyRead, BindingRead, ReferenceRead, UpvalueRead, IterStep:
+		StringConcat, StringCode, ArrayRead, ArrayKey, ArrayLength, PropertyRead, BindingRead, ReferenceRead, UpvalueRead, IterStep, NewTarget:
 		return in.Dest, -1
 	case CopyPair, StoreLoad, Swap, ArrayUpdate:
 		return in.Dest, in.Extra
