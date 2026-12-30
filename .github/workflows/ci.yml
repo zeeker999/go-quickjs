@@ -459,6 +459,15 @@ jobs:
           GOARCH=386 go test -count=1 ./internal/heap
           GOARCH=386 go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
 
+      # The heap's tests with what it frees unreadable, so that a reference
+      # used after its object's memory was freed stops the process there
+      # (docs/tools.md, QJS_HEAP_FENCES). Tests of how much memory a heap
+      # keeps or gives back skip here.
+      - name: The heap with what it frees unreadable
+        env:
+          QJS_HEAP_FENCES: "1"
+        run: go test -count=1 ./internal/heap
+
       # Runtimes that share go-intl's data, and that share one Program.
       - name: Test runtimes sharing go-intl's data and a program
         run: go test -race -count=1 -run 'TestIntlConcurrentRuntimes|TestProgramRunsOnManyRuntimes' .
