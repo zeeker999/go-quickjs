@@ -588,6 +588,24 @@ the barriers, the functions whose callers tell of what they write, and those
 that need none, each with its reason; `testdata/barriers` is its sample.
 
 ```sh
+go run ./internal/cmd/rootcheck -names -tags quickjs_jit
+```
+
+With `-names` it lists instead each write that gives what the JIT keeps -- code, what
+a function learned, a pool, a site's cache, call feedback -- the name of something a
+collection may free, and of which nobody is told (docs/engine-heap-design.md, "What
+the JIT keeps"). The checks are those of `-barriers`, with the calls that list such a
+thing (`jitLearned.took`, `jitYoung.entry` and `pool`, `cacheTook`, `regCallsHold`)
+for barriers. It names, too, a type with names in it that it does not know, a field of
+`jitState` with a name that no collection reads, and a call that tells without which
+it would find nothing. names.go has the types, the functions whose callers tell, and
+the exceptions, each with its reason; `testdata/names` is its sample. It sees no write
+through a pointer to a plain value, and nothing that native code writes: `nativePools`
+lists by hand which functions of the emitters have native code store to a pool, how
+often, and how the collector has what they give back, and a test compares it with the
+emitters' source. A routine that gives something back to a pool goes there.
+
+```sh
 go run ./internal/cmd/rootcheck -shares -tags quickjs_jit
 ```
 

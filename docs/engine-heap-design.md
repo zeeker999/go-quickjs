@@ -1069,6 +1069,23 @@ work so does not grow with the functions compiled
 each minor and panics where a young object is in what is not listed, and the
 verifying walk of `VerifyMinor` visits all of it (`TestJITUnlistedIsFound`).
 
+**What the JIT keeps is told of where it is written.** The lists serve an open mark
+too: the last step passes by what a look ahead found clean and no list names since
+([Marking in steps](#marking-in-steps)). A write that tells nobody shows only where a
+collection comes at one moment of a few, so the code is checked:
+`rootcheck -names` ([tools](tools.md#rootcheck)) finds a write of a name into code, a
+learning, a pool, a site's cache or call feedback with no word of it in the same
+function, or with a collection possible between the two, and a table of the JIT's
+state that no collection reads (`TestEveryNameTheJITKeepsIsTold`). Native code is
+outside it. What that writes there is little: it takes from pools, of which no word is
+owed, and gives two things back. A RegExp literal's object goes back once its call is
+over, and Go lists the pool (`giveAndReturn`). The cells of a function's captured
+variables go back as it returns, and need no word: while they are out, each minor
+collection finds them by the level that has them, and gives them to the mark. Which
+functions emit such stores is a list (`nativePools`), which a test holds to the
+emitters' source. The rest of native code's stores go to frames, to tables that each
+collection goes through, and to a call's cache, where its template is listed.
+
 The runtime's other tables of shapes and holders (`sharedCache`, `megaOwn`,
 `hasCache`, `abi.MegaCache`) are swept as well, so that none keeps a dropped
 realm. Its memos of strings, which find a string by its `Ref` or its bytes,
@@ -1839,7 +1856,7 @@ the check does not see is what native code and the generated handlers store;
 the look at what is remembered ([Checking the
 collector](#checking-the-collector)) is for those, and for a barrier told of
 another object. What the JIT keeps of a function `jitYoung` lists, and
-`checkJITListed` checks.
+`checkJITListed` and `rootcheck -names` check.
 
 ---
 
@@ -3134,6 +3151,7 @@ What no run finds, a check of the code may:
 |---|---|
 | [rootcheck](tools.md#rootcheck), `TestGoCodeHoldsWhatItReads` | a reference in Go's memory, held over a call that may collect, of which nobody is told |
 | `rootcheck -barriers`, `TestEveryPayloadWriteTellsABarrier` | a write into a payload or a record without its barrier |
+| `rootcheck -names`, `TestEveryNameTheJITKeepsIsTold` | a name written into what the JIT keeps with no word of it, and a table of the JIT's that no collection reads |
 | `TestNoReferenceInFuncValues` | a func value that outlives its call and captured a reference |
 | `TestHeapInventory` | a field of type `uintptr` or `unsafe.Pointer` in package vm, `internal/regexp` or `wasm/wasmjs` that is not in the test's list, with its rule: a type does not show that such a word is an object's address |
 | `TestHeapContextFields` | a field of the native context without a kind |

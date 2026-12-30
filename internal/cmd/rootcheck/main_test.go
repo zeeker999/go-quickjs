@@ -274,6 +274,160 @@ func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
 	}
 }
 
+// TestEveryNameTheJITKeepsIsTold fails where package vm gives what the JIT keeps --
+// code, what a function learned, a pool, a site's cache, call feedback -- the name of
+// something a collection may free, and tells nobody (names.go); where the JIT keeps a
+// type with names, or its state a table, of which the rule or no collection knows; and
+// where a call that tells could be left out with the rule none the wiser.
+func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
+	}
+	t.Parallel()
+	const most = 22 // exceptions
+	r := vmNameRules()
+	if n := len(r.except); n > most {
+		t.Errorf("%d functions are excepted, want at most %d: tell of the name instead", n, most)
+	}
+	used, blind := map[string]bool{}, map[string]string{}
+	var mu sync.Mutex
+	t.Run("packages", func(t *testing.T) {
+		// Serial: what its subtests, which are parallel, used is looked at after it.
+		for _, tags := range []string{"", "quickjs_jit"} {
+			t.Run("tags="+tags, func(t *testing.T) {
+				t.Parallel()
+				p, err := load(filepath.Join("..", "..", "vm"), tags)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found, need := checkNames(p, r)
+				for _, u := range found {
+					t.Error(nameLine(p, u))
+				}
+				if tags != "" {
+					unknown, unread := nameTypes(p, r)
+					for _, l := range unknown {
+						t.Errorf("the rule does not know the type %s: put it into nameHolders, or nameElse with the reason", l)
+					}
+					for _, l := range unread {
+						t.Errorf("jitState's %s: no collection reads it, and nameState does not say why, or says so in vain", l)
+					}
+				}
+				all, twice := namesUntold(p, r)
+				t.Logf("%d calls tell; left out, each but %d has the rule name a write", all, len(twice))
+				if all < 15 {
+					t.Errorf("only %d calls tell", all)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for f := range need {
+					used[f] = true
+				}
+				for l, at := range twice {
+					blind[l] = at
+				}
+			})
+		}
+	})
+	for f, why := range r.except {
+		if !used[f] {
+			t.Errorf("%s needs no exception (%s)", f, why)
+		}
+	}
+	for l, at := range blind {
+		if nameTwice[l] == "" {
+			t.Errorf("%s: %s: the rule finds nothing without this call: it tells of a write the rule does not see", at, l)
+		}
+	}
+	for l := range nameTwice {
+		if blind[l] == "" {
+			t.Errorf("%s: the rule needs it, and nameTwice says that it does not", l)
+		}
+	}
+}
+
+// TestNamesSample holds the rule to a package that has each kind of write that
+// somebody is to be told of, and beside each what is like it and in order.
+func TestNamesSample(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("testdata", "names")
+	p, err := load(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(dir, "names.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := barrierRules{
+		rules:    rules{refs: set("Object"), sinks: set("Runtime.collect")},
+		things:   set("shape", "ObjectPool"),
+		tellers:  set("jitLearned.took", "jitYoung.pool", "jitState.filled", "siteAt"),
+		lists:    set("jitState.fill"),
+		keeps:    set("slices.Clone", "slices.Delete", "live"),
+		certain:  set("r.jit != nil"),
+		barriers: map[string]bool{}, roots: set("Runtime", "jitState"), makers: map[string]bool{}, blanks: map[string]bool{},
+		writers: set("addShape"), except: map[string]string{"Runtime.swept": "a sample's"},
+	}
+	var wants, got []string
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
+			wants = append(wants, strconv.Itoa(i+1))
+		}
+	}
+	k := nameKinds{
+		holders: set("jitLearned", "call", "site", "ObjectPool", "source"), numbers: set("ObjectPool.Refs", "ObjectPool.Source"),
+		from: []string{"jitLearned"}, state: map[string]string{"compared": "a sample's"},
+	}
+	found, used := k.check(p, r)
+	for _, u := range found {
+		got = append(got, strconv.Itoa(p.fset.Position(u.pos).Line))
+	}
+	if !slices.Equal(got, wants) {
+		t.Errorf("findings at lines %v, want %v", got, wants)
+		for _, u := range found {
+			t.Log(nameLine(p, u))
+		}
+	}
+	if !used["Runtime.swept"] {
+		t.Error("the exception is not needed")
+	}
+	unknown, unread := k.types(p, r)
+	if want := []string{"other, of jitLearned's other"}; !slices.Equal(unknown, want) {
+		t.Errorf("types unknown: %q, want %q", unknown, want)
+	}
+	if want := []string{"forgot"}; !slices.Equal(unread, want) {
+		t.Errorf("fields that no collection reads: %q, want %q", unread, want)
+	}
+	if _, blind := k.untold(p, r); len(blind) != 1 || blind["Runtime.twice, l.took"] == "" {
+		t.Errorf("calls the rule can do without: %v, want Runtime.twice's", blind)
+	}
+}
+
+// TestNativeCodesPools holds the functions that emit native code to nativePools, which
+// says of each store to a pool whether it takes or gives, and how the collector has what
+// is given: the rule of names sees none of it.
+func TestNativeCodesPools(t *testing.T) {
+	t.Parallel()
+	internal := filepath.Join("..", "..")
+	got, err := poolStores(filepath.Join(internal, "jit", "mir"), filepath.Join(internal, "vm", "internal", "regexpgen"),
+		filepath.Join(internal, "vm", "internal", "stringgen"), filepath.Join(internal, "vm", "internal", "nativegen"),
+		filepath.Join(internal, "vm", "internal", "baselinegen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, n := range got {
+		if p := nativePools[f]; p.stores != n {
+			t.Errorf("%s emits %d stores to a pool, and nativePools says %d: does it take or give? What is given back the collector has to be told of", f, n, p.stores)
+		}
+	}
+	for f := range nativePools {
+		if got[f] == 0 {
+			t.Errorf("%s emits no store to a pool any more", f)
+		}
+	}
+}
+
 // TestSharedFunctions holds what the functions of a template share to its
 // rules: written by no function but those that vmShareRules names, and its
 // address compared to tell one function from another by none.
