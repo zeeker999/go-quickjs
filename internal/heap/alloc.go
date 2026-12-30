@@ -184,6 +184,7 @@ type Heap struct {
 	givingBack         bool          // the major collection under way keeps nothing for what is allocated next (CollectAll)
 	losTaken           uint64        // the memory of the large objects allocated since losWarm was set
 	losWarm            uint64        // what a major collection found worth keeping committed (warmLOS)
+	losBefore          uint64        // what was allocated of them before the last major collection
 	losWarmAt          uint64        // totalAllocated then
 	lastMajorLiveBytes uint64
 	occupiedLineBytes  uint64

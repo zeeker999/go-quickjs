@@ -266,7 +266,10 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   dead large objects as was allocated of them from one major collection to the
   next (`Heap.warmLOS`), so that a script that makes a string of 16 MB again and
   again has it in one place, and the steps by which an array grows, most of
-  which die old, lie ready for the next array. Each is 128 MB at most, and
+  which die old, lie ready for the next array. With marks in steps it is twice as
+  much, by the larger of the last two such spans: collections come sooner there and
+  not evenly, and the pieces too small for the next object lie unused
+  (`TestGrowingArrayTakesWhatDied`, `TestWarmGoesByTwoSpans`). Each is 128 MB at most, and
   what stays was committed before. Under a memory limit, near
   the host's `GOMEMLIMIT` and where the heap collects to be left alone
   (`Heap.CollectAll`), it keeps the first nursery's 4 MB at most, and in the
