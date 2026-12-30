@@ -746,6 +746,9 @@ type Realm struct {
 	typedArrayCtor   Object
 	typedArrayProtos [12]Object
 	typedArrayCtors  [12]Object
+	// collectionCtors are Map, Set, WeakMap and WeakSet, by collectionKind, and
+	// collectionProtos their prototypes, for newCollection.
+	collectionCtors, collectionProtos [collectionKinds]Object
 	// promiseCtor is the intrinsic Promise, which the capability machinery
 	// compares against to take its fast path.
 	promiseCtor Object

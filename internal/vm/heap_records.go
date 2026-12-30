@@ -605,6 +605,10 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	for _, o := range re.typedArrayCtors {
 		visitObj(o)
 	}
+	for k, o := range re.collectionCtors {
+		visitObj(o)
+		visitObj(re.collectionProtos[k])
+	}
 	visitObj(re.promiseCtor)
 	visitObj(re.throwTypeErrorFn)
 	visitObj(re.hasInstanceFn)
