@@ -523,6 +523,53 @@ type propIndex struct {
 	slots     slotTable
 	recent    [16]recentKey
 	indexKeys bool
+	// The first upTo keys of an own layout's array, of room for so many, have
+	// been visited by the mark (heap's Visitor.Mark): see unvisited.
+	mark       uint32
+	room, upTo int32
+}
+
+// unvisited is from where on mark, if it is one, has yet to visit the keys of s:
+// from own on, or as its index says where that is the keys' (propIndex's unvisited).
+//
+// Of the index it reads numbers alone. The names there are those of the keys, which
+// the layouts that have them visit, so that no barrier is told of an index that a
+// layout is given: a new one begins with the first key.
+func (s *shape) unvisited(mark uint32, own int) int {
+	if x := s.index; mark != 0 && x != nil && s.unique && !s.borrowed {
+		return int(x.unvisited(mark, s))
+	}
+	return own
+}
+
+// unvisited is from where on mark has yet to visit the keys of s, an own layout
+// whose index x is, and has it that they are visited.
+//
+// The own layouts an object has had, each change of a remembered one making
+// another, share one array and x, and a mark in steps meets those that come while
+// it is open one by one: were each to visit all keys, the mark would take longer
+// the more keys there are, and meet more of them.
+//
+// A key is put into the array past all others alone, so that a later layout of
+// the object, or the same one told of again (keyTold), visits those that have come
+// since. What else is written into it is a property's flags, or the mark of a
+// deleted one, which has no key to visit. An insertion between makes the index
+// anew (objInsertProp).
+//
+// The array is told by its room, as layouts from before it was outgrown may live,
+// with an array that has keys the later one has lost: no two arrays under one
+// index have the same, each being of more than the one it outgrew. What puts the
+// keys into an array of less makes an index with it.
+//
+// A layout that lives is visited by every mark, so that x's is the last one's, or
+// 0, which none is; that the marks' numbers go round makes no two alike here.
+func (x *propIndex) unvisited(mark uint32, s *shape) int32 {
+	if room := int32(cap(s.keys)); x.mark != mark || x.room != room {
+		x.mark, x.room, x.upTo = mark, room, 0
+	}
+	from := min(x.upTo, s.n)
+	x.upTo = max(x.upTo, s.n)
+	return from
 }
 
 type recentKey struct {
