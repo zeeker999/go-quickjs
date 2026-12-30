@@ -259,7 +259,8 @@ func (v Value) String() string {
 		text, _ := v.stringText()
 		return text
 	}
-	if g, _, ok := v.enterHost(false); ok {
+	var g vm.EntryGuard
+	if _, ok := v.enterHost(false, &g); ok {
 		defer g.Exit()
 		s, err := v.rt.ToString(v.v)
 		g.Complete()
@@ -337,7 +338,8 @@ func (v Value) Float() float64 {
 	if v.v.IsNumber() {
 		return v.v.Number()
 	}
-	if g, _, ok := v.enterHost(false); ok {
+	var g vm.EntryGuard
+	if _, ok := v.enterHost(false, &g); ok {
 		defer g.Exit()
 		n, err := v.rt.ToNumber(v.v)
 		g.Complete()
@@ -491,11 +493,7 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 	}
 	// Loose equality can call user code through valueOf, so it can fail.
 	host, _ := rt.Host.(*Runtime)
-	var onAbn func()
-	if host != nil {
-		onAbn = host.closeBroken
-	}
-	g := rt.EnterEntry(false, onAbn)
+	g := rt.EnterEntry(false, rt.OnUnwound)
 	defer g.ExitTo(&err)
 	v.keep()
 	other.keep()
@@ -528,7 +526,8 @@ func looseEqualsNative(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 
 // Get reads a property.
 func (v Value) Get(name string) (_ Value, err error) {
-	g, host, ok := v.enterHost(false)
+	var g vm.EntryGuard
+	host, ok := v.enterHost(false, &g)
 	if !ok {
 		return Value{}, ErrClosed
 	}
@@ -549,7 +548,8 @@ func (v Value) Get(name string) (_ Value, err error) {
 
 // Set writes a property, converting the Go value with Encode's rules.
 func (v Value) Set(name string, val any) (err error) {
-	g, host, ok := v.enterHost(false)
+	var g vm.EntryGuard
+	host, ok := v.enterHost(false, &g)
 	if !ok {
 		return ErrClosed
 	}
@@ -577,7 +577,8 @@ func (v Value) Set(name string, val any) (err error) {
 
 // Index reads an array element.
 func (v Value) Index(i int) (_ Value, err error) {
-	g, host, ok := v.enterHost(false)
+	var g vm.EntryGuard
+	host, ok := v.enterHost(false, &g)
 	if !ok {
 		return Value{}, ErrClosed
 	}
@@ -601,7 +602,8 @@ func (v Value) Len() int {
 	if !v.v.IsObject() {
 		return 0
 	}
-	g, _, ok := v.enterHost(false)
+	var g vm.EntryGuard
+	_, ok := v.enterHost(false, &g)
 	if !ok {
 		return 0
 	}
@@ -624,7 +626,8 @@ func (v Value) Keys() []string {
 	if !v.v.IsObject() {
 		return nil
 	}
-	g, _, ok := v.enterHost(false)
+	var g vm.EntryGuard
+	_, ok := v.enterHost(false, &g)
 	if !ok {
 		return nil
 	}
@@ -648,7 +651,8 @@ func (v Value) Call(args ...any) (Value, error) {
 
 // CallWithThis invokes the value as a function with an explicit receiver.
 func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
-	g, host, ok := v.enterHost(true)
+	var g vm.EntryGuard
+	host, ok := v.enterHost(true, &g)
 	if !ok {
 		return Value{}, ErrClosed
 	}
@@ -668,8 +672,7 @@ func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
 	sc := v.rt.Heap().OpenHandleScope()
 	v.rt.Heap().PinValue(v.v.HeapValue())
 	v.rt.Heap().PinValue(this.v.HeapValue())
-	vals := make([]vm.Value, len(args))
-	for i, a := range args {
+	for _, a := range args {
 		enc, err := encodeValue(v.rt, a)
 		if err != nil {
 			v.rt.Heap().CloseHandleScope(sc)
@@ -677,10 +680,9 @@ func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
 			return Value{}, err
 		}
 		v.rt.Heap().PinValue(enc.HeapValue())
-		vals[i] = enc
 	}
 	v.rt.ClearStop()
-	res, err := v.rt.Call(v.v, this.v, vals)
+	res, err := v.rt.CallPinned(v.v, this.v, sc, 2)
 	if host != nil && host.closed {
 		// The function closed its Runtime, which stopped it.
 		v.rt.ReleaseClosed()
@@ -736,15 +738,15 @@ func (v Value) CallWithThisContext(ctx context.Context, this Value, args ...any)
 
 // New invokes the value as a constructor.
 func (v Value) New(args ...any) (_ Value, err error) {
-	g, host, ok := v.enterHost(true)
+	var g vm.EntryGuard
+	host, ok := v.enterHost(true, &g)
 	if !ok {
 		return Value{}, ErrClosed
 	}
 	defer g.ExitTo(&err)
 	sc := v.rt.Heap().OpenHandleScope()
 	v.rt.Heap().PinValue(v.v.HeapValue())
-	vals := make([]vm.Value, len(args))
-	for i, a := range args {
+	for _, a := range args {
 		enc, err := encodeValue(v.rt, a)
 		if err != nil {
 			v.rt.Heap().CloseHandleScope(sc)
@@ -752,10 +754,9 @@ func (v Value) New(args ...any) (_ Value, err error) {
 			return Value{}, err
 		}
 		v.rt.Heap().PinValue(enc.HeapValue())
-		vals[i] = enc
 	}
 	v.rt.ClearStop()
-	res, err := v.rt.Construct(v.v, vals)
+	res, err := v.rt.ConstructPinned(v.v, sc, 1)
 	if host != nil && host.closed {
 		// The constructor closed its Runtime, which stopped it.
 		v.rt.ReleaseClosed()
@@ -793,6 +794,9 @@ type Error struct {
 // is an *Error, whose thrown value it holds for the host (wrapValue). It runs
 // none of the script's code.
 func wrapThrown(rt *vm.Runtime, err error) error {
+	if err == nil {
+		return nil // before thrown, which As has on Go's heap
+	}
 	var thrown *vm.Thrown
 	if errors.As(err, &thrown) {
 		return &Error{value: wrapValue(rt, thrown.Value), stack: thrown.Stack(), thrown: thrown}
