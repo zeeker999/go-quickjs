@@ -2042,11 +2042,24 @@ runtimes in that time. One that adds to it past the bound has those looked at
 that have not touched theirs since the last look, which then lose it
 (`TestWarmMemoryOfManyHeaps`).
 
-**What can wait reads no weak pointers while Go's collector marks.** Who reads one as that marking is about to end stands still until it has ended, on a
-busy machine for 30 to 270 ms, and collections of this heap come when Go marks, as
-dropped values are found by it. So neither the look above nor the lists of idle
-functions are gone through then
-(`TestWarmMemoryIsLeftWhileGoMarks`, `TestIdleListWaitsForNoMark`).
+**What can wait reads no weak pointers while Go's collector marks.** Who reads one as
+that marking is about to end stands still until it has ended, on a busy machine for 30 to
+270 ms, and collections of this heap come when Go marks, as dropped values are found by
+it. So neither the look above nor the lists of idle functions are gone through then, nor
+the JIT's code of functions that are gone
+(`TestWarmMemoryIsLeftWhileGoMarks`, `TestIdleListWaitsForNoMark`). The engine reads weak
+pointers through package [weakref](../internal/weakref/weakref.go), which is package `weak`
+but in a build with the verifier's tag, where it counts who reads one. What does so in a
+host's turns is few and known (`TestVerifyWeakReadsOfTurns`):
+
+| Reads weak pointers | When |
+|---|---|
+| Spare memory of the process's other heaps (`warmOver`), the lists of idle functions as they fill (`idleNote`, `jitNote`), dropped host values (`SweepDroppedHostRoots`) and the poll for Go's cycles (`PollGoGC`) | not while Go marks |
+| Idle functions at the end of the turn after a cycle (`idleLook`), the JIT's code of functions that are gone (`regDropGone`) | not while Go marks, but once a second cycle has ended: near a memory limit Go marks all the time |
+| Caches that the turn before let go of (`turnCachesTake`) | once a turn, for some turns after one that asked for them |
+| Collections of this heap: tables by function, the JIT's caches, layouts | each; one wait for each cycle of Go's at the most |
+| Compiles, installs and invalidations of the JIT; a table that doubles; a layout that a collection had let go of, at its next use | as they come |
+| Freezing and aging of syntax trees, the idle timer's looks, snapshots, the verifier's checks | on other goroutines, or in no turn |
 
 **A runtime that is left alone is collected whole**, small garbage and all, on a timer's
 goroutine ([idle.go](../internal/vm/idle.go)), while [no call is in

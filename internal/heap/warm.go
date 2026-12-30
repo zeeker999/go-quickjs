@@ -7,7 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The memory of dead large objects that a collection leaves committed for the

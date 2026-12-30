@@ -194,8 +194,8 @@ func TestTrimmedAside(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i := range h.RawArrayBytes(ref) {
-				h.RawArrayBytes(ref)[i] = 1
+			for b := h.RawArrayBytes(ref); len(b) != 0; b = b[min(len(b), 4<<10):] {
+				b[0] = 1 // each page
 			}
 			roots = append(roots, ref)
 		}
@@ -230,8 +230,8 @@ func TestTrimmedAside(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i := bytes.IndexFunc(h.RawArrayBytes(ref), func(r rune) bool { return r != 0 }); i >= 0 {
-			t.Fatalf("byte %d of a new object is not zero", i)
+		if b := h.RawArrayBytes(ref); bytes.Count(b, []byte{0}) != len(b) {
+			t.Fatal("a new object is not zero")
 		}
 	}
 	h.VerifyHeap()

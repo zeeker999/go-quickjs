@@ -6,9 +6,9 @@ import (
 	"math"
 	"runtime/metrics"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // idleAge is the least time between two looks with the JIT, by the runtime's

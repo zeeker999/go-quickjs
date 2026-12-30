@@ -6,10 +6,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // --- HandleScope (rooted Go code) ---

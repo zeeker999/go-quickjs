@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // heapChecksDefault is the checks of its heap a runtime is made with where no
@@ -196,7 +196,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		h.AskAgain()
 	}
 	h.OnExhausted = func() { panic(ErrMemoryLimit) }
-	h.GoMarks = func() bool { return nativeWB.enabled }
+	h.GoMarks = func() bool { return nativeWB.enabled || weak.Marks() }
 	h.InFrame = func() bool { return r.frameDepth > 0 || r.atCall || r.uses != 0 }
 	h.StackAtom = r.visitStackAtom
 	h.OnMajorStart = func() {
@@ -280,7 +280,7 @@ func (r *Runtime) PollGoGC() {
 	// A weak pointer read while Go marks keeps what it names for another cycle:
 	// the canary, so that a cycle that marks as a host calls in would go
 	// unseen, and all that the host has dropped.
-	if marks := nativeWB.enabled; marks && r.heap.DroppedFound() || !marks && r.goGCCanary.Value() == nil {
+	if marks := nativeWB.enabled || weak.Marks(); marks && r.heap.DroppedFound() || !marks && r.goGCCanary.Value() == nil {
 		if !marks {
 			r.armGoGCCanary()
 		}

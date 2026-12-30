@@ -1,6 +1,6 @@
 package vm
 
-import "weak"
+import weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 
 // The sites' caches of functions that no longer run.
 //
@@ -77,7 +77,9 @@ func idleLive(l []weak.Pointer[closureCode]) []weak.Pointer[closureCode] {
 }
 
 // idleLook is a look, as a turn ends with no frame running, if one of the
-// collector's cycles has ended since the last.
+// collector's cycles has ended since the last. While the next one marks it is put off, as it
+// reads a weak pointer for each function (package weakref), but once two have ended: near
+// a memory limit Go marks all the time, and there the looks are for.
 func (r *Runtime) idleLook() {
 	m := r.weakMaps
 	if m == nil {
@@ -85,7 +87,7 @@ func (r *Runtime) idleLook() {
 	}
 	k := &m.idle
 	e := gcEpoch.Load()
-	if e == k.at {
+	if e == k.at || e-k.at == 1 && r.heap.GoMarks() {
 		return
 	}
 	k.at = e

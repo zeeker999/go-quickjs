@@ -2,9 +2,9 @@ package vm
 
 import (
 	"errors"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Weak references and FinalizationRegistry backed directly by Runtime.heap's
