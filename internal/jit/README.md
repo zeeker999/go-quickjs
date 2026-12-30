@@ -3136,11 +3136,13 @@ the object's shape and its prototypes', or the chain's cell, are what the
 code compared just before, as for an addition with room, and nothing has run
 since (builds with `quickjs_verify` look, `verifyStoreCache`). Nor does it
 fill the megamorphic cache, whose entry an object without room could not
-use. The call moves the object's values, so a write makes it only where no
-reference live after it may have been read from a property table's cell
-(`ssa.Value`'s `RoomCall`, storeChecks' `roomChecks` and `mayTable`), and
-leaves at the write as before elsewhere. It leaves too, nothing changed,
-where Go refuses -- an object that is no ordinary one or may not be
+use. The call moves the object's values, which a reference read from there before
+is none the worse for: the code holds the value itself. Only the check of a
+deep call's path looks at the cell again (`OpJoinCheck`), so that in code that
+has one a write makes the call only where no reference live after it may have
+been read from a property table's cell (`ssa.Value`'s `RoomCall`, storeChecks'
+`roomChecks` and `mayTable`), and leaves at the write elsewhere. It leaves
+too, nothing changed, where Go refuses -- an object that is no ordinary one or may not be
 extended, a transition by the key to another shape than the code's, a change
 to an object code depends on (`jitBreaksCode`), or an addition that would
 take an object's values out of it at a layout code relies on
