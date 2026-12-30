@@ -127,6 +127,7 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 		d = w
 	}
 	if wide {
+		g.noReceiver(op, w)
 		g.arrayFrom(w+2, n.Quasi.Exprs, w+2)
 		g.at(n.Start)
 		g.cold(bytecode.RCallSpread, w, d, 0)
@@ -336,6 +337,15 @@ func (g *gen) arrayFrom(pre int, els []ast.Expr, dst int) int {
 		g.top = mark
 	}
 	return g.place(d, dst)
+}
+
+// noReceiver writes undefined for the receiver of a call at window w that op,
+// the operation it has with its arguments in the window, makes with none
+// (call_w): call_spread, which makes it with them in an array, reads one.
+func (g *gen) noReceiver(op bytecode.ROp, w int) {
+	if op == bytecode.RCallW {
+		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
+	}
 }
 
 // spreadCall compiles a call with a spread among its arguments
@@ -561,6 +571,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 		d = w
 	}
 	if wide {
+		g.noReceiver(op, w)
 		g.spreadArray(n.Args, w+2)
 		g.at(n.TracePos())
 		g.cold(bytecode.RCallSpread, w, d, 0)
