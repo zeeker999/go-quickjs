@@ -6277,13 +6277,46 @@ directly saved 1.3% across the offsets but cost 0.8% in twelve pairs
 at the default placement. The counters and switches were in separate
 profiling builds, with no counters in the timed runs.
 
-The code still reads `currentTcb` at the bottom of `schedule` to test
+That code still read `currentTcb` at the bottom of `schedule` to test
 for null and again at the top for the next iteration. Each read ran
 about 10,660 times per benchmark. In the background run after the
 changes, 226 of 10,082 native samples fell on the load at the bottom.
 A sample can fall past what stalled the processor. Carrying the
 value around the loop would have to account for what the poll may
-change. Its saving remains to be measured.
+change. The next measurements include that saving.
+
+**Carrying the task.** The five changes from `943c9d1b6` through
+`a6e5a3eba` take the word already tested for null into the loop
+(`carryProperty`), keep a protected method with the code, dispatch
+on the reference in the tagged word and reuse guards on the receiver
+and method. A poll that continues around the loop runs no script.
+In separate counting builds, over 1,000 runs on arm64, property cell
+reads fell from 117,885 per run to 107,225 and keep stores from
+57,930 to 45,950. The same 3,576 native calls ran. The whole function
+at line 188 shrank from 12,908 to 12,596 bytes on arm64 and from
+13,810 to 13,501 on amd64. The eight compiles together fell from
+44,964 to 44,296 bytes and from 48,410 to 47,780 respectively.
+
+Against `ab7109c8d`, the median of five fresh processes on the same
+Mac went from 43,407 to 47,852 synchronously and 43,559 to 47,672
+in the background. The original scored 38,553 and 34,748, Node
+82,413. Over four placements, one build at a time, steady time fell
+8.0% and 9.6%. In parallel it fell 8.2% and 8.7%, the controls
++0.2% and -2.0%.
+Richards took 2.6% less time in Are We Fast Yet and 9.8% less in
+Octane in parallel. The Mac has no layout lock target or CPU pinning.
+
+The arm64 v8bench binary grew 400 bytes to 58,567,522. In eleven
+fresh processes first use took 2.9 and 2.8 ms synchronously and
+3.6 ms on both builds in the background. Allocations went from
+4,143 to 4,086 and 20,282 to 20,122, peak RSS from 41.7 to 41.6 MB
+and 50.0 to 50.2 MB. The five Octane compile workloads took 270.19
+and 268.95 ms in seven pairs, 272.19 and 273.98 ms over thresholds
+390 through 409. In the latter the largest phase increase was 3.1%
+building Typescript. Median heap use went from 27.19 to 27.32 MB
+and allocations from 55,743 to 56,188. For `schedule` the background
+snapshot took 96 and 97 µs and the worker 906 and 920 µs. Snapshot
+allocations stayed at 734 and the worker's rose from 892 to 909.
 
 #### First runs
 
