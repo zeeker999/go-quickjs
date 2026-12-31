@@ -991,7 +991,7 @@ func TestArgsSample(t *testing.T) {
 	}
 	var wants, got []string
 	for i, l := range strings.Split(string(src), "\n") {
-		if strings.HasSuffix(l, "// want") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
 			wants = append(wants, "sample.go:"+strconv.Itoa(i+1))
 		}
 	}
