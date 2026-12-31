@@ -90,7 +90,7 @@ func TestGoCyclesForWhatDied(t *testing.T) {
 // by itself, though the process allocates nothing more. A process of many runtimes had
 // up to twice the memory at its peak where nobody told.
 func TestGoIsToldWhatDied(t *testing.T) {
-	t.Parallel()
+	// Serial: forces collections, in a process of its own.
 	const child = "QUICKJS_TEST_GO_TOLD"
 	if os.Getenv(child) == "" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestGoIsToldWhatDied$", "-test.count=1", "-test.v")
@@ -106,6 +106,7 @@ func TestGoIsToldWhatDied(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.GC()
+	// Go's alone: what its own collector finds alive is what it is told of.
 	figures := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 	metrics.Read(figures)
 	live, begun := figures[0].Value.Uint64(), gopace.Begun()

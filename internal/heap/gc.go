@@ -1847,6 +1847,10 @@ func (h *Heap) collectMinor() {
 // heaps of the process, and asks for a cycle where Go's heap is past it (gopace's
 // Dropped). A program that makes its functions of a text, each with a syntax tree that
 // only a major collection frees, had 400 MB found alive where 250 were.
+//
+// What the minor collections between the opening of a mark in steps and its end let go
+// of is not told: it is of young objects, most of it made since Go's last cycle, so
+// that Go's goal does not have it.
 func (h *Heap) tellFreed(was uint64) {
 	if freed := was - min(was, h.onGo()); freed == 0 {
 		return
