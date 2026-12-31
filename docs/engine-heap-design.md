@@ -30,6 +30,7 @@ Go's still, and a collection here [walks through them](#webassembly).
 - [Profiles](#profiles)
 - [The memory limit](#the-memory-limit)
 - [Checking the collector](#checking-the-collector)
+- [What is open](#what-is-open)
 - [What is not built](#what-is-not-built)
 
 ---
@@ -3645,6 +3646,56 @@ What no run finds, a check of the code may:
 | `TestHeapContextFields` | a field of the native context without a kind |
 | `TestNoDeadNames` | a name of a dead object left in a structure of the runtime's after a collection |
 | `TestBuiltinsRunInOnePlace`, `TestEntriesGuardTheirFrames`, `TestHeapAuditedHostEntries` | a built-in or an entry called past the code that does what a collection relies on |
+
+---
+
+## What is open
+
+**What a host drops faster than Go's cycles come.** Memory that a host has dropped is let
+go of by Go's collector and this heap's in turn, and stays as long as that takes. Two cases
+have a higher peak than the engine had while its objects lay on Go's heap. Both were measured on an
+AMD Ryzen Threadripper PRO 9985WX with other work on it, beside goroutines that never wait,
+and every run is listed; the figures are the process's peak in MB.
+
+*Buffers at a high rate.* A script calls a host function that makes a buffer of 64 KB, has
+its bytes by `Bytes()`, reads and writes one, and drops it, so many times a second. Two
+busy goroutines, 5 runs of 4 seconds:
+
+| | a second | on Go's heap | now |
+|---|---|---|---|
+| 1 processor | 500 | 21, 21, 21, 21, 21 | 20, 20, 21, 21, 20 |
+| | 2,000 | 23, 23, 23, 23, 24 | 33, 31, 31, 33, 31 |
+| | 10,000 | 28, 26, 28, 28, 26 | 104, 95, 80, 89, 89 |
+| | 2,000, `GOMEMLIMIT=200MiB` | 25, 24, 23, 22, 25 | 31, 31, 33, 34, 33 |
+| 4 processors | 500 | 21, 21, 21, 21, 21 | 25, 23, 24, 23, 24 |
+| | 2,000 | 21, 22, 21, 22, 22 | 28, 26, 25, 24, 25 |
+| | 10,000 | 36, 37, 36, 32, 33 | 62, 59, 50, 48, 46 |
+| | 2,000, `GOMEMLIMIT=200MiB` | 22, 22, 21, 23, 21 | 26, 24, 25, 24, 25 |
+
+The rate was held in all of them. The cause: the bytes come free only after three of Go's
+cycles. The one under way as a buffer is dropped says nothing of it; the next finds the
+host's handle dead, but has the bytes alive, for the buffer's object holds them; that dies
+in the collection of this heap that follows, and the third frees them. On Go's heap one
+cycle finds handle, object and bytes dead at once.
+
+The way: the host's handle holds the bytes, and the engine's object has them weakly while
+nothing but the handle keeps it, so that the cycle that finds the handle dead frees them,
+one in place of three. First is to be shown why another way lowered nothing: a store of the
+bytes of dead buffers, which the next ones were made of, left the peak as it was. As long as
+that is not known, the cause above is not known to be the whole of it.
+
+*Trees of a megabyte where busy goroutines outnumber the processors.* A script calls a host
+function that is given an array of 8,000 pairs of objects and drops it, as often as it can.
+One processor, 5 runs of 2 seconds:
+
+| busy goroutines | on Go's heap | now | trees a second: on Go's heap | now |
+|---|---|---|---|---|
+| 2 | 28, 27, 27, 28, 27 | 60, 74, 73, 75, 69 | 210 to 223 | 362 to 422 |
+| 4 | 27, 26, 28, 27, 28 | 80, 79, 124, 70, 85 | 120 to 134 | 184 to 221 |
+
+A cycle of Go's takes as many turns of the scheduler as its marking needs, each behind all
+who are busy, some 60 ms in all. The trees dropped meanwhile stay, and the script makes 1.7
+times as many here in that time.
 
 ---
 
