@@ -407,6 +407,9 @@ code.
   measures, with `CGO_ENABLED=0` and `-buildvcs=false`.
   The pads are code and initialized data; they add nothing to the zeroed
   data, where the Go runtime's hot variables are.
+  Where the pads' `init`, one more in package vm's list of them, puts those
+  variables half a line off all the same, `build` makes the initialized data
+  32 bytes larger and says so.
 - Both commands check the layout lock's anchors (`internal/vm/layoutlock.txt`)
   by `go tool nm`, code modulo 4 KB and the Go runtime's variables modulo
   64: `build` refuses a build with an anchor off its target, moved by the
