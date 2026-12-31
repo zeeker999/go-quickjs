@@ -9753,13 +9753,20 @@ func goOpWord(site *ssa.CallSite) uint64 {
 	return op
 }
 
-// goOperands is what a call of Go of v is given of v's operands: all but
-// a loop's step's cursor's state (ssa's CursorState), native code's own.
-func goOperands(v *ssa.Value) []*ssa.Value {
-	if s := v.Calls()[0]; s.Step && len(v.Args) == 2 {
-		return v.Args[:1]
+// goOperands is what the call of Go op of v is given of v's operands: all
+// but a loop's step's cursor's state (ssa's CursorState), native code's own.
+// Those of a call an instruction makes whole are as many as its word says
+// (abi.GoCallOperands), by which a collection within it finds them: it
+// panics, the compile refused, where v has any other number.
+func goOperands(v *ssa.Value, op uint64) []*ssa.Value {
+	args := v.Args
+	if s := v.Calls()[0]; s.Step && len(args) == 2 {
+		args = args[:1]
 	}
-	return v.Args
+	if ssa.GoOp(op&0xff) == ssa.GoCall && len(args) != abi.GoCallOperands(op) {
+		panic(fmt.Sprintf("jit: a call of Go %#x of %d operands, its word says %d", op, len(args), abi.GoCallOperands(op)))
+	}
+	return args
 }
 
 // b2i is 1 for true, 0 for false.

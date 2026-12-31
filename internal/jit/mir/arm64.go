@@ -12518,7 +12518,7 @@ func (c *a64Compiler) tailJump(t *ssa.CallSite, n int, this bool, guard a64Guard
 func (c *a64Compiler) goCallOp(v *ssa.Value, op uint64, saving bool) {
 	size := int32(unsafe.Sizeof(abi.GoArg{}))
 	// As amd64's: its operands written, the rest described.
-	for i, x := range goOperands(v) {
+	for i, x := range goOperands(v, op) {
 		c.goArg(v, abi.OffGoArgs+int32(i)*size, x)
 	}
 	c.goCallWritten(v, op, saving)
@@ -12574,7 +12574,7 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64, saving bool, builtin
 	c.a.BCond(arm64.HI, c.noRoom(a64B, stub))
 	c.a.Load(a64B, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(a64D, a64B, a64D, c.valueShift())
-	for i, x := range v.Args {
+	for i, x := range goOperands(v, op) {
 		c.directOperand(v, x, a64D, windowGoDisp(i, method, vs))
 	}
 	// As amd64's: the high water past the window.
