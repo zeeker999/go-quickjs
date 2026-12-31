@@ -11251,7 +11251,8 @@ func (c *compiler) appendBarrier(w amd64.Reg) {
 	if w != scratchA {
 		c.a.MovRR(scratchA, w)
 	}
-	c.heapCmpPrefix(scratchA)
+	c.a.ShiftImm(amd64.Shr, scratchA, 48, true)
+	c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.HeapRefPrefix), false)
 	c.a.Jcc(amd64.CondNE, done)
 	c.a.LoadU8(scratchA, scratchC, -c.enc.ValueArrayHdrSize+c.enc.HeaderFlags)
 	c.a.TestImm(scratchA, int32(c.enc.FlagCarded), false)
@@ -16677,7 +16678,8 @@ func (c *compiler) elemStore(v *ssa.Value) {
 		// Nothing to do but for a reference stored in elements that are not
 		// known to the collector yet, or have cards.
 		c.a.MovRR(scratchC, w)
-		c.heapCmpPrefix(scratchC)
+		c.a.ShiftImm(amd64.Shr, scratchC, 48, true)
+		c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.HeapRefPrefix), false)
 		c.a.Jcc(amd64.CondNE, done)
 		c.a.LoadU32(scratchC, c.addr(v.Args[0], scratchC), c.enc.ArrElems)
 		c.elemsLogged(scratchB, refC)

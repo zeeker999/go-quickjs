@@ -24,13 +24,6 @@ func (c *a64Compiler) refToPtr(dst, ref arm64.Reg) {
 	c.a.AddUxtw(dst, a64Cage, ref, 3)
 }
 
-// heapCmpPrefix compares the top 16 bits of w with the heap reference
-// prefix. Sign extension makes the comparison with 0xfff9 a CMN #7.
-func (c *a64Compiler) heapCmpPrefix(w, tmp arm64.Reg) {
-	c.a.ShiftImm(arm64.Asr, tmp, w, 48, true)
-	c.a.CmpImm(tmp, int64(int16(c.enc.HeapRefPrefix)), true)
-}
-
 // checkPlain is amd64's: a trap where the word w of x, just stored with no
 // barrier, is a reference. It uses a64B, or a64C where w is in that, and the
 // flags.
@@ -42,7 +35,8 @@ func (c *a64Compiler) checkPlain(x *ssa.Value, w arm64.Reg) {
 	if w == tmp {
 		tmp = a64C
 	}
-	c.heapCmpPrefix(w, tmp)
+	c.a.ShiftImm(arm64.Lsr, tmp, w, 48, true)
+	c.a.CmpImm(tmp, int64(c.enc.HeapRefPrefix), true)
 	c.a.BCond(arm64.NE, ok)
 	c.a.Word(0xD4200000) // BRK
 	c.a.Bind(ok)
@@ -382,7 +376,8 @@ func (c *a64Compiler) elemBarrierRoutine() {
 // ownerRef (an engine-heap object Ref). Clobbers a64A, a64B, a64C.
 func (c *a64Compiler) heapObjBarrier(ownerRef, valReg arm64.Reg) {
 	done := c.a.NewLabel()
-	c.heapCmpPrefix(valReg, a64B)
+	c.a.ShiftImm(arm64.Lsr, a64B, valReg, 48, true)
+	c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 	c.a.BCond(arm64.NE, done)
 	if ownerRef != a64C {
 		c.a.MovRR(a64C, ownerRef)
@@ -475,7 +470,8 @@ func (c *a64Compiler) heapPropBarrierNoTag(ownerRef arm64.Reg, slotIdx int32, id
 // uncarded PropStore -> RememberOwner). Clobbers a64A, a64B, a64C, a64D.
 func (c *a64Compiler) heapPropBarrier(ownerRef, valReg arm64.Reg, slotIdx int32, idxReg arm64.Reg) {
 	done := c.a.NewLabel()
-	c.heapCmpPrefix(valReg, a64B)
+	c.a.ShiftImm(arm64.Lsr, a64B, valReg, 48, true)
+	c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 	c.a.BCond(arm64.NE, done)
 	c.heapPropBarrierNoTag(ownerRef, slotIdx, idxReg)
 	c.a.Bind(done)
@@ -515,7 +511,8 @@ func (c *a64Compiler) heapElemBarrierNoTag(storeRef, idxReg arm64.Reg) {
 // old carded store always marks its card. Clobbers a64A, a64B, a64C.
 func (c *a64Compiler) heapElemBarrier(storeRef, idxReg, valReg arm64.Reg) {
 	done := c.a.NewLabel()
-	c.heapCmpPrefix(valReg, a64B)
+	c.a.ShiftImm(arm64.Lsr, a64B, valReg, 48, true)
+	c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 	c.a.BCond(arm64.NE, done)
 	c.heapElemBarrierNoTag(storeRef, idxReg)
 	c.a.Bind(done)
@@ -965,7 +962,8 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 			c.checkPlain(x, w)
 		} else {
 			barDone := c.a.NewLabel()
-			c.heapCmpPrefix(w, a64B)
+			c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
+			c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 			c.a.BCond(arm64.NE, barDone)
 			c.a.FMovFromF(a64C, a64F1)
 			c.heapPropBarrierNoTag(c.gpr(v.Args[0], a64D), -1, a64C)
@@ -1076,7 +1074,8 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			// If writing a heap Ref to a closed upvalue cell (slot outside heapStack),
 			// run the StickyImmix object barrier on the enclosing CellHeader.
 			done, barrier := c.a.NewLabel(), c.a.NewLabel()
-			c.heapCmpPrefix(w, a64B)
+			c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
+			c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 			c.a.BCond(arm64.NE, done)
 			c.a.Load(a64B, a64Ctx, abi.OffStackBase)
 			c.a.Cmp(a64A, a64B, true)
@@ -1180,7 +1179,8 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			// property() left ownerPtr in a64A and disp = ObjectRoom + slot*8.
 			storeAt(w)
 			done := c.a.NewLabel()
-			c.heapCmpPrefix(w, a64B)
+			c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
+			c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 			c.a.BCond(arm64.NE, done)
 			c.a.LoadU8(a64B, a64A, c.enc.HeaderFlags)
 			c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
@@ -1194,7 +1194,8 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			// Known fixed slot index v.Index: no need to compute slotAddr - valsPtr.
 			storeAt(w)
 			done := c.a.NewLabel()
-			c.heapCmpPrefix(w, a64B)
+			c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
+			c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 			c.a.BCond(arm64.NE, done)
 			c.heapPropBarrierNoTag(c.gpr(v.Args[0], a64D), int32(v.Index), arm64.ZR)
 			c.a.Bind(done)
@@ -1206,7 +1207,8 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 		c.a.Store(a64A, 0, w)
 		// Fast check before computing slot index: skip barrier unless HeapRef.
 		done := c.a.NewLabel()
-		c.heapCmpPrefix(w, a64B)
+		c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
+		c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 		c.a.BCond(arm64.NE, done)
 		// Compute slot index = (slotAddr - valsPtr) >> 3 for carded PropStore.
 		c.a.FMovToF(a64F0, a64A) // save slotAddr

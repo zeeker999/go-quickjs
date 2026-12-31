@@ -10942,7 +10942,8 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.Store(a64A, 0, a64C)
 	// Run StickyImmix property barrier if val is a HeapRef.
 	nextIter := c.a.NewLabel()
-	c.heapCmpPrefix(a64C, a64A)
+	c.a.ShiftImm(arm64.Lsr, a64A, a64C, 48, true)
+	c.a.CmpImm(a64A, int64(c.enc.HeapRefPrefix), true)
 	c.a.BCond(arm64.NE, nextIter)
 	c.a.Load(a64D, a64Ctx, tgt)
 	c.a.AndImm(a64D, a64D, 0xFFFFFFFF, true)
@@ -14502,7 +14503,8 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 		c.checkPlain(x, w)
 	} else {
 		// As amd64's.
-		c.heapCmpPrefix(w, a64C)
+		c.a.ShiftImm(arm64.Lsr, a64C, w, 48, true)
+		c.a.CmpImm(a64C, int64(c.enc.HeapRefPrefix), true)
 		c.a.BCond(arm64.NE, done)
 		c.refToPtr(a64C, c.gpr(v.Args[0], a64C))
 		c.a.LoadU32(a64C, a64C, c.enc.ArrElems)
