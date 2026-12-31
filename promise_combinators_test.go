@@ -153,6 +153,26 @@ any  B true 0 1 no foreign AggregateError 6 8
 any loud A true 0 2 no AggregateError 7 9
 any loud B true 9 1 no foreign AggregateError 6 8`
 
+// TestPromiseCombinatorsFitAMemoryLimit: 200,000 plain values settle within 64 MB, with
+// all of their jobs waiting at once.
+func TestPromiseCombinatorsFitAMemoryLimit(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"all", "allSettled", "any", "race"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rt := quickjs.New(quickjs.WithMemoryLimit(64 << 20))
+			defer rt.Close()
+			if _, err := rt.Eval(`var said = "", a = new Array(200000).fill(1);
+				Promise.` + kind + `(a).then(() => { said = "resolved" }, () => { said = "rejected" }); 0`); err != nil {
+				t.Fatal(err)
+			}
+			if v, _ := rt.Get("said"); v.String() != "resolved" {
+				t.Errorf("it says %q", v.String())
+			}
+		})
+	}
+}
+
 // TestPromiseCombinatorsUnderAMemoryLimit: an element that asks for no function of its
 // own still counts, so that a long array ends the call at the limit, and the script with
 // it: no promise takes the error.

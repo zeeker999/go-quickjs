@@ -1056,7 +1056,7 @@ func (r *Runtime) importEvaluated(request, referrer string, result Object) {
 	// is observable: the code that asked for the module runs to the end of its
 	// turn before the module is evaluated, so a dynamic import cannot preempt
 	// the evaluation it was written inside.
-	r.enqueueImport(jobImportEvaluated, request, referrer, result)
+	r.enqueueImport((*Runtime).runImportEvaluated, request, referrer, result)
 }
 
 type importEvalState struct {

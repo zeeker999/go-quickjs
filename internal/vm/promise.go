@@ -46,9 +46,12 @@ type promiseData struct {
 
 // reaction is one registered pair of callbacks plus the promise they resolve.
 type reaction struct {
+	_ [0]func() // nothing compares two: no equality function
+
 	onFulfilled Value
 	onRejected  Value
 	result      Object
+	resume      awaitKind // of gen
 	// cap, where it is set, is the result capability in place of result:
 	// a subclass's promise, which the job settles through its resolve and
 	// reject, as PerformPromiseThen does with any capability.
@@ -58,8 +61,7 @@ type reaction struct {
 	ctx Value
 	// gen, where it is set, is the generator an await resumes, in place of
 	// the callbacks and the promise: see awaitPromise. resume says how.
-	gen    *generator
-	resume awaitKind
+	gen *generator
 }
 
 // awaitKind is how a settled await resumes the generator that waits on it.
@@ -442,15 +444,18 @@ func (r *Runtime) enqueueJobIn(ctx Value, fn func()) {
 
 // enqueueImport adds a job that settles result, an import()'s promise: of
 // request, which referrer names.
-func (r *Runtime) enqueueImport(kind jobKind, request, referrer string, result Object) {
+//
+// The strings are the func's, as few jobs have any; result is the job's, which it
+// runs as jobNow.
+func (r *Runtime) enqueueImport(run func(*Runtime, string, string, Object), request, referrer string, result Object) {
 	j := r.newJob()
-	j.kind, j.realm, j.ctx = kind, r.Realm, r.asyncCtx
-	j.obj, j.str0, j.str1 = result, request, referrer
+	j.realm, j.ctx, j.obj = r.Realm, r.asyncCtx, result
+	j.run = func() { run(r, request, referrer, r.jobNow.obj) }
 }
 
 // jobKind identifies what a queued microtask runs without capturing VM
 // references inside an opaque Go func value (docs/engine-heap-design.md,
-// "Func values"). Only jobHost (public host EnqueueJob) uses run.
+// "Func values"). Only jobHost, a host's and an import()'s, uses run.
 type jobKind uint8
 
 const (
@@ -458,9 +463,6 @@ const (
 	jobThenable
 	jobReaction
 	jobMicrotask
-	jobImportEvaluated
-	jobImportDeferred
-	jobImportSource
 )
 
 // job is a queued microtask, the realm that queued it, which it runs in --
@@ -470,17 +472,15 @@ const (
 // Internal jobs carry all VM values in explicit struct fields rather than in a
 // Go closure so the engine collector traces them directly.
 type job struct {
-	run      func() // used only for jobHost (host callbacks holding public values)
+	run      func() // of jobHost alone: a host's callback, which holds public values, or enqueueImport's
 	realm    *Realm
 	ctx      Value
 	prevCtx  Value // the context there was before, while the job runs
 	gen      *generator
-	obj      Object
 	cap      *promiseCapability
 	value    Value
 	val1     Value
-	str0     string
-	str1     string
+	obj      Object
 	kind     jobKind
 	await    awaitKind
 	rejected bool
@@ -547,12 +547,6 @@ func (j *job) call(r *Runtime) {
 		if _, err := r.call(j.value, Undefined, nil); err != nil {
 			r.reportUncaught(err)
 		}
-	case jobImportEvaluated:
-		r.runImportEvaluated(j.str0, j.str1, j.obj)
-	case jobImportDeferred:
-		r.runImportDeferred(j.str0, j.str1, j.obj)
-	case jobImportSource:
-		r.runImportSource(j.str0, j.str1, j.obj)
 	default:
 		if j.run != nil {
 			j.run()

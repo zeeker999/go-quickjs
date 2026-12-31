@@ -117,6 +117,38 @@ func TestPromiseCombinatorElements(t *testing.T) {
 	}
 }
 
+// TestPromiseCombinatorElementsCount pins what an element that waits for its job counts
+// against a memory limit: the job, the queue's place for it, and the function its then is
+// given, with its data and the slot for that.
+func TestPromiseCombinatorElementsCount(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		kind       string
+		on64, on32 int64
+	}{
+		{"all", 310, 230}, {"allSettled", 310, 230}, {"any", 100, 90}, {"race", 100, 90},
+	} {
+		r := newTestRuntime(t, Config{MemoryLimit: 1 << 30})
+		var live []int64
+		r.defMethod(r.global, "look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			err := r.measureMemory(0)
+			live = append(live, r.meter.live)
+			return Undefined, err
+		})
+		const n = 20000
+		if _, err := r.Run(compileForTest(t, fmt.Sprintf(`var a = new Array(%d).fill(1); look(); Promise.%s(a); look()`, n, tt.kind))); err != nil {
+			t.Fatal(err)
+		}
+		most := tt.on64
+		if unsafe.Sizeof(uintptr(0)) != 8 {
+			most = tt.on32
+		}
+		if each := (live[1] - live[0]) / n; each > most || each < most/2 {
+			t.Errorf("%s: an element counts %d bytes, want at most %d", tt.kind, each, most)
+		}
+	}
+}
+
 // TestPromiseCombinatorsCollect: a combinator over many elements, whose resolve and then
 // are not called, has the collector's turn come as those calls would, and what it has
 // made so far lives through it; and it ends at a host's stop where that comes, not once
