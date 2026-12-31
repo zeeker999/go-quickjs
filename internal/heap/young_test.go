@@ -254,3 +254,42 @@ func TestHurriedMarkKeepsTheYoung(t *testing.T) {
 		})
 	}
 }
+
+// TestToldWhileAMarkIsOpen: what Go tells of while a mark in steps is open is of the host's
+// youngest values no more, and is marked in steps all the same: the last step, a pause of
+// its own, finds nothing of theirs left to mark.
+func TestToldWhileAMarkIsOpen(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	g := newGivingHost(t, StepMode{On: true, Small: true})
+	h, roots := g.h, g.h.TraceRoots
+	old := g.trees(4)
+	var young []*RootCell
+	g.cycle(func() { young = g.trees(8) })
+	reads, left, unknown := 0, -1, uint64(0)
+	h.TraceRoots = func(v *Visitor) {
+		roots(v)
+		if h.steps.on && v.stepping {
+			// Each time the roots have just been read, one more is told of.
+			if reads < len(young) {
+				h.hostRoots.known = h.hostRoots.slots[young[reads].slot].no + 1
+			}
+			reads++
+		} else if v.isMajor && left < 0 {
+			left, unknown = 0, h.hostRoots.young
+			for _, c := range young {
+				tree := h.hostRoots.slots[c.slot].val.Ref()
+				for _, s := range (*[100]Value)(h.cage.ptrAt(h.ArrayHeader(tree).Elems)) {
+					if !h.isLiveMajor(s.Ref()) {
+						left++
+					}
+				}
+			}
+		}
+	}
+	g.look()
+	if reads <= len(young) || left != 0 || unknown != 0 {
+		t.Errorf("the roots were read %d times in steps, %d strings were left to the last step, and %d KB are not known to be kept", reads, left, unknown>>10)
+	}
+	runtime.KeepAlive(old)
+	runtime.KeepAlive(young)
+}

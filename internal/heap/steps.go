@@ -76,6 +76,7 @@ type stepMark struct {
 	liveBytes, liveCount uint64
 	beforeYoung          uint64        // reached() as the host's youngest values were to come (markYoung)
 	onYoung              bool          // the lists have what those led to, and nothing after it
+	toldOf               uint32        // which were not among those as the roots were last read (hostRootTable.known)
 	from, onGo           uint64        // inUse and onGo as it was opened
 	freedOld             uint64        // and how many of the host's older values had been let go of
 	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
@@ -369,6 +370,7 @@ func (h *Heap) markRoots(v *Visitor) {
 		st.prepareAndTrace(v, true)
 	}
 	h.prepareAndTraceHandles(v, true)
+	h.steps.toldOf = h.hostRoots.known
 	h.markHostRoots(v)
 	if h.TraceRoots != nil {
 		h.TraceRoots(v)
@@ -719,6 +721,15 @@ func (h *Heap) stepOn(most time.Duration) bool {
 		h.stepRoots()
 		m.round, m.before = took, m.spent
 		if test || h.stepNow()-start >= most {
+			return false
+		}
+	}
+	for h.youngWait && m.toldOf != h.hostRoots.known {
+		// Go has told of more since the roots were read. Of those that were passed by
+		// some are not of the youngest any more, and may lead to much.
+		h.stepRoots()
+		h.step(most - (h.stepNow() - start))
+		if test || m.marksLeft() {
 			return false
 		}
 	}
