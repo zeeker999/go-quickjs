@@ -174,13 +174,6 @@ func (c *promiseCapability) TracePayload(v *heap.Visitor) {
 	tracePromiseCap(v, c)
 }
 
-// TracePayload traces what a Promise combinator's element shares with the others.
-func (e *combinatorElem) TracePayload(v *heap.Visitor) {
-	if e != nil && e.state != nil {
-		visitObjRef(v, e.state.owner)
-	}
-}
-
 // TracePayload traces what a Promise combinator's elements share.
 func (st *combinatorState) TracePayload(v *heap.Visitor) {
 	tracePromiseCap(v, &st.cap)

@@ -90,7 +90,7 @@ func TestPromiseCombinatorElements(t *testing.T) {
 		engine uint64
 		most   float64 // allocations on Go's heap, the job's among them
 	}{
-		{"all", 80, 5.5}, {"allSettled", 128, 6.5}, {"race", 0, 0.1}, {"any", 80, 5.5},
+		{"all", 64, 1.5}, {"allSettled", 128, 2.5}, {"race", 0, 0.1}, {"any", 64, 1.5},
 	} {
 		for _, of := range []string{"i", "Promise.resolve(i)"} {
 			f := run(`a => { Promise.` + tt.kind + `(a) }`)

@@ -1068,7 +1068,7 @@ func vmBarrierRules() barrierRules {
 		passed:   set("Realm", "templateSites"),
 		newRoots: set("newRoots.add"),
 		parts:    set("Realm.traceTemplateObjects"),
-		makers:   set("newSlabFuncObject", "genAlloc", "genAllocShaped", "newRecordRoom", "newUniqueShape", "newUniqueShapeOn", "newMemberCtor"),
+		makers:   set("newGoFuncObject", "genAlloc", "genAllocShaped", "newRecordRoom", "newUniqueShape", "newUniqueShapeOn", "newMemberCtor"),
 		// The array of keys and the index are the layout's that the object leaves,
 		// where an open mark may have been.
 		shares: map[string][]string{"newUniqueShapeOn": {"keys", "index"}, "newUniqueShape": {"index"}},

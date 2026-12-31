@@ -212,7 +212,7 @@ func (r *Runtime) resolvingFunctions(o Object) (Object, Object) {
 }
 
 func promiseResolvePairFn(rt *Runtime, _ Value, args []Value) (Value, error) {
-	pair := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*resolvingPair)
+	pair := rt.objData(rt.capture(0).Object()).(*resolvingPair)
 	if pair.settled {
 		return Undefined, nil
 	}
@@ -222,7 +222,7 @@ func promiseResolvePairFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 }
 
 func promiseRejectPairFn(rt *Runtime, _ Value, args []Value) (Value, error) {
-	pair := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*resolvingPair)
+	pair := rt.objData(rt.capture(0).Object()).(*resolvingPair)
 	if pair.settled {
 		return Undefined, nil
 	}
@@ -1020,7 +1020,7 @@ func (r *Runtime) initPromiseBuiltins() {
 }
 
 func promiseCapabilityExecutorFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	owner := rt.objFn(rt.currentCallee()).capture(0).Object()
+	owner := rt.capture(0).Object()
 	cap := rt.objData(owner).(*promiseCapability)
 	if !cap.resolve.IsUndefined() || !cap.reject.IsUndefined() {
 		return Undefined, rt.throwTypeError("the promise resolvers were supplied twice")
@@ -1031,8 +1031,7 @@ func promiseCapabilityExecutorFn(rt *Runtime, _ Value, a []Value) (Value, error)
 }
 
 func promiseFinallyFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	fd := rt.objFn(rt.currentCallee())
-	cb, ctor := fd.capture(0), fd.capture(1)
+	cb, ctor := rt.capture(0), rt.capture(1)
 	arg0 := arg(a, 0)
 	res, err := rt.call(cb, Undefined, nil)
 	if err != nil {
@@ -1048,8 +1047,7 @@ func promiseFinallyFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error) {
 }
 
 func promiseFinallyRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	fd := rt.objFn(rt.currentCallee())
-	cb, ctor := fd.capture(0), fd.capture(1)
+	cb, ctor := rt.capture(0), rt.capture(1)
 	arg0 := arg(a, 0)
 	res, err := rt.call(cb, Undefined, nil)
 	if err != nil {
@@ -1065,11 +1063,11 @@ func promiseFinallyRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
 }
 
 func promiseFinallyValueThunkFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	return rt.objFn(rt.currentCallee()).capture(0), nil
+	return rt.capture(0), nil
 }
 
 func promiseFinallyThrowerFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	return Undefined, rt.throw(rt.objFn(rt.currentCallee()).capture(0))
+	return Undefined, rt.throw(rt.capture(0))
 }
 
 // combinatorState is what a combinator's elements share. It is owner's data,
@@ -1101,10 +1099,16 @@ func (st *combinatorState) put(r *Runtime, i int, v Value) {
 	}
 }
 
-type combinatorElem struct {
-	state  *combinatorState
-	idx    int
-	called bool
+// combinatorWaits is the value of an element for which neither of its functions
+// has been called yet: Undefined is one that a promise may have.
+const combinatorWaits = Value(heap.Uninitialized)
+
+// combinatorElement is the combinator and the element of it that the running
+// function settles, its captures; false where the element has been settled by it
+// or by its other, which then count for nothing.
+func (r *Runtime) combinatorElement() (*combinatorState, int, bool) {
+	st, i := r.objData(r.capture(0).Object()).(*combinatorState), int(r.capture(1).Number())
+	return st, i, st.values[i] == combinatorWaits
 }
 
 func (st *combinatorState) settle(r *Runtime, v Value) error {
@@ -1148,12 +1152,12 @@ func (st *combinatorState) function(r *Runtime, at *Value, fn NativeFunc) Value 
 }
 
 func promiseCombinatorResolveFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	st := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*combinatorState)
+	st := rt.objData(rt.capture(0).Object()).(*combinatorState)
 	return Undefined, st.settle(rt, arg(a, 0))
 }
 
 func promiseCombinatorRejectFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	st := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*combinatorState)
+	st := rt.objData(rt.capture(0).Object()).(*combinatorState)
 	st.fail(rt, arg(a, 0))
 	return Undefined, nil
 }
@@ -1184,13 +1188,10 @@ func (st *combinatorState) finish(r *Runtime) error {
 }
 
 func promiseCombinatorFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	elemObj := rt.objFn(rt.currentCallee()).capture(0).Object()
-	elem := rt.objData(elemObj).(*combinatorElem)
-	if elem.called {
+	st, i, waits := rt.combinatorElement()
+	if !waits {
 		return Undefined, nil
 	}
-	elem.called = true
-	st := elem.state
 	v := arg(a, 0)
 	switch st.kind {
 	case combinatorAllSettled:
@@ -1199,7 +1200,7 @@ func promiseCombinatorFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error
 		rt.objSetOwnRaw(o, atomValue, v, propDefault)
 		v = Obj(o)
 	}
-	st.put(rt, elem.idx, v)
+	st.put(rt, i, v)
 	// A throw from the settling leaves through this function, as it
 	// would through any other callback: the element's own promise
 	// rejects, and a combinator still running hears it where it
@@ -1208,13 +1209,10 @@ func promiseCombinatorFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error
 }
 
 func promiseCombinatorRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	elemObj := rt.objFn(rt.currentCallee()).capture(0).Object()
-	elem := rt.objData(elemObj).(*combinatorElem)
-	if elem.called {
+	st, i, waits := rt.combinatorElement()
+	if !waits {
 		return Undefined, nil
 	}
-	elem.called = true
-	st := elem.state
 	v := arg(a, 0)
 	switch st.kind {
 	case combinatorAllSettled:
@@ -1223,7 +1221,7 @@ func promiseCombinatorRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error)
 		rt.objSetOwnRaw(o, rt.atoms.intern("reason"), v, propDefault)
 		v = Obj(o)
 	}
-	st.put(rt, elem.idx, v)
+	st.put(rt, i, v)
 	return Undefined, st.finish(rt)
 }
 
@@ -1289,8 +1287,8 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 
 	resolves := st.own && resolveFn.Object() == r.promiseResolveFn
 	visitItem := func(item Value) error {
-		idx := len(st.values)
-		st.values = append(st.values, Undefined)
+		i := Int(len(st.values))
+		st.values = append(st.values, combinatorWaits)
 		st.remaining++
 
 		// Every element goes through the constructor's resolve, so a plain
@@ -1324,29 +1322,24 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 
 		// Each element's own settle function may be called once. A thenable
 		// that calls it twice -- or calls both halves -- must not make the
-		// combinator count the element twice.
-		var elem Value
-		if kind != combinatorRace {
-			d := &combinatorElem{state: st, idx: idx}
-			elem = Obj(r.newStateWith(ClassObject, 0, d, unsafe.Sizeof(*d)))
-		}
-
+		// combinator count the element twice (combinatorElement).
+		//
 		// Where the whole thing settles on one element, the capability's own
 		// function is what each element is given -- the same object every
 		// time, which a script can check.
 		var fulfil, reject Value
 		switch kind {
 		case combinatorAll:
-			fulfil = Obj(r.newNativeFuncWith("", 1, promiseCombinatorFulfilledFn, elem))
+			fulfil = Obj(r.newNativeFuncWith("", 1, promiseCombinatorFulfilledFn, Obj(owner), i))
 			reject = st.rejecter(r)
 		case combinatorAllSettled:
-			f, g := r.newNativeFuncPairWith(1, 1, promiseCombinatorFulfilledFn, promiseCombinatorRejectedFn, elem)
+			f, g := r.newNativeFuncPairWith(1, 1, promiseCombinatorFulfilledFn, promiseCombinatorRejectedFn, Obj(owner), i)
 			fulfil, reject = Obj(f), Obj(g)
 		case combinatorRace:
 			fulfil, reject = st.resolver(r), st.rejecter(r)
 		case combinatorAny:
 			fulfil = st.resolver(r)
-			reject = Obj(r.newNativeFuncWith("", 1, promiseCombinatorRejectedFn, elem))
+			reject = Obj(r.newNativeFuncWith("", 1, promiseCombinatorRejectedFn, Obj(owner), i))
 		}
 		if !plain {
 			_, err := r.call(thenFn, pv, []Value{fulfil, reject})

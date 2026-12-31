@@ -2099,13 +2099,13 @@ type syncToAsyncStepData struct {
 }
 
 func syncToAsyncFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	d := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*syncToAsyncStepData)
+	d := rt.objData(rt.capture(0).Object()).(*syncToAsyncStepData)
 	rt.resolvePromise(d.out, Obj(rt.iterResult(arg(a, 0), d.isDone)))
 	return Undefined, nil
 }
 
 func syncToAsyncRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	d := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*syncToAsyncStepData)
+	d := rt.objData(rt.capture(0).Object()).(*syncToAsyncStepData)
 	// A synchronous iterator that produced a rejected promise is done with:
 	// the loop will never ask it for another value, so it is closed here
 	// rather than left for the unwinding to reach.

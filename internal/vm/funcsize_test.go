@@ -22,6 +22,8 @@ func TestClosureSizes(t *testing.T) {
 	}{
 		{"FunctionHeader", unsafe.Sizeof(heap.FunctionHeader{}), heap.FunctionHdrSize},
 		{"funcExtra", unsafe.Sizeof(funcExtra{}), 24},
+		{"funcRare", unsafe.Sizeof(funcRare{}), 80},
+		{"boundExtra", unsafe.Sizeof(boundExtra{}), 112},
 		{"funcData", unsafe.Sizeof(funcData{}), 96},
 		{"closure", unsafe.Sizeof(closure{}), 48},
 		{"ownFunc", unsafe.Sizeof(ownFunc{}), 128},
