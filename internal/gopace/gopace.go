@@ -256,11 +256,12 @@ func (h *Heap) Soon() (live uint64, soon bool) { return h.live, h.soon }
 // collected for it.
 func (h *Heap) Begin() {
 	h.soon = false
-	if !Collect(runtime.GC, nil) {
+	began := begin(runtime.GC, nil)
+	if began == nil {
 		return
 	}
 	waited.Store(false)
-	letBegin()
+	letBegin(began)
 }
 
 // letBegin has the cycle that was just asked for begin. It is on a goroutine of its
@@ -269,17 +270,26 @@ func (h *Heap) Begin() {
 // the collector's idle workers have all CPUs by the time it wants to go on, and a
 // script had stood still for 3 to 6 ms more.
 //
+// It makes way by waiting for that goroutine to say that it runs, by began. Go takes up next the
+// one made last, and then the one that was woken last, which is this. By a yield it would
+// go behind all others that want the CPU, each for its ten milliseconds: a host that
+// dropped trees of 1 MB beside two goroutines that never wait lost a third of its time
+// here, for cycles that mark for 0.2 ms.
+//
 // Nothing stops a goroutine on wasm, where what else is to run -- the worker that
 // freezes functions and lets go of their trees, a cycle asked for where no heap
 // looks (Dropped) -- would wait for the script's end, and a cycle begun mark until
 // then.
-func letBegin() {
-	if runtime.GOARCH != "wasm" && runtime.GOMAXPROCS(0) != 1 {
+func letBegin(began <-chan struct{}) {
+	if runtime.GOARCH == "wasm" {
+		runtime.Gosched()
+		for Collecting() {
+			runtime.Gosched()
+		}
 		return
 	}
-	runtime.Gosched()
-	for runtime.GOARCH == "wasm" && Collecting() {
-		runtime.Gosched()
+	if runtime.GOMAXPROCS(0) == 1 {
+		<-began
 	}
 }
 
@@ -432,13 +442,18 @@ func (h *Heap) settle() bool {
 	marked := g.cycles != asked.Load() // the last cycle asked for, if one is under way
 	pace.marking = !marked && Collecting()
 	whole, due := pace.look(g)
-	begun := false
+	var began <-chan struct{}
 	gc := runtime.GC
 	if pace.back {
 		gc = debug.FreeOSMemory
 	}
-	if due && (Collect(gc, nil) || marked && collect(gc, nil)) {
-		pace.dropped, pace.late, pace.back, marked, begun = 0, 0, false, false, true
+	if due {
+		if began = begin(gc, nil); began == nil && marked {
+			began = second(gc)
+		}
+	}
+	if began != nil {
+		pace.dropped, pace.late, pace.back, marked = 0, 0, false, false
 		waited.Store(pace.waiting)
 	}
 	var tell []func()
@@ -450,8 +465,8 @@ func (h *Heap) settle() bool {
 		h.soon, h.live = pace.soon, g.live
 	}
 	pace.mu.Unlock()
-	if h != nil && (begun || runtime.GOARCH == "wasm") {
-		letBegin()
+	if h != nil && (began != nil || runtime.GOARCH == "wasm") {
+		letBegin(began)
 	} else if h != nil && marked && waited.Load() {
 		helpSweep()
 	}
@@ -547,27 +562,33 @@ var rested atomic.Int64
 // Collect has gc, which runs a cycle of Go's collector, called on a goroutine
 // of its own, and then done, if it is not nil. It reports false where a cycle
 // so asked for is under way.
-func Collect(gc, done func()) bool {
+func Collect(gc, done func()) bool { return begin(gc, done) != nil }
+
+// begin is Collect. What it returns is closed once the goroutine that runs gc runs, and
+// is nil where it asked for nothing.
+func begin(gc, done func()) (began <-chan struct{}) {
 	if !collecting.CompareAndSwap(0, 1) {
-		return false
+		return nil
 	}
 	return start(gc, done)
 }
 
-// collect is Collect though a cycle asked for is under way, which has marked:
-// this one's start sweeps what that one has not swept yet.
-func collect(gc, done func()) bool {
+// second is begin though a cycle asked for is under way, which has marked: this one's
+// start sweeps what that one has not swept yet.
+func second(gc func()) (began <-chan struct{}) {
 	collecting.Add(1)
-	return start(gc, done)
+	return start(gc, nil)
 }
 
-// start runs gc for Collect, and reports true.
-func start(gc, done func()) bool {
+// start runs gc for begin.
+func start(gc, done func()) <-chan struct{} {
 	cycles := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
 	metrics.Read(cycles)
 	asked.Store(cycles[0].Value.Uint64())
+	began := make(chan struct{})
 	go func() {
 		defer ended()
+		close(began)
 		start := spanclock.Now()
 		begun.Add(1)
 		gc()
@@ -578,7 +599,7 @@ func start(gc, done func()) bool {
 			done()
 		}
 	}()
-	return true
+	return began
 }
 
 // ended has a cycle that was asked for be over, and looks whether what was told to

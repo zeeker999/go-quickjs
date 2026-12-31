@@ -591,22 +591,79 @@ func TestIdleDue(t *testing.T) {
 	}
 }
 
-// What was just made ready begins where there is no other CPU to take it up.
+// A cycle asked for begins at once where there is no other CPU to take it up, and who
+// asked goes on then: before others that want the CPU, each of which would have it for
+// ten milliseconds.
 func TestLetBeginOnOneCPU(t *testing.T) {
 	// Serial: sets GOMAXPROCS.
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	begun := 0
-	for range 100 {
-		ran := atomic.Bool{}
-		done := make(chan struct{})
-		go func() { ran.Store(true); close(done) }()
-		letBegin()
-		if ran.Load() {
-			begun++
-		}
-		<-done
+	var others atomic.Uint64
+	stop := make(chan struct{})
+	defer close(stop)
+	for range 2 {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					others.Add(1)
+				}
+			}
+		}()
 	}
-	if begun < 50 { // another may have been first
-		t.Errorf("%d of 100 goroutines have run", begun)
+	const rounds = 20
+	first := 0
+	for range rounds {
+		release := make(chan struct{})
+		var ran atomic.Bool
+		var began <-chan struct{}
+		for began == nil {
+			if began = begin(func() { ran.Store(true); <-release }, nil); began == nil {
+				runtime.Gosched() // another's, or the last one's end
+			}
+		}
+		was := others.Load()
+		letBegin(began)
+		now := others.Load()
+		if ran.Load() && now == was {
+			first++
+		}
+		close(release)
+	}
+	// Go's scheduler looks to all that wait now and then, and stops who has had its ten
+	// milliseconds. With the race detector it has the goroutine made or woken last go
+	// behind the others half of the time, at random (runtime.randomizeScheduler).
+	want := rounds * 3 / 4
+	if raceDetector {
+		want = rounds / 10
+	}
+	if first < want {
+		t.Errorf("in %d of %d rounds the cycle began, and who asked went on, before the others ran, want %d", first, rounds, want)
+	}
+}
+
+// raceDetector is whether the test runs with it.
+var raceDetector bool
+
+// What is waited for is the goroutine of the cycle asked for, not of another that somebody
+// asked for since, which on one CPU runs first.
+func TestLetBeginWaitsForItsOwn(t *testing.T) {
+	// Serial: sets GOMAXPROCS.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for range 20 {
+		var ran atomic.Bool
+		var began <-chan struct{}
+		for began == nil {
+			if began = begin(func() { ran.Store(true) }, nil); began == nil {
+				runtime.Gosched() // the last one's end
+			}
+		}
+		other := second(func() {})
+		letBegin(began)
+		if !ran.Load() {
+			t.Fatal("the cycle asked for had not begun")
+		}
+		<-other
 	}
 }

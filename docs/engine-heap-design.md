@@ -2956,9 +2956,11 @@ longer drives. Four things go by its cycles all the same, and package
   for. A heap counts only where a cycle might free it: not the one that is
   growing, nor another that has grown in a host's call that is not over. One
   that is kept counts for its growth once
-  (`TestDroppedRuntimesOfALargeHost`). The goroutine whose heap grows lets
-  others run as it asks, and for a millisecond at most while the cycle has
-  marked and still sweeps: on one CPU the cycle would take a goroutine's ten
+  (`TestDroppedRuntimesOfALargeHost`). On one CPU the goroutine whose heap
+  grows makes way for the cycle as it asks, by waiting for the goroutine it is
+  on to say that it runs, so that it goes on next and not behind all others
+  that want the CPU. It lets others run for a millisecond at most while the
+  cycle has marked and still sweeps: the cycle would take a goroutine's ten
   milliseconds for each span.
 - **Values dropped, whatever hangs on them.** A host's value is a handle of a
   few words to Go. So each major collection tells the pace what it found alive
