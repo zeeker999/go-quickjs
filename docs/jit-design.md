@@ -6074,8 +6074,11 @@ Neither waits for the other.
      part. A tagged load of a field already read as a number takes the
      box of that number. Richards' `isHeldOrSuspended` reads `state`
      once for both its bit test and its equality. A single prototype
-     slot's load takes its displacement directly. The method's value
-     is still checked, since a replacement can keep the layout.
+     slot's load takes its displacement directly. Where the code
+     depends on the chain's validity cell it takes the last holder's
+     table with the layout, saving a load through the holder. Moving
+     the table breaks the cell. The method's value is still checked,
+     since a replacement can keep the layout.
   8. Int-to-string concatenation done natively. V8's `NumberToString`
      builtin, with its cache, and `StringAdd`.
 
@@ -6099,6 +6102,21 @@ macOS). The base against itself moved 0.0% and 0.2%. The five Octane
 compile workloads together took 302.01 ms before and 301.33 ms after
 (median of seven processes, `-jitcompile 10`). With the clocks held and
 a fixed seed they took 292.94 and 294.28 ms (five processes).
+
+Taking the prototype table with the layout reduced the function by
+another 192 bytes on amd64 and 208 on arm64. Against `2deeb26ed` on
+the same Mac, with the same five-process and four-placement measures,
+Richards rose from 38,490 to 40,188 in the background and from 38,935
+to 40,170 synchronously. Steady time fell 3.2% in each mode. The
+background control moved 1.7%. The amd64 runs under emulation check
+the code and its size only.
+
+The five Octane compile workloads with the clocks held, seed 1 and
+`GOMAXPROCS=1` took 303.28 and 299.01 ms (seven pairs). Timing
+`schedule` alone, the median snapshot took 94.6 µs in both builds
+and a worker given a fresh job took 790 and 794 µs (21 pairs of
+processes, 300 compiles each). The snapshot grew by 66 bytes with
+the same 733 allocations. The worker's allocations did not change.
 
 #### First runs
 
