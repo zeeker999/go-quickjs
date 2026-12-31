@@ -6002,6 +6002,10 @@ code reads, and the JIT's tests run under `-d=checkptr=2`.
   (`checkOperands`), one whose optimized code reads the template of a
   closure it does not make (`checkUnmade`), and `TestJITCallsKeepOperands` and
   `TestJITCompareKeepsOperands` ask the objects themselves.
+  A call that is over leaves its operands where they are: each collection
+  clears those it does not visit before it frees anything
+  (`scrubJITContext`). In a checked heap such a call has words written there
+  that a collection panics at (`jitClearGoArgs`).
 - An address inside an object, a cell's or a property table's, is no
   reference a collection can visit, so the object must stay reachable while
   the address is used: it is the
