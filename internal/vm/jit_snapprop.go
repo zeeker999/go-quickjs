@@ -3,6 +3,8 @@
 package vm
 
 import (
+	"slices"
+
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -148,17 +150,46 @@ func (r *Runtime) jitStableCell(p Object) *protoCell {
 	return nil
 }
 
+// armMethods protects an ordinary prototype at the first use of its own
+// layout by a cache. No cache can yet write through the new layout.
+// As for RegExp.prototype, only a table too large for native code's write
+// scan qualifies. Its first overwrite goes through Go (writtenSlow), which
+// breaks the chains through it before changing a method.
+func (r *Runtime) armMethods(p Object) {
+	s := r.objShape(p)
+	// An intrinsic armed by armPristine already has a side, which
+	// follows it across layout changes. Never rearm it as a method table.
+	if s == nil || !s.unique || s.loose || s.seen() || s.side != nil || r.shapes.building ||
+		s.n <= pristineMinProps || r.objClass(p) != ClassObject || r.objFlags(p)&objGlobalBindings != 0 {
+		return
+	}
+	for i, v := range r.objVals(p) {
+		if s.keys[i].flags&(propAccessor|propDeleted|propPrivate|propUninit) != 0 ||
+			!v.IsObject() || r.objClass(v.Object()) != ClassFunction {
+			return
+		}
+	}
+	remember(s)
+	sideOf[struct{}](s)
+	s.pristine = true
+}
+
 // jitProtoLayout pairs a prototype's layout with the Ref of its first
 // property slot. Only code depending on the chain's cell may take that
 // Ref as a constant. The holder keeps the table alive while it is valid.
 type jitProtoLayout struct {
-	shape *shape
-	table uint32
+	shape   *shape
+	table   uint32
+	methods []Value
 }
 
 func (l jitPropLive) protoNow(p Object) jitProtoLayout {
 	h := l.r.head(p)
-	return jitProtoLayout{l.r.headShape(h), uint32(h.Vals)}
+	x := jitProtoLayout{shape: l.r.headShape(h), table: uint32(h.Vals)}
+	if x.shape != nil && x.shape.pristine && headClass(h) == ClassObject {
+		x.methods = l.r.objVals(p)
+	}
+	return x
 }
 
 func (l jitPropLive) inside(s *shape) bool { return s.valuesInside() }
@@ -551,7 +582,12 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 		}
 	}
 	for _, p := range all {
-		root.protoNow[p] = jitPropLive{r: r}.protoNow(p)
+		if _, ok := root.protoNow[p]; !ok {
+			x := jitPropLive{r: r}.protoNow(p)
+			// The worker must not see an overwrite after the snapshot.
+			x.methods = slices.Clone(x.methods)
+			root.protoNow[p] = x
+		}
 	}
 }
 
