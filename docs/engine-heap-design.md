@@ -2661,7 +2661,10 @@ on Windows.
   (`AfterGoCycle`) has a step as long as may be after each of them, whatever the
   clock says, or as long as the minor collection before it if that is longer
   (`stepPace.afterCycle`), and is ended at once where what is alive on Go's heap has grown by
-  half since it was opened, or 32 MiB if that is more.
+  half since it was opened, or 32 MiB if that is more. Only a cycle that has ended
+  since then can say so, and against all objects there were at the opening, or what a
+  cycle since has found, if less: one under way at the opening finds alive what was
+  made before it (`TestStepsGoOnWhereGoHeapHadGrownBefore`).
 
 A small heap is marked at a stroke all the same (`stepsWorth`). A mark in steps
 costs more than one at a stroke: the smaller nursery, rounds of the roots, a look

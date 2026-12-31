@@ -444,6 +444,17 @@ func Live() uint64 {
 	return r[0].Value.Uint64()
 }
 
+// Now is how many cycles Go's collector has ended, what the last one found live, and
+// what Go's objects take now, the dead that it has not swept among them, in bytes,
+// over the process.
+func Now() (cycles, live, objects uint64) {
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	r := samples()[:3]
+	metrics.Read(r)
+	return r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64()
+}
+
 // OnCycle has f called, on a goroutine that holds nothing, at each cycle of
 // the memory as a whole that is none of Go's. f does its work elsewhere.
 func OnCycle(f func()) {

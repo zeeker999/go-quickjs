@@ -84,7 +84,7 @@ type stepMark struct {
 	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
 	goNear               bool          // or for one that is near (goCycleNear)
 	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
-	goLive               uint64        // what Go's last cycle before it was opened had found alive
+	goCycles, goWas      uint64        // the cycles Go's had ended as it was opened, and what Go's heap had then at most (goGrew)
 	began, ended         time.Duration // the last minor collection with a step after it, by stepNow
 	took                 time.Duration // and how long the two took
 	noOf                 time.Duration // ended, as stepDue last said no by the clock
@@ -296,7 +296,8 @@ func (h *Heap) openMark() {
 	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
 	m.kept, m.anew, m.late, m.promoted, m.grown = 0, 0, 0, 0, 0
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
-	m.took, m.noOf, m.goLive = 0, -1, gopace.Live() // and a step is due at the next turn
+	m.took, m.noOf = 0, -1 // and a step is due at the next turn
+	m.goCycles, _, m.goWas = gopace.Now()
 	m.liveBytes, m.liveCount, m.payloads, m.spent, m.from, m.onGo = 0, 0, 0, 0, h.inUse(), h.onGo()
 	m.freedOld = h.hostRoots.freedOld
 	// Of what the heap has grown by since the last major collection half is
@@ -864,8 +865,26 @@ func (h *Heap) stepStack() {
 
 // goGrew reports whether the mark is waited for on Go's account and what is alive
 // on Go's heap has grown by half since it was opened, or 32 MB if that is more.
+//
+// Only a cycle that has ended since can say so, and it finds what was made before the
+// opening too: what the cycle before that one had found alive is no measure of what
+// there was then. A cycle under way as the mark was opened ended right after with all
+// that a script had queued by then, and had the mark done at once, 0.7 to 1.2 seconds
+// of it, with nothing made since. So it is measured against all objects there were,
+// dead ones among them, until a cycle has found fewer.
 func (m *stepMark) goGrew() bool {
-	return m.forGo && gopace.Live() >= m.goLive+max(m.goLive/2, 32<<20)
+	if !m.forGo {
+		return false
+	}
+	cycles, live, _ := gopace.Now()
+	if cycles == m.goCycles {
+		return false
+	}
+	if live >= m.goWas+max(m.goWas/2, 32<<20) {
+		return true
+	}
+	m.goCycles, m.goWas = cycles, min(m.goWas, live)
+	return false
 }
 
 // stepNow is the time the steps go by. It stands still while a heap that is
