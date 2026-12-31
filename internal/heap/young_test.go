@@ -61,7 +61,11 @@ func (g *givingHost) trees(n int) (cells []*RootCell) {
 // look has the heap collected after a cycle that has told, at a stroke or in steps.
 func (g *givingHost) look() {
 	g.t.Helper()
-	// It counts what small objects have in use, and may open a mark of itself, which has
+	// What the cycle found dead is let go of first, as at a turn's end, whether Go has
+	// called the cleanups by now or not: a mark that reaches it by a value found dropped
+	// after that says nothing new of what is kept.
+	g.h.SweepDroppedSinceCycle()
+	// This counts what small objects have in use, and may open a mark of itself, which has
 	// no step before the heap is told: one that is through the host's values by then has
 	// gone by what was known before.
 	g.h.steps.hold = true
@@ -295,18 +299,18 @@ func TestYoungByACycleOfGosOwn(t *testing.T) {
 	g := newGivingHost(t, StepMode{})
 	g.cycle(func() {}) // the last that is asked for
 	g.look()
+	// Nor is any asked for from here on, by a collection of the heap's or of another's.
+	defer gopace.Hold()()
+	for !gopace.Await(waitMost) {
+	}
 	g.h.CycleSeen()
 	before := g.trees(4)
 	runtime.GC()
 	g.h.CycleSeen()
 	between := g.trees(8) // the next has not begun
-	began := gopace.Begun()
 	runtime.GC()
 	during := g.trees(16)
 	g.h.CycleSeen()
-	if gopace.Begun() != began {
-		t.Skip("another cycle was asked for meanwhile")
-	}
 	g.look()
 	g.own("8 given before the cycle, which are too many, and 16 since", 4)
 	runtime.GC()
