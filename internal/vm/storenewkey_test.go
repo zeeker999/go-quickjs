@@ -2,6 +2,7 @@ package vm
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -103,6 +104,53 @@ func TestClassLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantLines(t, "class_link", "link", r.strGo(v.String()), 0, 150)
+}
+
+// The objects Object.create makes on a prototype start from one layout, which
+// newObj's of the same prototype have too: the first where the prototype has a
+// layout of its own, and the second where it had none, whose first keeps the
+// prototype in its table.
+func TestCreatedLayouts(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
+	hold := func(o Object) Object {
+		r.heap.PinValue(Obj(o).HeapValue())
+		return o
+	}
+	for _, own := range []bool{true, false} {
+		p := hold(r.newObj(r.proto.object, ClassObject))
+		r.objSetOwnRaw(p, atomName, Int(1), propDefault)
+		if own {
+			r.ownLayout(p)
+		}
+		if first := hold(r.newCreated(p)); !own {
+			if r.objFlags(first)&objPolyProto == 0 || r.objProto(first) != p {
+				t.Errorf("the first object of a shared layout's prototype has not its prototype in its table")
+			}
+			first = hold(r.newCreated(p))
+			if r.objFlags(first)&objPolyProto != 0 {
+				t.Errorf("the second object has its prototype in its table")
+			}
+		} else if s := r.objShape(first); s.unique || s != r.objShape(hold(r.newObj(p, ClassObject))) {
+			t.Errorf("the first object of a prototype of a layout of its own has one no other shares")
+		}
+		a, b, c := hold(r.newCreated(p)), hold(r.newCreated(p)), hold(r.newObj(p, ClassObject))
+		if s := r.objShape(a); s.unique || s != r.objShape(b) || s != r.objShape(c) || s.proto != p {
+			t.Errorf("own layout %v: three objects of one prototype have not one layout", own)
+		}
+		if n := r.objValc(a); n != 0 {
+			t.Errorf("own layout %v: an object no other of whose prototype was given a property has room for %d", own, n)
+		}
+		// The room one of them came to need is what the next is made with.
+		for i := range 5 {
+			r.objSetOwnRaw(a, r.atoms.intern("k"+strconv.Itoa(i)), Int(i), propDefault)
+		}
+		if n := r.objValc(hold(r.newCreated(p))); n < 5 {
+			t.Errorf("own layout %v: an object made after one of five properties has room for %d", own, n)
+		}
+	}
 }
 
 // Objects of nine keys given one prototype after they were built share a
