@@ -225,6 +225,44 @@ func TestYoungPayloadsAreNotKept(t *testing.T) {
 	}
 }
 
+// TestDroppedAsAMarkOpens: Go's collector may have told of a value between the minor
+// collection after which a mark in steps is opened and the first look at the roots. The mark
+// has never been at that one: what it finds is known as if the value had gone before.
+func TestDroppedAsAMarkOpens(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	g := newGivingHost(t, StepMode{On: true, Small: true})
+	g.script = append(g.script, g.boxes(4)...)
+	var old, young []*RootCell
+	for _, v := range g.boxes(10) {
+		old = append(old, g.h.NewHostRoot(v))
+	}
+	g.cycle(func() {})
+	g.look()
+	g.ownBuffers("10 buffers of the host's and 4 of the script's", 10+4)
+	g.cycle(func() {
+		for _, v := range g.boxes(20) {
+			young = append(young, g.h.NewHostRoot(v))
+		}
+	})
+	roots, dropped := g.h.TraceRoots, 0
+	g.h.TraceRoots = func(v *Visitor) {
+		roots(v)
+		if dropped == 0 && !g.h.steps.on {
+			for _, c := range old {
+				g.h.hostRoots.queue.push(c.slot, c.gen)
+				dropped++
+			}
+		}
+	}
+	g.look()
+	if alive := g.h.hostRoots.alive; dropped != 10 || alive >= 25*bufferSize {
+		t.Fatalf("%d were dropped, and %d MB are alive after, want 24 buffers of 16 MB", dropped, alive>>20)
+	}
+	g.ownBuffers("the 10 dropped, and 20 given", 4)
+	runtime.KeepAlive(old)
+	runtime.KeepAlive(young)
+}
+
 // TestPayloadsWhileAMarkIsOpen: a payload that grows while a mark in steps is open counts as
 // large as it is when its turn comes, an object that is gone through again as it is written
 // counts once, and what the host is given meanwhile is not known to be kept.

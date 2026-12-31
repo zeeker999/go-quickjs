@@ -298,7 +298,6 @@ func (h *Heap) openMark() {
 	m.took, m.noOf = 0, -1 // and a step is due at the next turn
 	m.goCycles, _, m.goWas = gopace.Now()
 	m.liveBytes, m.liveCount, m.payloads, m.spent, m.from, m.onGo = 0, 0, 0, 0, h.inUse(), h.onGo()
-	m.freedOld = h.hostRoots.freedOld
 	// Of what the heap has grown by since the last major collection half is
 	// thought to be alive.
 	last := h.lastInUse()
@@ -322,6 +321,7 @@ func (h *Heap) openMark() {
 	}
 	h.youngWait, m.youngDue, m.onYoung, h.hostRoots.young = true, true, false, reach{}
 	h.stepRoots()
+	m.freedOld = h.hostRoots.freedOld // which it let go of before it read the others
 }
 
 // firstStep makes the first step in the pause that the mark was opened in, where

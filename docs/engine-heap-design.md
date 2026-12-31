@@ -3026,8 +3026,11 @@ longer drives. Some things go by its cycles all the same, and package
   alive at its end, though that cycle found it dropped. So what is known goes by the last
   cycle that has told, and where the host was found to have dropped older values while the
   mark was open, nothing the heap has grown by is known to be kept (`noteLook`,
-  `TestDroppedWhileAMarkIsOpenIsNotKept`). So that Go is
-  told in time, a
+  `TestDroppedWhileAMarkIsOpenIsNotKept`): the figure of the mark before stands until the
+  next. So it is too where a mark opens between the end of Go's cycle and the turn's, and
+  has been at values that the cycle found dropped; those that are let go of as it opens,
+  before it reads the others, it has not been at (`TestDroppedAsAMarkOpens`). So that Go
+  is told in time, a
   major collection is due as well once what the host may have dropped has come
   to three quarters of what a cycle is due at, `GOGC` percent of what is alive
   here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large
