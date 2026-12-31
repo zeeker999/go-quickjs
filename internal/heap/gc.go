@@ -773,7 +773,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 		case KindObject:
 			oh := (*ObjectHeader)(ptr)
 			if oh.Aux16&ObjFlagHasExt != 0 {
-				h.scan(ref, v)
+				h.scanOwn(ref, hdr, v)
 				continue
 			}
 			if isMajor && oh.Aux32 != 0 && (oh.Aux32 >= uint32(len(shapeSlots)) || shapeSlots[oh.Aux32].mark != markGen) {
@@ -1062,7 +1062,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			}
 
 		default:
-			h.scan(ref, v)
+			h.scanOwn(ref, hdr, v)
 		}
 	}
 	v.liveBytes += addLiveBytes
@@ -1142,6 +1142,11 @@ func (h *Heap) scan(ref Ref, v *Visitor) {
 		}
 	}
 
+	h.scanOwn(ref, hdr, v)
+}
+
+// scanOwn is scan but for the payload, for who has traced that.
+func (h *Heap) scanOwn(ref Ref, hdr *Header, v *Visitor) {
 	switch hdr.Kind {
 	case KindObject:
 		oh := h.ObjectHeader(ref)
