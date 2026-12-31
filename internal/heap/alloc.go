@@ -331,7 +331,7 @@ func New(cfg Config) (*Heap, error) {
 		goPace:       gopace.NewHeap(),
 		remSet:       make([]Ref, 0, 1024),
 	}
-	c.owner.set.setPace(h.goPace)
+	c.owner.setPace(h.goPace)
 	if cfg.Fences || fencesDefault {
 		c.startFences(h)
 	}

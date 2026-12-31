@@ -2959,9 +2959,13 @@ longer drives. Four things go by its cycles all the same, and package
   (`TestDroppedRuntimesOfALargeHost`). On one CPU the goroutine whose heap
   grows makes way for the cycle as it asks, by waiting for the goroutine it is
   on to say that it runs, so that it goes on next and not behind all others
-  that want the CPU. It lets others run for a millisecond at most while the
-  cycle has marked and still sweeps: the cycle would take a goroutine's ten
-  milliseconds for each span.
+  that want the CPU. Whoever looks first once a cycle is over asks for each heap
+  whether its runtime was found dropped, by a weak pointer, and has its memory
+  given back (`EndsWith`): the cycle's sweep lets others run after each span,
+  and the cleanups come after it, which with all CPUs taken is ten milliseconds
+  of others at a time. That is on a goroutine of its own, or on one CPU on the
+  one that looks, for a millisecond and one part of 16 MB more at the most; the
+  next look goes on with the rest.
 - **Values dropped, whatever hangs on them.** A host's value is a handle of a
   few words to Go. So each major collection tells the pace what it found alive
   (`Found`), and what was not at Go's last cycle counts as grown too, in the
