@@ -14,8 +14,8 @@ func init() {
 			if r.jit == nil {
 				return nil
 			}
-			for _, l := range r.jit.regLearned {
-				if l != nil && l.jitLearned != nil {
+			for _, cl := range sharedFieldsFuncs(r) {
+				if l := r.jit.regLearned[r.jitRegKeyOf(cl)]; l != nil && l.jitLearned != nil {
 					if s := f(l.jitLearned); s != nil {
 						return s
 					}

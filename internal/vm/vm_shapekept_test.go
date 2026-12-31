@@ -92,14 +92,12 @@ var sharedFields = []sharedField{
 	}},
 	{name: "shapeTree.poly", in: func(r *Runtime) **shape { return &r.shapes.poly }},
 	{name: "arrayRoom.shapeID", plant: func(r *Runtime, own *shape) func() {
-		for _, cl := range r.templateTable {
-			if cl != nil && cl.closureCode != nil && !cl.recordDead {
-				for _, ar := range cl.arraySites() {
-					if ar != nil && ar.shapeID != 0 {
-						was := ar.shapeID
-						ar.shapeID = own.recordID
-						return func() { ar.shapeID = was }
-					}
+		for _, cl := range sharedFieldsFuncs(r) {
+			for _, ar := range cl.arraySites() {
+				if ar != nil && ar.shapeID != 0 {
+					was := ar.shapeID
+					ar.shapeID = own.recordID
+					return func() { ar.shapeID = was }
 				}
 			}
 		}
@@ -128,15 +126,27 @@ func aLayout(of []*shape) **shape {
 
 func inTemplates(f func(cc *closureCode) **shape) func(r *Runtime) **shape {
 	return func(r *Runtime) **shape {
-		for _, cl := range r.templateTable {
-			if cl != nil && cl.closureCode != nil && !cl.recordDead {
-				if s := f(cl.closureCode); s != nil {
-					return s
-				}
+		for _, cl := range sharedFieldsFuncs(r) {
+			if s := f(cl.closureCode); s != nil {
+				return s
 			}
 		}
 		return nil
 	}
+}
+
+// sharedFieldsFuncs are the closures of the functions sharedFieldsSrc leaves in globals,
+// whose templates a look comes by. One of those the script made before may be alive
+// yet, by a word on the goroutine's stack, where no look comes by it.
+func sharedFieldsFuncs(r *Runtime) (of []*closure) {
+	for _, name := range []string{"A", "B", "C", "D", "K", "add", "lit", "copy", "into", "rest", "named", "put", "run"} {
+		if v, _ := r.GetProp(Obj(r.Global()), r.Intern(name)); v.IsObject() {
+			if fd := r.objFn(v.Object()); fd != nil && fd.closure != nil {
+				of = append(of, fd.closure)
+			}
+		}
+	}
+	return of
 }
 
 // inCaches has f give a field of the first property site that adds a property.
@@ -164,7 +174,8 @@ func inSides(f func(d *shapeSide) **shape) func(r *Runtime) **shape {
 	}
 }
 
-// sharedFieldsSrc has the runtime keep a layout in each of sharedFields.
+// sharedFieldsSrc has the runtime keep a layout in each of sharedFields, and keeps the
+// objects that have the layouts: the collection before the look lets go of others.
 const sharedFieldsSrc = `{
 class A { constructor(a) { this.a = a } }
 class B extends A { constructor(a) { super(a); this.b = a } }
@@ -178,14 +189,13 @@ function into(t, o) { return {t, ...o} }
 function rest(o) { let {p, ...left} = o; return left }
 function named(s) { return /a(?<g>b)/.exec(s).groups }
 function put(o) { o.one = 1; return o }
+Object.assign(globalThis, {A, B, C, D})
 globalThis.run = function () {
 	var keep = globalThis.kept = []
 	for (var i = 0; i < 300; i++) {
 		keep.push(new K(i, i), new A(i), new D(i), lit(i), copy(lit(i)), into(i, lit(i)), rest(lit(i)), named("ab"), function () { return i }, [i, 2])
 		keep.push(...JSON.parse('[{"m": 1, "n": 2}, {"m": 3, "n": 4}]'))
-		add({}, "k" + i % 40)
-		put({["w" + i % 30]: 1})
-		put(Object.create(null))
+		keep.push(add({}, "k" + i % 40), put({["w" + i % 30]: 1}), put(Object.create(null)))
 	}
 	look()
 }
