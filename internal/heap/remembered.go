@@ -3,6 +3,7 @@ package heap
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -385,6 +386,44 @@ func (c *remembered) passedOver(trace func(*Visitor)) {
 	}
 	if c.in = "what the next minor collection passes over"; c.owner != RefNull {
 		c.in += " of " + c.payloadField()
+	} else {
+		c.in += ", " + c.passedAt(trace)
+	}
+}
+
+// passedAt says where trace gives a visitor bad and does not give it a minor
+// collection's: the line that visits it. Where there is none, the two are given the
+// same now and were not before, as trace wrote what it had walked already.
+func (c *remembered) passedAt(trace func(*Visitor)) string {
+	places := func(passes bool) (at []string) {
+		trace(&Visitor{h: c.h, passes: passes, onVisitRef: func(ref Ref) {
+			if ref == c.bad {
+				at = append(at, visitedFrom())
+			}
+		}})
+		return at
+	}
+	given := map[string]int{}
+	for _, at := range places(true) {
+		given[at]++
+	}
+	for _, at := range places(false) {
+		if given[at]--; given[at] < 0 {
+			return "visited by " + at
+		}
+	}
+	return "which the walk of it wrote after it had passed"
+}
+
+// visitedFrom is who called the visitor that calls it, by the function and its line.
+func visitedFrom() string {
+	var pcs [16]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
+	for {
+		f, more := frames.Next()
+		if name := f.Function[strings.LastIndexByte(f.Function, '/')+1:]; !strings.HasPrefix(name, "heap.(*Visitor).") || !more {
+			return fmt.Sprintf("%s (%s:%d)", name, f.File[strings.LastIndexByte(f.File, '/')+1:], f.Line)
+		}
 	}
 }
 

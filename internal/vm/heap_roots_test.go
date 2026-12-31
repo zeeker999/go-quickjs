@@ -199,6 +199,9 @@ func TestSeenListsAreChecked(t *testing.T) {
 			}
 			c.fault(r, r.newObj(r.proto.object, ClassObject))
 			want := "in what the next minor collection passes over" + c.in
+			if c.in == "" {
+				want += ", visited by vm." // and by which line of the walk
+			}
 			if l := r.heap.Unremembered(); len(l) != 1 || !strings.Contains(l[0], want) {
 				t.Errorf("found %q, want one with %q", l, want)
 			}

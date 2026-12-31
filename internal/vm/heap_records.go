@@ -1123,6 +1123,12 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	if r.shapes != nil {
 		r.shapes.flushPendingShapes()
 	}
+	if r.frameDepth != 0 {
+		// The frames that calls of Go from native code put off, which a read
+		// of one makes: before all that is walked here, as it writes some of
+		// it (thisCells).
+		r.frameAt(0)
+	}
 	if r.Realm != nil {
 		if r.Realm.recordID != 0 {
 			v.VisitRecord(heap.RecordRealm, r.Realm.recordID)
