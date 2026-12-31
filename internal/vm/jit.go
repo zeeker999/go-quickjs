@@ -1462,8 +1462,8 @@ type jitEntry struct {
 	// and the frame goes on in the interpreter. Until then its frames'
 	// back edges count osrBudget, and each time they have spent it, a
 	// check finding a frame still in a loop raises osrUrgency; once that
-	// is past the loop's depth, and the first raise still finds the
-	// requesting loop or a later raise has come, the code is built
+	// is past the loop's depth, and the first raise has not gone
+	// back to an earlier header or a later raise has come, code is built
 	// at that loop's header for the frame (jitRegEntry's frameOnly), as
 	// top-level code is. Compiled at the check, the function's code of a
 	// function called once -- an emulator's set-up loop over 65,536

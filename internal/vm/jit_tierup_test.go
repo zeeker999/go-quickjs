@@ -1433,7 +1433,7 @@ func TestJITPropertyStoredAsElement(t *testing.T) {
 	}
 }
 
-// A request made inside one loop and a first raise in another need
+// A request made in an inner loop and a first raise in its outer loop need
 // not mean either loop will run again. A call still gets the function's
 // code at once, and a second raise still gets the frame's code.
 func TestJITOSRRequestChangesLoop(t *testing.T) {
@@ -1477,4 +1477,34 @@ func TestJITOSRRequestChangesLoop(t *testing.T) {
 		}
 		run("grid(4)")
 	}
+}
+
+// Advancing to the next loop still gets code at the first raise.
+func TestJITOSRRequestNextLoop(t *testing.T) {
+	t.Parallel()
+	r, run := v8TierRuntimeForTest(t, `function pair(n) {
+		let s = 0
+		for (let i = 0; i < n; i++) s += i
+		for (let i = 0; i < n; i++) s -= i
+		return s
+	}`)
+	r.SetJITBackground(false)
+	run("pair(3)")
+	cl := jitGlobalClosure(r, "pair")
+	c := cl.reg
+	if len(c.rc.BackLive) != 4 {
+		t.Fatalf("want two back edges, got %v", c.rc.BackLive)
+	}
+	header := func(q int) int { return q + 1 + int(regJumpOff(regAt(c.code, q))) }
+	r.jitFrameFn, r.jitFramePC = cl.fn, header(int(c.rc.BackLive[0]))
+	if e := r.jitRegHot(cl, c, jitRegBudget(r.jitCallThreshold, c)); e != nil || !r.jitRegLifeOf(cl).requested {
+		t.Fatal("first loop did not request code")
+	}
+	r.jitFramePC = header(int(c.rc.BackLive[2]))
+	e := r.jitRegHot(cl, c, r.jitRegOSRBudget(c))
+	r.jitFrameFn = nil
+	if e == nil || e.code == nil || !e.frameOnly {
+		t.Fatal("second loop did not get code at its first raise")
+	}
+	run("pair(4)")
 }

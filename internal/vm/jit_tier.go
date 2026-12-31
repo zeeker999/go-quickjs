@@ -1058,10 +1058,10 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		}
 		// The budget is the function's. An inner loop can spend nearly
 		// all of it and the outer loop cross its end just as the frame
-		// returns. Give a different loop one more check before building
-		// code the next call would have to replace. Keep the raise, so
-		// that alternating between loops cannot put OSR off for good.
-		if life.osrUrgency == 1 && life.osrRequestPC != uint32(r.jitFramePC) {
+		// returns. Wait one more check on a move back to an earlier
+		// header. A later loop can be the next part of the work and
+		// needs no delay. Keep the raise to bound the wait.
+		if life.osrUrgency == 1 && life.osrRequestPC > uint32(r.jitFramePC) {
 			return nil
 		}
 		if int(life.osrUrgency) <= regLoopDepth(c, r.jitFramePC) {
