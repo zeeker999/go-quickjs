@@ -8426,9 +8426,14 @@ the chain's layouts (`chainDep`) and records the cell (`Code.Cells`), and
 the install lists the code on it, or refuses it where it is invalid.
 For a single case the load can take the slot displacement itself, as for
 an own property. A cell used by the next load alone needs no register.
-The dependency covers the layout. A write can replace a method without
-changing it, so the code still reads the slot and checks the target. The
-cell is invalidated before any object on its chain changes its layout or
+The same dependency lets a read take the last holder's property table
+by its Ref, which the feedback or snapshot takes with the layout. The
+holder keeps the table alive. Growing the table for an addition breaks
+the cell with the change of layout, as does compacting it. A reservation
+can move the table at the same layout, so `reserveTable` breaks the cell
+itself. A write can still replace a method in place, so the code reads
+the slot and checks the target.
+The cell is invalidated before any object on its chain changes its layout or
 its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,
 an attribute or an accessor defined, an insertion -- `setProto`,
 polyproto's), which breaks its code (`cellBroken`): each object on a

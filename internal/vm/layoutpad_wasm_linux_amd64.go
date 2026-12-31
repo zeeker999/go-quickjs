@@ -176,7 +176,7 @@ const (
 	layoutPadNO   = 662
 	layoutPadNGO  = -1
 	layoutPadNMO  = 712
-	layoutPadNPR  = 383
+	layoutPadNPR  = 370
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
 	layoutPadNSH  = 566

@@ -14691,6 +14691,10 @@ func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
 		first = *v.Holders()
 	}
 	if v.Known {
+		if first.Table != 0 && c.chainDep(first.Holders[0]) {
+			c.objectConst(scratchA, uint64(first.Table)+uint64(index))
+			return
+		}
 		// The receiver and each holder known to be of the shapes the read
 		// names (ssa.Value's Known), which it compares none of: the last
 		// holder's table.
@@ -14722,7 +14726,7 @@ func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
 	c.addrInto(v.Args[0], scratchC)
 	c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
 	for i := range ncases {
-		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More}
+		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
 		if i > 0 {
 			k = rest[i-1]
 		}
@@ -14760,6 +14764,9 @@ func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
 					c.a.OpImm(amd64.Add, scratchA, k.Index*c.enc.ValueSize, true)
 				}
 			}
+		} else if !wide && k.Table != 0 && c.chainDep(k.Holders[0]) {
+			// A Ref counts eight-byte slots, as does the property index.
+			c.objectConst(scratchA, uint64(k.Table)+uint64(k.Index))
 		} else {
 			if !wide && c.chainDep(k.Holders[0]) {
 				c.objectConst(scratchA, uint64(chainLast(k.Holders, k.More).Object))
