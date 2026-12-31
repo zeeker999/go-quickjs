@@ -512,6 +512,22 @@ func (r *Runtime) setProp(obj Object, key Atom, val Value, receiver Value, stric
 			return true, nil
 		}
 	}
+	return r.setPropWalk(obj, key, val, receiver, strict)
+}
+
+// setPropWalk is setProp but for what that settles without a walk: right for
+// any assignment, and the way of one that setProp's look at the object and its
+// chain has not settled. It is a function of its own for setProp's sake, which
+// is left with a small frame.
+//
+//go:noinline
+func (r *Runtime) setPropWalk(obj Object, key Atom, val Value, receiver Value, strict bool) (bool, error) {
+	var rcv Object
+	if receiver.IsObject() {
+		rcv = receiver.Object()
+	}
+	h := r.head(obj)
+	cls := headClass(h)
 	// Walk the chain looking for an accessor or a non-writable data property,
 	// either of which changes what a plain assignment does. A proxy anywhere
 	// along it decides the rest for itself.
@@ -662,7 +678,35 @@ func (r *Runtime) setProp(obj Object, key Atom, val Value, receiver Value, stric
 
 // noneHas reports whether no object of a chain has a property named key, all
 // of them being ordinary objects, which have no property they do not store.
+//
+// As getProp's, its walk has the scan of a small table written out, and leaves
+// a larger one, which most chains end with, to a function of its own
+// (noneHasFrom).
 func (r *Runtime) noneHas(o Object, key Atom) bool {
+	for o != 0 {
+		h := r.head(o)
+		if headClass(h) != ClassObject {
+			return false
+		}
+		s := r.headShape(h)
+		if s == nil {
+			return true
+		}
+		if s.index != nil {
+			return r.noneHasFrom(o, key)
+		}
+		for _, k := range s.keys[:r.refs.PropsLen(h)] {
+			if k.key == key && k.flags&propDeleted == 0 {
+				return false
+			}
+		}
+		o = r.headProto(h, s)
+	}
+	return true
+}
+
+// noneHasFrom is noneHas of any chain.
+func (r *Runtime) noneHasFrom(o Object, key Atom) bool {
 	for o != 0 {
 		h := r.head(o)
 		s := r.headShape(h)
