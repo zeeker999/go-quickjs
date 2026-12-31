@@ -1210,6 +1210,10 @@ no CI job sets it.
 `QJS_ESCAPE_FIRST` and `QJS_ESCAPE_PROGRAMS` choose the programs of
 `TestJITEscapeRandom` and of the other tests that generate theirs from a
 seed, `QJS_STRFUZZ` the random string programs'.
+`QUICKJS_CURSORMIX=FROM:COUNT` has `TestCursorMix` and `TestJITCursorMix`
+run the programs of COUNT seeds from FROM on, where they otherwise take a
+few from 1: a thousand take some minutes, by hand, for a change to what a
+loop's or a pattern's cursor holds or to when it is given back.
 
 **The process's modes, which tests ask about.** `QJS_JIT_STRESS`
 (above); `WASM_JIT`, how the WebAssembly engine compiles
