@@ -75,9 +75,11 @@ func TestJITGoOperandsHeld(t *testing.T) {
 			}
 			op := c.GoOp
 			held := jitGoArgsHeld(r, c)
-			if c.GoState == 0 && c.FrameMap == 0 && c != r.jit.ssaCtx {
+			if c.GoState == 0 && c.FrameMap == 0 && (c != r.jit.ssaCtx || r.jit.viewRunsUp != 0) {
 				// Its last call of Go is over: it has called another function
-				// natively, which makes this one.
+				// natively, which makes this one. Or it is the run's own, and
+				// this call is described by the view Go has of the level that
+				// makes it (jitTopView), a context of its own.
 				if held != 0 {
 					t.Errorf("a call of Go %#x that is over: %d operands held", op, held)
 				}
