@@ -32,5 +32,5 @@ func TestJITCursorMix(t *testing.T) {
 	interpreted := func(t *testing.T) *Runtime { c := plain; return newTestRuntime(t, Config{test: &c}) }
 	makes := []func(*testing.T) *Runtime{interpreted, with(plain, jitStressConfig{}), with(optimizing, jitStressConfig{}), with(baseline, jitStressConfig{}),
 		with(plain, stress), with(cursorHeaps["poison"], jitStressConfig{}), with(cursorHeaps["minors"], stress), with(cursorHeaps["steps"], jitStressConfig{})}
-	cursorMixAgrees(t, cursorMixSeeds(t, 5), 4, makes...)
+	cursorMixAgrees(t, cursorMixSeeds(t, 6), 4, makes...)
 }

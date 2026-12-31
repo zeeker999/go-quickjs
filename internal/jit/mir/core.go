@@ -8160,7 +8160,7 @@ func (c *core) shapeOf(v *ssa.Value) callShape {
 	if !site.Alloc && !site.Receiver && c.enc.CallGo != 0 && (len(v.Args) <= abi.MaxGoArgs || windowGoCall(v, site)) {
 		sh.generic = true
 	}
-	if callee != nil && (callee.Shadow == nil && c.origin.At(callee) < 0 || site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, sh.calleeSlot-1))) {
+	if callee != nil && site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, sh.calleeSlot-1)) {
 		return sh
 	}
 	sh.gen = sh.generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
@@ -8225,6 +8225,9 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	if !ok {
 		// A call whose records were not decided with the others' (none
 		// of the saves' calls): decided here, where it may write none.
+		if c.opts.CheckAllocations {
+			c.checkForeseen(v)
+		}
 		c.stateRecords(v, s, skipLo, skipHi, window, operands)
 		if len(cs.refs) != 0 || slices.ContainsFunc(cs.rest, func(r callRecord) bool { return r.num }) {
 			c.exitView = was

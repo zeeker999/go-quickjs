@@ -269,6 +269,16 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 	}
 }
 
+// checkForeseen checks that native call v, whose code describes a state, is
+// one the frame's layout took for such a call (recordShape): of another, the
+// layout has no room for a word it writes, and its function's compile is
+// refused where it writes one.
+func (c *core) checkForeseen(v *ssa.Value) {
+	if _, _, _, _, _, ok := c.recordShape(v); !ok {
+		panic(&AllocationError{fmt.Sprintf("%v: a call that describes its state, which the frame's layout took to describe none", v)})
+	}
+}
+
 // sameShared reports whether nodes a and b of the frame's CallTree, or 0 for
 // none, have the same records. They are one node, or two of the same nodes: a
 // call's is made anew where the call before it took others (callSharedNode).
