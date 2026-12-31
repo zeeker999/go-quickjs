@@ -30,15 +30,15 @@ const (
 type promiseData struct {
 	owner Object
 	state promiseState
-	value Value
+	// handled records whether a rejection has been observed, which an unhandled
+	// rejection reporter consults. It lies beside state, where it takes no room
+	// (TestPromiseDataSize).
+	handled bool
+	value   Value
 
 	// reactions are the callbacks waiting for the promise to settle. They are
 	// cleared once it does, since a promise settles only once.
 	reactions []reaction
-
-	// handled records whether a rejection has been observed, which an unhandled
-	// rejection reporter consults.
-	handled bool
 
 	// seen is how many of reactions the last collection visited.
 	seen seenCount

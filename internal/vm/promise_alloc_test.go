@@ -1,6 +1,9 @@
 package vm
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 // TestPromiseReactionAllocations pins what queueing a settled promise's
 // reaction allocates: nothing, for an await's, a then's, an intrinsic
@@ -42,4 +45,18 @@ func TestPromiseReactionAllocations(t *testing.T) {
 		}
 	}
 	r.dropJobs()
+}
+
+// TestPromiseDataSize pins what a promise takes of Go's heap: 32 bytes where a
+// pointer has 32 bits, and 48 where it has 64. Four bytes more would be 16 on the
+// former, since Go then gives it room for 48.
+func TestPromiseDataSize(t *testing.T) {
+	t.Parallel()
+	want := uintptr(32)
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		want = 48
+	}
+	if got := unsafe.Sizeof(promiseData{}); got != want {
+		t.Errorf("a promise's data takes %d bytes, want %d", got, want)
+	}
 }
