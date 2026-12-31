@@ -628,6 +628,9 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 		visitObj(re.collectionProtos[k])
 	}
 	visitObj(re.promiseCtor)
+	visitObj(re.promiseThenFn)
+	visitObj(re.promiseResolveFn)
+	visitObj(re.promiseSpecies)
 	visitObj(re.throwTypeErrorFn)
 	visitObj(re.hasInstanceFn)
 	visitObj(re.regexpExecFn)

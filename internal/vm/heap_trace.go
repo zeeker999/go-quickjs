@@ -183,7 +183,7 @@ func (e *combinatorElem) TracePayload(v *heap.Visitor) {
 
 // TracePayload traces what a Promise combinator's elements share.
 func (st *combinatorState) TracePayload(v *heap.Visitor) {
-	tracePromiseCap(v, st.cap)
+	tracePromiseCap(v, &st.cap)
 	for _, k := range st.keys[st.keysSeen.from(v, len(st.keys)):] {
 		v.VisitAtom(uint32(k))
 	}
