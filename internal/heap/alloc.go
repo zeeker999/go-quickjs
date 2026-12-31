@@ -80,7 +80,6 @@ type losEntry struct {
 	raw      []byte // full OS mapping on 32-bit
 	allocSz  uint64 // object's allocSize
 	spanSize uint64 // OS page-aligned span size
-	at       uint64 // what the heap had allocated before it
 }
 
 // Heap is one runtime's StickyImmix engine heap and collector.
@@ -158,6 +157,7 @@ type Heap struct {
 	lastMajorOfGos   uint64  // what of lastMajorInUse is on Go's heap
 	lookedOnGo       uint64  // onGo's when it last asked for a look at Go's figures, or the least since
 	keptOf           float32 // of what the heap grew by before that one, what lived over what died, 1 at most (noteDied)
+	youngWait        bool    // the mark is to come to the host's youngest values last (markYoung)
 	goLive           uint64  // what the last of Go's cycles AfterGoCycle was told of found live
 	goLiveLow        uint64  // the least one has since the last major collection, 0 before the first
 	exhausted        bool    // an allocation found no memory (spaceSpent)
@@ -959,7 +959,6 @@ func (h *Heap) makeBlock(ch *cageChunk) *blockMeta {
 
 func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.askIfDue(size)
-	h.noteCycle()
 	ref, mem, raw, err := h.cage.allocLOSSpan(size, zero)
 	if err != nil && (h.cage.finishAside() || h.cage.unfence(0)) {
 		ref, mem, raw, err = h.cage.allocLOSSpan(size, zero)
@@ -984,7 +983,6 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 		raw:      raw,
 		allocSz:  size,
 		spanSize: uint64(len(mem)),
-		at:       h.totalAllocated,
 	}
 	h.youngLOS = append(h.youngLOS, entry)
 	// LOS increments LargeObjectBytes (and allocSinceMinor for trigger),

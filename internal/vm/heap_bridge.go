@@ -263,6 +263,7 @@ func (r *Runtime) armGoGCCanary() {
 	// a tiny allocator block with an unrelated long-lived noscan object.
 	canary := new([4]uint64)
 	r.goGCCanary = weak.Make(canary)
+	r.heap.CycleSeen()
 }
 
 // PollGoGC frees the slots of what the host has dropped if Go's collector has

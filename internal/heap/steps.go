@@ -74,8 +74,10 @@ type stepMark struct {
 	starts []uint64 // where the objects reached begin (goStack.starts)
 
 	liveBytes, liveCount uint64
+	beforeYoung          uint64        // reached() as the host's youngest values were to come (markYoung)
+	onYoung              bool          // the lists have what those led to, and nothing after it
 	from, onGo           uint64        // inUse and onGo as it was opened
-	freed                uint64        // and how many of the host's values had been let go of
+	freedOld             uint64        // and how many of the host's older values had been let go of
 	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
 	goNear               bool          // or for one that is near (goCycleNear)
 	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
@@ -292,7 +294,7 @@ func (h *Heap) openMark() {
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
 	m.took, m.noOf, m.goLive = 0, -1, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
-	m.freed = h.hostRoots.freed
+	m.freedOld = h.hostRoots.freedOld
 	// Of what the heap has grown by since the last major collection half is
 	// thought to be alive.
 	last := h.lastInUse()
@@ -314,6 +316,7 @@ func (h *Heap) openMark() {
 	if h.OnMajorStart != nil {
 		h.OnMajorStart()
 	}
+	h.youngWait, m.onYoung = true, false
 	h.stepRoots()
 }
 
@@ -366,7 +369,7 @@ func (h *Heap) markRoots(v *Visitor) {
 		st.prepareAndTrace(v, true)
 	}
 	h.prepareAndTraceHandles(v, true)
-	h.traceHostRoots(v)
+	h.markHostRoots(v)
 	if h.TraceRoots != nil {
 		h.TraceRoots(v)
 	}
@@ -704,6 +707,7 @@ func (h *Heap) stepOn(most time.Duration) bool {
 		if m.marksLeft() {
 			return false
 		}
+		h.youngDone(m.reached())
 		if m.looking {
 			break
 		}
@@ -715,6 +719,17 @@ func (h *Heap) stepOn(most time.Duration) bool {
 		h.stepRoots()
 		m.round, m.before = took, m.spent
 		if test || h.stepNow()-start >= most {
+			return false
+		}
+	}
+	if h.youngWait {
+		// All that the script keeps is marked, but for what it makes meanwhile.
+		h.stepYoung()
+		if h.step(most - (h.stepNow() - start)); m.marksLeft() {
+			return false
+		}
+		h.youngDone(m.reached())
+		if test {
 			return false
 		}
 	}
@@ -762,6 +777,32 @@ func (h *Heap) stepOn(most time.Duration) bool {
 		return false
 	}
 	return true
+}
+
+// reached is what the open mark has come to, but for what was made since it was opened.
+func (m *stepMark) reached() uint64 { return m.liveBytes - min(m.liveBytes, m.grown) }
+
+// stepYoung puts the host's youngest values on the open mark's list.
+func (h *Heap) stepYoung() {
+	start := h.stepNow()
+	h.busy = true
+	h.steps.beforeYoung, h.steps.onYoung = h.steps.reached(), true
+	h.beginStep()
+	v := &Visitor{h: h, isMajor: true, stepping: true}
+	h.markYoung(v)
+	h.stepLoose(v)
+	h.endStep(v)
+	h.busy = false
+	h.steps.spent += h.stepNow() - start
+}
+
+// youngDone is that nothing is left on the open mark's list, with reached marked: what is
+// found from here on the script keeps, or its stack.
+func (h *Heap) youngDone(reached uint64) {
+	if m := &h.steps; m.onYoung {
+		m.onYoung = false
+		h.hostRoots.young = reached - min(reached, m.beforeYoung)
+	}
 }
 
 // stepStack puts what the goroutine's stack refers to on the open mark's list.

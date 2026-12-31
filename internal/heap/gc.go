@@ -2074,6 +2074,12 @@ func (h *Heap) nextRecordMark() {
 
 // markAll marks what the roots reach, and what v's lists have.
 func (h *Heap) markAll(v *Visitor) {
+	if !h.steps.on {
+		h.youngWait = true
+	} else if h.steps.onYoung {
+		h.drainWorklist(v)
+		h.youngDone(v.liveBytes - min(v.liveBytes, h.steps.grown))
+	}
 	h.markRoots(v)
 	h.drainWorklist(v)
 	h.scanGoStack(v)
@@ -2082,6 +2088,15 @@ func (h *Heap) markAll(v *Visitor) {
 
 	if len(h.ephemerons) > 0 {
 		h.processEphemerons(v, nil)
+	}
+	if h.youngWait {
+		before := v.liveBytes
+		h.markYoung(v)
+		h.drainWorklist(v)
+		if len(h.ephemerons) > 0 {
+			h.processEphemerons(v, nil)
+		}
+		h.hostRoots.young = v.liveBytes - before
 	}
 	if h.TraceLast != nil {
 		h.TraceLast(v, func() {

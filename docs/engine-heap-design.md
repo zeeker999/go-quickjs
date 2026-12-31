@@ -2982,16 +2982,26 @@ longer drives. Four things go by its cycles all the same, and package
   dropped, turn by turn, none. By the heap's own goal alone each collection
   found the values alive that Go had not found dead, and went by them for the
   next: a host that dropped arrays of 8 MB came to gigabytes
-  (`TestDroppedValuesDoNotPileUp`). What the large
-  objects allocated since that cycle began come to is not known to be kept: the
-  cycle found them alive whether the host has them or not (`largeSince`,
-  `TestDroppedInACycleIsNotKept`). Where the collection
-  [marks in steps](#marking-in-steps) the host goes on until the mark ends, and
-  another cycle may run meanwhile. What the mark had reached before is alive at
-  its end, though that cycle found it dropped, and so is what came since. So
-  what is known goes by the cycle that the mark was opened for, and where the
-  host was found to have dropped more while it was open, no large object is known
-  to be kept (`noteLook`, `TestDroppedWhileAMarkIsOpenIsNotKept`). So that Go is
+  (`TestDroppedValuesDoNotPileUp`). A cycle says
+  nothing of the values that the host was given after it began, and they are alive
+  to the collection that follows it whether the host has them or not. So each value has
+  a number, by the order they were given in, and a major collection marks from those the
+  cycle can tell of first, with all that a script reaches, and from the youngest last:
+  what these alone lead to is not known to be kept, large or small, and what they
+  share with the script or an older value is (`markYoung`, `TestDroppedInACycleIsNotKept`,
+  `TestYoungValuesAreNotKept`). A value that is given again, or whose slot is, is young
+  again (`TestSlotUsedAgainIsYoung`). Of a cycle that nobody asked for it is known when it
+  was seen, not when it began: what was given since the one before was seen counts as
+  young then, which is at most what two cycles have between them
+  (`TestYoungByACycleOfGosOwn`). Where the collection
+  [marks in steps](#marking-in-steps) the youngest are a round of their own, once all
+  else is marked, and what they lead to is marked in steps as well; a mark that is ended
+  at once reads them there (`TestHurriedMarkKeepsTheYoung`). The host goes on until the
+  mark ends, and another cycle may run meanwhile. What the mark had reached before is
+  alive at its end, though that cycle found it dropped. So what is known goes by the last
+  cycle that has told, and where the host was found to have dropped older values while the
+  mark was open, nothing the heap has grown by is known to be kept (`noteLook`,
+  `TestDroppedWhileAMarkIsOpenIsNotKept`). So that Go is
   told in time, a
   major collection is due as well once what the host may have dropped has come
   to three quarters of what a cycle is due at, `GOGC` percent of what is alive
