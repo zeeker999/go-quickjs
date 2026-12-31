@@ -6157,6 +6157,38 @@ on any of the five workloads in this comparison. For `schedule` alone
 (21 pairs of 300 jobs) the snapshot took 106.3 and 108.3 µs, one
 allocation and 289 bytes more, and the worker 991 and 994 µs.
 
+On the same Mac, 10,208 of 12,978 samples mapped to optimized code
+were in `schedule`. A keep between the load of `TaskControlBlock.run`
+and its call had hidden the protected method. Looking through the keep,
+reusing the word's register and pairing polymorphic guards with their
+loads reduced the whole function from 13,860 to 13,564 bytes on arm64
+and from 14,838 to 14,677 on amd64. The first loop compile went from
+14,088 to 13,664 and from 15,296 to 14,994 bytes respectively.
+
+In five fresh processes per mode, `bb578a8c2`, `4815d5cc2` and
+`7953e839f` scored 39,330, 42,225 and 44,152 synchronously and
+35,175, 42,048 and 44,025 in the background. Node 26.8.1 scored
+83,775. Between the last two builds, steady time over four placements
+fell 3.0% synchronously and 1.7% in the background (controls -0.2%
+and -0.6%). Richards in Are We Fast Yet took 1.1% less time and in
+Octane 2.1% less. The first run in eleven fresh processes took 2.9 ms
+synchronously and 3.6 ms in the background on both builds. Allocations
+went from 4,136 to 4,139 and 19,996 to 20,126 respectively, peak RSS
+from 41.7 to 41.5 and 50.0 to 50.2 MB. The arm64 benchmark binary
+grew by 16,432 bytes.
+
+With the sum for the interval sort carried in a register, the five
+Octane workloads spent 0.58 ms ordering intervals against 0.73 on
+`4815d5cc2`. Total compile time was 302.61 and 302.02 ms in seven
+pairs at the usual threshold, 282.46 and 272.49 ms over thresholds
+390 through 409. The latter took 27.25 and 27.28 MB and 55,614 and
+55,822 allocations. No phase took over 10% more time. The rounded
+times put zlib's encoding at the boundary. With six decimal places
+in the millisecond figures and 30 compiles apiece over the same
+thresholds it took 0.7% less. For `schedule` alone the snapshot took
+100.5 and 102.2 µs and the worker 939 and 940 µs, with the same 734
+and 892 allocations respectively.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
