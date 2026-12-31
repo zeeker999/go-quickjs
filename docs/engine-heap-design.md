@@ -2465,6 +2465,27 @@ holds it.
 | weak tables, caches of strings | nothing: asked at the end, and what they give out is on the stack |
 | an immortal object | never written: its page is read-only |
 
+**What a minor collection passes over**, as it frees none of that kind or none that is
+old, it does not tell the mark of either. So it passes over something only where the
+write into it tells the mark by itself, or where the last step reads it whole; a
+minor collection that visited all, only so that the mark is told, would cost what the
+passing over saves. These are all there are:
+
+| Passed over | What tells the mark |
+|---|---|
+| a realm's modules | the write (`addModule`): the realm is a record, and touched |
+| a realm's registries and templates, but the new ones | the minor collection visits the new, where the realm is current; a write into another realm touches it (`keepRegistry`), and so does leaving one (`popRealm`) |
+| what is not new in a payload's list | [above](#marking-in-steps): each entry was new to one minor collection |
+| handles' atoms and what is not new in the handles, in held lists, in the runtime's queues and tables; the modules a fetch has met; the keys `JSON.stringify` was asked for; the RegExps the runtime keeps; code that runs, was retired or is held to be given out (`jitState`) | they are roots, and the last step reads all of each. What is taken from one before that and put elsewhere, the holder there is told of |
+| the texts of keys, results of `RegExp.prototype.exec` that may be used again (`reuseTable`) | nothing: they are weak, and the last step's sweep asks of each, as no look ahead passes by a realm |
+| the layouts that caches name; what compiled code and its feedback name | the lists of what was filled since the mark was opened |
+| WebAssembly's objects | the last step walks them again (`WalksFrom`) |
+
+`rootcheck -barriers` knows the first two: a realm's field that not every collection
+visits is told of like any other record's, although the realm that is current is a
+root. `TestModulesDuringOpenMark` and `TestRegistryOfAnotherRealmsCallback` add to
+each while a mark is open that has been through the realm.
+
 **The end.** Once the lists are empty, the roots, the goroutine's stack and the
 ephemeron tables are read and followed, in steps again (`stepOn`), until that
 gives little: a stale word on the stack may lead to much. A card of an ephemeron

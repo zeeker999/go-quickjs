@@ -179,6 +179,17 @@ as it sets it. `rootcheck -barriers` does not see that kind, since no reference
 is written; only the look of `QJS_GC_VERIFY_MINOR` finds it, and only in a run
 that sets the flag.
 
+**What a minor collection leaves out because it frees none of that kind** -- a
+record, an atom, what is old -- **is left out only where no mark is open, or where
+the write tells the mark by itself.** Such a tracer asks `Visitor.PassesSeen` or
+`IsMajor`. What a minor collection visits of the runtime's roots it tells an open mark
+of, so that a write there needed no word for as long as each visited all: with the
+visit goes the word. A root's own list is read whole by the mark's last step, and needs
+none; a record's field, a realm's too, is not, once the mark has been at the record,
+and has its writer call the barrier. Each such place stands in
+[the design's table](engine-heap-design.md#marking-in-steps); a new one is added there,
+with a test that writes into it while a mark is open.
+
 **Nothing that may collect lies between the write and its barrier,** in whichever
 order they come. An allocation does not collect; a call of a function does, a
 built-in's too.
