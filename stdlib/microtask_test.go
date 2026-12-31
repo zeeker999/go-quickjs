@@ -190,6 +190,41 @@ func TestQueueMicrotaskThrows(t *testing.T) {
 	}
 }
 
+// TestStopEndsOneRun holds that a callback stopped by the context of Run, or by the memory
+// limit, ends that Run and not the next one.
+func TestStopEndsOneRun(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"queueMicrotask"} {
+		for _, stop := range []string{"the context", "the memory limit"} {
+			t.Run(how+"/"+stop, func(t *testing.T) {
+				t.Parallel()
+				rt, loop := microtaskLoop(t, quickjs.WithMemoryLimit(32<<20))
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if err := rt.Set("cancel", func() { cancel() }); err != nil {
+					t.Fatal(err)
+				}
+				body, want := `cancel(); for (;;);`, context.Canceled
+				if stop == "the memory limit" {
+					body, want = `const a = []; for (;;) a.push(new Array(1000).fill(a));`, quickjs.ErrMemoryLimit
+				}
+				if _, err := rt.Eval(`var later = false; setTimeout(() => ` + how + `(() => { ` + body + ` }), 0); setTimeout(() => { later = true }, 1); 0`); err != nil {
+					t.Fatal(err)
+				}
+				if err := loop.Run(ctx); !errors.Is(err, want) {
+					t.Fatalf("Run returned %v, want %v", err, want)
+				}
+				if err := loop.Run(context.Background()); err != nil {
+					t.Errorf("the next Run returned %v", err)
+				}
+				if v, err := rt.Eval(`later`); err != nil || !v.Bool() {
+					t.Errorf("the timer behind has not run in the next Run: %v, %v", v, err)
+				}
+			})
+		}
+	}
+}
+
 // TestQueueMicrotaskStops stops a long queue in its middle, and closes a runtime with one.
 // Each callback calls step, and the queue is run by the loop.
 func TestQueueMicrotaskStops(t *testing.T) {
