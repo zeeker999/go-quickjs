@@ -61,7 +61,12 @@ func (g *givingHost) trees(n int) (cells []*RootCell) {
 // look has the heap collected after a cycle that has told, at a stroke or in steps.
 func (g *givingHost) look() {
 	g.t.Helper()
-	g.h.CollectMinor() // which counts what small objects have in use
+	// It counts what small objects have in use, and may open a mark of itself, which has
+	// no step before the heap is told: one that is through the host's values by then has
+	// gone by what was known before.
+	g.h.steps.hold = true
+	g.h.CollectMinor()
+	g.h.steps.hold = false
 	if g.h.collectDropped(); g.h.steps.on != g.h.cfg.Steps.On {
 		g.t.Fatalf("a mark in steps is open: %v", g.h.steps.on)
 	}
