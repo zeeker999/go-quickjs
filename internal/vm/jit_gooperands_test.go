@@ -44,6 +44,13 @@ const goOperandsSetup = iterCallSetup + `
 			s += Math.max(...[i, 3]);
 		}
 		return s;
+	}
+	class Rooms { room(n) { const a = new Array(n); return a.length + (0 in a) } }
+	const rooms = new Rooms(), room = (n) => new Array(n).length;
+	function arrays(n) {
+		let s = 0;
+		for (let i = 0; i < n; i++) s += rooms.room(i) + room(i + 1) + rooms.room(70000 + i) + room(80000 + i);
+		return s;
 	}`
 
 // TestJITGoOperandsHeld holds a collection within each call of Go that an
@@ -58,7 +65,8 @@ func TestJITGoOperandsHeld(t *testing.T) {
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Poison: true}}})
 	want := newTestRuntime(t, Config{})
-	kinds, parts := map[uint64]int{}, map[uint64]int{}
+	kinds, parts, arrays := map[uint64]int{}, map[uint64]int{}, map[uint64]int{}
+	var array Value
 	work := func() {
 		for _, c := range r.jit.ssaCtxs {
 			st := jitGoCallState(c)
@@ -67,6 +75,14 @@ func TestJITGoOperandsHeld(t *testing.T) {
 			}
 			op := c.GoOp
 			held := jitGoArgsHeld(r, c)
+			if c.GoState == 0 && c.FrameMap == 0 && c != r.jit.ssaCtx {
+				// Its last call of Go is over: it has called another function
+				// natively, which makes this one.
+				if held != 0 {
+					t.Errorf("a call of Go %#x that is over: %d operands held", op, held)
+				}
+				continue
+			}
 			if op&abi.GoOpWindow != 0 {
 				if held != 0 {
 					t.Errorf("a call of Go %#x with its operands in its window: %d held of GoArgs", op, held)
@@ -81,6 +97,11 @@ func TestJITGoOperandsHeld(t *testing.T) {
 				parts[op>>abi.GoOpIndexShift]++
 			}
 			was := c.GoArgs
+			if op>>abi.GoOpKindShift&0xff == abi.GoCallNew && held == 2 {
+				if n := was[1].Num; was[0].Num == uint64(array) && (n == uint64(Int(70001)) || n == uint64(Int(80001))) {
+					arrays[n]++
+				}
+			}
 			for i := range held {
 				if was[i].Num == jitSpentArg {
 					t.Fatalf("a call of Go %#x: operand %d of %d is not written", op, i, held)
@@ -99,11 +120,15 @@ func TestJITGoOperandsHeld(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var err error
+	if array, err = r.Run(compileForTest(t, `Array`)); err != nil {
+		t.Fatal(err)
+	}
 	r.jitTest.goCallWork = work
 	r.jitTest.jitStubWorks()
 	r.jit.jitSetEncoding()
 	for range 6 {
-		for _, src := range []string{`kinds(12)`, `starts(12)`, `breaks(12)`, `pats(12)`, `rests(12)`, `throwsIn(12)`, `mixed(22)`, `bad(40)`} {
+		for _, src := range []string{`kinds(12)`, `starts(12)`, `breaks(12)`, `pats(12)`, `rests(12)`, `throwsIn(12)`, `mixed(22)`, `bad(40)`, `arrays(12)`} {
 			src = "''+" + src
 			wv, werr := want.Run(compileForTest(t, src))
 			gv, gerr := r.Run(compileForTest(t, src))
@@ -115,7 +140,12 @@ func TestJITGoOperandsHeld(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("kinds %v, an iterator's parts %v", kinds, parts)
+	t.Logf("kinds %v, an iterator's parts %v, arrays past their pool's room %d", kinds, parts, arrays)
+	if len(arrays) != 2 {
+		// Made in a method and in a function; their word is made where the
+		// array is, not by the call's instruction.
+		countErrorf(t, "arrays past their pool's room made by calls of Go in %d functions, want 2", len(arrays))
+	}
 	for kind := range uint64(abi.GoCallIter + 1) {
 		// A typeof, and an operation by its opcode, none of these programs has.
 		if kinds[kind] == 0 && kind != abi.GoCallTypeOf && kind != abi.GoCallOp {
