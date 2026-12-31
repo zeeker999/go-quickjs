@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -718,6 +719,22 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	err = errors.Join(rerr, <-done)
 	r.wall, r.cpu, r.procs = time.Since(start), u.cpu, procs
 	inSpent(results, b.spent)
+	if o.budget != 0 && code == 0 && err == nil {
+		s := share{parallel: 2, cpus: 2, memory: b.limit("", procs)}
+		err = byItself(results, times, b.spent, b.parallel, o.times, stdout, func(name string) (float64, error) {
+			t := batch{names: []string{name}}
+			var events bytes.Buffer
+			ps, err := b.run(t, s, &events)
+			if err != nil {
+				return 0, err
+			}
+			if ps.ExitCode() != 0 {
+				report{verbose: true}.relay(&events, stdout)
+				return 0, fmt.Errorf("%s passed, and failed as it was run once more, by itself, for its seconds: %s; to repeat it:\n\t%s", name, ps, b.repeat(t, s))
+			}
+			return (ps.UserTime() + ps.SystemTime()).Seconds(), nil
+		})
+	}
 	verdict := "ok  "
 	wrong := notRun(names, results)
 	if o.budget != 0 && code == 0 && err == nil && wrong == nil {

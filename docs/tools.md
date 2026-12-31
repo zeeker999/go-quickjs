@@ -1126,7 +1126,10 @@ one of its runtimes still has a part of that stress; another in
 `-budget S` keeps the tests from growing unseen: a run that passed fails
 where a test took over three times its seconds in the file and 15 more, one
 that is not in the file over 30, or all of them together over S seconds of
-CPU, each limit in the file's seconds, whatever the machine. It names the
+CPU, each limit in the file's seconds, whatever the machine. A test that is not
+in the file ran beside others in one process, where only the clock is its own:
+one that took over 24 seconds by it is run once more by itself and judged by the
+CPU that takes, and the run says so of one that comes near its 30. It names the
 tests. Have the test find what it finds in less or, where the time is worth
 it, write its new seconds on its line in the file, a line for a new test, or
 raise the lane's budget in `.github/workflows/ci.yml`, and say why in the
