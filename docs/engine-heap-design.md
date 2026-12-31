@@ -3653,30 +3653,35 @@ What no run finds, a check of the code may:
 
 **What a host drops faster than Go's cycles come.** Memory that a host has dropped is let
 go of by Go's collector and this heap's in turn, and stays as long as that takes. Two cases
-have a higher peak than the engine had while its objects lay on Go's heap. Both were measured on an
-AMD Ryzen Threadripper PRO 9985WX with other work on it, beside goroutines that never wait,
-and every run is listed; the figures are the process's peak in MB.
+have a higher peak than the engine had while its objects lay on Go's heap. Both were
+measured on an AMD Ryzen Threadripper PRO 9985WX (128 threads) with other work on it,
+beside goroutines that never wait, the two builds run in turn. Every run is listed; the
+figures are the process's peak in MB, and the load is the machine's average as a run began.
+What waits for a cycle grows with the rate at which the host drops, and a script that does
+so as fast as it can does it at the rate the machine gives it: figures of two days do not
+compare.
 
 *Buffers at a high rate.* A script calls a host function that makes a buffer of 64 KB, has
 its bytes by `Bytes()`, reads and writes one, and drops it, so many times a second. Two
 busy goroutines, 5 runs of 4 seconds:
 
-| | a second | on Go's heap | now |
-|---|---|---|---|
-| 1 processor | 500 | 21, 21, 21, 21, 21 | 20, 20, 21, 21, 20 |
-| | 2,000 | 23, 23, 23, 23, 24 | 33, 31, 31, 33, 31 |
-| | 10,000 | 28, 26, 28, 28, 26 | 104, 95, 80, 89, 89 |
-| | 2,000, `GOMEMLIMIT=200MiB` | 25, 24, 23, 22, 25 | 31, 31, 33, 34, 33 |
-| 4 processors | 500 | 21, 21, 21, 21, 21 | 25, 23, 24, 23, 24 |
-| | 2,000 | 21, 22, 21, 22, 22 | 28, 26, 25, 24, 25 |
-| | 10,000 | 36, 37, 36, 32, 33 | 62, 59, 50, 48, 46 |
-| | 2,000, `GOMEMLIMIT=200MiB` | 22, 22, 21, 23, 21 | 26, 24, 25, 24, 25 |
+| | a second | on Go's heap | now | load |
+|---|---|---|---|---|
+| 1 processor | 500 | 21, 21, 21, 21, 20 | 24, 22, 21, 23, 22 | 29 to 35 |
+| | 2,000 | 25, 22, 23, 22, 24 | 33, 35, 33, 33, 34 | 29 to 35 |
+| | 10,000 | 26, 25, 26, 26, 25 | 102, 92, 98, 107, 102 | 29 to 35 |
+| | 2,000, `GOMEMLIMIT=200MiB` | 22, 22, 22, 21, 24 | 37, 32, 34, 32, 34 | 29 to 34 |
+| 4 processors | 500 | 20, 19, 19, 20, 20 | 23, 21, 21, 22, 21 | 30 to 34 |
+| | 2,000 | 21, 21, 21, 21, 21 | 21, 20, 21, 21, 22 | 29 to 36 |
+| | 10,000 | 22, 23, 26, 29, 23 | 25, 26, 26, 32, 24 | 29 to 35 |
+| | 2,000, `GOMEMLIMIT=200MiB` | 21, 21, 21, 21, 21 | 22, 21, 23, 20, 22 | 28 to 35 |
 
-The rate was held in all of them. The cause: the bytes come free only after three of Go's
-cycles. The one under way as a buffer is dropped says nothing of it; the next finds the
-host's handle dead, but has the bytes alive, for the buffer's object holds them; that dies
-in the collection of this heap that follows, and the third frees them. On Go's heap one
-cycle finds handle, object and bytes dead at once.
+The rate was held in all of them, to 1.5%. With four processors the two are nearly
+level: what is open is a processor that others take. The cause: the bytes come free only
+after three of Go's cycles. The one under way as a buffer is dropped says nothing of it;
+the next finds the host's handle dead, but has the bytes alive, for the buffer's object
+holds them; that dies in the collection of this heap that follows, and the third frees
+them. On Go's heap one cycle finds handle, object and bytes dead at once.
 
 The way: the host's handle holds the bytes, and the engine's object has them weakly while
 nothing but the handle keeps it, so that the cycle that finds the handle dead frees them,
@@ -3688,13 +3693,13 @@ that is not known, the cause above is not known to be the whole of it.
 function that is given an array of 8,000 pairs of objects and drops it, as often as it can.
 One processor, 5 runs of 2 seconds:
 
-| busy goroutines | on Go's heap | now | trees a second: on Go's heap | now |
-|---|---|---|---|---|
-| 2 | 28, 27, 27, 28, 27 | 60, 74, 73, 75, 69 | 210 to 223 | 362 to 422 |
-| 4 | 27, 26, 28, 27, 28 | 80, 79, 124, 70, 85 | 120 to 134 | 184 to 221 |
+| busy goroutines | on Go's heap | now | trees a second: on Go's heap | now | load |
+|---|---|---|---|---|---|
+| 2 | 28, 28, 28, 28, 28 | 115, 117, 119, 118, 127 | 435 to 451 | 738 to 828 | 29 to 30 |
+| 4 | 27, 28, 28, 27, 27 | 118, 109, 109, 118, 121 | 261 to 275 | 432 to 505 | 29 to 30 |
 
 A cycle of Go's takes as many turns of the scheduler as its marking needs, each behind all
-who are busy, some 60 ms in all. The trees dropped meanwhile stay, and the script makes 1.7
+who are busy, some 60 ms in all. The trees dropped meanwhile stay, and the script makes 1.8
 times as many here in that time.
 
 ---
