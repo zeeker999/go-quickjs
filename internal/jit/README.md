@@ -5464,6 +5464,14 @@ window -> registers | scratch | operands, loops' slots and inlined frames, homes
        -> the stack's top: where Go, and a callee JITIn runs, place what they run
 ```
 
+Where only inlined frames use the slots up to `valuesEnd`
+(`jitRegEntry.inlineOnly`), a native call made outside any of them
+(`CallState.InlineN` zero) has no values there. The stack walk skips
+these slots and clears stale references on collection. A call inside
+an inlined frame keeps them for the frame Go may have made. Calls of Go
+and code with operands, built-in loop slots or object homes keep the
+whole range.
+
 **The register snapshot.** A call of Go from inside an operation's code --
 a slow path's, a poll's, a native call's way to Go -- goes through the
 code's shared routine (mir's `savingCall`), which saves the code's

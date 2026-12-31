@@ -160,6 +160,10 @@ type jitRegEntry struct {
 	loopMean    int
 	callsNative bool
 	loopCalls   bool
+	// inlineOnly says the value slots past the scratch slots are for
+	// inlined frames alone. A native call made outside one has nothing
+	// there for the collector (walkActiveStack).
+	inlineOnly bool
 	// unentered are the register pcs of the loops' headers the code has
 	// no entry at (ssa.Func's Unentered): every header of a function's
 	// code, every other one of code for on-stack replacement -- top-level
@@ -1198,6 +1202,7 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	// inlined frames native calls are made from, and its native calls'
 	// records' two slots, as the code lays them (mir's Code.FramePast).
 	e.frame = mc.FramePast
+	e.inlineOnly = f.StackSize == 0 && !f.Loops && f.HomesEnd == 0
 	// Of those, the slots that hold values (jitRegMadeIn).
 	if f.HomesEnd != 0 {
 		e.values = f.HomesEnd - p.Locals
@@ -1315,6 +1320,7 @@ func (e *jitRegEntry) frameEnd() int { return e.frame }
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
 	e.scratch, e.keeps, e.frame, e.values = x.scratch, x.keeps, x.frame, x.values
+	e.inlineOnly = x.inlineOnly
 	e.keepBase, e.snapshot = x.keepBase, x.snapshot
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops

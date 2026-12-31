@@ -1723,14 +1723,15 @@ func trailingZeros32(x uint32) int {
 // jitStackRegion describes one active JIT level's pastStack region on r.stack
 // for precise GC stack scanning in traceActiveStack.
 type jitStackRegion struct {
-	ri        int
-	end       int
-	snapEnd   int
-	fr        *abi.ExitFrame
-	sp        *abi.SafepointMap
-	snapState *abi.GoCallState
-	recRefs   int
-	self      uint32
+	ri         int
+	end        int
+	snapEnd    int
+	fr         *abi.ExitFrame
+	sp         *abi.SafepointMap
+	snapState  *abi.GoCallState
+	recRefs    int
+	self       uint32
+	deadValues bool
 }
 
 // traceActiveStack replaces conservative [0, top) ValueStack scanning when the
@@ -1792,7 +1793,7 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 			s.stackRegions = regions[:0]
 		}
 	}()
-	addRegion := func(region uintptr, e *jitRegEntry, sp *abi.SafepointMap, recRefs int, snapSt *abi.GoCallState) {
+	addRegion := func(region uintptr, e *jitRegEntry, sp *abi.SafepointMap, recRefs int, snapSt *abi.GoCallState, direct bool) {
 		if e == nil || e.code == nil {
 			return
 		}
@@ -1819,14 +1820,15 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 			recRefs = int(fr.RecRefs)
 		}
 		regions = append(regions, jitStackRegion{
-			ri:        ri,
-			end:       end,
-			snapEnd:   snapEnd,
-			fr:        fr,
-			sp:        sp,
-			snapState: snapSt,
-			recRefs:   recRefs,
-			self:      e.self,
+			ri:         ri,
+			end:        end,
+			snapEnd:    snapEnd,
+			fr:         fr,
+			sp:         sp,
+			snapState:  snapSt,
+			recRefs:    recRefs,
+			self:       e.self,
+			deadValues: direct && e.inlineOnly,
 		})
 	}
 
@@ -1848,7 +1850,7 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 				} else {
 					st = (*abi.GoCallState)(nativePtr(&c.GoState))
 				}
-				addRegion(l.region, l.e, st.Safepoint, -1, snapSt)
+				addRegion(l.region, l.e, st.Safepoint, -1, snapSt, false)
 			}
 		}
 		at, begins := t.at, false
@@ -1867,14 +1869,14 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 				return true
 			}
 			if w.st != nil {
-				addRegion(w.stack, w.e, w.st.Safepoint, int(w.st.RecRefs), nil)
+				addRegion(w.stack, w.e, w.st.Safepoint, int(w.st.RecRefs), nil, w.st.InlineN == 0)
 			}
 			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 		}
 	})
 
 	r.jitWaiting(func(l jitScanLevel, st *abi.CallState) {
-		addRegion(l.region, l.e, st.Safepoint, int(st.RecRefs), nil)
+		addRegion(l.region, l.e, st.Safepoint, int(st.RecRefs), nil, st.InlineN == 0)
 	})
 
 	if len(regions) == 0 {
@@ -1951,7 +1953,14 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 		//    inlined callee's frame there while the code waits for a call
 		//    made from it, and script reads it: its arguments, its receiver,
 		//    a stack trace.
-		visitRange(ri, min(ri+int(fr.ValuesEnd), end))
+		// A call outside an inlined frame leaves its slots unwritten.
+		// Tracing what an earlier frame left there can keep a removed
+		// tree node and everything it ever comes to reach.
+		if reg.deadValues {
+			clearDeadRefs(ri, min(ri+int(fr.ValuesEnd), end))
+		} else {
+			visitRange(ri, min(ri+int(fr.ValuesEnd), end))
+		}
 		// 3. RegHomes: [ValuesEnd, SpillBase).
 		visitRange(ri+int(fr.ValuesEnd), min(ri+int(fr.SpillBase), end))
 		// 4. Spills: [SpillBase, KeepBase), those its call's map names and no
