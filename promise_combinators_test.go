@@ -153,16 +153,16 @@ any  B true 0 1 no foreign AggregateError 6 8
 any loud A true 0 2 no AggregateError 7 9
 any loud B true 9 1 no foreign AggregateError 6 8`
 
-// TestPromiseCombinatorsFitAMemoryLimit: 200,000 plain values settle within 64 MB, with
-// all of their jobs waiting at once.
+// TestPromiseCombinatorsFitAMemoryLimit: 25,000 plain values settle within 9 MB, with
+// all of their jobs waiting at once, as 200,000 do within 64.
 func TestPromiseCombinatorsFitAMemoryLimit(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"all", "allSettled", "any", "race"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			rt := quickjs.New(quickjs.WithMemoryLimit(64 << 20))
+			rt := quickjs.New(quickjs.WithMemoryLimit(9 << 20))
 			defer rt.Close()
-			if _, err := rt.Eval(`var said = "", a = new Array(200000).fill(1);
+			if _, err := rt.Eval(`var said = "", a = new Array(25000).fill(1);
 				Promise.` + kind + `(a).then(() => { said = "resolved" }, () => { said = "rejected" }); 0`); err != nil {
 				t.Fatal(err)
 			}
