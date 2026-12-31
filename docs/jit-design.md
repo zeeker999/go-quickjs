@@ -6314,9 +6314,85 @@ and 50.0 to 50.2 MB. The five Octane compile workloads took 270.19
 and 268.95 ms in seven pairs, 272.19 and 273.98 ms over thresholds
 390 through 409. In the latter the largest phase increase was 3.1%
 building Typescript. Median heap use went from 27.19 to 27.32 MB
-and allocations from 55,743 to 56,188. For `schedule` the background
-snapshot took 96 and 97 µs and the worker 906 and 920 µs. Snapshot
-allocations stayed at 734 and the worker's rose from 892 to 909.
+and allocations from 55,743 to 56,188.
+
+**The cost of compiling the scheduler.** Replaying one snapshot in
+a benchmark skips deriving the answers after the first iteration
+and appends their effects again. The shape table alone accounted
+for 82% of allocated bytes in one such profile. Earlier worker
+timings here used that loop. `BenchmarkJITBackgroundCompile` now
+gathers a fresh snapshot outside each timed iteration and leaves
+the test runtime's allocation, spill and budget checks off.
+
+With that correction on all three builds, 17 processes per build,
+300 compiles each on one CPU, gave these medians for `schedule`.
+The worker now boxes the answers only for a test listening for
+them, shares the source of a walk's answers across its instructions
+and reuses the call's records when emitting its fallback. Both
+backends fill the fresh call states without clearing them again.
+
+| Work per compile | Before (`ab7109c8d`) | Five changes | With compiler changes (`b0fd9bc22`) |
+| --- | ---: | ---: | ---: |
+| Snapshot, µs | 109 | 111 | 110 |
+| Snapshot, allocations | 734 | 734 | 706 |
+| Worker, µs | 706 | 712 | 667 |
+| Worker, bytes | 221,651 | 222,443 | 148,411 |
+| Worker, allocations | 1,949 | 1,956 | 518 |
+
+The five Octane workloads, compiled with live feedback, took 291.02
+and 292.85 ms in seven pairs at the base and final builds. Over
+thresholds 390 through 409 they took 273.97 and 275.77 ms, 27.28
+and 27.35 MB, 55,882 and 56,153 allocations. The largest phase
+increase was 6.3% for Mandreel's saves. In eleven fresh processes
+Richards' first use took 2.9 and 2.8 ms synchronously and 3.8 ms on
+both builds in the background. Allocations went from 4,146 to 4,127
+and 19,881 to 13,872, peak RSS from 41.7 to 41.7 MB and 50.2 to
+50.6 MB. The arm64 binary grew 352 bytes and the Linux/amd64 one
+shrank 1,169 bytes.
+
+**All eight V8 tests.** Changes against `ab7109c8d` on the same Mac.
+Scores are the medians of five fresh runs of the complete v7 harness.
+Steady times are from four placements in parallel, three rounds.
+The last column gives the change in time to compile with live
+feedback (`-jitcompile 12`, 20 fixed runs, 13 pairs). A higher score
+and a lower time are better.
+
+| Benchmark | Score, sync | Score, background | Time, sync | Time, background | Compile time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Richards | +10.5% | +9.5% | −8.1% | −7.1% | 0.0% |
+| DeltaBlue | +0.4% | +0.2% | −0.3% | −0.4% | +11.4% |
+| Crypto | +0.2% | +0.5% | −0.4% | −0.6% | −0.9% |
+| RayTrace | 0.0% | +0.8% | −0.2% | 0.0% | +1.2% |
+| EarleyBoyer | −0.5% | +0.1% | −0.2% | +0.2% | 0.0% |
+| RegExp | −0.7% | −0.1% | −0.7% | +0.3% | +0.3% |
+| Splay | −2.1% | −9.1% | −3.8% | +2.6% | 0.0% |
+| NavierStokes | −0.4% | +0.1% | −0.2% | +0.1% | +1.0% |
+
+The median composite went from 45,009 to 45,108 synchronously and
+45,321 to 45,409 in the background. The sum of steady times fell
+0.7% and 0.2%. Compile time went from 27.75 to 28.10 ms.
+
+DeltaBlue following Richards compiled 37 functions at the median
+before and 38 after. The extra compile enters the loop in
+`Planner.prototype.removePropagateFrom` before the compile for entry
+at the call. Without repeating compiles, 3 of 12 base processes and
+12 of 12 final ones made that extra compile. The change in work is
+real at that setting. Over thresholds 390 through 409 the builds
+made 745 and 746 compiles in all. Alone, DeltaBlue made the same 37
+compiles on each side in all 35 pairs and took 4.69 and 4.70 ms.
+
+Splay in the full suite scored 28,563 and 27,969 synchronously and
+29,972 and 27,234 in the background. Its background score on the
+base ranged from 24,138 to 34,479. Alone in twelve processes a build
+it scored 29,011 and 29,017 in the background. Over 2,200 fixed runs
+per process, four placements and five rounds, one build at a time,
+steady time rose 2.2% synchronously and fell 0.2% in the background.
+
+Median peak RSS for the full score run went from 711 to 1,461 MB
+synchronously and 1,543 to 1,403 MB in the background. The synchronous
+increase did not repeat on a fixed amount of Splay alone. At 6,500
+runs in each of seven processes per build, the medians were 1,129
+and 1,120 MB and elapsed time was 1,779 and 1,790 ms.
 
 #### First runs
 
