@@ -1133,7 +1133,9 @@ CPU that takes, and the run says so of one that comes near its 30. It names the
 tests. Have the test find what it finds in less or, where the time is worth
 it, write its new seconds on its line in the file, a line for a new test, or
 raise the lane's budget in `.github/workflows/ci.yml`, and say why in the
-commit.
+commit. Give a test that comes to take much less its new seconds too: the tests
+with a line say how many of its own the machine takes for one of the file's, so
+that a line left as it was makes the whole run look longer.
 
 With `TESTSLOW_EVENTS` set to a directory it writes there, a file a run,
 which tests ran and which skipped, and what those said. CI's jobs that run
