@@ -1097,7 +1097,8 @@ Most of these tests are serial, for something that is the process's: the
 collector's percent, a hook, a count. In one process they leave most of a
 machine's CPUs idle; in processes of their own they run at once. A test
 that takes long has a line in `.github/vm-stress-times.txt`, its seconds,
-which gives it a process, begun early. Two kinds of tests must have one,
+which gives it a process, begun early; the tests without one run a few to a
+process, spread over the run. Two kinds of tests must have one,
 with a third word: `alone`, for a test that reads time against a deadline
 or sets `GOMAXPROCS` (`TestClockTestsRunAlone` finds one that is missing),
 and `big`, for one of gigabytes: it has half of `-memory`, where another's
