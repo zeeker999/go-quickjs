@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"sync/atomic"
 	"testing"
@@ -354,6 +355,132 @@ func TestFoundAsksForACycle(t *testing.T) {
 		if n := cycles() - start; n != c.want {
 			t.Errorf("%s: %d cycles by now, want %d", c.what, n, c.want)
 		}
+	}
+}
+
+// TestFoundWhileACycleRuns: what a heap finds alive once a cycle that was asked for has
+// begun is none that cycle speaks of, so that one more follows -- one, however often it was
+// due -- though nobody tells or asks for anything more. Where the heap is the first to see
+// that the cycle has ended, by what it finds, that counts for the next as well. With no
+// value given to the host since, there is none.
+func TestFoundWhileACycleRuns(t *testing.T) {
+	// Serial: Go's collections
+	s := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
+	metrics.Read(s)
+	if s[0].Value.Uint64() == math.MaxUint64 {
+		t.Skip("Go's collector is off")
+	}
+	cycles := func() uint64 {
+		for Collecting() {
+			time.Sleep(time.Millisecond)
+		}
+		metrics.Read(s)
+		return s[1].Value.Uint64()
+	}
+	for _, c := range []struct {
+		name  string
+		given uint64 // since the cycle began
+		after bool   // found once it has ended, and not while it runs
+		want  uint64
+	}{
+		{"while it runs", 9, false, 2},
+		{"while it runs, with nothing given", 0, false, 1},
+		{"after it", 9, true, 2},
+		{"after it, with nothing given", 0, true, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: Go's collections
+			runtime.GC()
+			cycles()
+			metrics.Read(s)
+			enough := (s[2].Value.Uint64()*s[0].Value.Uint64()/100 + goMinHeap) * 4
+			h := NewHeap()
+			defer h.Close()
+			h.Found(0, 0, 1)
+			start := cycles()
+			under, found := make(chan struct{}), make(chan struct{})
+			if !Collect(func() {
+				close(under)
+				<-found
+				runtime.GC()
+			}, nil) {
+				t.Fatal("a cycle is under way")
+			}
+			<-under
+			find := func() {
+				for range 3 {
+					h.Found(enough, enough, 1+c.given)
+				}
+			}
+			if !c.after {
+				find()
+			}
+			close(found)
+			if n := cycles() - start; c.after && n != 1 {
+				t.Fatalf("%d cycles before anything was found, want 1", n)
+			}
+			if c.after {
+				find()
+			}
+			if n := cycles() - start; n != c.want {
+				t.Errorf("%d cycles, want %d", n, c.want)
+			}
+		})
+	}
+}
+
+// TestCyclesRestNearTheLimit: near the limit the host has set, where one is due at each
+// look, the end of a cycle asks for no other before as long has passed as it took, and nor
+// do the looks that follow, what a heap found alive while it ran being among it.
+func TestCyclesRestNearTheLimit(t *testing.T) {
+	// Serial: Go's collections, and its memory limit
+	const limit = 1 << 40
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
+	runtime.GC()
+	for Collecting() {
+		time.Sleep(time.Millisecond)
+	}
+	h := NewHeap()
+	defer h.Close()
+	kept, grown := uint64(limit/16*14), uint64(limit/16*2)
+	h.Holds(limit)
+	h.Found(kept, kept, 1)
+	for Collecting() { // the first look near the limit may have asked for one
+		time.Sleep(time.Millisecond)
+	}
+	const took = 200 * time.Millisecond
+	under := make(chan struct{})
+	for !Collect(func() {
+		close(under)
+		runtime.GC()
+		time.Sleep(took)
+	}, nil) {
+		runtime.Gosched()
+	}
+	<-under
+	begun := Begun() // with it
+	find := func() {
+		if !h.Look(0, 0, true) {
+			t.Fatal("the process is not near its limit")
+		}
+		h.Found(kept+grown, kept+grown, 9)
+	}
+	find()
+	for Collecting() {
+		time.Sleep(time.Millisecond)
+	}
+	ended := time.Now()
+	looks := 0
+	for Begun() == begun {
+		find()
+		looks++
+		time.Sleep(time.Millisecond)
+		if time.Since(ended) > 20*time.Second {
+			t.Fatal("no cycle is asked for once that one is long over")
+		}
+	}
+	if rest := time.Since(ended); rest < took*3/4 {
+		t.Errorf("the next cycle began %v after one that took %v, and %d looks", rest, took, looks)
 	}
 }
 

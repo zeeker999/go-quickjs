@@ -116,6 +116,7 @@ type pacer struct {
 	told    uint64 // more of what has died, told since the last look
 	late    uint64 // what of dropped was told while a cycle asked for had not marked
 	marking bool   // one that was asked for has not
+	waits   bool   // one was due as another was under way (ended)
 	back    bool   // what has died was a runtime's that is to be left unused (GivenBack)
 	soon    bool   // Go's next cycle is near (Soon)
 	ask     bool   // a cycle is over since the heaps were last asked who was dropped (dead)
@@ -157,7 +158,10 @@ type Heap struct {
 	// cycle, and how many values its host had been given then, and by that cycle (Found).
 	alive, least    uint64
 	given, givenYet uint64
-	gone            bool
+	kept            uint64 // what Found was just told is kept, else math.MaxUint64
+	// What alive and given were as the last cycle asked for began.
+	aliveThen, givenThen uint64
+	gone                 bool
 
 	dead func() bool // Go's collector has found the runtime dropped (EndsWith)
 	end  func() bool // gives a part of its memory back, and reports whether there is more
@@ -167,7 +171,7 @@ type Heap struct {
 // which the heap's end calls, or a cleanup once Go has found the heap dead: it
 // refers to nothing of the heap's.
 func NewHeap() *Heap {
-	h := new(Heap)
+	h := &Heap{kept: math.MaxUint64}
 	pace.mu.Lock()
 	h.at = len(pace.heaps)
 	pace.heaps = append(pace.heaps, h)
@@ -265,10 +269,11 @@ func (h *Heap) Held() uint64 { return h.holds.Load() }
 // host has been given, all told: what has come to be alive since Go's last cycle may
 // be alive by those alone, which the host may have dropped, and is garbage only once
 // Go has found that. So it counts as grown, whether the host's call is over or not.
+// kept is what of it is known not to be so, by the last cycle that has told.
 // What h holds would say less: it has the garbage in it that h frees by itself.
 func (h *Heap) Found(alive, kept, given uint64) {
 	pace.mu.Lock()
-	h.alive, h.least, h.given = alive, min(h.least, kept), given
+	h.alive, h.kept, h.given = alive, kept, given
 	h.settle()
 }
 
@@ -497,6 +502,9 @@ func (h *Heap) settle() bool {
 	pace.ask = pace.ask || g.cycles != pace.cycles
 	// A weak pointer read while Go marks keeps what it names for another cycle.
 	asks := pace.ask && (Marks == nil || !Marks())
+	// The cycle that has ended is the one that was asked for. When one of Go's own began
+	// is not known: it is taken to have begun just now.
+	known := g.cycles == asked.Load()+1
 	if asks {
 		pace.ask = false
 	}
@@ -510,7 +518,11 @@ func (h *Heap) settle() bool {
 		n := o.holds.Load()
 		if g.cycles != pace.cycles {
 			o.then, o.least, o.givenYet = n, o.alive, o.given
+			if known {
+				o.least, o.givenYet = o.aliveThen, o.givenThen
+			}
 		}
+		o.least, o.kept = min(o.least, o.kept), math.MaxUint64
 		held, grown := min(n, o.then), uint64(0)
 		if n > o.then && o != h && !o.busy.Load() {
 			grown = n - o.then
@@ -537,6 +549,7 @@ func (h *Heap) settle() bool {
 			began = second(gc)
 		}
 	}
+	pace.waits = due && began == nil
 	if began != nil {
 		pace.dropped, pace.late, pace.back = 0, 0, false
 	}
@@ -669,6 +682,7 @@ func start(gc, done func()) <-chan struct{} {
 	began := make(chan struct{})
 	go func() {
 		defer ended()
+		begins()
 		close(began)
 		start := spanclock.Now()
 		begun.Add(1)
@@ -683,12 +697,25 @@ func start(gc, done func()) <-chan struct{} {
 	return began
 }
 
+// begins notes what the heaps have told of as a cycle that was asked for begins. It says
+// nothing of what they find alive from here on, though that is told before anyone has
+// seen that it ended.
+func begins() {
+	pace.mu.Lock()
+	for _, o := range pace.heaps {
+		o.aliveThen, o.givenThen = o.alive, o.given
+	}
+	pace.mu.Unlock()
+}
+
 // ended has a cycle that was asked for be over, and looks whether what was told to
-// have died before it had marked is due the next (Dropped).
+// have died before it had marked is due the next (Dropped), and what a heap has found
+// alive since it began (Found): that one was due then too, and nobody else may come to
+// ask for it.
 func ended() {
 	collecting.Add(-1)
 	pace.mu.Lock()
-	if pace.late == 0 {
+	if pace.late == 0 && !pace.waits {
 		pace.mu.Unlock()
 		return
 	}

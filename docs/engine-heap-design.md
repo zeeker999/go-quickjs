@@ -2956,7 +2956,11 @@ longer drives. Four things go by its cycles all the same, and package
   for. A heap counts only where a cycle might free it: not the one that is
   growing, nor another that has grown in a host's call that is not over. One
   that is kept counts for its growth once
-  (`TestDroppedRuntimesOfALargeHost`). On one CPU the goroutine whose heap
+  (`TestDroppedRuntimesOfALargeHost`). What a heap finds alive once a cycle has
+  begun, by values its host was given, counts for the next one, which is asked for as
+  that one ends if it is due by then (`TestFoundWhileACycleRuns`); near a memory limit,
+  where one is due at each look, not before as long has passed as it took
+  (`TestCyclesRestNearTheLimit`). On one CPU the goroutine whose heap
   grows makes way for the cycle as it asks, by waiting for the goroutine it is
   on to say that it runs, so that it goes on next and not behind all others
   that want the CPU. Whoever looks first once a cycle is over asks for each heap
