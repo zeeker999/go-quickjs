@@ -190,11 +190,81 @@ func TestQueueMicrotaskThrows(t *testing.T) {
 	}
 }
 
+// TestNextTickThrows holds that what a process.nextTick callback throws is where a
+// queueMicrotask callback's is: the loop's Run returns the first, once the rest of the
+// queue has run. Without a loop each goes to OnUncaughtException, as what the engine's own
+// queueMicrotask throws does.
+func TestNextTickThrows(t *testing.T) {
+	t.Parallel()
+	const src = `log = []; process.nextTick(function thrower(a) { log.push(a); throw new RangeError("first") }, "a");
+		process.nextTick(() => { throw 42 }); queueMicrotask(() => { throw new Error("third") }); Promise.resolve().then(() => log.push("b"));
+		process.nextTick(() => log.push("c")); 0`
+	t.Run("a loop", func(t *testing.T) {
+		t.Parallel()
+		rt, loop := microtaskLoop(t)
+		uncaught := 0
+		rt.OnUncaughtException(func(error) { uncaught++ })
+		if _, err := rt.Eval(`var log; setTimeout(() => {` + src + `}, 0); setTimeout(() => log.push("later"), 0); 0`); err != nil {
+			t.Fatal(err)
+		}
+		err := loop.Run(context.Background())
+		var e *quickjs.Error
+		if !errors.As(err, &e) || err.Error() != "RangeError: first" || !strings.Contains(e.Stack(), "thrower") {
+			t.Fatalf("Run returned %v", err)
+		}
+		if v, _ := rt.Eval(`log.join()`); v.String() != "a,b,c" || uncaught != 0 {
+			t.Errorf("the log is %q; OnUncaughtException was called %d times", v, uncaught)
+		}
+		if err := loop.Run(context.Background()); err != nil {
+			t.Errorf("the next Run returned %v", err)
+		}
+		if v, _ := rt.Eval(`log.join()`); v.String() != "a,b,c,later" {
+			t.Errorf("after the next Run the log is %q", v)
+		}
+	})
+	t.Run("no loop", func(t *testing.T) {
+		t.Parallel()
+		rt := quickjs.New()
+		t.Cleanup(func() { rt.Close() })
+		if err := stdlib.Processes(rt, nil); err != nil {
+			t.Fatal(err)
+		}
+		var uncaught []string
+		rt.OnUncaughtException(func(err error) { uncaught = append(uncaught, err.Error()) })
+		if _, err := rt.Eval(`var log; ` + src); err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := rt.Eval(`log.join()`); v.String() != "a,b,c" || strings.Join(uncaught, "|") != "RangeError: first|42|Error: third" {
+			t.Errorf("the log is %q, and OnUncaughtException had %q", v, uncaught)
+		}
+	})
+	t.Run("a worker's exit", func(t *testing.T) {
+		t.Parallel()
+		if out, _ := run(t, stdlib.Config{Process: &stdlib.Process{}, Workers: &stdlib.Workers{}}, `
+			import("node:worker_threads").then(({Worker}) => {
+				const w = new Worker("process.nextTick(code => process.exit(code), 3); process.nextTick(() => { throw 1 })", {eval: true});
+				w.on("error", e => console.log("error", e)); w.on("exit", c => console.log("exit", c));
+			})`); out != "exit 3" {
+			t.Errorf("got %q", out)
+		}
+	})
+	t.Run("in a worker", func(t *testing.T) {
+		t.Parallel()
+		if out, _ := run(t, stdlib.Config{Process: &stdlib.Process{}, Workers: &stdlib.Workers{}}, `
+			import("node:worker_threads").then(({Worker}) => {
+				const w = new Worker("process.nextTick(() => { throw new RangeError('x') }); setTimeout(() => {}, 50)", {eval: true});
+				w.on("error", e => console.log("error", String(e))); w.on("exit", c => console.log("exit", c));
+			})`); out != "error RangeError: x\nexit 1" {
+			t.Errorf("got %q", out)
+		}
+	})
+}
+
 // TestStopEndsOneRun holds that a callback stopped by the context of Run, or by the memory
 // limit, ends that Run and not the next one.
 func TestStopEndsOneRun(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"queueMicrotask"} {
+	for _, how := range []string{"queueMicrotask", "process.nextTick"} {
 		for _, stop := range []string{"the context", "the memory limit"} {
 			t.Run(how+"/"+stop, func(t *testing.T) {
 				t.Parallel()

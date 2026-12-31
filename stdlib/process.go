@@ -52,7 +52,13 @@ type Process struct {
 
 // Processes installs the process object, as a global and as the "process"
 // module, which is where a program looks for it either way.
-func Processes(rt *quickjs.Runtime, cfg *Process) error {
+//
+// What a nextTick callback throws goes to the runtime's OnUncaughtException; with
+// [Install] and a Loop, that loop's Run returns it.
+func Processes(rt *quickjs.Runtime, cfg *Process) error { return processes(rt, cfg, nil) }
+
+// processes is Processes with the loop, if there is one, that is told what is thrown.
+func processes(rt *quickjs.Runtime, cfg *Process, loop *Loop) error {
 	if err := usable(rt); err != nil {
 		return err
 	}
@@ -86,6 +92,13 @@ func Processes(rt *quickjs.Runtime, cfg *Process) error {
 	version := cfg.Version
 	if version == "" {
 		version = "go-quickjs"
+	}
+	// uncaught is told what a callback of the script's threw that nobody can
+	// catch: the loop's Run returns it, or, without a loop, the host's
+	// handler has it.
+	uncaught := rt.ReportUncaught
+	if loop != nil {
+		uncaught = loop.fail
 	}
 	started := time.Now()
 	if err := setAll(p, map[string]any{
@@ -129,7 +142,8 @@ func Processes(rt *quickjs.Runtime, cfg *Process) error {
 			return nil
 		},
 		// nextTick is a microtask here. Node's runs before promise reactions
-		// rather than among them, which is a distinction only node has.
+		// rather than among them, which is a distinction only node has. What a
+		// callback throws is uncaught, as queueMicrotask's is (Timers).
 		"nextTick": func(fn quickjs.Value, rest ...quickjs.Value) error {
 			if !fn.IsFunction() {
 				return rt.Throw(rt.NewError("TypeError", "the argument must be a function"))
@@ -138,7 +152,11 @@ func Processes(rt *quickjs.Runtime, cfg *Process) error {
 			for i, v := range rest {
 				args[i] = v
 			}
-			rt.EnqueueJob(func() { fn.Call(args...) })
+			rt.EnqueueJob(func() {
+				if _, err := fn.Call(args...); err != nil {
+					uncaught(err)
+				}
+			})
 			return nil
 		},
 	}); err != nil {
