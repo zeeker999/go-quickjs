@@ -186,9 +186,15 @@ v, err := handler.CallContext(ctx, req)
 // errors.Is(err, context.DeadlineExceeded) when it ran too long
 ```
 
-A Go function the script called may call back into the script with
-`CallContext`. That call stops at the script's deadline too, even if its own
-context has none.
+A stop belongs to who set it. A Go function the script called may call back
+into the script with `CallContext`; so may a function given to `EnqueueJob` or
+`AsyncWork.Post`, or a handler, while `RunJobsContext` runs the jobs. There the
+call's own context stops that call alone: it returns the error, and the script,
+or the rest of the queue, goes on. Every other stop -- the context the script
+or the jobs run under, `AbortOn`, the memory limit, `Close` -- ends all of it,
+whatever context the call was given and whatever its caller does with the
+error: each further call returns the stop, the jobs behind it do not run, and
+`Eval` or `RunJobs` returns it. The next call from outside starts anew.
 
 ### Async functions
 

@@ -177,7 +177,7 @@ func (r *Runtime) requireModule(specifier, referrer string) (v Value, err error)
 	}
 	defer g.ExitTo(&err)
 	_, ctxL := r.enter(context.Background())
-	defer ctxL.leave()
+	defer ctxL.leave(&err)
 	rt := r.rt
 	m, err := rt.RequireModule(specifier, referrer)
 	if r.closed {
