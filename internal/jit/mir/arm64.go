@@ -5477,7 +5477,7 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 				}
 			}
 		}
-		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v)
+		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite) || c.pairedCell(v)
 		if c.insideDep(uintptr(v.Const.Bits)) {
 			// In the object, past ObjectHeader (ObjectRoom), as amd64's.
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
@@ -10942,8 +10942,7 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.Store(a64A, 0, a64C)
 	// Run StickyImmix property barrier if val is a HeapRef.
 	nextIter := c.a.NewLabel()
-	c.a.ShiftImm(arm64.Lsr, a64A, a64C, 48, true)
-	c.a.CmpImm(a64A, int64(c.enc.HeapRefPrefix), true)
+	c.heapCmpPrefix(a64C, a64A)
 	c.a.BCond(arm64.NE, nextIter)
 	c.a.Load(a64D, a64Ctx, tgt)
 	c.a.AndImm(a64D, a64D, 0xFFFFFFFF, true)
@@ -14503,8 +14502,7 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 		c.checkPlain(x, w)
 	} else {
 		// As amd64's.
-		c.a.ShiftImm(arm64.Lsr, a64C, w, 48, true)
-		c.a.CmpImm(a64C, int64(c.enc.HeapRefPrefix), true)
+		c.heapCmpPrefix(w, a64C)
 		c.a.BCond(arm64.NE, done)
 		c.refToPtr(a64C, c.gpr(v.Args[0], a64C))
 		c.a.LoadU32(a64C, a64C, c.enc.ArrElems)

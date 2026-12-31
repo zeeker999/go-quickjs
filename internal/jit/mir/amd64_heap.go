@@ -234,6 +234,13 @@ func (c *compiler) checkRefSet(ref amd64.Reg) {
 	c.a.Bind(ok)
 }
 
+// heapCmpPrefix compares the top 16 bits of tmp with the heap reference
+// prefix, destroying tmp. Sign extension makes 0xfff9 fit an imm8.
+func (c *compiler) heapCmpPrefix(tmp amd64.Reg) {
+	c.a.ShiftImm(amd64.Sar, tmp, 48, true)
+	c.a.OpImm(amd64.Cmp, tmp, int32(int16(c.enc.HeapRefPrefix)), false)
+}
+
 // checkPlain traps, in the code of a heap that checks what is done to it, where
 // w, the word of x just stored with no barrier (plainStore), is a reference
 // after all. It touches the flags.
@@ -537,8 +544,7 @@ func (c *compiler) heapObjBarrier(ownerRef refReg, valReg amd64.Reg) {
 	if tmp != valReg {
 		c.a.MovRR(tmp, valReg)
 	}
-	c.a.ShiftImm(amd64.Shr, tmp, 48, true)
-	c.a.OpImm(amd64.Cmp, tmp, int32(c.enc.HeapRefPrefix), false)
+	c.heapCmpPrefix(tmp)
 	c.a.Jcc(amd64.CondNE, done)
 	if ownerRef != refC {
 		c.a.MovRR(scratchC, amd64.Reg(ownerRef))
@@ -653,8 +659,7 @@ func (c *compiler) heapPropBarrier(ownerRef refReg, valReg amd64.Reg, slotIdx in
 	if tmp != valReg {
 		c.a.MovRR(tmp, valReg)
 	}
-	c.a.ShiftImm(amd64.Shr, tmp, 48, true)
-	c.a.OpImm(amd64.Cmp, tmp, int32(c.enc.HeapRefPrefix), false)
+	c.heapCmpPrefix(tmp)
 	c.a.Jcc(amd64.CondNE, done)
 	c.heapPropBarrierNoTag(ownerRef, slotIdx, idxReg)
 	c.a.Bind(done)
@@ -729,8 +734,7 @@ func (c *compiler) heapElemBarrier(storeRef refReg, idxReg, valReg amd64.Reg) {
 	if tmp != valReg {
 		c.a.MovRR(tmp, valReg)
 	}
-	c.a.ShiftImm(amd64.Shr, tmp, 48, true)
-	c.a.OpImm(amd64.Cmp, tmp, int32(c.enc.HeapRefPrefix), false)
+	c.heapCmpPrefix(tmp)
 	c.a.Jcc(amd64.CondNE, done)
 	c.heapElemBarrierNoTag(storeRef, idxReg)
 	c.a.Bind(done)
@@ -1196,8 +1200,7 @@ func (c *compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool,
 			// The slot's index is in xScratch1 still.
 			barDone := c.a.NewLabel()
 			c.a.MovRR(scratchB, w)
-			c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
+			c.heapCmpPrefix(scratchB)
 			c.a.Jcc(amd64.CondNE, barDone)
 			c.addrInto(v.Args[0], scratchA)
 			c.heapPropBarrierAt(-1)
@@ -1313,8 +1316,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 			// run the StickyImmix object barrier on the enclosing CellHeader.
 			done, barrier := c.a.NewLabel(), c.a.NewLabel()
 			c.a.MovRR(scratchB, w)
-			c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
+			c.heapCmpPrefix(scratchB)
 			c.a.Jcc(amd64.CondNE, done)
 			c.a.Load(scratchB, regCtx, abi.OffStackBase)
 			c.a.Op(amd64.Cmp, scratchA, scratchB, true)
@@ -1392,8 +1394,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 		guard.jump(amd64.CondE)
 		c.a.Bind(done)
 	default:
-		mono := v.Holders() == nil && len(v.Cases()) == 0 && v.Const.Bits != 0 && !v.Megamorphic() &&
-			len(v.Args) == 2 && !c.pairedCell(v)
+		mono := fixedPropertyWrite(v)
 		inside := mono && c.insideDep(uintptr(v.Const.Bits))
 		var disp int32
 		if v.Type == ssa.Bool {
@@ -1420,8 +1421,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 			c.a.Store(scratchA, disp, w)
 			done := c.a.NewLabel()
 			c.a.MovRR(scratchB, w)
-			c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
+			c.heapCmpPrefix(scratchB)
 			c.a.Jcc(amd64.CondNE, done)
 			c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
 			c.a.Jcc(amd64.CondNE, done)
@@ -1435,8 +1435,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 			c.a.Store(scratchA, disp, w)
 			done := c.a.NewLabel()
 			c.a.MovRR(scratchB, w)
-			c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
+			c.heapCmpPrefix(scratchB)
 			c.a.Jcc(amd64.CondNE, done)
 			c.addrInto(v.Args[0], scratchA)
 			c.heapPropBarrierAt(int32(v.Index))
@@ -1450,8 +1449,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 		// Fast check before computing slot index: skip barrier unless HeapRef.
 		done := c.a.NewLabel()
 		c.a.MovRR(scratchB, w)
-		c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
-		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
+		c.heapCmpPrefix(scratchB)
 		c.a.Jcc(amd64.CondNE, done)
 		// Compute slot index = (slotAddr - valsPtr) >> 3 for carded PropStore.
 		c.a.MovQToX(xScratch0, scratchA) // save slotAddr

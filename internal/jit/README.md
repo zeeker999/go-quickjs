@@ -4992,6 +4992,13 @@ the loops whose jumps had come onto the boundaries 5 to 19% faster
 slower (`forward_array`, `regexp_match_g`); the V8 suite, Octane and Are
 We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 
+A write to one known shape uses the slot's displacement for the store
+and its index for the engine heap's barrier (`fixedPropertyWrite`).
+Extra operands keep cells live across the write. They do not change the
+slot. The barrier tests the high 16 bits of the word as a signed number.
+The reference prefix 0xfff9 is -7, an immediate of a byte on amd64 and
+a CMN on arm64.
+
 For a read of a receiver's own property at a monomorphic site, the shape
 guard leaves the object, or its property table, in a scratch register, and
 the load that follows reads the value's word at the slot's displacement
