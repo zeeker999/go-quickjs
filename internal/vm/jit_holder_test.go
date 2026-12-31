@@ -145,16 +145,12 @@ func TestJITHolderTable(t *testing.T) {
 		t.Fatal("work has no valid code depending on the prototype chain")
 	}
 	s, old := r.objShape(p), r.head(p).Vals
-	base := r.heap.Base() + uintptr(old)<<3
-	if !jitHeldPropSlot(r, e, base) || jitHeldPropSlot(r, e, base+uintptr(r.objValn(p))*8) {
-		t.Fatal("the chain must hold exactly the occupied slots")
-	}
 	r.reserveProps(p, int(r.objValc(p))+16)
 	if r.head(p).Vals == old || r.objShape(p) != s {
 		t.Fatal("expected a new table at the same layout")
 	}
-	if !e.invalid || jitHeldPropSlot(r, e, base) {
-		t.Fatal("the reservation left work's code or its old slot valid")
+	if !e.invalid {
+		t.Fatal("the reservation left work's code valid")
 	}
 	both.script(t, "Parent.prototype.method = function () { return 7 }")
 	both.agree(t, "work(obj, 2000)", "work(obj, 2000)")

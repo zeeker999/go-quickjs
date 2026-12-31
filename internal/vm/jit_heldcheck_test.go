@@ -246,33 +246,6 @@ func heldFieldsIn[T any](h heldSet, r *Runtime, v *T) {
 	}
 }
 
-// jitHeldPropSlot reports whether addr is in the live part of a prototype's
-// property table, which amd64 can address directly. A holder in the keep
-// must lead to the prototype by a chain whose cell the code depends on.
-// A holder alone would not keep a table that moved alive.
-func jitHeldPropSlot(r *Runtime, e *jitRegEntry, addr uintptr) bool {
-	if e.keep == nil || len(e.code.Cells()) == 0 || addr&7 != 0 {
-		return false
-	}
-	for _, first := range e.keep.holders {
-		if first == 0 || first == absentHolder {
-			continue
-		}
-		info := infoOf[struct{}](r.objShape(first))
-		if info == nil || !info.cell.valid || !slices.Contains(e.code.Cells(), uintptr(unsafe.Pointer(info.cell))) {
-			continue
-		}
-		for o := first; o != 0; o = r.objProto(o) {
-			h := r.head(o)
-			base := r.heap.Base() + uintptr(h.Vals)<<3
-			if addr >= base && (addr-base)>>3 < uintptr(r.refs.PropsLen(h)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // jitUnheld is what e's code has the address of that nothing holds for it.
 func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 	h := heldSet{}
@@ -340,7 +313,7 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 		if object {
 			b = v // of the engine's heap
 		}
-		if h[b] || object && jitHeldPropSlot(r, e, v) {
+		if h[b] {
 			return
 		}
 		if b == 0 {
