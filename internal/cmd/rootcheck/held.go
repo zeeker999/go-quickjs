@@ -46,6 +46,8 @@ type rules struct {
 	// words has the collector find what lies in a word of the goroutine's
 	// stack; without it, a reference in a local variable is reported too.
 	words bool
+	// open takes every entry of the host's for one that lets collections run.
+	open bool
 }
 
 type held struct {
@@ -1398,6 +1400,7 @@ func (h *held) String(p *pkgInfo) string {
 
 func newChecker(p *pkgInfo, r rules) (*checker, map[*fn]map[*types.Var]*variable) {
 	c := &checker{graph: newGraph(p), rules: r, memo: map[types.Type][2]bool{}}
+	c.graph.open = r.open
 	c.link(r.sinks, r.cut)
 	c.setParents()
 	c.setArgs()
