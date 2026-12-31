@@ -14,7 +14,7 @@ var (
 	//go:embed testdata/promise_combinators.js
 	promiseCombinatorsJS string
 	//go:embed testdata/promise_combinators.txt
-	promiseCombinatorsNode string
+	promiseCombinatorsNode string // its lines may end as a checkout on Windows ends them
 )
 
 // TestPromiseCombinatorsMatchNode holds what a script can see of the combinators to
@@ -38,7 +38,7 @@ func TestPromiseCombinatorsMatchNode(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, want := strings.Split(v.String(), "\n"), strings.Split(promiseCombinatorsNode, "\n")
+				got, want := strings.Split(v.String(), "\n"), strings.Split(strings.ReplaceAll(promiseCombinatorsNode, "\r\n", "\n"), "\n")
 				for i := range max(len(got), len(want)) {
 					var g, w string
 					if i < len(got) {
