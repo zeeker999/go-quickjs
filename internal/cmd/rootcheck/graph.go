@@ -26,6 +26,7 @@ type fn struct {
 	vars   map[int]*types.Var
 	held   map[int]bool     // the parameters its caller must keep alive over the call
 	first  map[int]heldOver // why held says so
+	fills  map[int]bool     // the parameters into whose memory it, or what it calls, puts a reference
 }
 
 // all are f's parameters by their numbers, a method's receiver -1.
