@@ -3661,10 +3661,15 @@ its callee (`AccessorSite`'s `Calls`, `jitAccessorFns`): the function is read
 from the pair the check found (`ssa.OpAccessorFn`), and the call checks it to
 be one of those met, by its object, or by its code where the site has met two
 closures of one, whose captured bindings it reads from the closure called;
-past `jitCallTargets` of them it calls any function through its link. Such an
-accessor is called, not inlined. An inlined callee's read whose getter its caller could not
-inline leaves native code there by design, and does not count as a shape
-the callee's site missed (`jitRegShapeMiss`). The receiver is the
+past `jitCallTargets` of them it calls any function through its link. The
+site names an accessor's function weakly and holds its code by a template
+(`jitAccessorFn`'s `tmpl`), as a call's learning does: once the function has
+died the site calls it by its code, so that one whose objects a collection
+takes with their getters is not learned anew, and compiled again, by the
+next object's. An accessor called by its code is called, not inlined. An
+inlined callee's read whose getter its caller could not inline leaves native
+code there by design, and does not count as a shape the callee's site missed
+(`jitRegShapeMiss`). The receiver is the
 getter's this; a setter's result is dropped. An arrow that reads no this
 -- an export's getter, `() => (name)`, as bundlers define them -- is an
 accessor as any function is, the receiver in its register 1 unread; one
