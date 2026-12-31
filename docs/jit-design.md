@@ -6189,6 +6189,41 @@ thresholds it took 0.7% less. For `schedule` alone the snapshot took
 100.5 and 102.2 µs and the worker 939 and 940 µs, with the same 734
 and 892 allocations respectively.
 
+A write such as `this.queue = packet.link` keeps the old head live.
+The slot is still known, so the store and its barrier use it directly
+(`fixedPropertyWrite`). Against `12796bde0`, `23af4588a` reduced
+the loop from 13,664 to 12,424 bytes on arm64 and 14,994 to 13,673
+on amd64, the whole function from 13,564 to 12,956 and 14,677 to
+14,012 respectively. Across Richards' eight native compiles that
+saved 2,056 bytes on arm64 and 2,234 on amd64.
+
+In twelve pairs on the same Mac, the median change in score was
+-0.04% synchronously and +0.6% in the background. Shortening the
+barrier's comparison of the reference prefix as well lost every
+synchronous pair (-1.2%) and nine in the background (-1.1%), so the
+comparison stays as it was. In five fresh processes per mode the
+original, previous and current builds scored 39,711, 45,028 and
+44,939 synchronously and 35,962, 44,816 and 45,349 in the background.
+Node 26.8.1 scored 84,672.
+
+The four placements in parallel gave -3.1% and +1.9% in steady
+time, with +0.1% and -3.4% for the base against itself. Five rounds
+one build at a time gave -0.4% and -0.5%. Are We Fast Yet and Octane
+took 0.2% and 0.8% longer. The saving in code size is clearer than
+the change in speed. The binary was the same size. In eleven processes
+first use went from 2.9 to 2.8 ms and from 3.6 to 3.7 ms, allocations
+from 4,146 to 4,147 and 19,790 to 20,128, peak RSS from 41.9 to 41.7 MB
+and 50.3 MB in both background runs.
+
+The five compile workloads took 267.10 and 266.68 ms in seven pairs,
+263.96 and 264.74 ms across thresholds 390 through 409. The latter
+used 27.18 and 27.16 MB, 55,564 and 55,865 allocations. For `schedule`
+the snapshot took 93.5 and 93.3 µs and the worker 893 and 891 µs,
+with the same allocation counts and bytes. Gameboy's intervals phase,
+0.06 and 0.07 ms at the usual precision, took 58.40 and 58.49 µs at
+six decimal places in milliseconds over the same thresholds, each
+compile made 30 times.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
