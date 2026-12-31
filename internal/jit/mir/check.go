@@ -34,6 +34,12 @@ var CheckBudgets bool
 // name (checkMaps): for tests. Set it before any compile.
 var PoisonSpills bool
 
+// NarrowPools is how many bits less far arm64's assembler takes a branch to
+// reach (arm64.Asm's Narrow), 0 for as far as it does: pools of veneers come
+// in code of any length, between any two instructions that are not one run.
+// For tests, and QJS_JIT_STRESS's pools. Set it before any compile.
+var NarrowPools uint8
+
 // poisonedSlots bounds what PoisonSpills adds to each way into a function: a
 // long one has thousands of slots and a way in for each of its loops.
 const poisonedSlots = 256

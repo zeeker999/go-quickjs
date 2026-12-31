@@ -7417,6 +7417,8 @@ type Options struct {
 	Annotate, CheckAllocations, TableExits bool
 	// PoisonSpills is the package's PoisonSpills, for this compile.
 	PoisonSpills bool
+	// NarrowPools is the package's NarrowPools, for this compile.
+	NarrowPools uint8
 	// NoC2 has every loop poll as it would without its induction
 	// variable's poll (c2Loop), and NoBudgetRegs every loop count its
 	// budget in memory (budget): for a test's comparison.
@@ -7435,7 +7437,7 @@ type Options struct {
 
 // Settings are the switches the package's variables say now.
 func Settings() Options {
-	return Options{Annotate: Annotate, CheckAllocations: CheckAllocations, CheckBudgets: CheckBudgets, PoisonSpills: PoisonSpills, TableExits: TableExits, Timing: Timing}
+	return Options{Annotate: Annotate, CheckAllocations: CheckAllocations, CheckBudgets: CheckBudgets, PoisonSpills: PoisonSpills, NarrowPools: NarrowPools, TableExits: TableExits, Timing: Timing}
 }
 
 // lap ends phase p of the compile, if it is timed (Options.Timing).

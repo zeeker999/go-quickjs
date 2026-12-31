@@ -1013,6 +1013,13 @@ Tools (internal/cmd) set the process's defaults for their runs
 (`JITCodeHook`, `JITCompileRepeat`, `JITHoldClocks`, `mir.Timing`,
 `jit.LayoutSeed`).
 
+**Pools of veneers in short code.** `QJS_JIT_STRESS=pools=N` has arm64's
+assembler take each branch to reach N bits less far than it does
+(`mir.NarrowPools`; a runtime's own, `jitTestConfig`'s `narrowPools`), so
+that pools of veneers come in code of any length, at any place they may:
+with 8, about every 500 instructions, with 11 about every 60. amd64's code
+has no pools and is the same.
+
 **Code broken under its calls.** `QJS_JIT_STRESS=break=N` breaks compiled
 code while levels of it wait for a call: at one in about N of the places
 script may run above them (a poll, a call of Go, the rest of an operation
