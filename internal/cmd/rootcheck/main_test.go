@@ -534,6 +534,87 @@ func TestSharedFunctions(t *testing.T) {
 	})
 }
 
+// A layout is kept for other objects only if objects share it: whatever keeps one asks
+// first (sharedLayout), and each field that keeps one otherwise is known, with the
+// reason, and met.
+func TestKeptLayoutsAreAskedOf(t *testing.T) {
+	t.Parallel()
+	r, used := vmLayoutRules(), map[string]bool{}
+	var mu sync.Mutex
+	t.Run("vm", func(t *testing.T) {
+		t.Parallel()
+		for _, tags := range []string{"", "quickjs_jit"} {
+			t.Run("tags="+tags, func(t *testing.T) {
+				t.Parallel()
+				p, err := loaded(tags, "internal/vm")
+				if err != nil {
+					t.Fatal(err)
+				}
+				found, need := checkLayouts(p, r)
+				for _, f := range found {
+					t.Error(f.String(p))
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for f := range need {
+					used[f] = true
+				}
+			})
+		}
+	})
+	t.Cleanup(func() {
+		for f, why := range r.fields {
+			if !used[f] {
+				t.Errorf("%s needs no entry (%s)", f, why)
+			}
+		}
+		for f := range r.asks {
+			if !used[f] {
+				t.Errorf("nobody asks %s", f)
+			}
+		}
+	})
+}
+
+// TestLayoutsSample holds the check to a package that keeps layouts in each way the
+// rule knows, and beside each what is like it and in order.
+func TestLayoutsSample(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("testdata", "layouts")
+	p, err := load(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(dir, "layouts.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := vmLayoutRules()
+	r.asks = set("sharedLayout")
+	r.fields = map[string]string{"cache.seen": "compared", "cache.next": "shared: a sample's", "object.layout": "an object's own"}
+	var wants, got []string
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
+			wants = append(wants, strconv.Itoa(i+1))
+		}
+	}
+	found, used := checkLayouts(p, r)
+	for _, f := range found {
+		got = append(got, strconv.Itoa(p.fset.Position(f.pos).Line))
+	}
+	if !slices.Equal(got, wants) {
+		t.Errorf("findings at lines %v, want %v", got, wants)
+		for _, f := range found {
+			t.Log(f.String(p))
+		}
+	}
+	for _, f := range []string{"cache.seen", "cache.next", "object.layout", "sharedLayout"} {
+		if !used[f] {
+			t.Errorf("%s was not met", f)
+		}
+	}
+}
+
 // TestSharesSample holds the check to a package that has each kind of write
 // and comparison it is to find, and beside each what is like it and in order.
 func TestSharesSample(t *testing.T) {

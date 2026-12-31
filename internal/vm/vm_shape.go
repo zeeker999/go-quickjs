@@ -1303,7 +1303,8 @@ func (r *Runtime) undrop(o Object) {
 
 // sharedLayout is s where objects share it, and nil where it is one object's own.
 // Whatever keeps a layout to give it to objects made later asks here first, and with
-// none asks for a layout as each object is made (heap.OwnLayout).
+// none asks for a layout as each object is made (internal/cmd/rootcheck's rule of
+// layouts kept, heap.OwnLayout).
 func sharedLayout(s *shape) *shape {
 	if s == nil || s.unique {
 		return nil
