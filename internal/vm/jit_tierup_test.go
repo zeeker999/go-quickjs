@@ -1432,3 +1432,49 @@ func TestJITPropertyStoredAsElement(t *testing.T) {
 		})
 	}
 }
+
+// A request made inside one loop and a first raise in another need
+// not mean either loop will run again. A call still gets the function's
+// code at once, and a second raise still gets the frame's code.
+func TestJITOSRRequestChangesLoop(t *testing.T) {
+	t.Parallel()
+	for _, call := range []bool{true, false} {
+		r, run := v8TierRuntimeForTest(t, `function grid(n) {
+			let s = 0
+			for (let i = 0; i < n; i++)
+				for (let j = 0; j < n; j++) s += i+j
+			return s
+		}`)
+		r.SetJITBackground(false)
+		run("grid(3)")
+		cl := jitGlobalClosure(r, "grid")
+		c := cl.reg
+		var headers []int
+		for i := 0; i < len(c.rc.BackLive); i += 2 {
+			q := int(c.rc.BackLive[i])
+			headers = append(headers, q+1+int(regJumpOff(regAt(c.code, q))))
+		}
+		slices.Sort(headers)
+		if len(headers) != 2 || regLoopDepth(c, headers[1]) != 1 {
+			t.Fatalf("want nested loops, got %v", headers)
+		}
+		life := r.jitRegLifeOf(cl)
+		r.jitFrameFn, r.jitFramePC = cl.fn, headers[1]
+		if e := r.jitRegHot(cl, c, jitRegBudget(r.jitCallThreshold, c)); e != nil || !life.requested {
+			t.Fatal("inner loop did not request code")
+		}
+		r.jitFramePC = headers[0]
+		if e := r.jitRegHot(cl, c, r.jitRegOSRBudget(c)); e != nil || !life.requested || life.osrUrgency != 1 {
+			t.Fatal("outer loop did not keep the request and its first raise")
+		}
+		if call {
+			r.jitFrameFn = nil
+		}
+		e := r.jitRegHot(cl, c, r.jitRegOSRBudget(c))
+		r.jitFrameFn = nil
+		if e == nil || e.code == nil || e.frameOnly == call {
+			t.Fatalf("wrong code after the loop changed (call %v)", call)
+		}
+		run("grid(4)")
+	}
+}

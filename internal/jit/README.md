@@ -2182,8 +2182,13 @@ the function's frames' back edges count a budget of
 `jitInvocationsForOSR` (100) invocations, V8's budget for a function
 with a request for Maglev, and each time they have spent it, a check that
 finds a frame still in a loop raises the function's urgency
-(`jitEntry`'s `osrUrgency`); once that is past the loop's depth, the code
-compiled is the function's built at that loop's header for the frame
+(`jitEntry`'s `osrUrgency`). A first raise in a different loop from the
+one that asked for code (`osrRequestPC`) counts but waits one more
+budget. An inner loop may have spent most of the work just as the
+outer loop ends, leaving a call to replace the code at once. After
+that first check, changing loops costs no further delay. Once urgency
+is past the loop's depth and the check allows it, the code compiled
+is the function's built at that loop's header for the frame
 (`jitRegEntry`'s `frameOnly`), as top-level code is: entered there, and at
 the function's other loops by code kept beside it, but not by a call,
 whose check compiles the function's code in its place (`jitRegHot`,
