@@ -188,6 +188,10 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	if checks.Poison {
 		h.NamesTold = r.namesTold
 	}
+	h.OwnLayout = func(layout uint32) bool {
+		s := r.shapeByID(layout)
+		return s != nil && sharedLayout(s) == nil
+	}
 	h.OnDue = r.collectSoon
 	w := weak.Make(r)
 	h.OnDropped(func() {

@@ -2965,6 +2965,15 @@ as it may Go's.
   touches the shape, which no object's `logged` bit would show
   (`TestHeapShapeSideYoung`). A major collection marks the shapes that live
   objects, live caches and live code name, and drops the others.
+- **A layout is kept for other objects only if objects share it.** Most layouts are
+  shared: objects made alike have one, and an addition gives an object another. A layout
+  can also be one object's own (`shape.unique`), as a prototype's is. What keeps a
+  layout, or its number, for objects made later -- a site, a pool, the realm for its
+  RegExps -- asks `sharedLayout` first, and where that gives none keeps nothing: each
+  object then asks for its own (`rootFor`), and objects that would be made many at once
+  are made one at a time. The layout that a realm's arrays start from is always shared:
+  `initRealm` makes it, whatever the tree holds (`realmLayout`), one a realm, counted as
+  the others are and gone with its realm.
 - **An atom** is a number for a property key. Its text is a Go string, and the
   names the built-ins have are shared by all runtimes and never die. The
   symbols of a runtime's atoms are roots of a minor collection; a major one
@@ -3447,7 +3456,8 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
 6. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
    line maps agree; no old object with `logged = 0` refers to a young one; no
    weak table holds a dead `Ref`; every payload's slot in use has a live owner,
-   whose header has its address; a scan of Go's stack finds where each live
+   whose header has its address; no two objects have a layout that is
+   [one object's own](#shapes-and-atoms); a scan of Go's stack finds where each live
    object of the blocks begins; S1 holds for the value stack. It lists no
    objects as the heap goes, so that a collection does with it what it does with
    no check, as with none of those before: with marks held open (7) it is what

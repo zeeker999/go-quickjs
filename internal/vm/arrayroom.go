@@ -162,6 +162,14 @@ func arraySiteNew[_ any](cl *closureCode, site int, pc int32) *arrayRoom {
 	return s
 }
 
+// noteLayout keeps the number of sh, the layout of an array the site has just made,
+// for the site's next ones, if objects share it.
+func (s *arrayRoom) noteLayout(sh *shape) {
+	if sh = sharedLayout(sh); sh != nil && sh.recordID != 0 && sh.recordID != s.shapeID {
+		s.shapeID = sh.recordID
+	}
+}
+
 // make is the node: the array, with the site's room, and the sample taken
 // and the last one looked at where the site is sampling.
 func (n *arrayEmptyNode[_]) make(r *Runtime, cc *closureCode) Value {
@@ -196,9 +204,7 @@ func (n *arrayEmptyNode[_]) make(r *Runtime, cc *closureCode) Value {
 	if s.room == 0 {
 		a = r.newObj(r.proto.array, ClassArray)
 		if a != 0 {
-			if sh := r.objShape(a); sh != nil && sh.recordID != 0 {
-				s.shapeID = sh.recordID
-			}
+			s.noteLayout(r.objShape(a))
 		}
 	} else {
 		a = r.newArrRoom(r.proto.array, s.room)
