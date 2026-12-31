@@ -12,10 +12,11 @@ import (
 // getProp walks the prototypes itself while their names are in small tables,
 // and leaves the rest to getPropFrom at the first object that is anything
 // else: each of testdata/getprop_walk.js's keys is read of each of its
-// objects, made anew for each read, by both and by the expression, and all
-// three answer as getprop_walk.want has it, which is Node's but for the caller of
-// a sloppy function on a prototype of the script's: the function has an accessor
-// of its own for it here, which throws of a prototype's reader.
+// objects, made anew for each read, by both, by the expression, and by a
+// getter that is the expression, called from Go (leafCall). All four answer as
+// getprop_walk.want has it, which is Node's but for the caller of a sloppy
+// function on a prototype of the script's: the function has an accessor of its
+// own for it here, which throws of a prototype's reader.
 func TestGetPropWalk(t *testing.T) {
 	t.Parallel()
 	src, err := os.ReadFile("testdata/getprop_walk.js")
@@ -49,7 +50,20 @@ func TestGetPropWalk(t *testing.T) {
 	def("walk", r.getProp)
 	def("from", r.getPropFrom)
 	run("var expression = (o, k) => o[k]; ''")
-	for _, by := range []string{"walk", "from", "expression"} {
+	run(`var bodies = { __proto__: null,
+			get a() { return this.a },
+			get b() { return this.b },
+			get c() { return this.c },
+			get k7() { return this.k7 },
+			get length() { return this.length },
+			get name() { return this.name },
+			get prototype() { return this.prototype },
+			get caller() { return this.caller },
+			get constructor() { return this.constructor },
+			get toString() { return this.toString },
+			get size() { return this.size } };
+		var leaf = (o, k) => k in bodies ? Reflect.get(bodies, k, o) : o[k]; ""`)
+	for _, by := range []string{"walk", "from", "expression", "leaf"} {
 		got := strings.Split(strings.TrimSpace(run(`var out = "";
 			for (const m in makers) for (const w in ways) {
 				out += m + " " + w + ":";
