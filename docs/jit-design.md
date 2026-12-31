@@ -6394,6 +6394,117 @@ increase did not repeat on a fixed amount of Splay alone. At 6,500
 runs in each of seven processes per build, the medians were 1,129
 and 1,120 MB and elapsed time was 1,779 and 1,790 ms.
 
+**Where the second compile and the retained tree came from.** The
+builds below are `ab7109c8d` (before the scheduler changes),
+`3588a9fbf` (the preceding figures) and `068914730` (this change),
+measured together on the M5 Max with Go 1.27.3.
+
+In DeltaBlue, an inner loop of `removePropagateFrom` asked for code.
+Its outer loop spent the last of the function's budget as the frame
+was about to return. The code made there was for the loop alone and
+the next call replaced it. The first raise of urgency now waits one
+more budget if it has moved back to an earlier header. A call that
+finds the background queue full keeps the request for function entry
+and gives the new frame a fresh budget. With Richards first, in
+13 processes per build, DeltaBlue made 38 compiles instead of
+37 in seven processes on the first build, six on the second and none
+on the third. In all 17 synchronous and 17 background traces on the
+third build that function first compiled for entry.
+
+In Splay, a slot for an inlined frame held a removed node when
+`SplayRun` made a call outside any such frame. Its descendants kept
+changing. Tracing the stale slot kept much of the tree's history
+alive. After 6,500 runs, a major collection left 579 MB alive
+before the change and 28 MB after. The stack walk drops these roots
+only where the value slots belong entirely to inactive inlined
+frames. It still traces the arguments and receiver of a live frame.
+
+**Total compile time.** The first two rows include both tiers. In
+each of 17 fresh processes per build and mode, all eight V8 tests
+ran in order, 100 fixed runs each, seed 1, `GOMAXPROCS=4`. A local
+counter added each worker's elapsed compile time once to the time
+spent compiling, preparing, taking back and installing on the runtime
+goroutine. The baseline tier's two clocks are cumulative and counted
+once at the end. These are sums of work including overlapping spans,
+excluding queue wait. Each figure is the median of the totals in ms.
+
+| Measurement | Before scheduler changes | Before this batch | After |
+| --- | ---: | ---: | ---: |
+| V8 synchronous | 63.45 | 62.76 | 62.44 |
+| V8 background | 99.93 | 98.05 | 97.43 |
+| V8 compiler replay | 27.24 | 27.48 | 26.75 |
+| Octane compiler replay | 272.38 | 276.09 | 267.27 |
+
+The paired median changes in live total time against the preceding
+build were −0.55% synchronously and +0.02% in the background. The
+95% bootstrap intervals were −2.08% to +1.08% and −1.61% to +0.67%.
+Both include zero. In the short background run Richards itself took
+6.13 and 6.82 ms of compile time. After the loop compile, the call
+of `schedule` got its own code in 6 of 17 traces before and 17 of
+17 after. On the same work, 300 fresh snapshots per process in 17
+processes, the worker took 603 and 600 µs and the gather 98 and
+99 µs. Worker allocations stayed at 518 and 148,411 bytes.
+
+The replay rows time the optimizing compiler with live feedback,
+one CPU, clocks held, seed 1. V8 used 20 runs, `-jitcompile 12`,
+13 processes per build. Octane used Typescript, Mandreel, zlib,
+PdfJS and Gameboy, one run, `-jitcompile 10`, seven processes per
+build. Reusing the block boundaries the plan marked and ruling out
+accessors and forwarded reads before copying whole sites cut the
+time in SSA build from 10.91 to 10.45 ms on V8 and from 117.42
+to 110.87 ms on Octane. Octane's compiler allocated 27.43 and
+27.39 MB, 56,333 and 56,909 objects.
+
+Across 20 thresholds (390 through 409) the same Octane workloads
+took 273.19, 274.83 and 269.05 ms. The paired median change against
+the preceding build was −2.15% (95% interval −3.48% to −0.59%).
+On Linux/amd64 under emulation, seven pairs at the default threshold
+with `-jitcompile 3` took 531.48 and 516.31 ms. These check the
+other backend on this host. They say little about native x86 timing.
+
+**All eight V8 tests after the fixes.** Before and after are
+`3588a9fbf` and `068914730`. Scores are medians of five fresh
+processes per build and mode, running the whole v7 harness. Times
+are changes in steady time across four placements in parallel,
+three rounds, with no CPU pinning or layout target on this Mac.
+The last column gives the compiler replay times in ms from above.
+
+| Benchmark | Sync score | Background score | Sync time | Background time | Compile ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Richards | 46,913 → 47,400 | 47,026 → 47,795 | −0.8% | +2.6% | 1.15 → 1.12 |
+| DeltaBlue | 59,116 → 59,182 | 59,281 → 59,295 | +0.1% | +0.1% | 5.15 → 4.70 |
+| Crypto | 33,660 → 33,674 | 33,750 → 33,757 | +0.3% | +0.1% | 3.38 → 3.33 |
+| RayTrace | 100,565 → 100,269 | 100,343 → 100,195 | 0.0% | +0.1% | 3.15 → 3.07 |
+| EarleyBoyer | 52,847 → 53,010 | 52,876 → 53,123 | +0.2% | −0.4% | 5.21 → 5.18 |
+| RegExp | 26,729 → 26,665 | 26,521 → 26,794 | +0.2% | −0.3% | 6.64 → 6.63 |
+| Splay | 30,013 → 29,646 | 29,210 → 30,518 | −0.8% | +0.6% | 0.72 → 0.71 |
+| NavierStokes | 50,109 → 49,961 | 50,308 → 50,308 | 0.0% | +0.1% | 1.95 → 1.92 |
+| Composite score or total time | 45,806 → 45,933 | 45,488 → 46,174 | +0.1% | −0.2% | 27.48 → 26.75 |
+
+At 10,000 runs of Richards, seven rounds and four placements,
+background steady time rose 1.5% with the two builds running
+together and fell 0.3% with one at a time. In eleven fresh processes
+per build Richards' first run took 2.9 and 2.8 ms synchronously,
+3.7 and 3.6 ms in the background. CPU time was 5.0 and 5.1 ms,
+15.3 and 14.8 ms. Allocations were 4,134 and 4,086, 13,696 and
+13,797. Peak RSS was 41.9 and 41.8 MB, 50.2 and 50.5 MB. The
+arm64 v8bench binary grew 48 bytes and the Linux/amd64 one 1,512.
+
+Peak RSS for the whole suite went from 667 to 199 MB synchronously
+and 1,556 to 213 MB in the background. One background process
+after the change still peaked at 1,654 MB.
+
+In seven more full runs with the same seed on each side (1 through
+7), background Splay scored 26,248 and 30,103. Median peak RSS
+was 1,326 and 213 MB, the highest after the change 432 MB.
+Synchronous Splay scored 29,630 and 29,413 with 651 and 199 MB
+peak RSS. Over all twelve pairs the paired median score changes
+were +14.0% in the background (95% bootstrap interval +1.5% to
++17.4%) and −1.3% synchronously (−2.9% to +0.8%). At equal work
+on Splay alone, 6,500 runs per process, one build at a time, four
+placements and three rounds, steady time rose 0.1% synchronously
+and fell 0.1% in the background.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
