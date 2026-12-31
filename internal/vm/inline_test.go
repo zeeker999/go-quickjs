@@ -86,6 +86,9 @@ var intendedInlining = []string{
 	// A callback's or a condition's boolean.
 	"(*Runtime).Truthy",
 	"(*Runtime).ownText",
+	// Whether RegExp.prototype is the realm's still, which a call of test
+	// asks four times over.
+	"(*Runtime).pristine",
 	// An ASCII subject's piece, cut where a replace writes it.
 	"(*subject).slice",
 	"(*Runtime).protoValue",
@@ -115,6 +118,8 @@ var intendedInlining64 = []string{
 	"(*Runtime).objData",
 	"(*Runtime).objFn",
 	"(*Runtime).proxyOf",
+	// A BigInt operation's operands.
+	"(*Runtime).heapParts",
 }
 
 // intendedInliningJIT is intendedInlining's of the build with the JIT:
