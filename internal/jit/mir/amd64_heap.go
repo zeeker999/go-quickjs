@@ -1424,8 +1424,10 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 			c.a.Store(scratchA, disp, w)
 			done := c.a.NewLabel()
 			c.a.MovRR(scratchB, w)
-			c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
+			// Sign-extend the prefix so the comparison with 0xfff9
+			// takes a small immediate on both machines.
+			c.a.ShiftImm(amd64.Sar, scratchB, 48, true)
+			c.a.OpImm(amd64.Cmp, scratchB, int32(int16(c.enc.HeapRefPrefix)), false)
 			c.a.Jcc(amd64.CondNE, done)
 			c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
 			c.a.Jcc(amd64.CondNE, done)

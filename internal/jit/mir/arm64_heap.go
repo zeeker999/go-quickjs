@@ -1179,8 +1179,10 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			// property() left ownerPtr in a64A and disp = ObjectRoom + slot*8.
 			storeAt(w)
 			done := c.a.NewLabel()
-			c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
-			c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
+			// Sign-extend the prefix so the comparison with 0xfff9
+			// takes a small immediate on both machines.
+			c.a.ShiftImm(arm64.Asr, a64B, w, 48, true)
+			c.a.CmpImm(a64B, int64(int16(c.enc.HeapRefPrefix)), true)
 			c.a.BCond(arm64.NE, done)
 			c.a.LoadU8(a64B, a64A, c.enc.HeaderFlags)
 			c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)

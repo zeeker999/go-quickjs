@@ -1537,3 +1537,28 @@ func TestJITLoopNullish(t *testing.T) {
 	run(`[walk([0, node, dda, null]), walk([0, undefined, null]),
 		walk([0, false, 0, "", null]), walk(more)].join()`)
 }
+
+// A store inside an old object must remember a young reference even
+// after the same code has stored non-references with nearby tag bits.
+func TestJITInlinePropertyPrefix(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitMarkingForTest(t)
+	r, run := jitTierRuntimeForTest(t, 8, `
+		const holder = { value: null }
+		function put(o, x) { for (let i = 0; i < 8; i++) o.value = x }
+	`)
+	r.SetJITBackground(false)
+	for range 24 {
+		run("(put(holder, null), put(holder, { n: 1 }))")
+	}
+	if e := jitRegOfForTest(r, jitGlobalClosure(r, "put")); e == nil || e.code == nil || e.frameOnly {
+		t.Fatal("put has no native code for entry")
+	}
+	r.heap.CollectMajor()
+	run("(put(holder, false), put(holder, { n: 42 }))")
+	r.heap.CollectMinor()
+	run("holder.value.n")
+}
