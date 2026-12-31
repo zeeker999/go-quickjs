@@ -152,8 +152,48 @@ func carryProperty(f *Func, h *Block) bool {
 		}
 		words[j] = word
 	}
-	// Reuse the load's ID. The ordinary shadow and keep passes see the
-	// two origins, including a word stored from some other property.
+	for j, word := range words {
+		if word.Op == OpLoadCell && word.Block == h.Preds[j] {
+			forwardLoopStore(f, word)
+		}
+	}
+	carryWords(f, h, i, words)
+	return true
+}
+
+// forwardLoopStore replaces the read at a join by the words its two
+// predecessors just stored. Nothing may run between either store and
+// the read. Both stores remain, with their guards and write barriers.
+func forwardLoopStore(f *Func, load *Value) {
+	b := load.Block
+	if len(b.Values) != 3 || len(b.Preds) != 2 || b.LoopHeader ||
+		b.Values[1] != load || b.Values[0] != load.Args[0] || load.Aux != 0 {
+		return
+	}
+	cell := b.Values[0]
+	if cell.Op != OpPropCell || !checksShape(cell) || cell.Uses != 1 {
+		return
+	}
+	var words [2]*Value
+	for i, p := range b.Preds {
+		if p.Kind != BlockPlain || len(p.Values) == 0 {
+			return
+		}
+		store := p.Values[len(p.Values)-1]
+		if store.Op != OpPropWrite || !checksShape(store) || store.Args[0] != cell.Args[0] ||
+			store.Const.Bits != cell.Const.Bits || store.Index != cell.Index || store.Args[1].Type != Tagged {
+			return
+		}
+		words[i] = store.Args[1]
+	}
+	carryWords(f, b, 0, words)
+}
+
+// carryWords replaces the first read after a block's phis by one more
+// phi. Reuse the load's ID. The ordinary shadow and keep passes see the
+// two origins, including a word stored from some other property.
+func carryWords(f *Func, h *Block, i int, words [2]*Value) {
+	cell, load := h.Values[i], h.Values[i+1]
 	args := f.refsOf(2)
 	copy(args, words[:])
 	for _, v := range args {
@@ -163,5 +203,4 @@ func carryProperty(f *Func, h *Block) bool {
 	cell.Uses--
 	*load = Value{ID: load.ID, Op: OpPhi, Type: Tagged, Args: args, Block: h, Uses: load.Uses}
 	h.Values[i], h.Values[i+1] = load, cell
-	return true
 }

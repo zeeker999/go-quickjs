@@ -198,3 +198,51 @@ func TestCarryTestedProperty(t *testing.T) {
 		})
 	}
 }
+
+// The loop test reads what the last store on each incoming edge wrote.
+// Keep that read where either edge could have given it a different word.
+func TestForwardLoopStore(t *testing.T) {
+	t.Parallel()
+	for _, boundary := range []string{"same", "call", "slot", "shape", "receiver", "fallback", "transition", "other use", "back edge"} {
+		t.Run(boundary, func(t *testing.T) {
+			t.Parallel()
+			c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{0, 2}, [2]int{1, 3}, [2]int{2, 3})
+			f, join := c.f, c.blocks[3]
+			obj, other := c.obj(0), c.obj(0)
+			x, y := c.box(1, c.num(1)), c.box(2, c.num(2))
+			a := c.prop(1, OpPropWrite, None, obj, 123, 2, x)
+			b := c.prop(2, OpPropWrite, None, obj, 123, 2, y)
+			cell := c.prop(3, OpPropCell, Source, obj, 123, 2)
+			load := f.newValue(join, OpLoadCell, Tagged, cell)
+			load.Shadow = cell
+			join.Kind, join.Control = BlockIf, f.newValue(join, OpLooseNullish, Bool, load)
+			switch boundary {
+			case "call":
+				c.call(1, GoHost)
+			case "slot":
+				a.Index++
+			case "shape":
+				b.Const.Bits++
+			case "receiver":
+				b.Args[0] = other
+			case "fallback":
+				f.cache(a).Mega = true
+			case "transition":
+				f.cache(b).Add = &PropertyAdd{}
+			case "other use":
+				cell.Uses++
+			case "back edge":
+				join.LoopHeader = true
+			}
+			forwardLoopStore(f, load)
+			if boundary == "same" {
+				if load.Op != OpPhi || join.Values[0] != load || load.Args[0] != x || load.Args[1] != y ||
+					load.Shadow != nil || !cell.Known || cell.Uses != 0 || a.Op != OpPropWrite || b.Op != OpPropWrite {
+					t.Fatal("lost an incoming word, its store or the loop test")
+				}
+			} else if load.Op != OpLoadCell || load.Shadow != cell || cell.Known {
+				t.Fatal("replaced the guarded read")
+			}
+		})
+	}
+}

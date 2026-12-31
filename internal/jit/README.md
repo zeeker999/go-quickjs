@@ -4530,7 +4530,10 @@ null or undefined can carry the tested word in a tagged phi. The
 first read in the header must name the same receiver, shape and
 slot that each edge just read or wrote. The poll on a continuing
 back edge runs no script. The phi takes its shadow and any keeps
-from the ordinary passes (`carryLoopValues`).
+from the ordinary passes (`carryLoopValues`). Where the test itself
+reads the slot at a join and both incoming blocks end by writing
+that slot on the same receiver and shape, a second phi supplies the
+test directly from the two stored words. Both stores remain.
 
 A loop can carry a captured number in a double phi. Its first numeric
 read must be on the straight-line path from its header, and both
