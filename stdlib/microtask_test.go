@@ -260,6 +260,65 @@ func TestNextTickThrows(t *testing.T) {
 	})
 }
 
+// TestUnhandledRejectionListenerThrows holds that what a listener of process's
+// "unhandledRejection" throws is uncaught, as in Node: the listeners after it are not
+// called, and the loop's Run returns it. Without a loop it goes to OnUncaughtException, and
+// the rejections after it are told of all the same.
+func TestUnhandledRejectionListenerThrows(t *testing.T) {
+	t.Parallel()
+	const src = `var log = [];
+		process.on("unhandledRejection", function listener(r) { log.push("first " + r); if (r < 3) throw new RangeError("of " + r) });
+		process.on("unhandledRejection", r => log.push("second " + r));
+		Promise.reject(1); Promise.reject(2); Promise.reject(3); 0`
+	const want = "first 1,first 2,first 3,second 3"
+	t.Run("a loop", func(t *testing.T) {
+		t.Parallel()
+		rt, loop := microtaskLoop(t)
+		uncaught := 0
+		rt.OnUncaughtException(func(error) { uncaught++ })
+		if _, err := rt.Eval(src); err != nil {
+			t.Fatal(err)
+		}
+		err := loop.Run(context.Background())
+		var e *quickjs.Error
+		if !errors.As(err, &e) || err.Error() != "RangeError: of 1" || !strings.Contains(e.Stack(), "listener") {
+			t.Fatalf("Run returned %v", err)
+		}
+		if v, _ := rt.Eval(`log.join()`); v.String() != want || uncaught != 0 {
+			t.Errorf("the log is %q; OnUncaughtException was called %d times", v, uncaught)
+		}
+		if err := loop.Run(context.Background()); err != nil {
+			t.Errorf("the next Run returned %v", err)
+		}
+	})
+	t.Run("no loop", func(t *testing.T) {
+		t.Parallel()
+		rt := quickjs.New()
+		t.Cleanup(func() { rt.Close() })
+		if err := stdlib.Processes(rt, nil); err != nil {
+			t.Fatal(err)
+		}
+		var uncaught []string
+		rt.OnUncaughtException(func(err error) { uncaught = append(uncaught, err.Error()) })
+		if _, err := rt.Eval(src); err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := rt.Eval(`log.join()`); v.String() != want || strings.Join(uncaught, "|") != "RangeError: of 1|RangeError: of 2" {
+			t.Errorf("the log is %q, and OnUncaughtException had %q", v, uncaught)
+		}
+	})
+	t.Run("in a worker", func(t *testing.T) {
+		t.Parallel()
+		if out, _ := run(t, stdlib.Config{Process: &stdlib.Process{}, Workers: &stdlib.Workers{}}, `
+			import("node:worker_threads").then(({Worker}) => {
+				const w = new Worker("process.on('unhandledRejection', r => { throw new RangeError('of ' + r) }); Promise.reject(1); setTimeout(() => {}, 50)", {eval: true});
+				w.on("error", e => console.log("error", String(e))); w.on("exit", c => console.log("exit", c));
+			})`); out != "error RangeError: of 1\nexit 1" {
+			t.Errorf("got %q", out)
+		}
+	})
+}
+
 // TestStopEndsOneRun holds that a callback stopped by the context of Run, or by the memory
 // limit, ends that Run and not the next one.
 func TestStopEndsOneRun(t *testing.T) {

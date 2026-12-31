@@ -53,8 +53,8 @@ type Process struct {
 // Processes installs the process object, as a global and as the "process"
 // module, which is where a program looks for it either way.
 //
-// What a nextTick callback throws goes to the runtime's OnUncaughtException; with
-// [Install] and a Loop, that loop's Run returns it.
+// What a nextTick callback throws, or a listener of "unhandledRejection", goes to the
+// runtime's OnUncaughtException; with [Install] and a Loop, that loop's Run returns it.
 func Processes(rt *quickjs.Runtime, cfg *Process) error { return processes(rt, cfg, nil) }
 
 // processes is Processes with the loop, if there is one, that is told what is thrown.
@@ -204,7 +204,9 @@ func processes(rt *quickjs.Runtime, cfg *Process, loop *Loop) error {
 	rt.OnUnhandledPromiseRejection(func(reason, promise quickjs.Value) {
 		if listening(p, "unhandledRejection") {
 			if emit, err := p.Get("emit"); err == nil && emit.IsFunction() {
-				emit.CallWithThis(p, "unhandledRejection", reason, promise)
+				if _, err := emit.CallWithThis(p, "unhandledRejection", reason, promise); err != nil {
+					uncaught(err) // and those after it are told of still
+				}
 				return
 			}
 		}

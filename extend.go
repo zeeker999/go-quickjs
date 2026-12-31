@@ -562,9 +562,9 @@ func (r *Runtime) OnUnhandledPromiseRejection(fn func(reason, promise Value)) {
 //
 // Without a handler such an exception is dropped, so a host sets one: to log
 // the error, or to end the program with it, as Node does. With a loop, the
-// standard library's queueMicrotask (stdlib.Timers) and process.nextTick do not
-// reach here: what their callbacks throw ends the loop, as it ends a Node
-// program.
+// standard library's queueMicrotask (stdlib.Timers), process.nextTick and
+// process's listeners of "unhandledRejection" do not reach here: what they
+// throw ends the loop, as it ends a Node program.
 func (r *Runtime) OnUncaughtException(fn func(err error)) {
 	if r.closedOrInitErr() != nil {
 		return
