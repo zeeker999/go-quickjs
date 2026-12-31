@@ -1,15 +1,19 @@
 package ssa
 
-// carryBindingNumbers replaces a loop's first guarded read of a captured
-// number with a double phi when both incoming paths stored that number.
+// carryLoopValues carries a tested property or a captured number
+// into a loop when both incoming paths establish its value.
 // The stores remain visible to exits and other closures. Each header
 // takes at most one more register, and each search is bounded in both
 // values and blocks, including empty blocks left by inlining.
-func carryBindingNumbers(f *Func, dom *domTree, loops *loopForest) bool {
+func carryLoopValues(f *Func, dom *domTree, loops *loopForest) bool {
 	changed := false
 	for l, id := range loops.header {
 		h := f.Blocks[id]
 		if loops.irreducible[l] || dom.idom[id] < 0 || len(h.Preds) != 2 {
+			continue
+		}
+		if carryProperty(f, h) {
+			changed = true
 			continue
 		}
 		b, i := bindingGuard(h, dom)
@@ -109,4 +113,55 @@ func preservesBinding(op Op) bool {
 		return true
 	}
 	return false
+}
+
+// carryProperty takes the word tested on both ways into a loop in
+// place of its first load. The receiver, shape and slot must agree.
+// The back edge can poll, but cannot run script and continue here.
+func carryProperty(f *Func, h *Block) bool {
+	i := 0
+	for i < len(h.Values) && h.Values[i].Op == OpPhi {
+		i++
+	}
+	if i+1 >= len(h.Values) {
+		return false
+	}
+	cell, load := h.Values[i], h.Values[i+1]
+	if cell.Op != OpPropCell || !checksShape(cell) || load.Op != OpLoadCell || load.Args[0] != cell || load.Aux != 0 {
+		return false
+	}
+	var words [2]*Value
+	for j, p := range h.Preds {
+		n := len(p.Values)
+		if p == h || n < 2 || p.Kind != BlockIf || p.Control != p.Values[n-1] ||
+			(p.Control.Op != OpLooseNullish && p.Control.Op != OpStrictNullish) {
+			return false
+		}
+		word := p.Control.Args[0]
+		last := p.Values[n-2]
+		switch {
+		case last.Op == OpPropWrite && last.Args[1] == word:
+		case last == word && word.Op == OpLoadCell && word.Aux == 0 && n >= 3 &&
+			word.Args[0] == p.Values[n-3] && word.Args[0].Op == OpPropCell:
+			last = word.Args[0]
+		default:
+			return false
+		}
+		if !checksShape(last) || last.Args[0] != cell.Args[0] || last.Const.Bits != cell.Const.Bits || last.Index != cell.Index {
+			return false
+		}
+		words[j] = word
+	}
+	// Reuse the load's ID. The ordinary shadow and keep passes see the
+	// two origins, including a word stored from some other property.
+	args := f.refsOf(2)
+	copy(args, words[:])
+	for _, v := range args {
+		v.Uses++
+	}
+	cell.Known = true
+	cell.Uses--
+	*load = Value{ID: load.ID, Op: OpPhi, Type: Tagged, Args: args, Block: h, Uses: load.Uses}
+	h.Values[i], h.Values[i+1] = load, cell
+	return true
 }

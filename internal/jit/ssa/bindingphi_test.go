@@ -44,7 +44,7 @@ func TestCarryBindingNumber(t *testing.T) {
 			dom := dominators(f)
 			var loops loopForest
 			loops.build(f, dom)
-			got := carryBindingNumbers(f, dom, &loops)
+			got := carryLoopValues(f, dom, &loops)
 			if got != (boundary == "") {
 				t.Fatalf("carried = %t", got)
 			}
@@ -142,6 +142,58 @@ func TestBindingPhis(t *testing.T) {
 			}
 			if x := phi.Args[0]; c.again && (phi.Block != fc.blocks[3] || x.Op != OpUpvalueCell || x.Index != index || x.Aux != c.aux) {
 				t.Errorf("reads %v (index %d, aux %d)", x.Op, x.Index, x.Aux)
+			}
+		})
+	}
+}
+
+func TestCarryTestedProperty(t *testing.T) {
+	t.Parallel()
+	for _, boundary := range []string{"same", "call", "slot", "shape", "receiver", "fallback", "different test"} {
+		t.Run(boundary, func(t *testing.T) {
+			t.Parallel()
+			c := newFactsCase(t, 4, [2]int{0, 1}, [2]int{0, 3}, [2]int{1, 2}, [2]int{2, 1}, [2]int{2, 3})
+			f := c.f
+			entry, h, back := c.blocks[0], c.blocks[1], c.blocks[2]
+			obj := f.newValue(entry, OpObjectOf, Ptr, f.newValue(entry, OpLoadSlot, Tagged))
+			other := f.newValue(entry, OpObjectOf, Ptr, f.newValue(entry, OpLoadSlot, Tagged))
+			word := f.newValue(entry, OpLoadSlot, Tagged)
+			write := f.newValue(entry, OpPropWrite, None, obj, word)
+			write.Const.Bits, write.Index = 123, 2
+			entry.Kind, entry.Control = BlockIf, f.newValue(entry, OpLooseNullish, Bool, word)
+			read := func(b *Block) (*Value, *Value) {
+				cell := f.newValue(b, OpPropCell, Source, obj)
+				cell.Const.Bits, cell.Index = 123, 2
+				x := f.newValue(b, OpLoadCell, Tagged, cell)
+				x.Shadow = cell
+				return cell, x
+			}
+			cell, load := read(h)
+			from, next := read(back)
+			switch boundary {
+			case "call":
+				c.call(2, GoHost)
+			case "slot":
+				from.Index++
+			case "shape":
+				from.Const.Bits++
+			case "receiver":
+				from.Args[0] = other
+			case "fallback":
+				f.cache(from).Mega = true
+			case "different test":
+				next = word
+			}
+			back.Kind, back.Control = BlockIf, f.newValue(back, OpLooseNullish, Bool, next)
+			if got := carryProperty(f, h); got != (boundary == "same") {
+				t.Fatalf("carried = %t", got)
+			}
+			if boundary == "same" {
+				if h.Values[0] != load || load.Op != OpPhi || load.Args[0] != word || load.Args[1] != next || load.Shadow != nil || !cell.Known {
+					t.Fatal("wrong loop value or source")
+				}
+			} else if load.Op != OpLoadCell || load.Shadow != cell || cell.Known {
+				t.Fatal("lost the guarded read")
 			}
 		})
 	}
