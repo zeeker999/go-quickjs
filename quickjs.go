@@ -120,6 +120,8 @@ type Runtime struct {
 	// before the first.
 	abort, watchDone, watchAbort <-chan struct{}
 	unwatch                      func()
+	// uncaught is OnUncaughtException's handler, or nil.
+	uncaught func(err error)
 	// heapSampler is WithHeapProfileRate's, nil without it.
 	heapSampler *vm.HeapSampler
 }
