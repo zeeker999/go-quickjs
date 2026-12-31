@@ -4019,7 +4019,7 @@ func jitMarkingForTest(t *testing.T) *uint8 {
 // idle runs are the ordinary builds'. Used by the tests whose runs under
 // checkptr are long.
 func jitMarkingModes() []bool {
-	if !allocsOrdinary() {
+	if builtWithCheckptr() {
 		return []bool{true}
 	}
 	return []bool{false, true}
@@ -4030,7 +4030,7 @@ func jitMarkingModes() []bool {
 // rightly one pass over each path answers, and code left part way and
 // entered again takes the paths of the code that is not, and more.
 func underCheckptr[T any](all []T, n int) []T {
-	if !allocsOrdinary() {
+	if builtWithCheckptr() {
 		return all[len(all)-n:]
 	}
 	return all

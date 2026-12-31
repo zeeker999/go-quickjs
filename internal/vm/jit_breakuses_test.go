@@ -463,7 +463,7 @@ func TestJITBreakingFirstCalls(t *testing.T) {
 	// Under checkptr one count of turns in three, each way, asks the same of
 	// the pointers.
 	every := 1
-	if !allocsOrdinary() {
+	if builtWithCheckptr() {
 		every = 3
 	}
 	var ran, waited atomic.Int32

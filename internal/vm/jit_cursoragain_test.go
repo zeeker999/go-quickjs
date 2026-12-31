@@ -17,7 +17,7 @@ func TestJITCursorTakenAgain(t *testing.T) {
 	}
 	for name, c := range cursorHeaps {
 		for stress, cfg := range map[string]jitStressConfig{"": {}, "/stress": {threshold: true, budget: 3, deopt: 7}} {
-			if stress == "" && !allocsOrdinary() {
+			if stress == "" && builtWithCheckptr() {
 				continue // As underCheckptr says.
 			}
 			t.Run(name+stress, func(t *testing.T) {
