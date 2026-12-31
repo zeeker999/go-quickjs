@@ -2177,7 +2177,10 @@ loop compiles nothing: it asks for the function's code (`jitEntry`'s
 `requested`), which the function's next call compiles and enters at its
 start, and the frame goes on in the interpreter -- as V8's tick that
 decides to optimize requests the function's code, which its dispatch entry
-then compiles at the function's next call. While the code is asked for,
+then compiles at the function's next call. A call that finds the background
+queue full keeps that request for the next call. Its own frame gets
+a fresh compile budget of back edges, so that only a long loop can
+take the next free place for itself. While the code is asked for,
 the function's frames' back edges count a budget of
 `jitInvocationsForOSR` (100) invocations, V8's budget for a function
 with a request for Maglev, and each time they have spent it, a check that
