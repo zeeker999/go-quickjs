@@ -23,7 +23,8 @@ import (
 //     layout was had before the loop, and a batch of the heap's.
 //
 // It does not see what native code writes, nor which layout a field known holds: a heap
-// that verifies itself does, by the objects (heap.OwnLayout).
+// that checks itself does, by the objects (heap.OwnLayout), and by the fields known to
+// have shared ones alone (package vm's askShared, TestSharedLayoutsAreLookedAt).
 
 type layoutRules struct {
 	// shape is the layouts' type; numbers are the functions, and the fields, that give

@@ -1130,6 +1130,9 @@ func (g *groupsLayout) trace(v *heap.Visitor) {
 		v.VisitAtom(uint32(a))
 	}
 	if g.shape != nil && g.shape.recordID != 0 {
+		if asksShared(v) {
+			askShared("groupsLayout.shape", g.shape)
+		}
 		v.VisitRecord(heap.RecordShape, g.shape.recordID)
 	}
 }

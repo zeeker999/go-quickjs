@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
 	"go/types"
 	"maps"
@@ -574,6 +575,70 @@ func TestKeptLayoutsAreAskedOf(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestSharedLayoutsAreLookedAt: what the rule says of a field without a look at what it
+// holds, that objects share it, a heap that checks itself asks (package vm's
+// askShared, by the name the rule has for it), or it says here why that cannot be.
+func TestSharedLayoutsAreLookedAt(t *testing.T) {
+	t.Parallel()
+	never := map[string]string{
+		"PropertyAdd.Next": "a compile's own, which no look comes by; its code has the number",
+		"jsonParser.root":  "a parse's own, which no look comes by; what it leads to is asked of in the hints",
+		"pendingRoot.root": "in the site's cache before the look, which empties the list",
+	}
+	besides := map[string]string{
+		"arrayRoom.shapeID": "written of a layout asked for there",
+		"initCache.to":      "written by native code, which the rule does not read",
+		"propCache.shape":   "the layout an addition begins at, or a literal's root",
+	}
+	asked := map[string]bool{}
+	for _, tags := range []string{"", "quickjs_jit"} {
+		p, err := loaded(tags, "internal/vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range p.files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "askShared" {
+						name, ok := call.Args[0].(*ast.BasicLit)
+						if !ok {
+							t.Errorf("%s: askShared of no name written there", p.at(call.Pos()))
+							return true
+						}
+						asked[strings.Trim(name.Value, `"`)] = true
+					}
+				}
+				return true
+			})
+		}
+	}
+	fields := vmLayoutRules().fields
+	for f, why := range fields {
+		shared := strings.HasPrefix(why, "shared")
+		if shared && !asked[f] && never[f] == "" {
+			t.Errorf("no look of the heap asks of %s, which is %s", f, why)
+		}
+		if asked[f] && !shared && besides[f] == "" {
+			t.Errorf("a look asks of %s, which is %s", f, why)
+		}
+	}
+	for f := range asked {
+		if fields[f] == "" && besides[f] == "" {
+			t.Errorf("a look asks of %s, which the rule does not know", f)
+		}
+	}
+	for f := range never {
+		if asked[f] || !strings.HasPrefix(fields[f], "shared") {
+			t.Errorf("%s needs no entry", f)
+		}
+	}
+	for f := range besides {
+		if !asked[f] || strings.HasPrefix(fields[f], "shared") {
+			t.Errorf("%s needs no entry", f)
+		}
+	}
 }
 
 // TestLayoutsSample holds the check to a package that keeps layouts in each way the

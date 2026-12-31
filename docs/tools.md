@@ -638,6 +638,9 @@ object's own (docs/engine-heap-design.md, "Shapes and atoms"). `vmLayoutRules` i
 layouts.go names the fields that need no question, each with its reason: most are
 compared with an object's layout and never given to one. The test fails, too, for a
 field in that table that the package no longer has; `testdata/layouts` is the sample.
+A reason that begins with "shared" says that objects share what the field has: package
+vm asks that of it as the heap checks itself (`askShared`), and
+`TestSharedLayoutsAreLookedAt` fails for a field of which it does not.
 
 ```sh
 go run ./internal/cmd/rootcheck -shares -tags quickjs_jit

@@ -329,7 +329,7 @@ func TestLastStepKeepsNoObjectsOwnLayout(t *testing.T) {
 		t.Fatalf("a mark is open: %v, the layout is dead: %v", r.heap.MarkOpen(), own.recordDead)
 	}
 	site := &r.objFn(global("f").Object()).closure.ic[0]
-	site.next = own
+	site.shape = own // as a receiver's: what the site gives objects may be no object's own
 	r.cacheTook(site)
 	r.heap.CollectMinor()
 	r.heap.RequestMark() // which ends the one that is open
@@ -337,8 +337,8 @@ func TestLastStepKeepsNoObjectsOwnLayout(t *testing.T) {
 	if r.heap.MarkOpen() {
 		t.Fatal("the mark is open still")
 	}
-	if !own.recordDead || site.next == own {
-		t.Errorf("the layout of an object that is dead has died: %v; the site names it: %v", own.recordDead, site.next == own)
+	if !own.recordDead || site.shape == own {
+		t.Errorf("the layout of an object that is dead has died: %v; the site names it: %v", own.recordDead, site.shape == own)
 	}
 }
 

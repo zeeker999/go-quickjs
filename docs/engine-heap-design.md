@@ -2981,6 +2981,8 @@ as it may Go's.
   `initRealm` makes it, whatever the tree holds (`realmLayout`), one a realm, counted as
   the others are and gone with its realm. `rootcheck -layouts`
   ([tools](tools.md#rootcheck)) finds a place that keeps a layout and does not ask.
+  Where it takes a field's word for it, and where native code writes the field, a heap
+  that [checks itself](#checking-the-collector) asks each of its layouts (`askShared`).
 - **An atom** is a number for a property key. Its text is a Go string, and the
   names the built-ins have are shared by all runtimes and never die. The
   symbols of a runtime's atoms are roots of a minor collection; a major one
@@ -3464,7 +3466,9 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    line maps agree; no old object with `logged = 0` refers to a young one; no
    weak table holds a dead `Ref`; every payload's slot in use has a live owner,
    whose header has its address; no two objects have a layout that is
-   [one object's own](#shapes-and-atoms); a scan of Go's stack finds where each live
+   [one object's own](#shapes-and-atoms), and no field that keeps one for objects made
+   later has such a one, which the minor verifier (3) and the second marking of (8) ask
+   too (`TestSharedLayoutsAreVerified`); a scan of Go's stack finds where each live
    object of the blocks begins; S1 holds for the value stack. It lists no
    objects as the heap goes, so that a collection does with it what it does with
    no check, as with none of those before: with marks held open (7) it is what
@@ -3504,6 +3508,7 @@ What no run finds, a check of the code may:
 | `rootcheck -barriers`, `TestEveryPayloadWriteTellsABarrier` | a write into a payload or a record without its barrier |
 | `rootcheck -names`, `TestEveryNameTheJITKeepsIsTold` | a name written into what the JIT keeps with no word of it, and a table of the JIT's that no collection reads |
 | `rootcheck -layouts`, `TestKeptLayoutsAreAskedOf` | a layout kept for objects made later by what did not ask whether objects share it |
+| `TestSharedLayoutsAreLookedAt` | a field said to keep only layouts that objects share, of which no heap that checks itself asks |
 | `TestNoReferenceInFuncValues` | a func value that outlives its call and captured a reference |
 | `TestHeapInventory` | a field of type `uintptr` or `unsafe.Pointer` in package vm, `internal/regexp` or `wasm/wasmjs` that is not in the test's list, with its rule: a type does not show that such a word is an object's address |
 | `TestHeapContextFields` | a field of the native context without a kind |
