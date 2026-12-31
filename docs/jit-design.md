@@ -6065,9 +6065,17 @@ Neither waits for the other.
      "Integers"); measured with the timing of the change.
   5. The cost of a native call and of an inlined `push`. Maglev calls a
      function of known arity directly and inlines `Array.prototype.push`.
+     On both machines a method whose operands fill the register window
+     needs no second calculation of the window's address. On arm64 a
+     pair of adjacent register saves in reach of STP and LDP takes one
+     instruction each way. The safepoint still describes both slots.
   6. Values stored for exits and loaded again. V8's frame states are
      metadata of the deoptimization data: the values stay in their
      registers and stack slots, and nothing is stored at an exit's point.
+     Where a load is forwarded and the shape already checked, the cell's
+     address and what only its exit held die with the load. A property
+     store can take an int32's double straight from the floating-point
+     register and an exit make the same double from the integer.
   7. Property reads made again, in part or in whole, though nothing
      between could change them. TurboFan's load elimination, and
      Maglev's known node aspects, reuse a loaded property. Built in
@@ -6077,8 +6085,12 @@ Neither waits for the other.
      slot's load takes its displacement directly. Where the code
      depends on the chain's validity cell it takes the last holder's
      table with the layout, saving a load through the holder. Moving
-     the table breaks the cell. The method's value is still checked,
-     since a replacement can keep the layout.
+     the table breaks the cell. A replacement can keep the layout, so
+     a method's identity is checked unless the chain also protects its
+     value. A prototype of functions with a fresh layout of its own and
+     too many slots for a native write scan can rely on its first
+     overwrite going through Go. That write breaks the chain. A pending
+     background compile that took the old method cannot install.
   8. Int-to-string concatenation done natively. V8's `NumberToString`
      builtin, with its cache, and `StringAdd`.
 
@@ -6117,6 +6129,33 @@ The five Octane compile workloads with the clocks held, seed 1 and
 and a worker given a fresh job took 790 and 794 µs (21 pairs of
 processes, 300 compiles each). The snapshot grew by 66 bytes with
 the same 733 allocations. The worker's allocations did not change.
+
+Against `3953200c6`, the integer stores, shorter calls, dead cells and
+protected methods together reduced `schedule` from 14,572 to 13,860
+bytes on arm64 and from 15,260 to 14,838 on amd64. On the same Mac the
+four-placement steady times fell 0.4% synchronously and 1.1% in the
+background. The base against itself moved +0.3% and -2.2%, so these
+figures alone do not resolve a gain. Richards in Are We Fast Yet and
+Octane took 3.0% and 1.2% less time respectively.
+
+In five fresh processes per build and mode, the original
+`bb578a8c2`, `3953200c6` and `60dd11bde` scored 37,604, 40,470 and
+40,488 synchronously and 33,929, 39,983 and 40,244 in the background.
+Node 26.8.1 scored 80,231 on the same Richards-only V8 v7 harness.
+Most of the gain came from the earlier changes. In eleven fresh
+processes the first run took 2.9 ms on both of the last two builds
+synchronously and 3.7 and 3.6 ms in the background.
+
+The five Octane workloads took 283.85 and 289.26 ms to compile at the
+usual threshold (seven pairs, clocks held, seed 1, `GOMAXPROCS=1`,
+each compile made ten times). Typescript's intervals phase went from
+0.39 to 0.43 ms. Across thresholds 390 through 409, alternating the
+order of the two builds, that phase took 0.38 ms on both. The median
+total per run was 268.93 and 269.33 ms (+0.15%), the heap 27.48 and
+27.18 MB, allocations 55,772 and 55,100. No phase was over 10% slower
+on any of the five workloads in this comparison. For `schedule` alone
+(21 pairs of 300 jobs) the snapshot took 106.3 and 108.3 µs, one
+allocation and 289 bytes more, and the worker 991 and 994 µs.
 
 #### First runs
 
