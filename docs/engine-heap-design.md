@@ -2502,7 +2502,7 @@ What makes one that is clean unclean again:
 | Written | Told by |
 |---|---|
 | a reference, a layout, an atom | `touch`, as ever: the record is traced again too |
-| a layout's transition, or the layouts of a spread | `NamesLayout`, where the layout named is not reached |
+| a layout's transition, the layouts of a spread, the one a site of empty arrays keeps | `NamesLayout`, where the layout named is not reached |
 | the function a template was last run by, its code, its key | `NamesWeakly` |
 | a property site's cache, a call's, a construction's | the lists a minor collection goes by (`youngCaches`), on which, while a mark is open, a cache is put whatever it was filled with; each minor collection hands them on (`filledCaches`) |
 | what the JIT learned, its code as it is installed or put back, its pools | `jitYoung`'s lists, handed on alike |
@@ -2521,7 +2521,8 @@ swept (`checkJITSwept`).
 That shows such a write only where what it names dies in the same mark, which is
 seldom. So a heap that poisons also notes, at the look, what each clean record names,
 and asks in the last step for what is new (`checkNames`). A name that is new is to be
-one that a list of the last step's has (`namesTold`), whether it is dead or alive. Two
+one that a list of the last step's has (`namesTold`), whether it is dead or alive. The
+panic says what is named and, of a template, by which of its caches (`namedWhere`). Two
 are let pass: what `NamesLayout` said is no news, and a layout that the mark had
 reached by the end of the look. Neither can die in that mark.
 `TestLookAheadToldOfStores` makes stores of each kind between the look and the last

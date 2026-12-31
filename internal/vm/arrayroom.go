@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // An empty array literal learns the length its arrays grow to, so repeated
 // results need not allocate every buffer on the way there.
 //
@@ -162,10 +164,11 @@ func arraySiteNew[_ any](cl *closureCode, site int, pc int32) *arrayRoom {
 	return s
 }
 
-// noteLayout keeps the number of sh, the layout of an array the site has just made,
-// for the site's next ones, if objects share it.
-func (s *arrayRoom) noteLayout(sh *shape) {
+// noteLayout keeps the number of sh, the layout of an array the site of cc has just
+// made, for the site's next ones, if objects share it.
+func (s *arrayRoom) noteLayout(r *Runtime, cc *closureCode, sh *shape) {
 	if sh = sharedLayout(sh); sh != nil && sh.recordID != 0 && sh.recordID != s.shapeID {
+		r.heap.NamesLayout(heap.RecordTemplate, cc.recordID, sh.recordID)
 		s.shapeID = sh.recordID
 	}
 }
@@ -204,7 +207,7 @@ func (n *arrayEmptyNode[_]) make(r *Runtime, cc *closureCode) Value {
 	if s.room == 0 {
 		a = r.newObj(r.proto.array, ClassArray)
 		if a != 0 {
-			s.noteLayout(r.objShape(a))
+			s.noteLayout(r, cc, r.objShape(a))
 		}
 	} else {
 		a = r.newArrRoom(r.proto.array, s.room)

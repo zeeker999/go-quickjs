@@ -187,6 +187,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	h.SweepFilled = r.sweepFilledCaches
 	if checks.Poison {
 		h.NamesTold = r.namesTold
+		h.NamedWhere = r.namedWhere
 	}
 	h.OwnLayout = func(layout uint32) bool {
 		s := r.shapeByID(layout)
