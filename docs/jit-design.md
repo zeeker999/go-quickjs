@@ -6070,9 +6070,35 @@ Neither waits for the other.
      registers and stack slots, and nothing is stored at an exit's point.
   7. Property reads made again, in part or in whole, though nothing
      between could change them. TurboFan's load elimination, and
-     Maglev's known node aspects, reuse a loaded property.
+     Maglev's known node aspects, reuse a loaded property. Built in
+     part. A tagged load of a field already read as a number takes the
+     box of that number. Richards' `isHeldOrSuspended` reads `state`
+     once for both its bit test and its equality. A single prototype
+     slot's load takes its displacement directly. The method's value
+     is still checked, since a replacement can keep the layout.
   8. Int-to-string concatenation done natively. V8's `NumberToString`
      builtin, with its cache, and `StringAdd`.
+
+**Richards' scheduler.** While the loop in `schedule` compiled in the
+background, `TaskControlBlock.run` could compile separately and inline
+1,011 bytes. Counting those bytes at the next call of `schedule` put
+`run` over the inlining budget. The function then inlined only 41 bytes.
+For each closure the loop inlined, the function now caps the estimate
+of nested calls at the loop's estimate. The plan still charges each
+body anew. With the cap, `schedule` inlined 995 bytes in eight of eight
+background runs, as in a synchronous compile.
+
+With the load and branch changes too, the function's text fell from
+17,102 to 15,452 bytes on amd64 and 16,372 to 14,780 on arm64. On an
+Apple M5 Max (Go 1.27.3, against `bb578a8c2`), Richards alone in V8 v7,
+median of five fresh processes, rose from 34,575 to 39,231 in the
+background and from 38,098 to 39,394 synchronously. Steady time fell 14.5%
+and 3.6% respectively over four placements (three rounds of 9,000
+runs, last half measured, unpinned and without a layout target on
+macOS). The base against itself moved 0.0% and 0.2%. The five Octane
+compile workloads together took 302.01 ms before and 301.33 ms after
+(median of seven processes, `-jitcompile 10`). With the clocks held and
+a fixed seed they took 292.94 and 294.28 ms (five processes).
 
 #### First runs
 
