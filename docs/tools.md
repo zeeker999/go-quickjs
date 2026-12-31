@@ -430,7 +430,8 @@ code.
   where it chooses, in steps of 64 KB the layout lock does not hold.
 - `-parallel` runs both labels at once, each on a group of CPUs of its own
   -- the fastest cores', a level 3 cache's, one NUMA node's, found by
-  `-cpus auto` or given as `-cpus "0-5;6-11"` -- the groups swapped from
+  `-cpus auto` among the CPUs the tool itself may run on (a `taskset`'s, a
+  container's) or given as `-cpus "0-5;6-11"` -- the groups swapped from
   one run to the next. `-k 4` takes four of the eight placements.
 - `-micro` compares the micro-benchmarks, in parallel too: each
   placement's binary in micro mode, each test's best round, beside each
