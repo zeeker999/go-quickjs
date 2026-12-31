@@ -350,7 +350,7 @@ func TestJITBackgroundRequestAtFullQueue(t *testing.T) {
 	r.jitStress = jitStressConfig{} // No scheduled wait for the jobs below.
 	jitCallForTest(t, r, "loop(3)", 3)
 	cl := jitGlobalClosureForTest(r, "loop")
-	c, s := cl.reg, r.jit
+	c, s := cl.reg, r.jitState()
 	life := r.jitRegLifeOf(cl)
 	q := int(c.rc.BackLive[0])
 	header := q + 1 + int(regJumpOff(regAt(c.code, q)))
