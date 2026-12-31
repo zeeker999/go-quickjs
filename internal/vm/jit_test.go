@@ -4025,6 +4025,17 @@ func jitMarkingModes() []bool {
 	return []bool{false, true}
 }
 
+// underCheckptr is all, the settings a test runs its programs under, or
+// under checkptr the last n of them alone: whether a pointer is made
+// rightly one pass over each path answers, and code left part way and
+// entered again takes the paths of the code that is not, and more.
+func underCheckptr[T any](all []T, n int) []T {
+	if !allocsOrdinary() {
+		return all[len(all)-n:]
+	}
+	return all
+}
+
 // jitClobberStoresForTest has the code the test compiles store pointer
 // words while the collector marks through jit.StoreRefClobber, which fills
 // every register native code may keep with junk first.
