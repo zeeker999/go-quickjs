@@ -115,8 +115,9 @@ func TestGoIsToldWhatDied(t *testing.T) {
 			t.Fatalf("no major collection was due: %v", err)
 		}
 	}
-	// Go's figures are looked at now and then.
-	for i := 0; i < 1000 && gopace.Begun() == begun; i++ {
+	// Go's figures are looked at now and then, and what is asked for then runs
+	// on a goroutine of its own, which waits for a CPU as others do.
+	for start := time.Now(); gopace.Begun() == begun && time.Since(start) < 10*time.Second; time.Sleep(10 * time.Microsecond) {
 		if _, err := rt.Eval(`0`); err != nil {
 			t.Fatal(err)
 		}
