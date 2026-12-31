@@ -26,6 +26,12 @@ func TestJITCursorTakenAgain(t *testing.T) {
 				r := jitRuntimeForTest(t, Config{JIT: true, test: &c})
 				r.jitStress = cfg
 				runCursorsAgain(t, r, 40)
+				// These patterns take the longest to compile: they run in one heap
+				// as the tiers come to them and in one compiled at the first call,
+				// each of which finds a cursor taken too early in its first round.
+				if name+stress == "plain" || name+stress == "poison/stress" {
+					runEndedPatterns(t, r, 10)
+				}
 				if r.jit == nil || r.jit.entries == 0 {
 					countErrorf(t, "no native code ran")
 				}
