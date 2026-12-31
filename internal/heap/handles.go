@@ -682,11 +682,7 @@ func (h *Heap) collectDropped() bool {
 		h.steps.cycled = open
 		return !open
 	}
-	onGo := h.onGo()
 	h.CollectMajor()
-	if now := h.onGo(); now < onGo {
-		gopace.Dropped(onGo - now)
-	}
 	return true
 }
 

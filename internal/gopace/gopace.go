@@ -78,12 +78,6 @@ const (
 	look = 4 << 20
 	// goMinHeap is the smallest goal Go gives its heap at GOGC=100.
 	goMinHeap = 4 << 20
-	// soonAt is how many eighths of the way to its goal Go's heap has come when
-	// its next cycle is near. Go begins one at seven tenths of the way at the
-	// earliest, as it does where its marking gets little of a CPU, or the program
-	// allocates fast, and most often past nine: by three quarters of the way, a
-	// busy machine's cycles had all begun before they were near.
-	soonAt = 5
 	// step is how much more the engine heaps come to hold, together, between
 	// two looks at whether a cycle of Go's is due for it.
 	step = 1 << 20
@@ -118,7 +112,6 @@ type pacer struct {
 	marking bool   // one that was asked for has not
 	waits   bool   // one was due as another was under way (ended)
 	back    bool   // what has died was a runtime's that is to be left unused (GivenBack)
-	soon    bool   // Go's next cycle is near (Soon)
 	ask     bool   // a cycle is over since the heaps were last asked who was dropped (dead)
 }
 
@@ -139,11 +132,9 @@ type Heap struct {
 	_ [0]func() // nothing compares two: no equality function
 
 	allocated, inUse uint64
-	entered          bool   // a host's call is in the heap's runtime
-	told             bool   // busy is set
-	near             bool   // what Look reported last
-	soon             bool   // what Soon reports, as of the last look, and
-	live             uint64 // what Go's last cycle had found alive then
+	entered          bool // a host's call is in the heap's runtime
+	told             bool // busy is set
+	near             bool // what Look reported last
 
 	dropped atomic.Uint64 // MayBeDropped's last
 
@@ -320,23 +311,6 @@ func (h *Heap) Look(allocated, inUse uint64, ask bool) bool {
 	return h.near
 }
 
-// Soon reports, as of h's last look, whether Go's next cycle is near, of its
-// own accord, and what the last one found alive. What an engine heap keeps on
-// Go's for its dead objects is alive to that cycle, which sets the goal of the
-// one after for twice as much: a heap that collects first has it freed.
-func (h *Heap) Soon() (live uint64, soon bool) { return h.live, h.soon }
-
-// Begin asks for Go's next cycle, which Soon said is near, once the heap has
-// collected for it.
-func (h *Heap) Begin() {
-	h.soon = false
-	began := begin(runtime.GC, nil)
-	if began == nil {
-		return
-	}
-	letBegin(began)
-}
-
 // letBegin has the cycle that was just asked for begin. It is on a goroutine of its
 // own, which another CPU takes up at once. Where there is no other it would wait
 // until this goroutine is stopped, so that this one makes way; else it does not:
@@ -475,6 +449,14 @@ func Dropped(n uint64) {
 	(*Heap)(nil).settle()
 }
 
+// Dropped is the package's, told by h's goroutine after a collection of h, which makes
+// way for the cycle that this asks for where there is one CPU (letBegin).
+func (h *Heap) Dropped(n uint64) {
+	pace.mu.Lock()
+	pace.told += n
+	h.settle()
+}
+
 // GivenBack is Dropped where little is expected to be allocated for a while: a
 // cycle this asks for gives what it frees back to the system. Go's collector
 // keeps that else for what is allocated next, until its cycle after.
@@ -569,9 +551,6 @@ func (h *Heap) settle() bool {
 		tell = pace.onCycle
 	}
 	near := pace.near
-	if h != nil {
-		h.soon, h.live = pace.soon, g.live
-	}
 	ending := len(pace.ending) != 0
 	pace.mu.Unlock()
 	if h != nil && (began != nil || runtime.GOARCH == "wasm") {
@@ -621,13 +600,10 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	if more := addSat64(since, p.grown); p.near && more >= g.limit/16 && (!g.tired || more >= addSat64(g.live, p.held)) {
 		due = true
 	}
-	p.soon = false
 	if g.percent == math.MaxUint64 {
 		return false, due
 	}
 	least := mulPercent64(goMinHeap, g.percent)
-	goal := max(addSat64(g.live, mulPercent64(g.live, g.percent)), least)
-	p.soon = since >= (goal-min(goal, g.live))/8*soonAt
 	if addSat64(p.alloc, g.objects-min(g.objects, p.objects)) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
 		p.alloc, p.objects = 0, g.objects
 		whole = true

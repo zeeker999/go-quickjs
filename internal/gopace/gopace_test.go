@@ -553,33 +553,6 @@ func TestCollectOneAtATime(t *testing.T) {
 	<-ended
 }
 
-// TestSoon pins when Go's next cycle is near: five eighths of the way from what
-// its last one found live to the goal.
-func TestSoon(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		g    figures
-		soon bool
-	}{
-		{"just after a cycle", figuresOf(1, 100*mb, 100*mb, 100), false},
-		{"halfway", figuresOf(1, 100*mb, 150*mb, 100), false},
-		{"short of near", figuresOf(1, 100*mb, 162*mb, 100), false},
-		{"near", figuresOf(1, 100*mb, 163*mb, 100), true},
-		{"near at GOGC=50", figuresOf(1, 100*mb, 132*mb, 50), true},
-		{"halfway at GOGC=200", figuresOf(1, 100*mb, 200*mb, 200), false},
-		{"a small heap's least goal", figuresOf(1, 1*mb, 2*mb, 100), false},
-		{"near it", figuresOf(1, 1*mb, 4*mb, 100), true},
-		{"GOGC=off", figuresOf(1, 100*mb, 900*mb, math.MaxUint64), false},
-	} {
-		p := pacer{cycles: 1, objects: tc.g.live}
-		p.look(tc.g)
-		if p.soon != tc.soon {
-			t.Errorf("%s: %v, want %v", tc.name, p.soon, tc.soon)
-		}
-	}
-}
-
 // TestPacerOverflow guards addSat64, mulPercent64, and pacer.look against
 // uint64 wrap for extreme GOGC values and near-MaxUint64 memory figures.
 func TestPacerOverflow(t *testing.T) {
@@ -597,8 +570,8 @@ func TestPacerOverflow(t *testing.T) {
 	for _, pct := range []uint64{math.MaxUint64 - 1, math.MaxUint64 / 2} {
 		p := pacer{cycles: 1, objects: 10 * mb, dropped: 5 * mb, grown: 5 * mb}
 		g := figuresOf(1, 10*mb, 10*mb, pct)
-		if whole, due := p.look(g); whole || due || p.soon {
-			t.Fatalf("pct=%d: whole=%v due=%v soon=%v, want all false", pct, whole, due, p.soon)
+		if whole, due := p.look(g); whole || due {
+			t.Fatalf("pct=%d: whole=%v due=%v, want both false", pct, whole, due)
 		}
 	}
 	// Huge g.memory + p.all must saturate to near=true without wrapping below limit.

@@ -696,8 +696,8 @@ func TestStepsOpenedForQuietOnce(t *testing.T) {
 		t.Fatal("a mark is open already")
 	}
 	h.cfg.MajorMinBytes = 1
-	if h.inUse() < h.nextMajor() {
-		t.Fatalf("no major collection is due at %d, but at %d", h.inUse(), h.nextMajor())
+	if !h.grownDue(0) {
+		t.Fatalf("no major collection is due at %d", h.inUse())
 	}
 	before := h.steps.stats
 	if !h.openedFor(true) {

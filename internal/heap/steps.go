@@ -82,7 +82,6 @@ type stepMark struct {
 	from, onGo           uint64        // inUse and onGo as it was opened
 	freedOld             uint64        // and how many of the host's older values had been let go of
 	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
-	goNear               bool          // or for one that is near (goCycleNear)
 	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
 	goCycles, goWas      uint64        // the cycles Go's had ended as it was opened, and what Go's heap had then at most (goGrew)
 	began, ended         time.Duration // the last minor collection with a step after it, by stepNow
@@ -295,7 +294,7 @@ func (h *Heap) openMark() {
 	m.before, m.round, m.again, m.alloc = 0, 0, 0, 0
 	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
 	m.kept, m.anew, m.late, m.promoted, m.grown = 0, 0, 0, 0, 0
-	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
+	m.quiet, m.forGo, m.cycled, m.byIdle, m.taken = false, false, false, m.idle, false
 	m.took, m.noOf = 0, -1 // and a step is due at the next turn
 	m.goCycles, _, m.goWas = gopace.Now()
 	m.liveBytes, m.liveCount, m.payloads, m.spent, m.from, m.onGo = 0, 0, 0, 0, h.inUse(), h.onGo()
@@ -686,7 +685,7 @@ func (m *stepMark) grewBy(was uint64) uint64 { return was - min(was, m.from) }
 // what lived.
 //
 // With the quarter it settles. Let a collection count R of what it leaves, with L
-// alive. The next is due at 3R at the most (nextMajor), its mark ends at half as much
+// alive. The next is due at 3R at the most (dueAt), its mark ends at half as much
 // again, and what came meanwhile, 1.5R, may all be dead and kept: L+1.5R are left, of
 // which L and a quarter count, so that R comes to 2L, and the heap to 4.5R = 9L
 // (TestOutrunMarksSettle).
@@ -963,7 +962,7 @@ func (h *Heap) lastStep() {
 		defer h.explainFaults()()
 	}
 	m := &h.steps
-	quiet, forGo, onGo, inUse := m.quiet, m.forGo, m.onGo, m.from
+	quiet, onGo, inUse := m.quiet, m.onGo, m.from
 	m.quiet, m.forGo = false, false
 	if quiet {
 		h.givingBack = true
@@ -971,16 +970,9 @@ func (h *Heap) lastStep() {
 	h.minorTrigger = h.cfg.MinorTrigger
 	h.collectMajor()
 	h.givingBack = false
-	h.goCycleDue(m.goNear)
-	dead := uint64(0)
-	if now := h.onGo(); now < onGo {
-		dead = onGo - now
-	}
 	if quiet {
-		h.giveBack(dead)
+		h.giveBack(onGo - min(onGo, h.onGo()))
 		h.quietNext(inUse)
-	} else if forGo && dead != 0 {
-		gopace.Dropped(dead)
 	}
 }
 
