@@ -113,6 +113,17 @@ func TestJITHolderLoad(t *testing.T) {
 	}
 }
 
+const holderTableSetup = `
+	class Parent { method() { return 2 } }
+	class Child extends Parent {}
+	const obj = new Child()
+	function work(o, n) {
+		let s = 0
+		for (let i = 0; i < n; i++) s += o.method()
+		return s
+	}
+`
+
 // A reservation moves the last holder's table without changing any
 // prototype's layout. Code depending on a cell further down the chain
 // must stop using the old address even if the method stays in its slot.
@@ -121,15 +132,7 @@ func TestJITHolderTable(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	both := jitBothForTest(t, `
-		class Parent { method() { return 2 } }
-		class Child extends Parent {}
-		const obj = new Child()
-		function work(o, n) {
-			let s = 0
-			for (let i = 0; i < n; i++) s += o.method()
-			return s
-		}`)
+	both := jitBothForTest(t, holderTableSetup)
 	both.agree(t, "work(obj, 2000)", "work(obj, 2000)")
 	r := both.jit
 	v, err := r.Run(compileForTest(t, "Parent.prototype"))
@@ -155,4 +158,31 @@ func TestJITHolderTable(t *testing.T) {
 	}
 	both.script(t, "Parent.prototype.method = function () { return 7 }")
 	both.agree(t, "work(obj, 2000)", "work(obj, 2000)")
+}
+
+// The worker can finish after a reservation moved the table its snapshot
+// saw. Warm the cache without installing code, so the move breaks only
+// the snapshot's cell and no earlier code's deoptimization drops the job.
+func TestJITBackgroundHolderTable(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitBackgroundForTest(t, 0)
+	r.jitState().unavailable = true
+	v, err := r.Run(compileForTest(t, holderTableSetup+"work(obj, 100); Parent.prototype"))
+	if err != nil || !v.IsObject() {
+		t.Fatalf("Parent.prototype: %v, %v", v, err)
+	}
+	r.jitState().unavailable = false
+	p := v.Object()
+	j := jitRegJobForTest(t, r, jitGlobalClosureForTest(r, "work"))
+	r.reserveProps(p, int(r.objValc(p))+16)
+	refused := r.jit.depRefused
+	r.jitRegSubmit(j)
+	if r.jit.depRefused != refused+1 || !j.e.invalid {
+		t.Fatalf("old table: %d dependencies refused, invalid %v, discarded %d, miss %v, refusal %q",
+			r.jit.depRefused-refused, j.e.invalid, r.jit.bgDiscarded, j.missed, j.e.refusal)
+	}
+	jitCallForTest(t, r, "Parent.prototype.method = function () { return 7 }; work(obj, 100)", 700)
 }
