@@ -322,6 +322,30 @@ func TestYoungByACycleOfGosOwn(t *testing.T) {
 	runtime.KeepAlive(during)
 }
 
+// TestYoungBesideACycleThatMarks: a cycle that was asked for and has not marked yet has told of
+// nothing. What the host was given before that began is as young as if nobody had asked.
+func TestYoungBesideACycleThatMarks(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	g := newGivingHost(t, StepMode{})
+	g.cycle(func() {})
+	g.look()
+	g.h.CycleSeen()
+	before := g.trees(4)
+	runtime.GC()
+	g.h.CycleSeen()
+	between := g.trees(8)
+	runtime.GC()
+	g.h.CycleSeen()
+	g.cycle(func() {
+		g.look()
+		g.own("8 given before the cycle that told, of which nobody knows when it began", 4)
+	})
+	g.look()
+	g.own("the next one has found them alive", 4+8)
+	runtime.KeepAlive(before)
+	runtime.KeepAlive(between)
+}
+
 // TestHurriedMarkKeepsTheYoung: a mark in steps that is ended at once, as it is where the
 // process comes near its memory limit or the heap has grown much, reads the host's youngest
 // values too, whether their turn had come or not: what hangs on them alone is alive after,

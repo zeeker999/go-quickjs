@@ -470,7 +470,7 @@ func (h *Heap) noteLook() {
 	t := &h.hostRoots
 	h.noteCycle()
 	at := &t.cycleAt
-	if gopace.Begun() != gopace.Ended() && t.cycleWas != math.MaxUint64 {
+	if gopace.Begun() != gopace.Ended() && (t.cycleWas != math.MaxUint64 || gopace.Marking()) {
 		at = &t.cycleWas // the last is still under way, and was not the one that told
 	}
 	if t.known = t.seenWas; *at != math.MaxUint64 {

@@ -727,6 +727,17 @@ func ended() {
 // Collecting reports whether a cycle asked for is under way.
 func Collecting() bool { return collecting.Load() != 0 }
 
+// Marking reports whether the last cycle asked for is under way and has not marked: no
+// cycle has ended since it was asked for.
+func Marking() bool {
+	if !Collecting() {
+		return false
+	}
+	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(r)
+	return r[0].Value.Uint64() == asked.Load()
+}
+
 // The garbage on Go's heap of a process that does nothing stays there until Go's
 // collector is two minutes past its last cycle, and what that frees goes back to the
 // system over the minutes after. So where a heap has been collected because its
