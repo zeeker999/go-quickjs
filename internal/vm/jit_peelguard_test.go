@@ -352,7 +352,13 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 			if len(gone) != 0 {
 				removing++
 			}
-			e := jitPeelEntry{where: fmt.Sprintf("%s:%d:%s, the loop at %d%s", j.Script, j.Line, j.Name, key.PC, inlinedAt(key.Inline))}
+			at := fmt.Sprintf("%s:%d:%s", j.Script, j.Line, j.Name)
+			if corpus == "micro" && !strings.HasPrefix(j.Name, "(") {
+				// By its name alone: a row added to the suite moves the
+				// lines of all below it, and the list is not to follow.
+				at = j.Script + ":" + j.Name
+			}
+			e := jitPeelEntry{where: fmt.Sprintf("%s, the loop at %d%s", at, key.PC, inlinedAt(key.Inline))}
 			switch {
 			case v.Guard && len(gone) == 0:
 				e.way = "peeled"
