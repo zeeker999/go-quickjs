@@ -256,6 +256,7 @@ func (h *Heap) drainAhead(v *Visitor) {
 		hdr := (*Header)(ptr)
 		if hdr.Flags&FlagHasExtern != 0 {
 			if s := h.externAt(ptr, hdr); s != nil {
+				v.payloads += s.bytes
 				if p, ok := s.Data.(Payload); ok {
 					p.TracePayload(v)
 				}

@@ -15,6 +15,7 @@ type Visitor struct {
 	isMajor    bool
 	liveBytes  uint64
 	liveCount  uint64
+	payloads   uint64      // the bytes on Go's heap of the objects gone through
 	promoted   uint64      // of liveBytes, what counts as reached by an open mark (drainPromoted)
 	onVisitRef func(Ref)   // optional override used by VerifyMinor
 	probe      bool        // Probe's
@@ -763,6 +764,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 		hdr := (*Header)(ptr)
 		if hdr.Flags&FlagHasExtern != 0 {
 			if s := h.externAt(ptr, hdr); s != nil {
+				v.payloads += s.bytes
 				if p, ok := s.Data.(Payload); ok {
 					p.TracePayload(v)
 				}
@@ -1136,6 +1138,7 @@ func (h *Heap) scan(ref Ref, v *Visitor) {
 
 	if hdr.HasExtern() {
 		if s := h.externOf(ref, hdr); s != nil {
+			v.payloads += s.bytes
 			if p, ok := s.Data.(Payload); ok && !(v.remembered != nil && v.remembered.payloads[dataOf(p)]) {
 				p.TracePayload(v)
 			}
@@ -2080,11 +2083,12 @@ func (h *Heap) nextRecordMark() {
 // markAll marks what the roots reach, and what v's lists have.
 func (h *Heap) markAll(v *Visitor) {
 	if !h.steps.on {
-		h.youngWait = true
+		h.hostRoots.young = reach{}
 	} else if h.steps.onYoung {
 		h.drainWorklist(v)
-		h.youngDone(v.liveBytes - min(v.liveBytes, h.steps.grown))
+		h.youngDone(h.reached(v))
 	}
+	h.youngWait = true
 	h.markRoots(v)
 	h.drainWorklist(v)
 	h.scanGoStack(v)
@@ -2094,15 +2098,14 @@ func (h *Heap) markAll(v *Visitor) {
 	if len(h.ephemerons) > 0 {
 		h.processEphemerons(v, nil)
 	}
-	if h.youngWait {
-		before := v.liveBytes
-		h.markYoung(v)
-		h.drainWorklist(v)
-		if len(h.ephemerons) > 0 {
-			h.processEphemerons(v, nil)
-		}
-		h.hostRoots.young = v.liveBytes - before
+	before := h.reached(v)
+	h.markYoung(v)
+	h.drainWorklist(v)
+	if len(h.ephemerons) > 0 {
+		h.processEphemerons(v, nil)
 	}
+	h.youngWait = false
+	h.hostRoots.young.add(before, h.reached(v))
 	if h.TraceLast != nil {
 		h.TraceLast(v, func() {
 			h.drainWorklist(v)

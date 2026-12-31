@@ -129,6 +129,124 @@ func TestYoungValuesAreNotKept(t *testing.T) {
 	}
 }
 
+// boxes is n objects with a payload that is charged as a buffer: their own size is nothing
+// beside that.
+func (g *givingHost) boxes(n int) (boxes []Value) {
+	g.t.Helper()
+	for range n {
+		ref, err := g.h.AllocExotic(KindExotic, 0, 0, 0)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		g.h.AttachExtern(ref, new([64]byte), bufferSize)
+		boxes = append(boxes, ObjectValue(ref))
+	}
+	return boxes
+}
+
+// ownBuffers is own for payloads.
+func (g *givingHost) ownBuffers(what string, n int) {
+	g.t.Helper()
+	if own := g.h.hostRoots.own; own < uint64(n)*bufferSize || own >= uint64(n)*bufferSize+bufferSize/2 {
+		g.t.Errorf("%s: %d MB of %d are taken for kept, want %d buffers of %d MB", what, own>>20, g.h.hostRoots.alive>>20, n, bufferSize>>20)
+	}
+}
+
+// TestYoungPayloadsAreNotKept is TestYoungValuesAreNotKept for what an object has on Go's
+// heap: a host that was given nothing but buffers, and dropped them, had all that a major
+// collection found alive taken for the script's.
+func TestYoungPayloadsAreNotKept(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, steps := range []StepMode{{}, {On: true, Small: true}} {
+		name := "at a stroke"
+		if steps.On {
+			name = "in steps"
+		}
+		t.Run(name, func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			g := newGivingHost(t, steps)
+			give := func(vals ...Value) (cells []*RootCell) {
+				for _, v := range vals {
+					cells = append(cells, g.h.NewHostRoot(v))
+				}
+				return cells
+			}
+			olds := g.boxes(3)
+			old := give(olds...)
+			var young, shared []*RootCell
+			g.cycle(func() {
+				young = give(g.boxes(20)...)
+				g.script = append(g.script, g.boxes(4)...)
+			})
+			g.look()
+			g.ownBuffers("20 buffers given and 4 made by the script while the cycle ran", 3+4)
+
+			g.cycle(func() {})
+			g.look()
+			g.ownBuffers("after a cycle that found all alive", 3+4+20)
+			runtime.KeepAlive(young)
+
+			g.cycle(func() {
+				young = give(g.boxes(20)...)
+				shared = give(append(g.boxes(5), olds[0])...)
+			})
+			// The script comes to have them too.
+			for _, c := range shared {
+				g.script = append(g.script, g.h.hostRoots.slots[c.slot].val)
+			}
+			g.look()
+			g.ownBuffers("5 shared with the script and one with an old value", 3+4+5)
+			runtime.KeepAlive(old)
+			runtime.KeepAlive(young)
+			runtime.KeepAlive(shared)
+		})
+	}
+}
+
+// TestPayloadsWhileAMarkIsOpen: a payload that grows while a mark in steps is open counts as
+// large as it is when its turn comes, an object that is gone through again as it is written
+// counts once, and what the host is given meanwhile is not known to be kept.
+func TestPayloadsWhileAMarkIsOpen(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	g := newGivingHost(t, StepMode{On: true, Small: true})
+	h, roots := g.h, g.h.TraceRoots
+	g.script = append(g.script, g.boxes(2)...)
+	var young []*RootCell
+	g.cycle(func() {
+		for _, v := range g.boxes(6) {
+			young = append(young, h.NewHostRoot(v))
+		}
+	})
+	young = append(young, h.NewHostRoot(g.boxes(1)[0]))
+	reads := 0
+	h.TraceRoots = func(v *Visitor) {
+		roots(v)
+		if h.steps.on && v.stepping {
+			reads++
+		}
+	}
+	h.CollectMinor()
+	h.collectDropped()
+	if !h.steps.on || !h.steps.youngDue || reads == 0 {
+		t.Fatalf("a mark is open: %v; the young values are to come: %v; the roots were read %d times", h.steps.on, h.steps.youngDue, reads)
+	}
+	h.ObjResizeExtern(h.hostRoots.slots[young[0].slot].val.Ref(), 3*bufferSize)
+	for n := 0; h.steps.on; n++ {
+		if n == 1000 {
+			t.Fatal("the mark does not end")
+		}
+		for _, v := range g.script[:2] {
+			h.ObjectBarrier(v.Ref()) // has it gone through again
+		}
+		if n < 3 {
+			young = append(young, h.NewHostRoot(g.boxes(1)[0]))
+		}
+		h.CollectMinor()
+	}
+	g.ownBuffers("6 given while the cycle ran, of which one grew to three, and more since", 2)
+	runtime.KeepAlive(young)
+}
+
 // TestSlotUsedAgainIsYoung: the slot of an old value that was let go of has a new one, which
 // is as young as it is; and a value that is given again is kept as long as its first is.
 func TestSlotUsedAgainIsYoung(t *testing.T) {
@@ -234,8 +352,8 @@ func TestHurriedMarkKeepsTheYoung(t *testing.T) {
 			g.cycle(func() { young = g.trees(100) })
 			whole("before")
 			h.collectDropped()
-			if !h.steps.on || !h.youngWait {
-				t.Fatalf("a mark is open: %v; the young values wait: %v", h.steps.on, h.youngWait)
+			if !h.steps.on || !h.steps.youngDue {
+				t.Fatalf("a mark is open: %v; the young values wait: %v", h.steps.on, h.steps.youngDue)
 			}
 			hurried := h.steps.stats.Hurried
 			if limit = near; !near {
@@ -275,7 +393,7 @@ func TestToldWhileAMarkIsOpen(t *testing.T) {
 			}
 			reads++
 		} else if v.isMajor && left < 0 {
-			left, unknown = 0, h.hostRoots.young
+			left, unknown = 0, h.hostRoots.young.own
 			for _, c := range young {
 				tree := h.hostRoots.slots[c.slot].val.Ref()
 				for _, s := range (*[100]Value)(h.cage.ptrAt(h.ArrayHeader(tree).Elems)) {

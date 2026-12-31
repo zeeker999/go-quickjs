@@ -273,7 +273,7 @@ type hostRootTable struct {
 	own              uint64 // of which as much is known not to be what the host has dropped
 	looks            bool   // the next one, or the mark that is open, is to find that (noteLook)
 	known            uint32 // of the slots made before so many Go's collector has told which were dropped (noteLook)
-	young            uint64 // what the last mark found by none but those made since (markYoung)
+	young            reach  // what the last mark found by none but those made since (markYoung)
 	mixed            bool   // or not by them alone: it had been at older ones, which were dropped, before Go told so
 	largeThen        uint64 // the large objects' and the payloads' bytes then (largeInUse)
 	payloads         uint64 // the payloads' bytes at the last collection
@@ -415,12 +415,13 @@ func (h *Heap) DroppedAtRest() uint64 {
 // that (gopace's Found).
 func (h *Heap) noteAlive() {
 	t := &h.hostRoots
-	was, unknown := t.alive, uint64(0)
+	was, unknown, onGo := t.alive, uint64(0), uint64(0) // and what of that is on Go's heap
 	t.alive = h.inUse()
 	switch {
 	case t.looks:
-		if unknown = min(t.young, t.alive); t.mixed {
-			unknown = t.alive - min(t.own, t.alive)
+		onGo = min(t.young.payloads, h.externs.goBytes)
+		if unknown = min(t.young.own+onGo, t.alive); t.mixed {
+			unknown, onGo = t.alive-min(t.own, t.alive), 0
 		}
 		t.own, t.looks = t.alive-unknown, false
 	case t.given == t.givenThen:
@@ -436,7 +437,7 @@ func (h *Heap) noteAlive() {
 	if !goMemory {
 		// What lies on Go's heap its collector counts itself.
 		alive := h.occupiedLineBytes + h.largeObjectBytes
-		h.goPace.Found(alive, alive-min(unknown, alive), t.given)
+		h.goPace.Found(alive, alive-min(unknown-min(onGo, unknown), alive), t.given)
 	}
 }
 
@@ -487,7 +488,6 @@ func (t *hostRootTable) isYoung(s *hostRootSlot) bool { return int32(s.no-t.know
 // marked: v's lists are empty. That is what a script does not keep, nor the host for all
 // that is known.
 func (h *Heap) markYoung(v *Visitor) {
-	h.youngWait = false
 	t := &h.hostRoots
 	for i := 1; i < len(t.slots); i++ {
 		if s := &t.slots[i]; s.inUse && t.isYoung(s) {
