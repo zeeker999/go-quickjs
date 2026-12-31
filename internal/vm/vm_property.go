@@ -1,5 +1,7 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // This file implements the property access semantics: the [[Get]], [[Set]],
 // [[HasProperty]] and [[Delete]] internal methods, including the prototype
 // chain walk, accessor invocation, and the exotic behaviour of arrays, string
@@ -12,6 +14,87 @@ package vm
 // object being searched when a getter is inherited, which is what lets a
 // prototype accessor read the properties of the instance it was called on.
 func (r *Runtime) getProp(obj Object, key Atom, receiver Value) (Value, error) {
+	// The walk a built-in's look for a method is, nearly always: of objects
+	// whose names are in small tables, the scan of each written out
+	// (shape.find). getPropFrom takes over at an object that is anything else.
+	// It is a function of its own so that this one has all it needs in
+	// registers. Nothing here allocates or runs a script before the walk ends:
+	// what it goes through is held as the object it began at is, by the caller.
+	if key.IsIndex() {
+		return r.getPropFrom(obj, key, receiver)
+	}
+	tabled := uint64(classesOfTables)
+	if key <= atomPrototype || key == atomCaller {
+		tabled = classesOfTablesAlone
+	}
+	for o := obj; o != 0; {
+		h := r.head(o)
+		if tabled>>(headClass(h)&63)&1 == 0 {
+			return r.getPropFrom(o, key, receiver)
+		}
+		s := r.headShape(h)
+		if s == nil {
+			return Undefined, nil
+		}
+		if s.index != nil {
+			return r.getPropIndexed(h, s, key, receiver)
+		}
+		for i, k := range s.keys[:r.refs.PropsLen(h)] {
+			if k.key == key {
+				if k.flags&(propPrivate|propDeleted) != 0 {
+					return r.getPropFrom(o, key, receiver)
+				}
+				v := r.headVal(h, int32(i))
+				if k.flags&propAccessor != 0 {
+					return r.getAccessor(v, receiver)
+				}
+				return v, nil
+			}
+		}
+		o = r.headProto(h, s)
+	}
+	return Undefined, nil
+}
+
+// classesOfTables has a bit for each class whose objects have the names in
+// their table and no other, but for length, name, prototype and caller, which
+// getExoticNamed answers of an array, a String object and a function;
+// classesOfTablesAlone, for each that has no name beside its table at all.
+const (
+	classesOfTables = 1<<(ClassCursor+1) - 1 -
+		(1<<ClassTypedArray | 1<<ClassProxy | 1<<ClassModuleNamespace)
+	classesOfTablesAlone = classesOfTables - (1<<ClassArray | 1<<ClassFunction | 1<<ClassStringWrapper)
+)
+
+// getPropIndexed is getProp from the object of the header h, whose table, of the
+// layout s, is large enough to have an index. The walk goes on in getPropFrom,
+// for it may meet any number of such objects.
+//
+//go:noinline
+func (r *Runtime) getPropIndexed(h *heap.ObjectHeader, s *shape, key Atom, receiver Value) (Value, error) {
+	i := s.find(int(r.refs.PropsLen(h)), key)
+	if i < 0 || s.keys[i].flags&propPrivate != 0 {
+		return r.getPropFrom(r.headProto(h, s), key, receiver)
+	}
+	v := r.headVal(h, i)
+	if s.keys[i].flags&propAccessor != 0 {
+		return r.getAccessor(v, receiver)
+	}
+	return v, nil
+}
+
+// getAccessor reads the accessor v, a property's value, for receiver: one with
+// no getter reads as undefined.
+func (r *Runtime) getAccessor(v, receiver Value) (Value, error) {
+	g, _, ok := r.accessorOf(v)
+	if !ok || g == 0 {
+		return Undefined, nil
+	}
+	return r.callScriptMethod(Obj(g), receiver, nil)
+}
+
+// getPropFrom is getProp of any object, key and property.
+func (r *Runtime) getPropFrom(obj Object, key Atom, receiver Value) (Value, error) {
 	for o := obj; o != 0; {
 		h := r.head(o)
 		cls := headClass(h)
@@ -67,19 +150,11 @@ func (r *Runtime) getProp(obj Object, key Atom, receiver Value) (Value, error) {
 			if s.keys[i].flags&propAccessor == 0 {
 				return v, nil
 			}
-			g, _, ok := r.accessorOf(v)
-			if !ok || g == 0 {
-				return Undefined, nil
-			}
-			return r.callScriptMethod(Obj(g), receiver, nil)
+			return r.getAccessor(v, receiver)
 		}
 		if p := r.objGetOwnVisible(o, key); p.ok() {
 			if p.isAccessor() {
-				g, _, ok := r.accessorOf(p.value())
-				if !ok || g == 0 {
-					return Undefined, nil
-				}
-				return r.callScriptMethod(Obj(g), receiver, nil)
+				return r.getAccessor(p.value(), receiver)
 			}
 			if u := r.mappedArgument(o, key); u != 0 {
 				return r.getUpval(u), nil
