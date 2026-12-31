@@ -93,13 +93,6 @@ func processes(rt *quickjs.Runtime, cfg *Process, loop *Loop) error {
 	if version == "" {
 		version = "go-quickjs"
 	}
-	// uncaught is told what a callback of the script's threw that nobody can
-	// catch: the loop's Run returns it, or, without a loop, the host's
-	// handler has it.
-	uncaught := rt.ReportUncaught
-	if loop != nil {
-		uncaught = loop.fail
-	}
 	started := time.Now()
 	if err := setAll(p, map[string]any{
 		"platform": goosToPlatform(runtime.GOOS),
@@ -154,7 +147,7 @@ func processes(rt *quickjs.Runtime, cfg *Process, loop *Loop) error {
 			}
 			rt.EnqueueJob(func() {
 				if _, err := fn.Call(args...); err != nil {
-					uncaught(err)
+					uncaught(rt, loop, err)
 				}
 			})
 			return nil
@@ -205,7 +198,7 @@ func processes(rt *quickjs.Runtime, cfg *Process, loop *Loop) error {
 		if listening(p, "unhandledRejection") {
 			if emit, err := p.Get("emit"); err == nil && emit.IsFunction() {
 				if _, err := emit.CallWithThis(p, "unhandledRejection", reason, promise); err != nil {
-					uncaught(err) // and those after it are told of still
+					uncaught(rt, loop, err) // and those after it are told of still
 				}
 				return
 			}

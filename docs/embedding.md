@@ -488,7 +488,7 @@ An error is told of once, and where it goes depends on who can still take it:
 
 | What failed | What the module does |
 |---|---|
-| a script's function that the module called by itself threw | `ReportUncaught(err)` |
+| a script's function that the module called by itself threw an exception | `ReportUncaught(err)` |
 | a function of the module's that a script called | return the error: the script can catch it |
 | an operation the module gave a promise for | `Reject` or `RejectError`: the script can catch that too, and `OnUnhandledRejection` tells of one nobody took |
 | a call that the call's own context stopped | the call ended alone: treat it as a failure of your operation |

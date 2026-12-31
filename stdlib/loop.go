@@ -362,6 +362,17 @@ func (l *Loop) fail(err error) {
 	l.mu.Unlock()
 }
 
+// uncaught tells of what a script's function threw that the library called by
+// itself, so that nobody in the script can catch it: Run of the loop returns it,
+// and without a loop the host's OnUncaughtException has it.
+func uncaught(rt *quickjs.Runtime, loop *Loop, err error) {
+	if loop != nil {
+		loop.fail(err)
+		return
+	}
+	rt.ReportUncaught(err)
+}
+
 // takeFailure returns the exception fail recorded, if there is one.
 func (l *Loop) takeFailure() error {
 	l.mu.Lock()
