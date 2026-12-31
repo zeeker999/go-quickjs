@@ -89,13 +89,13 @@ const (
 	layoutPadNB   = 683
 	layoutPadNGB  = -1
 	layoutPadNMB  = -1
-	layoutPadNJB  = 505
+	layoutPadNJB  = 514
 	layoutPadNGJB = -1
 	layoutPadNMJB = 463
 	layoutPadNJU  = 820
 	layoutPadNGJU = -1
 	layoutPadNMJU = -1
-	layoutPadNJF  = 385
+	layoutPadNJF  = 376
 	layoutPadNGJF = -1
 	layoutPadNMJF = -1
 	layoutPadNJG  = 414
