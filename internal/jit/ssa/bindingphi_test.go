@@ -203,12 +203,21 @@ func TestCarryTestedProperty(t *testing.T) {
 // Keep that read where either edge could have given it a different word.
 func TestForwardLoopStore(t *testing.T) {
 	t.Parallel()
-	for _, boundary := range []string{"same", "call", "slot", "shape", "receiver", "fallback", "transition", "other use", "back edge"} {
+	for _, boundary := range []string{"same", "call", "slot", "shape", "receiver", "fallback", "transition", "other use", "back edge", "unguarded read", "other load"} {
 		t.Run(boundary, func(t *testing.T) {
 			t.Parallel()
-			c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{0, 2}, [2]int{1, 3}, [2]int{2, 3})
+			c := newLoadsCase(t, 6,
+				[2]int{0, 4}, [2]int{0, 5}, [2]int{4, 1}, [2]int{4, 2},
+				[2]int{1, 3}, [2]int{2, 3}, [2]int{3, 4}, [2]int{3, 5})
 			f, join := c.f, c.blocks[3]
 			obj, other := c.obj(0), c.obj(0)
+			entry, h := c.blocks[0], c.blocks[4]
+			word := f.newValue(entry, OpLoadSlot, Tagged)
+			c.prop(0, OpPropWrite, None, obj, 123, 2, word)
+			entry.Kind, entry.Control = BlockIf, f.newValue(entry, OpLooseNullish, Bool, word)
+			first := c.prop(4, OpPropCell, Source, obj, 123, 2)
+			head := f.newValue(h, OpLoadCell, Tagged, first)
+			head.Shadow = first
 			x, y := c.box(1, c.num(1)), c.box(2, c.num(2))
 			a := c.prop(1, OpPropWrite, None, obj, 123, 2, x)
 			b := c.prop(2, OpPropWrite, None, obj, 123, 2, y)
@@ -233,8 +242,15 @@ func TestForwardLoopStore(t *testing.T) {
 				cell.Uses++
 			case "back edge":
 				join.LoopHeader = true
+			case "unguarded read":
+				f.cache(cell).Mega = true
+			case "other load":
+				load.Aux = 1
 			}
-			forwardLoopStore(f, load)
+			want := boundary != "unguarded read" && boundary != "other load"
+			if got := carryProperty(f, h); got != want {
+				t.Fatalf("carried = %t, want %t", got, want)
+			}
 			if boundary == "same" {
 				if load.Op != OpPhi || join.Values[0] != load || load.Args[0] != x || load.Args[1] != y ||
 					load.Shadow != nil || !cell.Known || cell.Uses != 0 || a.Op != OpPropWrite || b.Op != OpPropWrite {

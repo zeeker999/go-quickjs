@@ -152,10 +152,8 @@ func carryProperty(f *Func, h *Block) bool {
 		}
 		words[j] = word
 	}
-	for j, word := range words {
-		if word.Op == OpLoadCell && word.Block == h.Preds[j] {
-			forwardLoopStore(f, word)
-		}
+	for _, p := range h.Preds {
+		forwardLoopStore(f, p)
 	}
 	carryWords(f, h, i, words)
 	return true
@@ -164,14 +162,14 @@ func carryProperty(f *Func, h *Block) bool {
 // forwardLoopStore replaces the read at a join by the words its two
 // predecessors just stored. Nothing may run between either store and
 // the read. Both stores remain, with their guards and write barriers.
-func forwardLoopStore(f *Func, load *Value) {
-	b := load.Block
-	if len(b.Values) != 3 || len(b.Preds) != 2 || b.LoopHeader ||
-		b.Values[1] != load || b.Values[0] != load.Args[0] || load.Aux != 0 {
+func forwardLoopStore(f *Func, b *Block) {
+	// carryProperty checked the last operation before the test. If
+	// it is a load, it reads a guarded property in the preceding cell.
+	if len(b.Values) != 3 || len(b.Preds) != 2 || b.LoopHeader || b.Values[1].Op != OpLoadCell {
 		return
 	}
 	cell := b.Values[0]
-	if cell.Op != OpPropCell || !checksShape(cell) || cell.Uses != 1 {
+	if cell.Uses != 1 {
 		return
 	}
 	var words [2]*Value
