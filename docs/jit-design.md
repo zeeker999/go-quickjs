@@ -6224,6 +6224,67 @@ with the same allocation counts and bytes. Gameboy's intervals phase,
 six decimal places in milliseconds over the same thresholds, each
 compile made 30 times.
 
+The next four changes (`341bbcb10` through `eaf19017d`, checked at
+`c3adc6b10` against `4df81edeb`) saved 248 bytes of Richards' 45,212
+on arm64 and 678 of 49,088 on amd64. On the same Mac, five processes
+gave 42,489 and 42,751 synchronously, 42,391 and 43,167 in the
+background. The original scored 38,020 and 34,296, Node 81,057.
+Steady time fell 1.7% and 1.2% in five rounds over four placements,
+one build at a time. The parallel figures were -1.7% and -1.9%, the
+controls -0.1% and +3.2%. Richards in Are We Fast Yet took 0.1% less
+time. Octane's took 2.0% more in parallel and 0.3% less one build at
+a time. There is no clear gain of that size across the suites.
+
+The binary stayed at 58,567,122 bytes. First use in eleven processes
+took 3.3 ms on each build synchronously and 4.3 and 4.4 ms in the
+background. Allocations went from 4,133 to 4,101 and 20,036 to 19,956,
+peak RSS from 41.6 to 41.7 MB and 50.0 to 50.4 MB. The five Octane
+compile workloads took 295.17 and 296.52 ms in seven pairs, 296.06
+and 301.15 ms over thresholds 390 through 409. The latter used 27.21
+and 27.29 MB and 55,680 and 55,597 allocations. At six decimal places
+in milliseconds the largest phase increase for any workload was 6.7%
+(Mandreel's interval ordering). For `schedule` the snapshot took 109 µs
+on both builds and the worker 1,003 and 997 µs, with 734 and 892
+allocations respectively on both.
+
+**Where the time went.** On arm64, samples of the native PCs joined
+to the code from the same process put 76 to 77% of them in `schedule`
+and its inlined calls, before and after, synchronously and in the
+background (12 seconds each, about 10,000 native samples each).
+Property reads, including their guards and cell loads, had 30 to 32%
+of the samples across all functions. Each background run had two
+guard failures in 190,000 runs of Richards. Counting block entries
+separately over 1,000 synchronous runs gave the same counts for the
+two builds. Per run, to the nearest ten:
+
+- About 31,880 protected method reads replaced three instructions
+  making an address and one load by four moves making the tagged
+  word. The receiver's layout check remains.
+- About 6,090 reads could take the address straight from the object's
+  guard. The loop's current task has several uses and cannot do so.
+- The four-way property read ran about 6,570 times. Each dispatch
+  saves one addition, since only one of the four cases runs. The
+  shape tests and the calls' tests of the selected method remain.
+- The code made about 8,540 fewer keep cell addresses but still wrote
+  about 57,930 keep cells. Each store keeps a word reachable.
+
+In a single diagnostic binary, switching all four on saved a median
+0.7% in sixteen pairs (6,000 runs each, one pair at each four-byte
+offset in a cache line, order randomized). Leaving out just the
+indexed load cost 1.5%, just the protected word 1.0% and just the
+keep change 0.2%. These figures do not add. Passing the receiver
+directly saved 1.3% across the offsets but cost 0.8% in twelve pairs
+at the default placement. The counters and switches were in separate
+profiling builds, with no counters in the timed runs.
+
+The code still reads `currentTcb` at the bottom of `schedule` to test
+for null and again at the top for the next iteration. Each read ran
+about 10,660 times per benchmark. In the background run after the
+changes, 226 of 10,082 native samples fell on the load at the bottom.
+A sample can fall past what stalled the processor. Carrying the
+value around the loop would have to account for what the poll may
+change. Its saving remains to be measured.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
