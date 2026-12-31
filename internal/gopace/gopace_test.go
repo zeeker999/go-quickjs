@@ -553,6 +553,28 @@ func TestCollectOneAtATime(t *testing.T) {
 	<-ended
 }
 
+// TestHoldBeginsNone has no cycle begun that is asked for while one hold is left, one
+// beside the last among them.
+func TestHoldBeginsNone(t *testing.T) {
+	// Serial: the cycles asked for are the process's
+	for Collecting() {
+		time.Sleep(time.Millisecond)
+	}
+	ran := func() { t.Error("a cycle ran that was asked for while one was held off") }
+	one, other := Hold(), Hold()
+	one()
+	one()
+	if Collect(ran, nil) || second(ran) != nil || Collecting() {
+		t.Error("a cycle began while one was held off")
+	}
+	other()
+	ended := make(chan bool)
+	if !Collect(func() {}, func() { ended <- true }) {
+		t.Fatal("a cycle refused that nothing holds off")
+	}
+	<-ended
+}
+
 // TestPacerOverflow guards addSat64, mulPercent64, and pacer.look against
 // uint64 wrap for extreme GOGC values and near-MaxUint64 memory figures.
 func TestPacerOverflow(t *testing.T) {

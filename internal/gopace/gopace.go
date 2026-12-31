@@ -648,15 +648,30 @@ func Collect(gc, done func()) bool { return begin(gc, done) != nil }
 // begin is Collect. What it returns is closed once the goroutine that runs gc runs, and
 // is nil where it asked for nothing.
 func begin(gc, done func()) (began <-chan struct{}) {
-	if !collecting.CompareAndSwap(0, 1) {
+	if held.Load() != 0 || !collecting.CompareAndSwap(0, 1) {
 		return nil
 	}
 	return start(gc, done)
 }
 
+// held is how many holds there are (Hold).
+var held atomic.Int32
+
+// Hold has no cycle begun that is asked for, until the release it returns is called: as
+// where one is under way, who asks is told that it began none. Turning Go's collector off
+// by its percent keeps it from beginning any itself, and not from running these.
+func Hold() (release func()) {
+	held.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { held.Add(-1) }) }
+}
+
 // second is begin though a cycle asked for is under way, which has marked: this one's
 // start sweeps what that one has not swept yet.
 func second(gc func()) (began <-chan struct{}) {
+	if held.Load() != 0 {
+		return nil
+	}
 	collecting.Add(1)
 	return start(gc, nil)
 }
