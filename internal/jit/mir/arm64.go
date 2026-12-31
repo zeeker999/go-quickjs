@@ -12778,6 +12778,10 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 		if c.useFlags[v.ID]&methodWord != 0 {
 			return
 		}
+		if addr := v.MethodCell(); addr != 0 && c.chainDep(first.Holders[0]) {
+			c.movImm(a64A, uint64(addr))
+			return
+		}
 
 		if first.Table != 0 && c.chainDep(first.Holders[0]) {
 			c.movImm(a64A, uint64(first.Table)+uint64(index))
@@ -12864,6 +12868,10 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 		}
 
 		if c.useFlags[v.ID]&methodWord != 0 {
+			return
+		}
+		if addr := v.MethodCell(); addr != 0 && c.chainDep(first.Holders[0]) {
+			c.movImm(a64A, uint64(addr))
 			return
 		}
 		if k.Holders[0].Object == 0 {

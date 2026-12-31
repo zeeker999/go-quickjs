@@ -14702,6 +14702,10 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 		if c.useFlags[v.ID]&methodWord != 0 {
 			return 0
 		}
+		if addr := v.MethodCell(); addr != 0 && c.chainDep(first.Holders[0]) {
+			c.movImm(scratchA, uint64(addr))
+			return 0
+		}
 
 		// No layout to compare. Taking the table itself still needs
 		// the cell, as a reservation can move it at the same layout.
@@ -14765,6 +14769,10 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 		}
 
 		if c.useFlags[v.ID]&methodWord != 0 {
+			return 0
+		}
+		if addr := v.MethodCell(); addr != 0 && c.chainDep(first.Holders[0]) {
+			c.movImm(scratchA, uint64(addr))
 			return 0
 		}
 		if k.Holders[0].Object == 0 {

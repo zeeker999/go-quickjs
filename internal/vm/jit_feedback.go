@@ -521,6 +521,9 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 			if table == &site.Table && site.Index >= 0 && int(site.Index) < len(last.methods) {
 				if v := last.methods[site.Index]; v.IsObject() {
 					site.Method = uint32(v.Object())
+					if len(site.Cases) == 0 {
+						site.MethodCell = uintptr(unsafe.Pointer(k.allocCell(v)))
+					}
 				}
 			}
 		}
