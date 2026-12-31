@@ -171,6 +171,8 @@ var intendedInliningJIT = []string{
 	"(*Runtime).jitRunSet",
 	"(*Runtime).jitRunOn",
 	"(*Runtime).jitRegRunOn",
+	// The block of a BigInt operator the leaf makes, off the free lists.
+	"jitLeafAlloc",
 }
 
 // intendedOnStack is what the JIT's calls of Go keep on the goroutine's
