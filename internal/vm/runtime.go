@@ -654,6 +654,11 @@ type runtimeTail struct {
 	// waitAsyncPromises were given since the last collection.
 	keptSeen seenCount
 	rootsNew newRoots
+	// weakRefsSeen, finalizersSeen and objFinalizersSeen are how many of these the
+	// last collection looked through, and registered the registrations made since
+	// (sweepWeakCollections).
+	weakRefsSeen, finalizersSeen, objFinalizersSeen int
+	registered                                      []pendingCleanup
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1876,7 +1881,7 @@ func (r *Runtime) releaseClosed() {
 	r.releaseJIT()
 	clear(r.waitAsyncPromises)
 	r.waitAsyncPromises, r.waitAsyncFree = nil, nil
-	r.objFinalizers = nil
+	r.objFinalizers, r.objFinalizersSeen, r.registered = nil, 0, nil
 	r.shapeTable, r.templateTable, r.realmTable, r.moduleTable, r.codeTable = nil, nil, nil, nil, nil
 	if r.stack != nil {
 		clear(r.stack[:max(r.stackHigh, r.stackTop)])
@@ -2116,8 +2121,9 @@ func (r *Runtime) checkInterruptNow() error {
 type thisBinding struct {
 	value Value
 	init  bool
-	// listed says that unboundThis has it.
-	listed bool
+	// arrows says that an arrow made before super() keeps it, listed that
+	// unboundThis has it.
+	arrows, listed bool
 }
 
 // thisValue returns the frame's `this`, or reports that it is not yet bound.

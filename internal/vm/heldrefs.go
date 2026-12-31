@@ -111,7 +111,10 @@ type heldList struct {
 	i int
 }
 
-// newHeldList is an empty list, which costs nothing until it is added to.
+// newHeldList is an empty list, which costs nothing until it is added to. A value stays
+// where it was added: put in another order, one that came since the last collection could
+// lie where that has looked, and be passed over. What sorts holds what it sorts with
+// holdValues (internal/cmd/rootcheck, -args).
 func (r *Runtime) newHeldList() heldList {
 	r.newHeld()
 	return heldList{r, len(r.held) - 1}

@@ -1215,8 +1215,15 @@ of the RegExps the runtime keeps (traced references), the texts of keys
 (`keyStringsNew`) and what the JIT's code names (`jitYoung`). The minor verifier
 looks at these, and the checks of traced references and of the JIT's lists.
 
-The slots of [public values](#public-values) and the lists behind weak references and
-registries are not among these: a minor collection reads them whole.
+The lists behind [weak references](#weak-references), which are no roots, are looked
+through in the same way. The `this` that an arrow made before `super()` keeps is no
+object, so that the binding of it tells no owner: `Runtime.unboundThis` lists such
+bindings for the next collection as the arrow is made, as a collection finds one
+unbound in a frame, and as an arrow calls `super()` after its constructor has returned
+(`listUnboundThis`).
+
+The slots of [public values](#public-values) are not among these: a minor collection
+reads them whole.
 
 ### The value stack
 
@@ -2670,6 +2677,13 @@ content with the end of the mark that is open.
   (`TestHeapFinalizationStrongHolding`).
 - **`WeakRef`** targets, unregistered symbols among them, are cleared when
   dead, but not in the turn that made or read them (`keptAlive`).
+- **Their lists** (`weakRefs`, `finalizers`, `objFinalizers`) a minor collection looks
+  through from where the last one ended, and of the registries' cells at those made since
+  (`registered`): it frees what is young, and all that the last collection left is old.
+  A major one looks at all. A registration whose callback has run stays in its registry
+  until half of them have (`finalizationData.prune`), so that a program which registers and
+  loses objects all the time does not have the list read for each one
+  (`TestWeakListsOverCollections`).
 - **Weak tables in Go** ([swept](#references-outside-the-heap)) lose their dead
   entries at every collection, minor ones too, or a `Ref` would name whatever
   fills the hole.

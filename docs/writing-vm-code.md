@@ -111,7 +111,15 @@ for {
 - **A held list is given nothing new but by `add`.** A minor collection reads
   what came since the last one, so that a value stored into a list that is held,
   which is held nowhere else, would be passed over. Moving its values about, as
-  a sort does, is no such store.
+  a sort does, is no such store in a list whose length is settled. A list that
+  grows (`newHeldList`) is not put in another order: a value that came since would
+  move to where the last collection has looked. A sort of it holds it anew, with
+  `holdValues`, or sorts a copy.
+- **Nobody writes into the arguments they are given.** They are the caller's, and may lie
+  in a register or in a handle's place that a collection has seen, which is not told of
+  another value put there. A built-in that gives an argument a default or converts it
+  does so in a variable, or in a list of its own; so does what it gives them to. An append
+  to them writes past their end. `rootcheck -args` finds both (`docs/tools.md`).
 - **A built-in has a scope**, that of its call: every call of one goes through
   `Runtime.callNative` (`TestBuiltinsRunInOnePlace`). A job and a host's entry
   have one too. Anything else opens one and closes it on every way out: an

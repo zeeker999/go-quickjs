@@ -1447,8 +1447,11 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		if f.evalVars != 0 {
 			v.VisitRef(heap.Ref(f.evalVars))
 		}
-		if f.thisRef != nil {
-			v.VisitValue(f.thisRef.value.HeapValue())
+		if t := f.thisRef; t != nil {
+			v.VisitValue(t.value.HeapValue())
+			if t.arrows && !t.init && !t.listed && v.Sweeps() {
+				r.listUnboundThis(t)
+			}
 		}
 	}
 	r.traceJITRoots(v)
@@ -1768,10 +1771,17 @@ func (r *Runtime) registerModuleRecord(m *Module) uint32 {
 	return id
 }
 
-// listUnboundThis has the collections visit what t is bound to: an arrow
-// made before super() keeps t, and super(), native code's too, binds it
-// without a word to the arrow's owner, so that a minor collection would not
-// look at an arrow it has promoted.
+// listUnboundThis has the next collection visit what t is bound to: an arrow
+// made before super() keeps t, and super() binds it without a word to the
+// arrow's owner, so that a minor collection would not look at an arrow it has
+// promoted.
+//
+// A binding is listed as an arrow takes it, by each collection that finds it
+// in a frame, unbound (traceHeapRoots), and by a super() that binds one
+// that is not (superBind). So the list holds what is new and what the frames
+// hold, not every binding that was never bound. Native code binds only the
+// this of its constructor's own frame (nativeSuper), which was there at the
+// last collection or is newer than it: it need tell nobody.
 //
 //go:noinline
 func (r *Runtime) listUnboundThis(t *thisBinding) {
@@ -1779,22 +1789,20 @@ func (r *Runtime) listUnboundThis(t *thisBinding) {
 	r.unboundThis = append(r.unboundThis, weak.Make(t))
 }
 
-// traceUnboundThis visits the listed bindings, and lets go of those bound:
-// what they are bound to has been promoted by this collection.
+// traceUnboundThis visits the listed bindings and empties the list: what they
+// are bound to is promoted by this collection, or is old, of which a mark that is
+// open is told by the visit alone (Visitor.VisitRef's noteRoot). It comes before the
+// frames in traceHeapRoots, which list again what they hold unbound: after them it
+// would lose those.
 func (r *Runtime) traceUnboundThis(v *heap.Visitor) {
-	left := r.unboundThis[:0]
 	for _, p := range r.unboundThis {
-		t := p.Value()
-		if t == nil {
-			continue
-		}
-		v.VisitValue(t.value.HeapValue())
-		if !t.init || v.IsVerifying() {
-			left = append(left, p)
-		} else {
-			t.listed = false
+		if t := p.Value(); t != nil {
+			v.VisitValue(t.value.HeapValue())
+			t.listed = t.listed && !v.Sweeps()
 		}
 	}
-	clear(r.unboundThis[len(left):])
-	r.unboundThis = left
+	if v.Sweeps() {
+		clear(r.unboundThis)
+		r.unboundThis = r.unboundThis[:0]
+	}
 }

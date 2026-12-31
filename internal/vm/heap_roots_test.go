@@ -29,6 +29,10 @@ var seenLists = []struct {
 	{name: "templates", make: `const t = function (s) { return s };`, each: "t`a`;"},
 	{name: "registries", make: `var kept = {}; for (let i = 0; i < n; i++) new FinalizationRegistry(function () {}).register(kept, i)`},
 
+	{name: "weak references", make: `const kept = []; function add() { const o = {}; kept.push(o, new WeakRef(o)) } for (let i = 0; i < n; i++) add()`, more: `add()`},
+	{name: "arrows made before super()", noRoot: true, make: `const a = []; class P {} class C extends P { constructor() { a.push(() => this); return {} } } for (let i = 0; i < n; i++) new C()`, more: `new C()`},
+	{name: "callbacks that wait", noRoot: true, make: `const f = new FinalizationRegistry(function () {}); for (let i = 0; i < n; i++) f.register({}, i)`, more: `collect()`},
+
 	{name: "a list being sorted", make: `let k = 0; Array.from({length: n + 2}, function (_, i) { return {i} }).sort(function (a, b) { if (++k == n + 1) { collect(); count() } return b.i - a.i })`},
 	{name: "a list being sorted in a copy", make: `let k = 0; Array.from({length: n + 2}, function (_, i) { return {i} }).toSorted(function (a, b) { if (++k == n + 1) { collect(); count() } return b.i - a.i })`},
 	{name: "a list being gathered", make: `function* g() { for (let i = 0; i < n; i++) yield {i}; collect(); yield {}; count() } g().toArray()`},
@@ -66,7 +70,7 @@ func TestSeenListsAreNotReadAgain(t *testing.T) {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
 			const n = 1000
-			var minor, major [3]int
+			var minor, major, looks [3]int
 			for i := range minor {
 				r := newTestRuntime(t, Config{})
 				counted := false
@@ -99,9 +103,17 @@ func TestSeenListsAreNotReadAgain(t *testing.T) {
 				if !counted {
 					t.Fatal("not counted")
 				}
+				// One more look right after a minor collection, which leaves nothing new.
+				r.heap.CollectMinor()
+				r.sweepWeakCollections(false, func(heap.Ref) bool { looks[i]++; return true })
 			}
 			if minor[2] > minor[0]+n/2 {
 				t.Errorf("a minor collection is given %v with 0, %d and %d entries", minor, n, 2*n)
+			}
+			// The caches of a function that has filled one are looked through whole: as
+			// many as the program has text for.
+			if l.each == "" && looks[2] > looks[0]+n/2 {
+				t.Errorf("a minor collection asks of %v whether they are alive with 0, %d and %d entries", looks, n, 2*n)
 			}
 			if one, two := major[1]-major[0], major[2]-major[0]; one < n/2 != l.noRoot || two > max(one*21/10, n/10) {
 				t.Errorf("a major collection is given %v by the roots with 0, %d and %d entries", major, n, 2*n)
@@ -354,6 +366,71 @@ func TestJobsOverCollections(t *testing.T) {
 				t.Errorf("%+v: anew, got %s and %d, want %d", c, got, lost, n)
 			}
 		}
+	}
+}
+
+// TestWeakListsOverCollections: over many collections, what is weakly held is
+// there as long as something else has it, then not, and its callback comes once.
+func TestWeakListsOverCollections(t *testing.T) {
+	t.Parallel()
+	const n = 200
+	for i, c := range manyCollections {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &c.checks, heapSteps: &c.steps}})
+			stressRun(t, r, fmt.Sprintf(`var n = %d, kept = [], refs = [], told = Array(n).fill(0), f = new FinalizationRegistry(function (i) { told[i]++ });
+				function add(i) {
+					const o = new Date(0);
+					o.i = i;
+					if (i %% 2) kept.push(o);
+					refs.push(new WeakRef(o));
+					f.register(o, i, o);
+					if (i %% 5 == 0) new FinalizationRegistry(function (i) { told[i] += 100 }).register(o, i);
+				}`, n))
+			turn := func(src string) {
+				stressRun(t, r, src)
+				if err := r.DrainJobs(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 0; i < n; i += 10 {
+				turn(fmt.Sprintf(`for (let i = %d, k; i < %[1]d + 10; i++) for (add(i), k = 0; k < 20; k++) ({k})`, i))
+				r.heap.CollectMinor()
+			}
+			turn(``)
+			// The minor collections tell of those that died young, but for a few that the
+			// stack has a word for. Where one comes at each few safepoints, it comes within a
+			// turn, which keeps what it made: that is old then, and a major one's.
+			if got := stressRun(t, r, `String(told.filter(function (k) { return k }).length)`); len(got) < 2 && c.checks.Stress != heap.StressMinor {
+				t.Errorf("minor collections have told of %s that died, want nearly %d", got, n/2)
+			}
+			turn(`for (const o of kept) if (o.i % 8 == 1) f.unregister(o); kept = kept.filter(function (o) { return o.i % 4 == 3 })`)
+			for range 2 {
+				r.heap.CollectMajor()
+				turn(``)
+			}
+			f, err := r.getProp(r.global, r.atoms.intern("f"), Undefined)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := r.objData(f.Object()).(*finalizationData); 2*d.retired > len(d.cells) || len(d.cells) > 2*n/4+10 {
+				t.Errorf("the registry has %d cells, %d of them retired, for %d objects that are alive", len(d.cells), d.retired, n/4)
+			}
+			stressRun(t, r, `var wrong = [], left = 0;
+				for (let i = 0; i < n; i++) {
+					const o = refs[i].deref(), dead = o === undefined;
+					if (!dead && o.i !== i || dead && i % 4 == 3) wrong.push(i + " is " + (dead ? "gone" : o.i));
+					if (!dead && i % 4 != 3) left++;
+					const want = !dead || i % 8 == 1 ? 0 : 1;
+					if (told[i] % 100 != want) wrong.push(i + " told " + told[i]);
+				}
+				// A word of the goroutine's stack may keep one or two.
+				if (left > 3) wrong.push(left + " are left");
+				wrong = wrong.join(", ")`)
+			if got := stressRun(t, r, `wrong`); got != "" {
+				t.Error(got)
+			}
+		})
 	}
 }
 
