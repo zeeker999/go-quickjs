@@ -560,11 +560,9 @@ func (r *Runtime) startForOf(v Value) (Value, error) {
 }
 
 // openIterator is the cursor of iter, what an iterable's Symbol.iterator
-// returned.
+// returned. It pins nothing: native code comes here with no handle scope open
+// (jitRegIterCallMade), and iter lies on the stack, which a collection reads.
 func (r *Runtime) openIterator(iter Value) (Value, error) {
-	if iter.IsHeapRef() {
-		r.heap.PinValue(iter.HeapValue())
-	}
 	// The method is read now and called later, and only the call requires it
 	// to be callable: an iterator closed before it is ever stepped -- which a
 	// destructuring pattern abandoned part-way through is -- never has to have
