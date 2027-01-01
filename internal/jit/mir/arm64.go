@@ -4086,21 +4086,28 @@ func (c *a64Compiler) instanceOf(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.setG(v, a64B)
 		return
 	}
-	no, yes, have, loop := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	no, next, have, loop := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	if to != nil {
 		no = to.no
 	}
 	w := c.gpr(a, a64A)
 	c.heapCmpTag(w, a64B, c.enc.TagObject)
 	c.a.BCond(arm64.NE, no)
-	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
-	c.a.CmpImm(a64C, 0, true)
-	guard.jump(arm64.EQ)
-	c.refToPtr(a64B, a64C)
+	if c.enc.CheckRefs {
+		c.a.CmpImm(w, 0, false)
+		guard.jump(arm64.EQ)
+	}
+	c.refToPtr(a64B, w)
 	p := c.gpr(v.Args[1], a64A)
 	c.a.Load(arm64.X27, a64Ctx, abi.OffShapeTable)
 	ended := c.a.NewLabel()
 	c.addColdFunc(func() {
+		// An immediate prototype match falls through. Only a longer
+		// chain needs the next object or the check for its end.
+		c.a.Bind(next)
+		c.a.Cbz(a64C, ended, false)
+		c.refToPtr(a64B, a64C)
+		c.a.B(loop)
 		c.a.Bind(ended)
 		c.a.LoadU8(a64C, a64B, c.enc.ObjectClass)
 		c.a.CmpImm(a64C, int64(c.enc.ClassProxy), false)
@@ -4118,17 +4125,12 @@ func (c *a64Compiler) instanceOf(v *ssa.Value, guard a64Guard, to *a64Target) {
 	})
 	c.a.Bind(loop)
 	c.a.LoadU32(a64C, a64B, c.enc.HeaderAux32)
-	c.a.AddLsl(a64D, arm64.X27, a64C, 3)
-	c.a.Load(a64C, a64D, 0)
+	c.a.LoadIdx(a64C, arm64.X27, a64C, true)
 	c.a.Cbz(a64C, ended, true)
 	c.a.LoadU32(a64C, a64C, c.enc.ShapeProto)
 	c.a.Bind(have)
 	c.a.Cmp(a64C, p, false) // the references, the value's low 32 bits
-	c.a.BCond(arm64.EQ, yes)
-	c.a.Cbz(a64C, ended, false)
-	c.refToPtr(a64B, a64C)
-	c.a.B(loop)
-	c.a.Bind(yes)
+	c.a.BCond(arm64.NE, next)
 	if to != nil {
 		c.jumpTo(*to, to.yes)
 		return
