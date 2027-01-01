@@ -1133,10 +1133,6 @@ func (e *emitter) emitRoutineConcat() {
 	m.OpImm(aluCmp, r0, int32(heap.KindFlatASCIIString), false)
 	m.Jcc(condNE, recentMiss)
 
-	// Both byte helpers preserve r1. Keep the result's address
-	// across the pieces. There is no allocation until recentMiss.
-	m.MovRR(r1, r3)
-
 	// Loop i = 0..n-1 comparing GoArgs[i] against recent.refs[i], recent.lens[i],
 	// and bytes in recent.s[at:at+wantLen].
 	// r9 = *concatMemo, r10 = recent.s (Ref), r11 = i, r7 = at (byte offset in recent.s).
@@ -1156,16 +1152,14 @@ func (e *emitter) emitRoutineConcat() {
 	m.Load(r2, rS, e.offSsSaveCtx)
 	m.Op(aluAdd, r3, r2, true)
 	m.Load(r3, r3, e.offCtxGoArgs+e.offGoArgNum)
-	// Compare the whole word after removing the string tag. Any
-	// other tag leaves high bits above the zero-extended reference.
-	m.MovImm(r2, e.stringBits)
-	m.Op(aluXor, r3, r2, true)
+	e.emitUnboxString(r3, r3, r2, recentMiss) // r3 = sRef
 
+	// Compare Ref with recent.refs[i].
 	m.MovRR(r2, r11)
 	m.ShiftImm(shiftLeft, r2, 2, true)
 	m.Op(aluAdd, r2, r9, true)
 	m.LoadU32(r0, r2, e.offMemoRecent+e.offRecentRefs)
-	m.Op(aluCmp, r3, r0, true)
+	m.Op(aluCmp, r3, r0, false)
 	m.Jcc(condNE, recentMiss)
 
 	// Deref sRef -> sPtr (r3); must be flat, ASCII, non-building.
@@ -1202,12 +1196,14 @@ func (e *emitter) emitRoutineConcat() {
 	m.Bind(recGotData)
 
 	// Compare bytes: r4 = recent.s bytes + at, r5 = s bytes, r6 = wantLen.
-	m.LoadU32(r0, r1, e.offStrByteLen)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r4, r10, r2)
+	m.LoadU32(r0, r4, e.offStrByteLen)
 	m.MovRR(r2, r7)
 	m.Op(aluAdd, r2, r6, true)
 	m.Op(aluCmp, r2, r0, true)
 	m.Jcc(condA, recentMiss)
-	m.Lea(r4, r1, heap.StringHdrSize)
+	m.Lea(r4, r4, heap.StringHdrSize)
 	m.Op(aluAdd, r4, r7, true)
 	m.MovRR(r7, r2) // advance at += wantLen
 	recEqBack := m.NewLabel()
@@ -1222,7 +1218,9 @@ func (e *emitter) emitRoutineConcat() {
 
 	// Verify total matched bytes equals recent.s.ByteLen.
 	m.Bind(recCheckEnd)
-	m.LoadU32(r0, r1, e.offStrByteLen)
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r3, r10, r2)
+	m.LoadU32(r0, r3, e.offStrByteLen)
 	m.Op(aluCmp, r7, r0, true)
 	m.Jcc(condNE, recentMiss)
 
