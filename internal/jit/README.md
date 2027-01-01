@@ -8540,7 +8540,16 @@ it. A native write that scans a small table checks the layout's
 Go, as on RegExp.prototype. It breaks the
 chains through that prototype before the store, and further writes need
 no such notice. A background snapshot copies the protected slots and
-keeps their objects alive. A single-case load with the expected object
+keeps their objects alive.
+
+When a call inlines several methods, its dispatch can identify the
+receiver's shape too. On the matching edge, `knownFacts` takes the
+shape of the one case with that method, provided every case protects
+its slot. A shared target tells it no shape. It checks the versions
+of the lookup and the loaded word first, since evaluating arguments
+can call out or change the receiver.
+
+A single-case load with the expected object
 needs no identity check (`methodIs`), but the call and its exits can
 still use the word. For a paired load into a register the guard checks
 the receiver as usual, then the load makes the protected method's tagged

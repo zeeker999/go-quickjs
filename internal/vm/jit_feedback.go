@@ -481,7 +481,7 @@ func jitInsideShapes(site *ssa.PropertySite, src jitPropSrc) {
 // code compares the layouts to search where they changed, takes none.
 func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 	as := func(x uintptr) Object { return Object(x) }
-	chain := func(h *[2]ssa.Holder, more []ssa.Holder, table *uint32) {
+	chain := func(h *[2]ssa.Holder, more []ssa.Holder, table *uint32, index int32, method *uint32) {
 		if h[0].Object == 0 || h[0].Cell != 0 {
 			return
 		}
@@ -518,9 +518,9 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 		h[0].Cell = uintptr(unsafe.Pointer(c))
 		if table != nil {
 			*table = last.table
-			if table == &site.Table && site.Index >= 0 && int(site.Index) < len(last.methods) {
-				if v := last.methods[site.Index]; v.IsObject() {
-					site.Method = uint32(v.Object())
+			if index >= 0 && int(index) < len(last.methods) {
+				if v := last.methods[index]; v.IsObject() {
+					*method = uint32(v.Object())
 					if len(site.Cases) == 0 {
 						site.MethodCell = uintptr(unsafe.Pointer(k.allocCell(v)))
 					}
@@ -528,17 +528,17 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 			}
 		}
 	}
-	chain(&site.Holders, site.More, &site.Table)
+	chain(&site.Holders, site.More, &site.Table, site.Index, &site.Method)
 	for i := range site.Cases {
 		c := &site.Cases[i]
-		chain(&c.Holders, c.More, &c.Table)
+		chain(&c.Holders, c.More, &c.Table, c.Index, &c.Method)
 	}
 	if site.Add != nil && !site.Add.Define {
-		chain(&site.Add.Protos, site.Add.More, nil)
+		chain(&site.Add.Protos, site.Add.More, nil, 0, nil)
 	}
 	for _, a := range site.Adds {
 		if a != nil && !a.Define {
-			chain(&a.Protos, a.More, nil)
+			chain(&a.Protos, a.More, nil, 0, nil)
 		}
 	}
 }
