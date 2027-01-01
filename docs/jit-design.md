@@ -7476,6 +7476,187 @@ configuration and in the 70-run check. Both stressed JIT
 runs of test262, arm64 and amd64 with padded jumps, ran
 native code in 62,050 of the 100,277 passing tests.
 
+**Numeric array updates and the string routines.** Against
+`ec2b4cb7c`, through `030a6cde4`. In 25 runs of Crypto, `am3`
+accounted for 82% of the estimated instructions in arm64 JIT
+code and 83% of the bytes on amd64, weighting each block by
+its entry count. A branch can skip part of a block. These are
+estimates of the work in the generated code alone.
+
+Both backends use the checked index of a peeled post-increment
+to prove the loop index integral. They still check the full
+unsigned index against the length. A numeric update can also
+use its read's check of the slot, looking back at most 32
+values in the block through arithmetic and guards. A call,
+a poll or another write ends the search. The write still
+checks for shared elements and reloads the backing store.
+The store in `am3` went from 16 instructions to nine on arm64
+and from 64 bytes to 36 on amd64. The 43 Crypto compiles in
+30 arm64 runs went from 284,060 bytes to 283,364.
+
+RegExp spent 58% of arm64 and 64% of Windows amd64 CPU samples
+in the native matcher. A literal search went back over a block
+of 32 bytes after the vector comparison found a candidate.
+Both backends take the first match from the comparison masks,
+using four bits per byte on arm64 and one on amd64. The
+candidate still has to match the rest of the literal.
+
+Splay spent 44% and 47% of the samples in minor collection,
+including the collector's callees. These were long runs with
+different heap sizes. The native string routines accounted
+for 3% and 11%. For a piece of at least eight bytes the
+memo's byte comparison now finishes with a word wholly inside
+each string, overlapping the preceding word where needed.
+Shortening the checks in the concatenation routine too moved
+the array join by 44 and 48 bytes respectively. Joining short
+strings on Windows took 14.6% longer in a serial repeat.
+Changing only the shared comparison keeps all six entries
+at their original offsets.
+
+In EarleyBoyer, `rewrite_nboyer` and `one_way_unify1_nboyer`
+accounted together for 86% and 87% by the same estimates as
+for Crypto. Calls took 31% and 32% across the row. Writing
+a plain call's receiver with its arguments saved little.
+Moving the second and later links of an `instanceof` walk out
+of line cost `instanceof_class` 7.3% in 17 rounds on arm64,
+slower at every placement. Neither change is in this build.
+
+**Elapsed time and instructions.** The four time columns
+give changes in the second half of fixed runs, three rounds
+at four placements, with lower better. Each pair of builds
+ran together where possible. Windows amd64 ran fresh copies
+at the image base. Darwin arm64 has no layout targets for
+this build and cannot pin the two processes. The last column
+is the change in user instructions on Linux amd64, medians of
+three fixed runs with the collector held. That machine gave
+no timings.
+
+| V8 v7 | arm64 sync | arm64 background | amd64 sync | amd64 background | amd64 instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Richards | −0.5% | +0.9% | −0.1% | −0.3% | 0.00% |
+| DeltaBlue | −0.1% | −0.1% | 0.0% | 0.0% | 0.00% |
+| Crypto | −3.8% | −3.8% | −4.6% | −4.5% | −6.93% |
+| RayTrace | −0.3% | −0.5% | +0.1% | +0.2% | 0.00% |
+| EarleyBoyer | 0.0% | −0.3% | −0.3% | +0.6% | +0.01% |
+| RegExp | −4.3% | −4.5% | −4.2% | −4.4% | −2.87% |
+| Splay | −3.7% | −3.5% | −4.7% | −5.0% | −7.95% |
+| NavierStokes | −0.1% | +0.1% | 0.0% | −0.1% | 0.00% |
+| Sum of times | −1.9% | −2.0% | −2.1% | −1.7% | |
+
+In serial repeats at the four placements on arm64 with
+background compilation, Richards gave +0.1% in nine rounds,
+RayTrace 0.0%, EarleyBoyer −0.2% and NavierStokes +0.1% in
+five. On both machines the larger gains were in the rows
+that executed fewer instructions.
+
+**Scores.** Medians of five fresh arm64 processes per build
+and mode, with the same seeds on each side. Higher is better.
+
+| V8 v7 | Sync before | Sync after | Background before | Background after |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | 57,976 | 58,079 | 57,959 | 58,164 |
+| DeltaBlue | 61,615 | 61,814 | 61,741 | 61,972 |
+| Crypto | 33,531 | 35,055 | 33,502 | 35,009 |
+| RayTrace | 105,152 | 104,264 | 102,932 | 105,004 |
+| EarleyBoyer | 54,087 | 53,702 | 53,743 | 53,751 |
+| RegExp | 26,639 | 27,575 | 26,548 | 27,611 |
+| Splay | 29,658 | 30,616 | 30,592 | 31,830 |
+| NavierStokes | 51,443 | 51,688 | 52,481 | 52,237 |
+| Score | 47,642 | 48,559 | 47,973 | 48,880 |
+
+**Other suites.** As for V8, with Web Tooling run serially.
+The microbenchmarks give the geometric mean over 618 tests,
+the rest the sum of the times.
+
+| Suite | arm64 | Windows amd64 |
+| --- | ---: | ---: |
+| Octane | +0.4% | −1.2% |
+| Are We Fast Yet | −0.5% | +0.2% |
+| Microbenchmarks | 0.0% | 0.0% |
+| SSR | +0.1% | +1.3% |
+| Web Tooling | +0.1% | +0.7% |
+
+The arm64 Octane difference came mostly from Typescript
+(+1.8%, +0.5% in seven serial rounds). In the full suite no
+microbenchmark was 3% slower at every placement on either
+machine. Serial repeats of `instanceof_class` and
+`array_join_strings` gave +0.7% and −1.4% in 17 rounds on arm64,
+both 0.0% in 15 on amd64.
+
+On Windows, SSR Render gave +2.2% and Web Tooling's Acorn
++3.4%. In seven serial rounds they gave +1.2% and +2.0%.
+Varying the JIT address independently in fresh processes
+gave −0.20% for Render (32 pairs of 30 runs, −0.68% to
++0.46%) and −0.77% for Acorn (20 pairs of nine runs, −1.50%
+to +0.45%). These are elapsed times over the whole run.
+The corresponding CPU changes were −0.16% and −0.53%.
+
+On arm64, `map_has_mixed_random` took 3.6% longer in the
+full run and 3.8% longer at eight placements in 19 serial
+rounds. All eight advanced `(*jsMap).find` from 0x920 to
+0xd80 within its page. Varying the JIT address alone did
+not remove this difference. The generated loops matched
+apart from addresses. For a control, temporary functions
+before the Map code put `find` at the same offset on both
+sides, at eight offsets including both originals. In 17
+serial rounds the difference was +0.1%. At the same time
+`typed_sort` went from +1.2% to 0.0% and
+`string_switch_nonstring` from +2.7% to −0.2%. The control
+is not part of the shipped code. The default Darwin build
+remains sensitive to placement.
+
+**First use.** The v8bench executable grew by 176 bytes to
+58,602,146 on arm64 and by 2,560 to 63,449,600 on Windows.
+Medians of the first run of Crypto in 41 fresh pairs per
+mode on arm64, alternating the order, follow. RSS is the
+process's peak in MB. Times are the row's in ms.
+
+| Mode | Elapsed | CPU | Allocations | Allocated MB | RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sync | 8.4 → 8.4 | 10.9 → 10.8 | 6,385 → 6,415 | 3.2 → 3.2 | 44.2 → 44.2 |
+| Background | 6.9 → 6.8 | 14.7 → 14.2 | 10,042 → 9,938 | 5.1 → 5.0 | 47.2 → 47.4 |
+| Sync, one CPU | 9.7 → 9.5 | 9.6 → 9.5 | 6,136 → 6,136 | 3.0 → 3.0 | 42.8 → 42.8 |
+| Background, one CPU | 10.9 → 10.9 | 10.9 → 10.9 | 8,282 → 8,276 | 4.1 → 4.1 | 45.1 → 45.0 |
+
+**Total JIT time.** Each fresh process ran the eight V8 rows
+100 times with four CPUs and seed 1. The clocks include the
+optimizing tier on the main thread and its workers and the
+baseline tier. Before and after are medians in ms. Changes
+and 95% bootstrap intervals use the within-pair ratios.
+
+| Machine and mode | Pairs | Before | After | Change | Interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arm64 sync | 64 | 63.316 | 63.158 | −0.49% | −1.33% to +0.05% |
+| arm64 background | 64 | 98.967 | 98.994 | −0.59% | −1.43% to +0.79% |
+| amd64 sync | 128 | 138.202 | 138.134 | +0.21% | −0.39% to +0.63% |
+| amd64 background | 64 | 199.756 | 200.009 | −0.24% | −0.82% to +0.64% |
+
+The five Octane programs Typescript, Mandreel, zlib, PdfJS
+and Gameboy ran on one CPU with ten optimizer replays per
+process. Total replay time changed by −0.19% in 28 pairs
+on arm64 (−0.72% to +0.62%) and −0.61% in nine on amd64
+(−1.58% to +2.25%). These clocks cannot rule out a small
+increase.
+
+In 240 more arm64 pairs of DeltaBlue with background
+compilation, 37 and 38 processes had an OSR compile, 42 and
+38 such compiles in all. Both builds had 42 compiles at the
+median. In 160 Windows pairs both builds had 27 processes
+with 28 OSR compiles and 42 total compiles at the median.
+DeltaBlue's total JIT time in these runs changed by +0.14%
+(−0.92% to +0.67%) and −0.96% (−2.08% to −0.07%),
+respectively.
+
+**Correctness.** The plain, JIT and non-native Go suites
+passed. So did 100,277 test262 variants with 42 skipped in
+each of plain, debugger and stressed JIT runs and with amd64
+branch padding under stress. Both stressed runs reached
+native code in 62,050 tests. All 18 Web Tooling results
+matched the interpreter in 20 fresh processes per tier
+configuration and in the 70-run checks. In the JIT reports,
+Babel Minify's invalidation of `decl` occurred in seven of
+ten processes on each build.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
