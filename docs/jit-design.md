@@ -7109,6 +7109,197 @@ on amd64. Across twenty warmup thresholds on arm64 the change
 was +0.26% (−0.48% to +1.68%). The preparation phase took
 4.2% longer there, 6.42 and 6.69 ms of the 269.90 and 270.31 ms.
 
+**Methods across an inline dispatch.** Against `ec2313537`,
+through `2f8df837e`. In Richards, `schedule` looks up `run` on
+four kinds of task. The receiver check selects a method, and
+the dispatch compares that method with each inlined target.
+Where only one shape gives that target, the inlined body now
+knows the shape of `this`. Shared targets, an unprotected
+method or a change during argument evaluation leave the
+check in place.
+
+Both backends can select the method's word directly when
+every case protects it. The first overwrite of a small
+prototype by a native write scan now goes through Go to
+invalidate the chain before the store. A loop carrying a
+virtual object can use its known prototype and a protected
+copy of the method without reloading it on each turn.
+
+As above, weighting the instructions at the property
+operations, object guards and cell loads by block counts
+over 1,000 runs gives these estimates per run. A branch
+can skip part of a block.
+
+| Richards | Before | After |
+| --- | ---: | ---: |
+| arm64 shape loads | 59,649 | 52,377 |
+| amd64 shape comparisons in memory | 53,012 | 45,747 |
+| arm64 instructions at those operations | 872,723 | 836,316 |
+| amd64 instructions at those operations | 862,515 | 816,564 |
+
+Eight compiles took 42,464 and 41,620 bytes on arm64,
+46,793 and 46,244 on amd64. On Linux amd64 the median of
+three counts of user instructions for 8,000 runs fell from
+15,775,189,706 to 15,364,454,490 (−2.60%). DeltaBlue took
+3.68% fewer instructions over 1,000 runs. The other six
+rows were within 0.04%. Only instructions were counted
+on that machine.
+
+**Elapsed time.** Go 1.27.3, four placements and three
+rounds on macOS arm64 and Windows amd64, fresh copies at
+the image base on Windows. Negative changes mean less time.
+The two builds ran together, pinned on Windows. Darwin
+has no layout targets for this build and cannot pin the
+processes. Its runs use `-force` and include the effect of
+moving the VM against the rest of the binary.
+
+| V8 | arm64 sync | arm64 background | amd64 sync | amd64 background |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | −0.4% | +0.5% | −3.4% | −3.4% |
+| DeltaBlue | −1.9% | −2.2% | −4.6% | −4.1% |
+| Crypto | 0.0% | −0.1% | −0.2% | +0.1% |
+| RayTrace | −0.1% | +0.6% | 0.0% | −0.1% |
+| EarleyBoyer | −0.1% | +0.2% | +1.0% | +1.3% |
+| RegExp | −0.1% | −0.5% | −0.2% | 0.0% |
+| Splay | +0.5% | −0.7% | −1.0% | +0.8% |
+| NavierStokes | −0.1% | 0.0% | −0.2% | +0.3% |
+| Total | −0.1% | −0.2% | +0.1% | +0.2% |
+
+In 32 arm64 pairs per mode, 14,000 runs of Richards each,
+alternating process order at four placements, the median
+paired change was −0.68% synchronously (95% bootstrap
+interval −0.90% to −0.30%) and −1.16% in the background
+(−2.10% to +3.13%). The background comparison does not
+resolve a gain.
+
+Running one build at a time for longer, three rounds on
+arm64 and four on amd64, gave the following changes. The
+Windows repeat included EarleyBoyer, which had taken longer
+in both modes. It gave 0.0% and −0.2%.
+
+| V8, serial | arm64 sync | arm64 background | amd64 sync | amd64 background |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | −0.6% | −1.7% | −3.6% | −3.3% |
+| DeltaBlue | −2.3% | −2.0% | −4.4% | −4.3% |
+| Splay | +0.4% | −0.1% | +0.9% | +0.2% |
+
+For Splay on Windows, 24 fresh pairs per mode at different
+JIT code offsets, 2,000 runs each, gave +0.22% synchronously
+(−0.33% to +1.10%) and −0.34% in the background (−1.20%
+to +0.63%).
+
+**Scores.** Medians of five fresh arm64 processes per build
+and mode, seeds 1 to 5. Both Richards and DeltaBlue scored
+higher in all ten pairs.
+
+| V8 | Sync before | Sync after | Background before | Background after |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | 56,508 | 57,775 | 57,503 | 57,789 |
+| DeltaBlue | 59,724 | 62,204 | 60,009 | 61,556 |
+| Crypto | 33,292 | 33,370 | 33,347 | 33,337 |
+| RayTrace | 99,085 | 101,748 | 100,047 | 100,121 |
+| EarleyBoyer | 52,994 | 53,455 | 53,139 | 53,218 |
+| RegExp | 26,366 | 26,301 | 26,392 | 26,419 |
+| Splay | 29,412 | 29,557 | 30,396 | 30,347 |
+| NavierStokes | 49,763 | 49,664 | 49,961 | 50,059 |
+| Composite | 46,503 | 47,306 | 47,182 | 47,368 |
+
+In eleven fresh pairs the first run of Richards took 2.8
+and 2.9 ms synchronously, 3.6 and 3.7 ms in the background.
+CPU time was 4.8 and 5.2 ms, 15.7 and 15.5 ms. Allocations
+numbered 4,089 and 4,087, 14,099 and 14,073. Peak RSS was
+41.6 and 41.8 MB, 50.3 and 50.4 MB. The arm64 v8bench grew
+by 16,896 bytes and the Windows one by 3,072 bytes.
+
+**Other suites.** Four placements and three rounds, Web
+Tooling one build at a time. The microbenchmarks use the
+geometric mean of 618 ratios. The other figures compare
+totals.
+
+| Elapsed time | arm64 | amd64 |
+| --- | ---: | ---: |
+| Octane | +0.3% | 0.0% |
+| Are We Fast Yet | −1.3% | −1.7% |
+| SSR | 0.0% | +1.5% |
+| Microbenchmarks | −0.3% | −0.2% |
+| Web Tooling | +0.2% | −0.6% |
+
+
+The first batch cost `carried_fresh_long` 6.2%
+on Windows. Taking the method from its chain when the
+receiver had disappeared cut the function from 2,133 to
+1,956 bytes. Against the base the test took 28.3% less
+time in the full run and 27.0% less in 15 serial rounds.
+On arm64 it was level and took 2.4% less in 13 serial
+rounds.
+
+On arm64 `array_push_varying`, `array_join_strings` and
+`ctor_fresh_derived` were slower at all four placements
+(+6.3%, +8.9% and +20.0%). In 17 serial rounds they gave
+−0.3%, −2.9% and +1.7%. Only one placement of the last
+was still over 3% slower. On Windows `dict_past_cap` went
+from +5.7% to −0.6% in 15 serial rounds. A longer serial
+run of Octane's Splay and Typescript on arm64 gave +0.2%
+and 0.0%, against +1.2% and +0.6% in the full run.
+
+On arm64, longer runs of Prettier, JSHint and Esprima
+gave +0.3%, −0.5% and +1.4%, after +3.8%, +3.2% and
++2.2%. Esprima was faster at two placements and slower
+at two. On Windows, four serial rounds of SSR gave +0.3%,
+also split two and two. Octane's NavierStokes went from
++2.3% to −0.7% over 200 runs per process.
+
+Each of the 18 Web Tooling results matched the interpreter
+in 20 fresh processes with both tiers and 20 with only the
+optimizing tier. Each tool also ran 70 times in one process
+with the optimizing tier alone. In the two JIT runs of
+test262 (arm64, and amd64 with hot jumps padded), 62,050
+of the 100,277 passing tests ran native code in each.
+
+**Total JIT time.** The clocks include both tiers and the
+work of the background workers. Each fresh process ran all
+eight V8 rows 100 times with seed 1 and four CPUs. Times
+are medians in ms. The paired change and its 95% bootstrap
+interval use the ratios within pairs, so the change can
+differ from the ratio of the two medians.
+
+| Machine and mode | Pairs | Before | After | Change | Interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arm64 sync | 64 | 65.596 | 65.380 | +0.03% | −0.99% to +0.85% |
+| arm64 background | 64 | 99.957 | 99.070 | +0.35% | −0.80% to +1.07% |
+| amd64 sync | 48 | 138.378 | 138.211 | −0.10% | −0.53% to +0.80% |
+| amd64 background | 48 | 198.783 | 199.127 | −0.23% | −1.25% to +0.94% |
+
+None of the four V8 comparisons resolved an increase in
+total JIT time. All four still admit a small cost.
+
+DeltaBlue compiled 40 times synchronously without OSR
+in every process. Its background median was 42 on both
+machines and builds. An OSR compile occurred in 13 and 6
+processes on arm64, 5 and 4 on amd64.
+
+For the scheduler on arm64 the snapshot took 99.2 and
+98.3 µs, the worker 613.3 and 611.8 µs. Their allocation
+counts rose from 706 to 711 and 518 to 519. The compiler
+reuses the receiver's shape class and versions, skips empty
+undo records and walks the cases in place. Replay over V8
+changed by −0.11% in 39 arm64 pairs and +0.13% in 27 amd64
+pairs.
+
+For Typescript, Mandreel, zlib, PdfJS and Gameboy together,
+each pair ran the optimizing compiler ten times per process
+with one CPU. Seven Windows pairs gave +0.27% (−0.78% to
++0.65%). At one arm64 placement, 28 pairs gave **+0.78%**
+(+0.09% to +1.38%), with medians of 272.455 and 273.440 ms
+and 1,063 and 1,064 compiles. Across 20 warmup thresholds
+(390 through 409) the change was +0.07% (−0.50% to +0.54%).
+
+Repeating the fixed warmup with the four arm64 placement
+builds, seven pairs at each, gave −0.58% (−1.34% to +0.06%),
+270.900 and 269.095 ms. The paired median change in the
+compile count was zero. The increase at one position did
+not repeat across placements.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
