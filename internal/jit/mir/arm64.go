@@ -534,6 +534,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			next = emit[i+1]
 		}
 		c.block(b, next)
+		c.endTold(b, next)
 	}
 	// As amd64's: at no place.
 	c.safePos, c.safeAtBlock = -1, false
@@ -3352,7 +3353,6 @@ func (c *a64Compiler) block(b *ssa.Block, next *ssa.Block) {
 			}
 		}
 	}
-	c.told = c.told[:0]
 	for _, v := range b.Values {
 		if c.skipValue(v) {
 			continue

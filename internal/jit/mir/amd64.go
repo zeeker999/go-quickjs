@@ -747,6 +747,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			next = emit[i+1]
 		}
 		c.block(b, next)
+		c.endTold(b, next)
 	}
 	// What is laid from here on is of no place until it says of which (runCold,
 	// addColdFunc): a call of Go at none has no map, which finishCalls refuses.
@@ -12540,7 +12541,6 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 	if c.stackFirst != nil && c.stackFirst[b.ID] != 0 {
 		runs = c.stackRuns[c.stackFirst[b.ID]-1:]
 	}
-	c.told = c.told[:0]
 	for _, v := range b.Values {
 		if c.skipValue(v) {
 			continue
