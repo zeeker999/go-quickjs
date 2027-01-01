@@ -927,9 +927,14 @@ func (e *emitter) emitSharedSubroutines() {
 	eqLoop1 := m.NewLabel()
 	eqMatch := m.NewLabel()
 	eqMiss := m.NewLabel()
-	m.Bind(eqLoop8)
+	// For eight bytes or more finish with the last full word.
+	// It may overlap the previous word, but lies within both strings.
 	m.OpImm(aluCmp, r6, 8, true)
 	m.Jcc(condB, eqTail)
+	eqLast := m.NewLabel()
+	m.OpImm(aluSub, r6, 8, true)
+	m.Jcc(condE, eqLast)
+	m.Bind(eqLoop8)
 	m.Load(r2, r4, 0)
 	m.Load(r3, r5, 0)
 	m.Op(aluCmp, r2, r3, true)
@@ -937,7 +942,15 @@ func (e *emitter) emitSharedSubroutines() {
 	m.OpImm(aluAdd, r4, 8, true)
 	m.OpImm(aluAdd, r5, 8, true)
 	m.OpImm(aluSub, r6, 8, true)
-	m.Jmp(eqLoop8)
+	m.Jcc(condG, eqLoop8)
+	m.Op(aluAdd, r4, r6, true)
+	m.Op(aluAdd, r5, r6, true)
+	m.Bind(eqLast)
+	m.Load(r2, r4, 0)
+	m.Load(r3, r5, 0)
+	m.Op(aluCmp, r2, r3, true)
+	m.Jcc(condNE, eqMiss)
+	m.Jmp(eqMatch)
 	m.Bind(eqTail)
 	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condE, eqMatch)
@@ -1120,6 +1133,10 @@ func (e *emitter) emitRoutineConcat() {
 	m.OpImm(aluCmp, r0, int32(heap.KindFlatASCIIString), false)
 	m.Jcc(condNE, recentMiss)
 
+	// Both byte helpers preserve r1. Keep the result's address
+	// across the pieces. There is no allocation until recentMiss.
+	m.MovRR(r1, r3)
+
 	// Loop i = 0..n-1 comparing GoArgs[i] against recent.refs[i], recent.lens[i],
 	// and bytes in recent.s[at:at+wantLen].
 	// r9 = *concatMemo, r10 = recent.s (Ref), r11 = i, r7 = at (byte offset in recent.s).
@@ -1139,14 +1156,16 @@ func (e *emitter) emitRoutineConcat() {
 	m.Load(r2, rS, e.offSsSaveCtx)
 	m.Op(aluAdd, r3, r2, true)
 	m.Load(r3, r3, e.offCtxGoArgs+e.offGoArgNum)
-	e.emitUnboxString(r3, r3, r2, recentMiss) // r3 = sRef
+	// Compare the whole word after removing the string tag. Any
+	// other tag leaves high bits above the zero-extended reference.
+	m.MovImm(r2, e.stringBits)
+	m.Op(aluXor, r3, r2, true)
 
-	// Compare Ref with recent.refs[i].
 	m.MovRR(r2, r11)
 	m.ShiftImm(shiftLeft, r2, 2, true)
 	m.Op(aluAdd, r2, r9, true)
 	m.LoadU32(r0, r2, e.offMemoRecent+e.offRecentRefs)
-	m.Op(aluCmp, r3, r0, false)
+	m.Op(aluCmp, r3, r0, true)
 	m.Jcc(condNE, recentMiss)
 
 	// Deref sRef -> sPtr (r3); must be flat, ASCII, non-building.
@@ -1183,14 +1202,12 @@ func (e *emitter) emitRoutineConcat() {
 	m.Bind(recGotData)
 
 	// Compare bytes: r4 = recent.s bytes + at, r5 = s bytes, r6 = wantLen.
-	e.emitLoadCageBase(r2)
-	e.emitDerefRef(r4, r10, r2)
-	m.LoadU32(r0, r4, e.offStrByteLen)
+	m.LoadU32(r0, r1, e.offStrByteLen)
 	m.MovRR(r2, r7)
 	m.Op(aluAdd, r2, r6, true)
 	m.Op(aluCmp, r2, r0, true)
 	m.Jcc(condA, recentMiss)
-	m.Lea(r4, r4, heap.StringHdrSize)
+	m.Lea(r4, r1, heap.StringHdrSize)
 	m.Op(aluAdd, r4, r7, true)
 	m.MovRR(r7, r2) // advance at += wantLen
 	recEqBack := m.NewLabel()
@@ -1205,9 +1222,7 @@ func (e *emitter) emitRoutineConcat() {
 
 	// Verify total matched bytes equals recent.s.ByteLen.
 	m.Bind(recCheckEnd)
-	e.emitLoadCageBase(r2)
-	e.emitDerefRef(r3, r10, r2)
-	m.LoadU32(r0, r3, e.offStrByteLen)
+	m.LoadU32(r0, r1, e.offStrByteLen)
 	m.Op(aluCmp, r7, r0, true)
 	m.Jcc(condNE, recentMiss)
 
