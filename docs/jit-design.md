@@ -6643,6 +6643,144 @@ thresholds the latter took 270.68 and 272.14 ms (+1.23% paired,
 on the five was +0.30% (−2.11% to +1.88%), seven pairs. These
 times do not measure a native amd64 processor.
 
+**The owner of a store and the method at a call.** Against
+`b2b80ba63`, through `01956e2b7`. In two 12-second samples on
+the M5 Max, `schedule` accounted for 7,844 of 10,199 native
+samples synchronously and 7,761 of 10,159 in the background.
+Property reads and their guards took 31% in both, stores 11%.
+
+At a store into the object, testing the owner's logged bit
+first leaves the tag test and the call to remember the owner
+off the path for young and already remembered objects. A method
+protected by the prototype chain can have just one use outside
+frame states, the identity check the chain already proves. If
+the code owns a copy of the method, an exit can take its word
+from that copy even after a write breaks the chain. The receiver
+guard remains. On amd64 a guard comparing just one shape now
+compares it in memory.
+
+In counting builds for both backends, Richards reached the code
+for a `LoadCell` 101,766 times per run before and 72,975 after.
+The missing instructions constructed method words. The 88,509
+property cells and 50,657 property stores remained. With clocks
+held for 100 runs, the eight compiles took 44,180 and 43,268
+bytes on arm64, 47,883 and 47,482 on amd64.
+The v8bench binaries grew by 192 and 1,475 bytes respectively.
+
+On the shared Linux/amd64 machine, with the same counts and
+settings as above, the whole process retired 18,730,225,737 and
+17,224,201,109 user instructions on Richards, down 8.04% at the
+median of three pairs. DeltaBlue fell 4.25%, Crypto 0.20%,
+RayTrace 1.46%, EarleyBoyer 1.78%, RegExp 0.08% and Splay 0.04%.
+NavierStokes rose 0.02%. Only instructions were measured there.
+
+**Timing on arm64.** Four placements, three rounds, both builds
+together except for Web Tooling. Darwin has no layout targets
+for this toolchain and cannot pin the processes. The table gives
+the change in steady time. A negative number is faster.
+
+| V8 | Synchronous | Background |
+| --- | ---: | ---: |
+| Richards | −4.4% | −3.3% |
+| DeltaBlue | −2.0% | −2.4% |
+| Crypto | −0.1% | +0.1% |
+| RayTrace | +1.7% | +0.2% |
+| EarleyBoyer | +0.2% | −0.2% |
+| RegExp | +0.2% | +0.4% |
+| Splay | −0.9% | −0.3% |
+| NavierStokes | 0.0% | −0.2% |
+| Total | −0.1% | +0.1% |
+
+Richards took 2.9% less on Octane and 2.7% less on Are We Fast
+Yet. Octane's total rose 0.6%, Are We Fast Yet's was level, SSR's
+rose 0.3% and Web Tooling's fell 1.4%. The geometric mean over 618
+micro-benchmarks fell 0.3%.
+
+In longer runs with one build at a time, 12,000 runs of Richards
+and 6,500 of Splay per process, Richards took 3.9% less
+synchronously and 4.3% less in the background. Splay took 0.1%
+more and 1.1% less. At 1,500 runs of RayTrace the changes were
++0.4% and −0.1%. Three stores, in the two `intersect` methods
+and `rayTrace`, each moved 32 bytes off the hot path. A separate
+build selecting the barrier at compile time, 850 runs with the
+clocks held, took 0.11% less at the median of thirteen paired
+offsets, faster at seven.
+
+The rows that moved most in the full suites varied on repetition.
+Bounce on Are We Fast Yet went from +4.8% to −0.8%. On Web
+Tooling, buble, prepack, source-map and typescript went from
++2.4%, +4.5%, +3.5% and +2.1% to −0.6%, −1.5%, +0.2% and −0.4%.
+The one micro-benchmark slower by 3% at every placement,
+`string_charcode_override`, went from +5.3% to +0.2% over
+fifteen rounds. Its 451 arm64 instructions differed only in the
+immediate fields of moves.
+
+Octane Splay rose 7.7% over 100 runs, 1.1% over 2,500 in five
+rounds alone. Over 3,100 runs at each of nineteen paired seeds
+and offsets, the full run took 0.02% less at the paired median
+(95% interval −1.36% to +0.67%). Switching just the barrier in
+one binary gave +0.37% (−0.67% to +1.24%).
+
+**V8 scores.** Five pairs of fresh processes per mode, seeds 1
+through 5. Medians, higher is better.
+
+| V8 | Sync before | Sync after | Background before | Background after |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | 49,215 | 51,008 | 49,741 | 51,576 |
+| DeltaBlue | 59,533 | 60,749 | 59,394 | 60,822 |
+| Crypto | 34,008 | 34,017 | 33,991 | 34,030 |
+| RayTrace | 100,269 | 99,751 | 100,121 | 99,529 |
+| EarleyBoyer | 53,266 | 53,309 | 53,285 | 53,689 |
+| RegExp | 26,756 | 26,911 | 26,911 | 26,965 |
+| Splay | 30,005 | 30,543 | 31,333 | 31,317 |
+| NavierStokes | 50,308 | 50,406 | 50,651 | 50,753 |
+| Composite | 46,324 | 46,815 | 46,693 | 47,085 |
+
+The median of the paired changes for Richards was +3.75% and
++3.57%, for the composite +0.86% and +0.77%. Both improved in
+all ten pairs. Median peak RSS rose from 203.0 to 204.1 MB and
+from 208.8 to 211.1 MB.
+
+In eleven fresh pairs the first run of Richards took 2.8 and
+2.7 ms synchronously, 3.8 and 3.8 ms in the background. CPU
+time was 5.1 and 4.9 ms, 15.4 and 15.8 ms. Allocations were
+4,129 and 4,079, 13,838 and 14,052. Peak RSS was 41.6 and
+41.2 MB, 50.1 and 50.7 MB.
+
+**Total JIT time.** Go 1.27.3, 100 fixed runs of each V8 test,
+seed 1 and four CPUs. Each pair alternates which build goes
+first. Times in ms sum both tiers, including work the background
+workers overlap with the runtime. The last two columns are the
+median paired change and its 95% bootstrap interval.
+
+| Mode | Pairs | Before | After | Change | Interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Synchronous, runtime clocks | 64 | 62.705 | 62.746 | +0.15% | −0.49% to +1.13% |
+| Synchronous, worker counter built in | 95 | 62.845 | 62.918 | +0.16% | −0.62% to +1.05% |
+| Background, worker counter built in | 31 | 99.064 | 98.235 | −0.34% | −1.79% to +0.79% |
+
+The totals show no measurable change. The synchronous comparison
+with the runtime clocks kept the VM at each production binary's
+addresses. With the worker counter the baseline tier alone went
+from 2.386 to 2.397 ms synchronously (+1.19% paired) and from
+3.693 to 3.589 ms in the background (−3.90%). DeltaBlue made
+40 compiles and no OSR compile in every synchronous run with
+the counter. In the background the median stayed at 42 compiles,
+with one OSR compile in seven of the 31 runs before and two after.
+
+In 17 pairs of 300 compiles of the scheduler the gather took 99.3
+and 98.5 µs and the worker 608.1 and 607.7 µs, with 706 and 518
+allocations respectively on both builds. Replaying the optimizer
+over V8 took 26.56 ms on both in 39 pairs. The replay allocated
+3.01 and 3.02 MB in 8,277 and 8,353 objects.
+
+Typescript, Mandreel, zlib, PdfJS and Gameboy took 268.86 and
+268.66 ms in seven pairs. Across twenty warmup thresholds the
+paired change was +0.04% (−0.53% to +1.48%). Under local amd64
+emulation the five took 513.22 and 511.05 ms in seven pairs,
+−0.42% paired (−1.22% to +1.59%). These times do not measure a
+native amd64 processor.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
