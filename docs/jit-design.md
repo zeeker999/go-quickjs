@@ -7300,6 +7300,182 @@ builds, seven pairs at each, gave −0.58% (−1.34% to +0.06%),
 compile count was zero. The increase at one position did
 not repeat across placements.
 
+**Stepped array indices and property additions.** Against
+`5726531a3`, through `bb73650af`. In 25 runs of NavierStokes,
+`lin_solve` accounted for 73% of the estimated instructions
+in arm64 JIT code, weighting each block by its entry count.
+A branch can skip part of a block. The inner loop kept its
+index as a double. Five accesses converted it or its step
+to an integer and back to check it was whole.
+
+Where a numeric array read in the peeled turn has checked
+the incoming index and the loop steps by an integer constant,
+both backends omit the conversions back and the comparisons.
+Each access still checks the full unsigned index against the
+length. The check for this pattern uses the pass that already
+counts uses. The full `lin_solve` went from 8,624 to 8,560
+bytes on arm64.
+
+Where a property write can only add one slot, a failed
+transition now misses directly. Both backends omit the
+unreachable overwrite and its barrier. A second addition
+to the same object can use the layout the first installed
+if the two writes are adjacent. Extending that proof across
+a lookup broke the prototype tests. A lookup can give the
+object a private layout, so a later addition must check
+again to invalidate the right chain.
+
+In 30 runs per row on arm64, RayTrace's 23 compiles took
+136,496 and 129,340 bytes, EarleyBoyer's 48 took 439,828 and
+414,140, Splay's 11 took 60,080 and 58,492, and DeltaBlue's
+40 took 276,172 and 269,956. NavierStokes varied in the
+number of OSR compiles, so only the matching function is
+compared above.
+
+**Instructions and elapsed time.** On Linux amd64 only user
+instructions were counted, the median of three processes
+per build and row, with 8,000 runs of Richards, 1,000 of
+DeltaBlue and 35 each of the rest. NavierStokes fell from
+3,367,982,739 to 2,873,898,691 instructions.
+
+Times use Go 1.27.3, four placements and three rounds on
+macOS arm64 and Windows amd64. The builds ran together,
+pinned on Windows with fresh copies at the image base.
+Darwin has no layout targets here and cannot pin processes.
+Negative changes mean less work or time.
+
+| V8 | amd64 instructions | arm64 sync | arm64 background | amd64 sync | amd64 background |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Richards | −0.02% | 0.0% | 0.0% | +0.1% | −0.2% |
+| DeltaBlue | −0.14% | −0.3% | −0.5% | +0.2% | −1.0% |
+| Crypto | −0.01% | 0.0% | +0.1% | +0.5% | +0.1% |
+| RayTrace | −1.11% | −3.0% | −3.3% | −2.3% | −2.4% |
+| EarleyBoyer | −1.20% | −1.7% | −1.8% | −3.0% | −2.3% |
+| RegExp | −0.01% | +0.8% | +0.4% | −0.3% | 0.0% |
+| Splay | −0.72% | −0.9% | +0.2% | −0.5% | −0.1% |
+| NavierStokes | −14.67% | −3.1% | −3.6% | −12.5% | −12.9% |
+| Total time | | −1.0% | −1.1% | −2.8% | −2.4% |
+
+In five serial rounds on arm64, Crypto, RegExp and Splay
+gave 0.0%, −0.1% and −0.2% synchronously, +0.6%, +0.3% and
++0.3% in the background. RegExp's 14 compiles took 505,312
+bytes on both builds. Four serial rounds on amd64 gave
+−0.4%, −0.1% and −0.5% for Richards, DeltaBlue and Crypto
+synchronously, −0.1%, +0.1% and 0.0% in the background.
+
+**Scores.** Medians of five fresh processes per build and
+mode on arm64, seeds 1 to 5. Higher scores are better.
+
+| V8 | Sync before | Sync after | Background before | Background after |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | 58,181 | 58,382 | 58,675 | 58,333 |
+| DeltaBlue | 62,634 | 62,270 | 62,197 | 62,290 |
+| Crypto | 33,924 | 33,815 | 33,814 | 33,704 |
+| RayTrace | 101,970 | 105,300 | 102,562 | 105,004 |
+| EarleyBoyer | 53,778 | 54,251 | 53,582 | 54,072 |
+| RegExp | 26,729 | 26,820 | 26,639 | 26,729 |
+| Splay | 30,331 | 30,347 | 30,958 | 31,278 |
+| NavierStokes | 50,308 | 52,088 | 50,503 | 52,830 |
+| Composite | 47,831 | 48,356 | 47,796 | 48,542 |
+
+**Other suites.** As for V8, four placements and three rounds.
+Web Tooling ran one build at a time. The 618 microbenchmarks
+use the geometric mean.
+
+| Time | arm64 | amd64 |
+| --- | ---: | ---: |
+| Octane | 0.0% | −0.5% |
+| Are We Fast Yet | −0.1% | −0.4% |
+| SSR | −0.8% | +0.3% |
+| Microbenchmarks | 0.0% | −0.1% |
+| Web Tooling | −0.3% | −0.7% |
+
+On arm64 `set_from_values` took 9.9% longer and was slower
+at all four placements. In 19 serial rounds it gave +0.1%,
+and `array_slice_objects` went from +13.3% to −0.6%. Longer
+serial runs of Bounce, Octane's Splay and UglifyJS gave
+0.0%, −0.5% and +0.2% after +2.4%, +1.5% and +3.1%.
+
+On Windows the four largest increases at three or more
+placements were in `generator_busy`, `json_stringify_long`,
+`ctor_fresh_class` and `ctor_fresh_derived`. In 17 serial
+rounds they gave −0.2%, −0.7%, −0.5% and +0.4%, after
++10.9%, +6.5%, +6.1% and +13.2%.
+
+Windows SSR took 0.7% longer in five serial rounds, two
+placements faster and two slower. Render took 1.5% longer.
+In 32 more pairs of fresh processes with different JIT
+code offsets, Render's 30 runs together took 1.19% less
+time (95% bootstrap interval −1.92% to −0.24%) and 0.91%
+less CPU time (−2.09% to −0.09%).
+
+**First use.** The arm64 v8bench binary grew by 256 bytes
+to 58,601,970. Each process ran NavierStokes once. These
+are medians of 41 fresh pairs on arm64, alternating process
+order. Times are in ms for the row and peak RSS in MB for
+the process.
+
+| Mode | Time | CPU | Allocations | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Sync | 8.0 → 8.1 | 8.3 → 8.3 | 4,151 → 4,152 | 46.2 → 46.1 |
+| Background | 7.5 → 7.4 | 17.8 → 18.3 | 9,344 → 9,510 | 49.5 → 50.1 |
+| Sync, one CPU | 9.9 → 9.9 | 9.9 → 9.9 | 4,384 → 4,384 | 45.3 → 45.3 |
+| Background, one CPU | 21.9 → 22.0 | 21.9 → 22.0 | 5,574 → 5,576 | 45.9 → 45.9 |
+
+In eleven earlier pairs with the base first, allocations rose
+from 4,242 to 4,329 synchronously and 9,354 to 9,673 in the
+background. In 240 more background pairs the median paired
+difference was +24.5 allocations (95% bootstrap interval
+−23 to +101.5), −0.1 ms of CPU (−0.3 to +0.1) and +0.2 MB
+of peak RSS (0 to +0.35). In another 240 pairs logging the
+tier decisions, median compiles were 19 on both builds and
+the RSS difference was +0.2 MB (+0.1 to +0.4).
+
+**Total JIT time.** The clocks include baseline compilation,
+the optimizing tier on the main thread and its workers.
+Each fresh process ran all eight V8 rows 100 times, with
+four CPUs and seed 1. Times are medians in ms. The change
+and its 95% bootstrap interval use within-pair ratios.
+
+| Machine and mode | Pairs | Before | After | Change | Interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arm64 sync | 64 | 66.282 | 66.210 | −0.17% | −1.52% to +0.36% |
+| arm64 background | 64 | 100.503 | 100.815 | +0.34% | −0.39% to +1.43% |
+| amd64 sync | 48 | 138.782 | 139.285 | +0.09% | −0.74% to +0.84% |
+| amd64 background | 48 | 199.172 | 199.097 | +0.15% | −0.97% to +1.04% |
+
+None of these comparisons resolves an increase in compiler
+time. All four still admit a small cost.
+
+DeltaBlue compiled 40 times synchronously with no OSR on
+either build or machine. Its background median was 42.
+An OSR compile occurred in 3 and 8 of the 64 processes on
+arm64 and 1 and 4 of the 48 on amd64. In 1,000 more pairs
+running just DeltaBlue on arm64, 135 and 147 processes
+had an OSR compile, with 146 and 160 such compiles in all.
+Total JIT time changed by −0.07% (−0.56% to +0.38%).
+In 160 pairs on amd64, 28 and 24 processes had an OSR
+compile, 30 and 26 such compiles in all. Total JIT time
+changed by −0.05% (−1.24% to +1.15%). Both machines still
+gave 42 compiles at the median in both builds.
+
+The five Octane programs Typescript, Mandreel, zlib, PdfJS
+and Gameboy ran with one CPU and ten optimizer replays per
+process. In 28 pairs on arm64, seven per placement, total
+time changed by −0.48% (−1.19% to +1.10%), medians 270.575
+and 270.645 ms. Nine pairs on amd64 gave −0.21% (−1.04% to
++1.50%), medians 721.74 and 723.39 ms. The median paired
+change in the number of compiles was zero on both machines.
+
+The reports across suites flagged a Babel Minify invalidation
+and a missing Gameboy compile. In ten more runs per build,
+the invalidation occurred six times on each and the function
+compiled in all twenty processes. All 18 Web Tooling results
+matched the interpreter in 20 fresh processes per tier
+configuration and in the 70-run check. Both stressed JIT
+runs of test262, arm64 and amd64 with padded jumps, ran
+native code in 62,050 of the 100,277 passing tests.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
