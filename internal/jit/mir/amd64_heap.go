@@ -1075,7 +1075,7 @@ func (c *compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool,
 	if !loaded {
 		c.addrInto(v.Args[0], scratchA)
 	}
-	if !v.Known {
+	if c.useFlags[v.ID]&afterAddition == 0 {
 		if id := c.constShapeID(add.From); id != 0 {
 			if !loaded {
 				c.a.LoadU32(scratchB, scratchA, c.enc.HeaderAux32)

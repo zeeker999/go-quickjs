@@ -834,7 +834,7 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 	if !loaded {
 		c.refToPtr(a64A, c.gpr(v.Args[0], a64D))
 	}
-	if !v.Known {
+	if c.useFlags[v.ID]&afterAddition == 0 {
 		if id := c.constShapeID(add.From); id != 0 {
 			if !loaded {
 				c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
