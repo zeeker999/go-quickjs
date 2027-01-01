@@ -673,10 +673,7 @@ constructor has one of them and is a function not bound (`OpUnbound`, which
 no layout says: an object made on `Function.prototype` and a bound function
 may be laid out as a function is), that the function found is still the
 realm's, reads the prototype property anew, and walks the value's
-prototypes. A match with the immediate prototype falls through. The
-next link and the end of the chain are out of line, including a proxy
-or an object that keeps its prototype in a slot. A check that fails
-deoptimizes, as a property read's of its
+prototypes. A check that fails deoptimizes, as a property read's of its
 receiver's layout does (`jitRegInstanceOp`): the site learns the layout, or,
 past `jitPropertyCases` of them, for a layout it had, or for a constructor
 that is no function or is bound, is Go's, called from native code, from the

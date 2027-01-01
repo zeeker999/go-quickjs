@@ -13065,16 +13065,9 @@ func (c *compiler) instanceOf(v *ssa.Value, guard guardTo, to *target) {
 	c.a.Jcc(amd64.CondNE, no)
 	c.objectAddr(scratchB, w)
 	p := c.gpr(v.Args[1], scratchA)
-	next, have := c.a.NewLabel(), c.a.NewLabel()
+	yes, have := c.a.NewLabel(), c.a.NewLabel()
 	ended := c.a.NewLabel()
 	c.addColdFunc(func() {
-		// An immediate prototype match falls through. Only a longer
-		// chain needs the next object or the check for its end.
-		c.a.Bind(next)
-		c.a.Op(amd64.Test, scratchC, scratchC, false)
-		c.a.Jcc(amd64.CondE, ended)
-		c.refToPtr(scratchB, refC)
-		c.a.Jmp(loop)
 		c.a.Bind(ended)
 		c.a.CmpMem8(scratchB, c.enc.ObjectClass, c.enc.ClassProxy)
 		guard.jump(amd64.CondE)
@@ -13100,7 +13093,12 @@ func (c *compiler) instanceOf(v *ssa.Value, guard guardTo, to *target) {
 	c.a.LoadU32(scratchC, scratchC, c.enc.ShapeProto)
 	c.a.Bind(have)
 	c.a.Op(amd64.Cmp, scratchC, p, false)
-	c.a.Jcc(amd64.CondNE, next)
+	c.a.Jcc(amd64.CondE, yes)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, ended)
+	c.refToPtr(scratchB, refC)
+	c.a.Jmp(loop)
+	c.a.Bind(yes)
 	if to != nil {
 		c.jumpTo(*to, to.yes)
 		return
