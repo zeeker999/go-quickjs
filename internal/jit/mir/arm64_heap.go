@@ -254,14 +254,19 @@ func (c *a64Compiler) heapFuncDataUnchecked(dst, objRef arm64.Reg) {
 
 // heapRememberObj invokes the shared rememberObjRoutine with owner Ref in a64C.
 func (c *a64Compiler) heapRememberObj() {
+	back := c.a.NewLabel()
+	c.heapRememberObjTo(back)
+	c.a.Bind(back)
+}
+
+// heapRememberObjTo returns from the shared routine straight to back.
+func (c *a64Compiler) heapRememberObjTo(back arm64.Label) {
 	if !c.rememberObjUsed {
 		c.rememberObj, c.rememberObjUsed = c.a.NewLabel(), true
 	}
-	back := c.a.NewLabel()
 	c.a.Adr(a64B, back)
 	c.a.Store(a64Ctx, abi.OffGoSite, a64B)
 	c.a.B(c.rememberObj)
-	c.a.Bind(back)
 }
 
 // heapElemBarrierCall invokes the shared elemBarrierRoutine with store Ref in
@@ -1178,17 +1183,13 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 		if inside {
 			// property() left ownerPtr in a64A and disp = ObjectRoom + slot*8.
 			storeAt(w)
-			done := c.a.NewLabel()
-			// Sign-extend the prefix so the comparison with 0xfff9
-			// takes a small immediate on both machines.
-			c.a.ShiftImm(arm64.Asr, a64B, w, 48, true)
-			c.a.CmpImm(a64B, int64(int16(c.enc.HeapRefPrefix)), true)
-			c.a.BCond(arm64.NE, done)
+			tell, done := c.a.NewLabel(), c.a.NewLabel()
+			// A young or already remembered owner needs no barrier,
+			// whatever word the store put in it.
 			c.a.LoadU8(a64B, a64A, c.enc.HeaderFlags)
 			c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
-			c.a.BCond(arm64.NE, done)
-			c.ptrToRef(a64C, a64A)
-			c.heapRememberObj()
+			c.a.BCond(arm64.EQ, tell)
+			c.addCold(a64Cold{kind: a64ColdInlineBarrier, r: w, l0: tell, l1: done})
 			c.a.Bind(done)
 			break
 		}

@@ -415,14 +415,19 @@ func (c *compiler) heapFuncDataUnchecked(dst amd64.Reg, objRef refReg) {
 // heapRememberObj invokes the shared rememberObjRoutine with owner Ref in
 // scratchC (RCX). Clobbers scratchA and scratchB.
 func (c *compiler) heapRememberObj() {
+	back := c.a.NewLabel()
+	c.heapRememberObjTo(back)
+	c.a.Bind(back)
+}
+
+// heapRememberObjTo returns from the shared routine straight to back.
+func (c *compiler) heapRememberObjTo(back amd64.Label) {
 	if !c.rememberObjUsed {
 		c.rememberObj, c.rememberObjUsed = c.a.NewLabel(), true
 	}
-	back := c.a.NewLabel()
 	c.a.LeaLabel(scratchB, back)
 	c.a.Store(regCtx, abi.OffGoSite, scratchB)
 	c.a.Jmp(c.rememberObj)
-	c.a.Bind(back)
 }
 
 // heapElemBarrierCall invokes the shared elemBarrierRoutine with store Ref in
@@ -1422,17 +1427,12 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 		if inside {
 			// property() left ownerPtr in scratchA and disp = ObjectRoom + slot*8.
 			c.a.Store(scratchA, disp, w)
-			done := c.a.NewLabel()
-			c.a.MovRR(scratchB, w)
-			// Sign-extend the prefix so the comparison with 0xfff9
-			// takes a small immediate on both machines.
-			c.a.ShiftImm(amd64.Sar, scratchB, 48, true)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(int16(c.enc.HeapRefPrefix)), false)
-			c.a.Jcc(amd64.CondNE, done)
+			tell, done := c.a.NewLabel(), c.a.NewLabel()
+			// A young or already remembered owner needs no barrier,
+			// whatever word the store put in it.
 			c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
-			c.a.Jcc(amd64.CondNE, done)
-			c.ptrToRef(scratchC, scratchA)
-			c.heapRememberObj()
+			c.a.Jcc(amd64.CondE, tell)
+			c.addCold(amd64Cold{kind: amd64ColdInlineBarrier, r: w, l0: tell, l1: done})
 			c.a.Bind(done)
 			break
 		}

@@ -1561,4 +1561,10 @@ func TestJITInlinePropertyPrefix(t *testing.T) {
 	run("(put(holder, false), put(holder, { n: 42 }))")
 	r.heap.CollectMinor()
 	run("holder.value.n")
+	// The first reference after another major collection takes the
+	// cold path again. The next overwrites it with the owner logged.
+	r.heap.CollectMajor()
+	run("(put(holder, { n: 1 }), put(holder, { n: 43 }))")
+	r.heap.CollectMinor()
+	run("holder.value.n")
 }

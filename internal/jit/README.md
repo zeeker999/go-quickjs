@@ -9770,6 +9770,13 @@ one, asks what Go's own stores ask (`internal/heap/barrier.go`):
 - of many slots written at once -- an array literal's, a rest's, a copy's --
   the same, once for them all (`heapElemRangeBarrier`).
 
+For a fixed slot inside the object the code tests the owner's
+`FlagLogged` first. Only an unlogged owner takes the out-of-line
+test of the stored word's tag. Both that test and the routine that
+remembers the owner return straight to the instruction after the
+barrier. A separate property store may be carded and needs its own
+check even when the owner is logged.
+
 The slow paths are two routines each code shares, which save the registers
 the code allocates and call the VM's Go through the context
 (`rememberObjRoutine`, `elemBarrierRoutine`; `Context.RememberObj`,
