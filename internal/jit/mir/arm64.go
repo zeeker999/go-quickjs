@@ -12873,8 +12873,23 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 		if i > 0 {
 			k = cases[i-1]
 		}
+		id := c.constShapeID(k.Shape)
+		if id != 0 && c.useFlags[v.ID]&indexedTable != 0 {
+			// Every case has a protected slot. Put its Ref in A
+			// before the comparison so a match branches straight
+			// to the common load. A miss just replaces the Ref.
+			c.chainDep(k.Holders[0])
+			c.movImm(a64A, uint64(k.Table)+uint64(k.Index))
+			c.a.CmpImm(a64B, int64(id), false)
+			if i == len(cases) {
+				guard.jump(arm64.NE)
+			} else {
+				c.a.BCond(arm64.EQ, done)
+			}
+			continue
+		}
 		next := c.a.NewLabel()
-		if id := c.constShapeID(k.Shape); id != 0 {
+		if id != 0 {
 			c.a.CmpImm(a64B, int64(id), false)
 			if i == len(cases) {
 				miss(scan)

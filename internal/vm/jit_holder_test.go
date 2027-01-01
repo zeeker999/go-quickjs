@@ -374,6 +374,32 @@ func TestJITHolderMethodTables(t *testing.T) {
 	}
 }
 
+// Each case of a polymorphic method load selects a different
+// protected slot. A miss at the last case must not use that slot.
+func TestJITHolderSlotChoice(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, `
+		function make(n) {
+			function C() { this.x = 0 }
+			for (let i = 0; i < n; i++) C.prototype["k" + i] = i
+			C.prototype.method = function () { return n }
+			return new C()
+		}
+		const a = [make(8), make(9), make(10), make(11)]
+		function work(n) {
+			let sum = 0
+			for (let i = 0; i < n; i++) sum += a[i & 3].method()
+			return sum
+		}
+	`)
+	both.agree(t, "work(2000)", "work(2000)")
+	jitNativeForTest(t, both.jit, "work")
+	jitCallForTest(t, both.jit, "work(4)", 38)
+	jitCallForTest(t, both.jit, "a[3] = make(17); work(4)", 44)
+	jitCallForTest(t, both.jit, "Object.getPrototypeOf(a[1]).method = () => 7; work(4)", 42)
+}
+
 // The old method has no other slot once the argument overwrites it.
 // The call under way must see the old word even if it leaves native code.
 func TestJITHolderMethodArgument(t *testing.T) {
