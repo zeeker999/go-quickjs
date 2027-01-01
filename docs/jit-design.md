@@ -6940,6 +6940,175 @@ Across twenty warmup thresholds the paired change was +0.28%
 520.32 and 518.66 ms in seven pairs, −0.41% paired (−0.74%
 to +0.26%). These times do not measure a native amd64 processor.
 
+**An address for several property accesses.** Against
+`a174ad0fc`, through `af18bb434`. On the M5 Max, `schedule`
+accounted for 7,573 of 10,135 native samples synchronously
+and 7,485 of 10,094 in the background. A property operation
+often formed the address of an object the preceding operation
+had just used. On arm64 the guard can keep that address where
+every use takes it. On amd64 the register already holds it.
+Both feed the register and the slot's displacement to the
+load or store and keep the owner for the barrier. A store
+with a transition on a miss still needs the Ref on arm64.
+
+Where a packet is the object checked on one arm of a branch
+or null on the other, the object guard after the join has
+only one way to pass. The shape at the end of that arm
+suffices. Calls and transitions still kill the fact.
+
+Weighting the instructions at the object guards, property
+operations and cell loads by their blocks' counts in 1,000
+runs of Richards gives the following estimates per run.
+They count instructions in a block even where a branch can
+skip some of them.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| arm64 extensions and adds to the cage base | 171,962 | 71,585 |
+| amd64 moves between registers | 120,206 | 5,073 |
+| arm64 shape loads | 60,814 | 59,649 |
+| amd64 memory comparisons of shapes | 54,175 | 53,012 |
+
+In eight compiles the code took 43,448 and 42,464 bytes on
+arm64, 47,433 and 46,793 on amd64. Over 8,000 fixed runs on
+Linux amd64, the median of three counts of user instructions
+fell from 16,716,655,597 to 15,776,148,803 (−5.63%).
+DeltaBlue took 1.82% fewer, RayTrace 1.22% fewer and EarleyBoyer
+1.17% fewer. Every other V8 row was within 0.03%.
+Only instructions were counted on that machine.
+
+**Elapsed time.** Go 1.27.3, four placements and three rounds,
+macOS arm64 unpinned and Windows amd64 on an i9-9900K,
+each Windows process from a fresh copy at its image base.
+The builds ran side by side except on Web Tooling. The
+changes below are in time, lower better. The totals sum the
+rows except for the geometric mean of the 618 micro-benchmarks.
+
+| Test | arm64 sync | arm64 background | amd64 sync | amd64 background |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | −9.3% | −8.3% | −3.7% | −3.3% |
+| DeltaBlue | −0.3% | −0.1% | −2.7% | −2.8% |
+| Crypto | −0.2% | −0.1% | +0.2% | −0.3% |
+| RayTrace | −0.9% | −1.6% | −2.1% | +1.1% |
+| EarleyBoyer | −0.3% | −0.9% | −0.5% | −0.5% |
+| RegExp | 0.0% | −1.1% | +0.3% | +0.3% |
+| Splay | −1.2% | −1.0% | −0.2% | +0.3% |
+| NavierStokes | 0.0% | 0.0% | −2.6% | −0.4% |
+| V8 total | −0.4% | −0.7% | −0.4% | 0.0% |
+
+| Suite | arm64 | amd64 |
+| --- | ---: | ---: |
+| Octane | −1.3% | −0.2% |
+| Are We Fast Yet | −0.8% | +0.1% |
+| ssr | +0.1% | −0.2% |
+| Micro-benchmarks | +0.1% | 0.0% |
+| Web Tooling | +1.7% | −0.1% |
+
+Richards on Octane took 11.7% less on arm64 and 3.0% less
+on amd64, on Are We Fast Yet 1.6% and 2.7% less.
+
+With one build at a time, Richards took 9.2% and 8.8% less
+on arm64, 3.5% and 3.6% less on amd64, synchronously and in
+the background. DeltaBlue took 0.3% and 0.5% less on arm64,
+2.1% and 2.0% less on amd64. Three rows that rose on amd64,
+Crypto, RayTrace and RegExp, were level or faster
+in both repeats. Splay varied from −2.5% to +0.1% on arm64
+and from −1.2% to +1.1% on amd64.
+
+On arm64 a repeat of 15 rounds put `dataview_read` at −3.9%
+after +6.2%. With 40 runs Sieve was +0.1% after +4.1% and
+Permute +0.8% after +2.0%. The three compiles of the sieve
+itself had the same instructions apart from constants. Its
+driver used the new addressing.
+
+On amd64, Sieve was +0.2% after +6.0%, Permute −0.7%,
+and `array_literal_empty` level after +5.5%. Octane Splay was
++0.8% after +2.1%. Across 21 offsets in V8 and all 64 byte
+offsets in Octane, 3,000 runs per process, its paired change
+was +0.02% and −0.03% respectively (95% intervals −0.44% to
++0.65% and −0.42% to +0.29%). CPU time in Octane rose 0.30%
+(+0.02% to +0.86%).
+
+On arm64 the first Web Tooling comparison put prettier at
++10.0% and terser at +6.1%. With 26 and 24 runs they were
++0.2% and −0.7%. The five slower tools together were +0.9%
+in the longer run. Reversing the order of the builds
+in the full suite gave −0.3%. The two orders together gave
++0.72%.
+On amd64, longer runs of babel-minify, postcss and prettier
+together gave −0.2%.
+
+**Scores and first use.** Medians of five fresh processes
+on arm64, seeds 1 to 5. Richards scored higher in all ten
+pairs. The paired median gains were 11.23% and 9.83%.
+
+| V8 v7 | Sync before | Sync after | Background before | Background after |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | 51,417 | 57,327 | 51,947 | 57,246 |
+| DeltaBlue | 60,167 | 60,068 | 59,876 | 60,174 |
+| Crypto | 33,301 | 33,196 | 33,182 | 32,975 |
+| RayTrace | 98,345 | 99,899 | 98,789 | 99,381 |
+| EarleyBoyer | 52,783 | 53,165 | 52,513 | 52,923 |
+| RegExp | 26,119 | 26,392 | 26,210 | 26,210 |
+| Splay | 28,783 | 28,994 | 30,266 | 30,160 |
+| NavierStokes | 48,627 | 49,763 | 49,961 | 49,714 |
+| Composite | 45,843 | 46,911 | 46,379 | 47,012 |
+
+In eleven pairs the first run of Richards took 2.8 and 2.8 ms
+synchronously, 3.6 and 3.7 ms in the background. CPU time was
+4.9 and 5.1 ms, 15.8 and 16.0 ms. Allocations were 4,087 and
+4,097, 13,897 and 13,982. Peak RSS was 41.5 and 41.9 MB,
+50.2 and 50.5 MB. The arm64 v8bench grew by 336 bytes and
+the Windows one by 3,072 bytes.
+
+**Total JIT time.** Each process ran all eight V8 rows 100
+times with seed 1 and four CPUs. The clocks sum both tiers,
+including work on the background workers. The table gives
+medians in ms, the median paired change and its 95% bootstrap
+interval. The runtime clocks alone suffice synchronously.
+The other comparisons include a counter on the worker.
+
+| Machine and mode | Pairs | Before | After | Change | Interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arm64 sync, runtime clocks | 64 | 70.172 | 70.217 | +0.49% | +0.05% to +1.39% |
+| arm64 sync | 95 | 66.455 | 66.735 | +0.27% | −0.38% to +0.80% |
+| arm64 background | 63 | 103.441 | 104.558 | +0.74% | −0.15% to +1.59% |
+| arm64 sync, same binary | 64 | 66.175 | 66.603 | +0.22% | −0.73% to +1.03% |
+| arm64 background, same binary | 64 | 100.434 | 102.908 | −0.12% | −1.01% to +1.30% |
+| amd64 sync | 64 | 138.969 | 138.311 | −0.74% | −1.22% to +0.46% |
+| amd64 background | 64 | 198.782 | 198.710 | −0.12% | −1.09% to +0.89% |
+
+The first comparison resolved a small increase. The worker
+counter builds put the VM at different offsets on arm64.
+To check placement, a temporary pad before the VM put the
+two builds' `runReg` and `jitLeafApply` at the same offsets
+modulo 4 KB, first those of the base, then those of the
+change. In 40 pairs at each, synchronous time changed by
++0.21% and +0.17%, background by +0.99% and −0.22%.
+Summing the two positions in each pair gave −0.23%
+(−0.62% to +0.53%) and +0.28% (−0.46% to +1.31%).
+The same-binary comparisons switch the receiver and shape
+choices in one executable. No increase in total time was
+consistent across controls. The intervals still admit a small
+cost.
+
+DeltaBlue compiled 40 times synchronously with no OSR in
+all 95 arm64 and 64 amd64 pairs with the counter. In the
+background the median stayed at 42. At least one OSR compile
+occurred in eight and eleven processes on arm64, five and
+seven on amd64.
+
+On arm64, gathering the scheduler's feedback took 98.4 and
+99.3 µs and the worker took 608.7 and 608.4 µs in 17 pairs of
+300 compiles, with 706 and 518 allocations respectively on
+both builds. Optimizer replay over V8 gave +0.23% in 39 pairs
+on arm64 and 0.00% in 27 pairs on amd64. Over Typescript,
+Mandreel, zlib, PdfJS and Gameboy, seven pairs gave +2.42%
+(−0.64% to +3.28%) on arm64 and +0.36% (−0.61% to +1.03%)
+on amd64. Across twenty warmup thresholds on arm64 the change
+was +0.26% (−0.48% to +1.68%). The preparation phase took
+4.2% longer there, 6.42 and 6.69 ms of the 269.90 and 270.31 ms.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of

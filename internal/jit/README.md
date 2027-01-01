@@ -5046,8 +5046,8 @@ allocated register. Neither guard loses its exit.
 For a read of a receiver's own property at a monomorphic site, the shape
 guard leaves a base register and a displacement for the load that follows
 (`pairedCell`). Where the receiver is already an address, an own slot in the
-object uses its register, for a write and its barrier too. A property table needs
-a scratch register. At a polymorphic site each case leaves the address
+object uses its register, for a write and its barrier too. A property table
+needs a scratch register. At a polymorphic site each case leaves the address
 of its own slot in that scratch register for the same load, with no
 common displacement. Where every case has a protected prototype table,
 each selects the slot's Ref instead. The load indexes the cage by that
@@ -5559,16 +5559,15 @@ and a spill slot hold it as its address (`heapObject`, `addr`), made once at
 the guard: every read, write and guard of a shape through it is then one
 instruction with a displacement, and an object the compile knows is an
 address in the code (`objectConst`), since the heap neither moves an object
-nor its base (`Encoding.CageBase`). On arm64 they usually hold its Ref. The base has a
-register of its own there (`a64Cage`), and an address is one `ADD` with the
-Ref extended and shifted. Where an `ObjectOf` has several uses, all
+nor its base (`Encoding.CageBase`). On arm64 they usually hold its Ref. The
+base has its own register there (`a64Cage`). One `ADD` extends and shifts
+the Ref. Where an `ObjectOf` has several uses, all
 fixed property accesses, the guard makes that address once. A search,
 a transition (even as an alternative to a fixed store) or a phi needs
 the Ref, so the guard keeps it instead. What leaves the code -- a call's
 arguments, a stored Value -- is made from the address again (`ptrToRef`),
-but for the
-object of an element's or a property's operation that Go makes and is done
-with before anything collects: it goes as the code holds it
+but for the object of an element's or a property's operation that Go
+makes and is done with before anything collects. It goes as the code holds it
 (`storeGoArgAddr`), and Go reads either form (`jitGoHeldObj`). The maps of the
 safepoints mark such a register or slot untagged (`RawRefMask`,
 `RawSpillMask`), and they and an exit read either form (`abi.UntagRef`).
