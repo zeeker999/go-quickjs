@@ -156,6 +156,7 @@ var jitEncoding = abi.Encoding{
 	FlagRecord:         uint8(objElemRecord >> 8),
 	FlagWatched:        uint8(objElemsWatched >> 8),
 	ShapeUnique:        int32(unsafe.Offsetof(shape{}.unique)),
+	ShapePristine:      int32(unsafe.Offsetof(shape{}.pristine)),
 	ShapeSide:          int32(unsafe.Offsetof(shape{}.side)),
 	SideForIn:          int32(unsafe.Offsetof(shapeSide{}.forIn)),
 	EnumKeys:           int32(unsafe.Offsetof(forInKeys{}.keys)),

@@ -152,15 +152,15 @@ func (r *Runtime) jitStableCell(p Object) *protoCell {
 
 // armMethods protects an ordinary prototype at the first use of its own
 // layout by a cache. No cache can yet write through the new layout.
-// As for RegExp.prototype, only a table too large for native code's write
-// scan qualifies. Its first overwrite goes through Go (writtenSlow), which
-// breaks the chains through it before changing a method.
+// A native write scan checks pristine before taking a slot. The first
+// overwrite goes through Go (writtenSlow), which breaks the chains
+// through the prototype before changing a method.
 func (r *Runtime) armMethods(p Object) {
 	s := r.objShape(p)
 	// An intrinsic armed by armPristine already has a side, which
 	// follows it across layout changes. Never rearm it as a method table.
 	if s == nil || !s.unique || s.loose || s.seen() || s.side != nil || r.shapes.building ||
-		s.n <= pristineMinProps || r.objClass(p) != ClassObject || r.objFlags(p)&objGlobalBindings != 0 {
+		s.n == 0 || r.objClass(p) != ClassObject || r.objFlags(p)&objGlobalBindings != 0 {
 		return
 	}
 	for i, v := range r.objVals(p) {

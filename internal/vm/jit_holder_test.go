@@ -522,3 +522,36 @@ func TestJITReceiverTransition(t *testing.T) {
 	jitCallForTest(t, both.jit, "work(6)", 66)
 	jitCallForTest(t, both.jit, "delete old.added; work(6)", 66)
 }
+
+// A megamorphic write can find the slot by scanning a small table.
+// It must leave the first overwrite to Go even if it has never seen
+// the prototype before. The method read depends on that overwrite.
+func TestJITSmallMethodScan(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, holderTableSetup+`
+		const others = Array.from({length: 12}, (_, i) =>
+			({["p" + i]: i, method: null}))
+		function write(n, o) {
+			for (let i = 0; i < n; i++) {
+				let target = i + 1 === n ? o : others[i % others.length]
+				target.method = replacement
+			}
+			return n
+		}
+		function replacement() { return 7 }
+	`)
+	both.agree(t, "work(obj, 2000)", "write(2000, others[0])", "write(2000, others[1])")
+	r := both.jit
+	e := jitNativeForTest(t, r, "work")
+	jitNativeForTest(t, r, "write")
+	p, err := r.Run(compileForTest(t, "Parent.prototype"))
+	if err != nil || !p.IsObject() || !r.objShape(p.Object()).pristine {
+		t.Fatalf("small method table not protected: %v, %v", p, err)
+	}
+	jitCallForTest(t, r, "write(100, Parent.prototype)", 100)
+	if !e.invalid || r.objShape(p.Object()).pristine {
+		t.Fatal("the first overwrite left the method protected")
+	}
+	jitCallForTest(t, r, "work(obj, 100)", 700)
+}

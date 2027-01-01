@@ -2924,7 +2924,7 @@ func (r *Runtime) ensureProtoShape(o Object) *shape {
 	s := r.headShape(h)
 	if s != nil {
 		if !s.loose {
-			if jitBuilt && !s.seen() && s.unique && s.n > pristineMinProps && r.jitOn() {
+			if jitBuilt && !s.seen() && s.unique && s.n != 0 && r.jitOn() {
 				r.armMethods(o)
 			}
 			return s
