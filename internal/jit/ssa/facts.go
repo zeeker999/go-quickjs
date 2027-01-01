@@ -1163,6 +1163,12 @@ func (k *factScratch) snapshotPrefix(v *Value, buf *[8]addedPrefix) int {
 	if k.shapeOf(obj) != uint64(add.From) {
 		return 0
 	}
+	// This transition starts at the layout already proved for obj.
+	// Its extensibility, prototypes and available room still need checking.
+	if !v.Scans() && v.Holders() == nil {
+		v.Known = true
+		k.counts.Shapes++
+	}
 	limit := min(int(add.Slot-1), len(buf))
 	if limit <= 0 {
 		return 0

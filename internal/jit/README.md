@@ -3243,6 +3243,11 @@ their own, and a literal's field (`Define`) are made as before. A full table
 had missed as a wrong shape does: the code left, was compiled again, left
 again and took the site for a megamorphic one.
 
+A preceding transition can prove the starting shape of the next
+addition. The facts walk checks this shape when it saves the values
+of the earlier slots. Both backends then omit that shape comparison,
+keeping the checks of extensibility, the prototype chain and room.
+
 Where a site has a single addition and no way to write an existing
 property, both backends branch directly to the miss on a failed
 check. Success falls through. There is no slot to look for after

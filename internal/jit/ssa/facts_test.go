@@ -896,3 +896,20 @@ func TestFactsOptionalShape(t *testing.T) {
 		})
 	}
 }
+
+// A single transition establishes the starting layout of the next
+// one. An intervening call or a write with alternatives does not.
+func TestFactsAdditionShape(t *testing.T) {
+	t.Parallel()
+	c := newFactsCase(t, 1)
+	o := c.obj(0)
+	c.want[c.add(0, o, shape1, shape2)] = false
+	c.want[c.add(0, o, shape2, shape3)] = true
+	c.call(0, GoCall)
+	c.want[c.add(0, o, shape3, shape1)] = false
+	other := c.add(0, o, shape1, shape2)
+	other.IC.Adds = []*PropertyAdd{{From: shape3, Next: shape2}}
+	c.want[other] = false
+	c.want[c.add(0, o, shape2, shape3)] = false
+	c.check()
+}
