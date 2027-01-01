@@ -138,8 +138,9 @@ type masm interface {
 	// VSplat8/VSplat16 broadcast the low 8/16 bits of src across all lanes of dst.
 	VSplat8(dst freg, src vreg)
 	VSplat16(dst freg, src vreg)
-	// VScan32Eq8 scans 32 bytes at [ptr..ptr+32) for byte needle; clobbers r0.
-	VScan32Eq8(ptr vreg, needle freg, hit label)
+	// VFind32Eq8 jumps to hit with the first matching byte offset
+	// in r0 for a match in [ptr..ptr+32). Clobbers ptr and r0. Pass ptr in r1.
+	VFind32Eq8(ptr vreg, needle freg, hit label)
 	// VScan32Eq16 scans 16 uint16s (32 bytes) at [ptr..ptr+32) for uint16 needle; clobbers r0.
 	VScan32Eq16(ptr vreg, needle freg, hit label)
 	// VScan32Eq8Pair scans 32 bytes at [ptr..ptr+32) for byte lo or up; clobbers r0.

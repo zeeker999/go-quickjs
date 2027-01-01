@@ -205,15 +205,18 @@ func (m *amd64Masm) VSplat16(dst freg, src vreg) {
 	m.a.VecImm(amd64.Pshufd, d, d, 0)
 }
 
-func (m *amd64Masm) VScan32Eq8(ptr vreg, needle freg, hit label) {
+func (m *amd64Masm) VFind32Eq8(ptr vreg, needle freg, hit label) {
 	p, n := amd64Regs[ptr], amd64FRegs[needle]
 	m.a.LoadVec(2, p, 0)
 	m.a.LoadVec(3, p, 16)
 	m.a.Vec(amd64.Pcmpeqb, 2, n)
 	m.a.Vec(amd64.Pcmpeqb, 3, n)
-	m.a.Vec(amd64.Por, 2, 3)
+	// Keep the masks in byte order. The pointer is dead after both loads.
 	m.a.VecMask(amd64.Pmovmskb, amd64.RAX, 2)
-	m.a.Op(amd64.Test, amd64.RAX, amd64.RAX, false)
+	m.a.VecMask(amd64.Pmovmskb, p, 3)
+	m.a.ShiftImm(amd64.Shl, p, 16, false)
+	m.a.Op(amd64.Or, amd64.RAX, p, false)
+	m.a.Bsf(amd64.RAX, amd64.RAX, false)
 	m.a.Jcc(amd64.CondNE, amd64.Label(hit))
 }
 
