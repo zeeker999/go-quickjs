@@ -300,3 +300,40 @@ func TestJITMegamorphicAdditionFirst(t *testing.T) {
 		}
 	}
 }
+
+// The first addition must check extensibility and log the receiver.
+// The next still has to grow the property store if the first filled it,
+// and keep the reference stored there alive.
+func TestJITAdjacentAdditions(t *testing.T) {
+	t.Parallel()
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprint(marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, `
+				'use strict'
+				function fill(a) {
+					for (let i = 0; i < a.length; i++) {
+						let o = a[i], v = {i}
+						o.x = i
+						o.y = v
+					}
+				}
+				function objects() { return Array.from({length: 1000}, () => ({})) }
+				let a = objects()`)
+			for range 6 {
+				both.script(t, "fill(objects())")
+			}
+			jitNativeForTest(t, both.jit, "fill")
+			both.jit.heap.CollectMinor()
+			both.script(t, "fill(a)")
+			both.jit.heap.CollectMinor()
+			both.jit.heap.VerifyMinor()
+			both.agree(t, "a.reduce((s, o) => s + o.x + o.y.i, 0)")
+			both.script(t, "a = objects(); Object.preventExtensions(a[501])")
+			both.agree(t, "fill(a)", "a[500].y.i", "Object.keys(a[501])", "Object.keys(a[502])")
+		})
+	}
+}
