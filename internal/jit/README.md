@@ -8517,8 +8517,10 @@ Where each of several shapes selects a protected table, the code
 can instead choose a slot Ref and share one indexed load. On arm64
 a case with a fixed shape ID puts the Ref in a register before
 comparing the ID. A match branches to the load, a miss replaces
-the Ref, and the final comparison guards the load. On amd64 the
-shape check reads through the receiver's register.
+the Ref, and the final comparison guards the load. After a miss
+the next case can reach a nearby slot by adding or subtracting
+the distance in slots. On amd64 the shape check reads through
+the receiver's register.
 
 Growing the table for an addition breaks the cell with the change of
 layout, as does compacting it. A reservation can move the table at the

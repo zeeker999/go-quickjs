@@ -395,6 +395,10 @@ func TestJITHolderSlotChoice(t *testing.T) {
 	`)
 	both.agree(t, "work(2000)", "work(2000)")
 	jitNativeForTest(t, both.jit, "work")
+	// Check each prefix. Swapping two slots preserves the full sum.
+	jitCallForTest(t, both.jit, "work(1)", 8)
+	jitCallForTest(t, both.jit, "work(2)", 17)
+	jitCallForTest(t, both.jit, "work(3)", 27)
 	jitCallForTest(t, both.jit, "work(4)", 38)
 	jitCallForTest(t, both.jit, "a[3] = make(17); work(4)", 44)
 	jitCallForTest(t, both.jit, "Object.getPrototypeOf(a[1]).method = () => 7; work(4)", 42)
