@@ -4,6 +4,9 @@ package vm
 
 import (
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // argsRecursionSetup is EarleyBoyer's shape: lst and app read their
@@ -85,6 +88,9 @@ func TestJITRecursiveWindow(t *testing.T) {
 // receiver after a call at the bottom has left native code.
 func TestJITPlainRecursiveWindow(t *testing.T) {
 	t.Parallel()
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(*bytecode.Function) bool { return true }
+	})
 	both := jitBothForTest(t, `
 	function walk(n, x, missing) {
 	    "use strict"
@@ -101,8 +107,27 @@ func TestJITPlainRecursiveWindow(t *testing.T) {
 	}
 	jitNativeForTest(t, both.jit, "walk")
 	both.agree(t, "run()")
+	// jitTopCall looks at the last published state before it builds
+	// the views. Even a plain recursive call must replace the word
+	// a previous run left behind.
+	walked := false
+	jitTopCalls.Store(both.jit, func(run *abi.Context) {
+		walked = true
+		if run.CallState == 0 {
+			t.Error("recursive call did not publish its state before the walk")
+		}
+	})
+	defer jitTopCalls.Delete(both.jit)
 	both.script(t, "leaf.read = function() {return 19}")
+	// A zero sentinel makes a missed store observable without
+	// asking the walk to dereference an expired description.
+	for _, c := range both.jit.jit.ssaCtxs {
+		c.CallState = 0
+	}
 	both.agree(t, "run()")
 	both.script(t, "leaf.read = function() {throw new TypeError('leaf')}")
 	both.agree(t, "run()")
+	if !walked {
+		t.Fatal("no stack walk on leaving the recursion")
+	}
 }

@@ -648,11 +648,12 @@ type Context struct {
 	// where a move of the constant takes ten. Go fills them in every
 	// context it makes (SetConsts), and native code only reads them.
 	Consts [NumConsts]uint64
-	// CallState points to the call description (*CallState) Go expands
-	// to make a caller's frame. A window call's return address names
-	// the description, which Go puts here when it makes the level's
-	// view. An inlined caller also writes it before the call so that
-	// the bridge can see its frames. ExpandCall moves it to CallLast.
+	// CallState is the address of the description of a native call's state
+	// (a *CallState, which the code holds), which the call writes before
+	// it jumps to its callee: for Go to make the frame from if the callee
+	// leaves native code (ExpandCall), what each call had written as
+	// records and an exit's fields. Go clears it as it expands it, keeping
+	// it in CallLast.
 	CallState uintptr
 	// CageBase is the address the heap's Refs count from (its Base: an
 	// object is at CageBase + ref<<3). Here, within a byte's displacement,
