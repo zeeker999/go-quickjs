@@ -80,3 +80,29 @@ func TestJITRecursiveWindow(t *testing.T) {
 	both.script(t, "x.value = function() {return 7}")
 	both.agree(t, "run()")
 }
+
+// Each recursive call omits a parameter. Read it and the plain call's
+// receiver after a call at the bottom has left native code.
+func TestJITPlainRecursiveWindow(t *testing.T) {
+	t.Parallel()
+	both := jitBothForTest(t, `
+	function walk(n, x, missing) {
+	    "use strict"
+	    if (!n) return x.read()
+	    let result = walk(n - 1, x)
+	    if (this !== undefined || missing !== undefined) throw new RangeError("window")
+	    return result + n
+	}
+	let leaf = {read() {return 1}}
+	function run() {return walk(30, leaf)}
+	`)
+	for range 150 {
+		both.script(t, "run()")
+	}
+	jitNativeForTest(t, both.jit, "walk")
+	both.agree(t, "run()")
+	both.script(t, "leaf.read = function() {return 19}")
+	both.agree(t, "run()")
+	both.script(t, "leaf.read = function() {throw new TypeError('leaf')}")
+	both.agree(t, "run()")
+}

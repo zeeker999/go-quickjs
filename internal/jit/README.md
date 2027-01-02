@@ -6888,7 +6888,11 @@ closure was allocated with before anything is read through it
 the room for the callee's window, or for its arguments where they are more
 than its registers (`CallSite`'s `LocalCount`): one check of a constant,
 the VM's stack's top it leaves kept for the window's address where the call
-has one function. What the callee's code takes past its window -- its
+has one function. Where a plain call writes the function and arguments
+relative to its operand register, it can use the same base for the
+implicit receiver and missing parameters. It still forms the address
+for a constructor or an argument area. What the callee's code takes
+past its window -- its
 scratch slots, its loops' slots, its objects' homes -- is its compile's,
 no constant of its function, so the
 contexts' `StackEnd` is the VM's stack's length, as far as it is committed

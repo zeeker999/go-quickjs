@@ -6864,7 +6864,13 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = arm64.Reg(3), arm64.Reg(5), arm64.Reg(6), arm64.Reg(7), arm64.Reg(8)
 	if cs.win {
 		c.verifyNoNewTarget(top)
-		if cs.plain {
+		// Address the implicit receiver and missing arguments as the
+		// caller did the supplied ones. An argument area or a constructor
+		// still uses the window address below.
+		window, disp := locals, int32(0)
+		if cs.plain && !t.FrameArgs && t.Pool == 0 {
+			window, disp = a64Stack, c.snapshotDisp()
+		} else if cs.plain {
 			c.a.AddImm(locals, a64Stack, int64(c.snapshotDisp()), true)
 		} else if !windowReady(t) {
 			c.callFrame(locals, tmp)
@@ -6872,7 +6878,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
 		} else {
-			c.windowSetup(t, locals, top, high2)
+			c.windowSetup(t, window, top, high2, disp)
 			if t.FrameArgs {
 				if cs.inPlace && t.Params == 2 {
 					c.nextCtx(calleeCtx)
@@ -8079,13 +8085,13 @@ func (c *a64Compiler) genWindowForward(site *ssa.CallSite, locals, ctx, a, b, u 
 // the operands the call wrote there -- undefined in its parameters past
 // the arguments, and a plain call's receiver: an arrow's captured this,
 // the global object or undefined. It uses a and b.
-func (c *a64Compiler) windowSetup(t *ssa.CallSite, locals, a, b arm64.Reg) {
+func (c *a64Compiler) windowSetup(t *ssa.CallSite, locals, a, b arm64.Reg, disp int32) {
 	vs := int32(c.enc.ValueSize)
 	if n := windowArgc(t); 2+n < t.Params && 2+n < t.LocalCount {
 		c.movImm(a, c.enc.Undefined)
 	}
 	for i := 2 + windowArgc(t); i < t.Params && i < t.LocalCount; i++ {
-		c.a.Store(locals, int32(i)*vs, a)
+		c.a.Store(locals, disp+int32(i)*vs, a)
 	}
 	switch {
 	case t.Pool != 0 || t.Super:
@@ -8093,14 +8099,14 @@ func (c *a64Compiler) windowSetup(t *ssa.CallSite, locals, a, b arm64.Reg) {
 	case t.ArrowThis:
 		c.a.Load(b, a64Ctx, abi.OffCallThis)
 		c.a.Load(a, b, 0)
-		c.a.Store(locals, vs, a)
+		c.a.Store(locals, disp+vs, a)
 	case t.Method:
 	case t.Global != 0:
 		c.movImm(a, c.enc.TagObject|uint64(uint32(t.Global)))
-		c.a.Store(locals, vs, a)
+		c.a.Store(locals, disp+vs, a)
 	default:
 		c.movImm(a, c.enc.Undefined)
-		c.a.Store(locals, vs, a)
+		c.a.Store(locals, disp+vs, a)
 	}
 }
 

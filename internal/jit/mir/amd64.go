@@ -4502,7 +4502,13 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
 	if cs.win {
 		c.verifyNoNewTarget(tmp)
-		if cs.plain {
+		// Address the implicit receiver and missing arguments as the
+		// caller did the supplied ones. An argument area or a constructor
+		// still uses the window address below.
+		window, disp := locals, int32(0)
+		if cs.plain && !t.FrameArgs && t.Pool == 0 {
+			window, disp = regStack, c.snapshotDisp()
+		} else if cs.plain {
 			c.a.Lea(locals, regStack, c.snapshotDisp())
 		} else if !windowReady(t) {
 			c.callFrame(locals, cs.frameInX)
@@ -4510,7 +4516,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
 		} else {
-			c.windowSetup(t, locals, top, high2)
+			c.windowSetup(t, window, top, high2, disp)
 			if t.FrameArgs {
 				if cs.inPlace && t.Params == 2 {
 					c.nextCtx(calleeCtx)
@@ -11830,10 +11836,10 @@ func (c *compiler) directOperand(v, x *ssa.Value, base amd64.Reg, disp int32) {
 // plain call's receiver -- the this an arrow captured (arrowThis, in the
 // context's CallThis), the global object or undefined (PlainThis). It
 // uses a and b.
-func (c *compiler) windowSetup(t *ssa.CallSite, locals, a, b amd64.Reg) {
+func (c *compiler) windowSetup(t *ssa.CallSite, locals, a, b amd64.Reg, disp int32) {
 	vs := int32(c.enc.ValueSize)
 	for i := 2 + windowArgc(t); i < t.Params && i < t.LocalCount; i++ {
-		c.storeImm(locals, int32(i)*vs, c.enc.Undefined, a)
+		c.storeImm(locals, disp+int32(i)*vs, c.enc.Undefined, a)
 	}
 	switch {
 	case t.Pool != 0 || t.Super:
@@ -11841,12 +11847,12 @@ func (c *compiler) windowSetup(t *ssa.CallSite, locals, a, b amd64.Reg) {
 	case t.ArrowThis:
 		c.a.Load(b, regCtx, abi.OffCallThis)
 		c.a.Load(a, b, 0)
-		c.a.Store(locals, vs, a)
+		c.a.Store(locals, disp+vs, a)
 	case t.Method:
 	case t.Global != 0:
-		c.storeImm(locals, vs, c.enc.TagObject|uint64(uint32(t.Global)), a)
+		c.storeImm(locals, disp+vs, c.enc.TagObject|uint64(uint32(t.Global)), a)
 	default:
-		c.storeImm(locals, vs, c.enc.Undefined, a)
+		c.storeImm(locals, disp+vs, c.enc.Undefined, a)
 	}
 }
 
