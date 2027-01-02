@@ -162,8 +162,7 @@ func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 	liveColor, lineMark, scanning := h.liveColor, h.lineMark, h.goStack.on
 	marked := uint32(1)<<liveColor | uint32(1)<<(h.alsoLive&ColorMask) | 1<<ColorImmortal
 	var bytes, count uint64
-	for i := 0; i < n && i < len(refs); i++ {
-		r := refs[i]
+	for _, r := range refs[:n] {
 		ptr := unsafe.Add(base, uintptr(r)<<refShift)
 		hdr := (*Header)(ptr)
 		flags := hdr.Flags
@@ -214,7 +213,12 @@ func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 		{
 			off := (uintptr(r) << refShift) & BlockMask
 			blk := (*blockHeader)(unsafe.Add(ptr, -int(off)))
-			blk.markBlockLines(off, sz, lineMark)
+			l, last := off>>LineShift, (off+sz-1)>>LineShift
+			blk.lineMarks[l] |= lineMark
+			for l < last {
+				l++
+				blk.lineMarks[l] |= lineMark
+			}
 		}
 		bytes += uint64(sz)
 		count++
