@@ -337,3 +337,43 @@ func TestJITAdjacentAdditions(t *testing.T) {
 		})
 	}
 }
+
+// TestJITPairReceiver changes the constructor's prototype and then the
+// constructor itself after enough allocations to refill its pool.
+func TestJITPairReceiver(t *testing.T) {
+	t.Parallel()
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprint(marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, `
+    function Pair(x, y) { this.x = x; this.y = y }
+    Pair.prototype.k = 1
+    let make = Pair
+    function pairs(n) {
+        let p = null
+        for (let i = 0; i < n; i++) p = new make(i, p)
+        return p
+    }
+    function sum(p) {
+        let n = 0
+        for (; p; p = p.y) n += p.x + p.k
+        return n
+    }
+   `)
+			for range 6 {
+				both.script(t, "pairs(1000)")
+			}
+			jitNativeForTest(t, both.jit, "pairs")
+			both.script(t, "let before = pairs(300); Pair.prototype = {k: 2}")
+			both.jit.heap.CollectMinor()
+			both.agree(t, "sum(before)", "sum(pairs(300))")
+			both.script(t, "make = function Other(x,y) { this.x = -x; this.y = y }; make.prototype.k = 3")
+			both.agree(t, "sum(pairs(300))", "sum(before)")
+			both.script(t, "make = 17")
+			both.agree(t, "pairs(1)")
+		})
+	}
+}
