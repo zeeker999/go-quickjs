@@ -2521,14 +2521,13 @@ func (c *compiler) runCold(i int) {
 		c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
 		c.a.Jcc(amd64.CondE, it.l1)
 		if it.flags != 0 {
-			c.a.MovQFromX(scratchC, xScratch2)
 			if it.site == nil || it.site.ByCode != 0 {
 				c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
 			} else {
 				c.movImm(scratchA, uint64(it.site.Callee))
 			}
 			c.a.OpMem(amd64.Or, scratchA, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
-			c.a.Store(scratchC, 0, scratchA)
+			c.a.Store(regStack, c.snapshotDisp(), scratchA)
 		}
 		c.frameOut()
 		c.a.Load(scratchB, regCtx, abi.OffIn)
@@ -3805,9 +3804,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	}
 	// The room check of such a call leaves the VM's stack's top in
 	// scratchC, where nothing after it reads the callee, for the callee's
-	// frame's address to be made of (topInC): a direct call's, or register
-	// code's of one function.
-	keepTop := (direct || win && len(sites) == 1 && !gen && !site.Push && !site.Pop && !site.Alloc && !site.Receiver) && site.Parent == 0 && site.Pool == 0
+	// frame's address to be made of at a direct call.
+	keepTop := direct && site.Parent == 0 && site.Pool == 0
 	var stub amd64.Label
 	if !gen {
 		stub = c.stubLabel(s, exitKind(v.Aux))
@@ -3938,7 +3936,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// (abi.Context's StackEnd), so that the check is of a constant:
 			// the link's room, read at every call, had been two loads
 			// more. scratchC keeps the callee, which a
-			// construction's checks read, or else the stack's top.
+			// construction's checks read.
 			room := int32(max(t.LocalCount, 2+site.Argc))
 			if t.FrameArgs {
 				// A callee that keeps its arguments lays them in an
@@ -3946,15 +3944,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 				// slots more as the call gives.
 				room += int32(windowArgc(t))
 			}
-			if keepTop {
-				c.a.Load(scratchC, regCtx, abi.OffStackTop)
-				c.a.Load(scratchC, scratchC, 0)
-				c.a.Lea(scratchB, scratchC, room)
-			} else {
-				c.a.Load(scratchB, regCtx, abi.OffStackTop)
-				c.a.Load(scratchB, scratchB, 0)
-				c.a.OpImm(amd64.Add, scratchB, room, true)
-			}
+			c.a.Load(scratchB, regCtx, abi.OffStackTop)
+			c.a.Load(scratchB, scratchB, 0)
+			c.a.OpImm(amd64.Add, scratchB, room, true)
 		} else if keepTop {
 			c.a.Load(scratchC, regCtx, abi.OffStackTop)
 			c.a.Load(scratchC, scratchC, 0)
@@ -4120,46 +4112,33 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// Whether xScratch2 keeps the callee's frame's address (below).
 	frameInX := false
 	if win {
-		// Register code's (ssa.CallSite's Window): the callee's window past
-		// the VM's stack's top, its address in xScratch2 too, given the
-		// call's operands straight from where the code has them, whatever
-		// function the checks found -- the function in its register 0, a
-		// method call's receiver in 1, the arguments from 2 -- and, in
-		// setup, what each callee's own window needs besides. The stack's
-		// top the room check left, if no record was written since
-		// (callRecords uses scratchC).
-		if !keepTop || recClobberedC {
-			c.a.Load(scratchC, regCtx, abi.OffStackTop)
-			c.a.Load(scratchC, scratchC, 0)
-		}
-		c.a.ShiftImm(amd64.Shl, scratchC, c.valueShift(), true)
-		c.a.AddMem(scratchC, regCtx, abi.OffStackBase)
-		c.a.MovQToX(xScratch2, scratchC)
-		frameInX = true
-		inC, m := true, 0
+		// The callee's window starts at the running frame's end, the
+		// same distance from its operands whether Go or native code
+		// entered it. Address the slots directly from the caller.
+		window, m := c.snapshotDisp(), 0
 		switch {
 		case site.Forward:
 			// f.apply(x, arguments): f its function, where a callee reads
 			// it (windowCallees), x its receiver; the arguments the
 			// frame's, in its context (windowForward).
 			if callees == nil {
-				c.directOperand(v, v.Args[0], true, 0, &inC)
+				c.directOperand(v, v.Args[0], regStack, window)
 			}
-			c.directOperand(v, v.Args[forwardThis(site)], true, vs, &inC)
+			c.directOperand(v, v.Args[forwardThis(site)], regStack, window+vs)
 		case site.Via != 0:
 			// G.call(x, ...) through Function.prototype.call (ssa.CallSite's
 			// Via): G, the method call's receiver, its function, x its
 			// receiver, the rest its arguments.
-			c.directOperand(v, v.Args[0], true, 0, &inC)
-			c.directOperand(v, v.Args[2], true, vs, &inC)
+			c.directOperand(v, v.Args[0], regStack, window)
+			c.directOperand(v, v.Args[2], regStack, window+vs)
 			for i := range site.Argc - 1 {
-				c.directOperand(v, v.Args[3+i], true, int32(2+i)*vs, &inC)
+				c.directOperand(v, v.Args[3+i], regStack, window+int32(2+i)*vs)
 			}
 		case site.Super:
 			// super(...): the arguments, past the this slot; the function
 			// and the instance its receiver, in setup (windowSuper).
 			for i := range site.Argc {
-				c.directOperand(v, v.Args[1+i], true, int32(2+i)*vs, &inC)
+				c.directOperand(v, v.Args[1+i], regStack, window+int32(2+i)*vs)
 			}
 		case site.Accessor != ssa.AccessorNone:
 			// A getter's or a setter's (ssa.AccessorSite's Call), of a
@@ -4167,21 +4146,21 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// function, where the callee reads it, the site's, the
 			// receiver the read's or the write's object, a setter's value
 			// its argument (windowAccessor).
-			c.windowAccessor(v, site, callees == nil, &inC)
+			c.windowAccessor(v, site, callees == nil, window)
 		default:
 			if site.Method {
 				m = 1
-				c.directOperand(v, v.Args[0], true, vs, &inC)
+				c.directOperand(v, v.Args[0], regStack, window+vs)
 			}
 			if callees == nil {
-				c.directOperand(v, v.Args[m], true, 0, &inC)
+				c.directOperand(v, v.Args[m], regStack, window)
 			}
 			for i := range site.Argc {
-				c.directOperand(v, v.Args[m+1+i], true, int32(2+i)*vs, &inC)
+				c.directOperand(v, v.Args[m+1+i], regStack, window+int32(2+i)*vs)
 			}
 		}
 		if n := windowSlots(site); windowPastCallee(sites, n) {
-			c.windowHighWater(n)
+			c.windowLeftRaise(int32(n))
 		}
 	}
 	if direct {
@@ -4210,15 +4189,14 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if frameInX {
 			c.a.MovQToX(xScratch2, scratchC)
 		}
-		inC := true
 		// From the call's state, as its records are (exitView).
 		was := c.exitView
 		c.exitView = true
 		for i := 0; i < site.Params && args+i < sp && i < site.LocalCount; i++ {
-			c.directOperand(v, s.Slot(args+i), true, int32(i)*vs, &inC)
+			c.directOperand(v, s.Slot(args+i), scratchC, int32(i)*vs)
 		}
 		if receiver {
-			c.directOperand(v, s.Slot(this), false, abi.OffThis, &inC)
+			c.directOperand(v, s.Slot(this), regCtx, abi.OffThis)
 		}
 		c.exitView = was
 	}
@@ -4452,9 +4430,9 @@ func (c *compiler) linkCont(lk *amd64LinkIn, st *abi.CallState) {
 // window and operands' first in the context (frameOut), the call of Go
 // goCall makes in the In words' InLinkFail, and on to the VM's linkIn
 // (abi.Encoding's LinkInRoutine) with the call's continuation in scratchA and its
-// description in scratchC; else goCall's call of Go. The window's address
-// is in xScratch2 (frameInX), the allocatable registers as at the call of
-// Go, which linkIn goes on to with them where it does not make the call.
+// description in scratchC; else goCall's call of Go. The allocatable
+// registers are as at the call of Go, which linkIn goes on to with them
+// where it does not make the call.
 // The VM's stack's high water is raised past the window first
 // (windowLeft's).
 func (c *compiler) linkTo(lk *amd64LinkIn, t *ssa.CallSite, goCall func() amd64.Label) amd64.Label {
@@ -4483,7 +4461,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 	if cs.win {
 		c.verifyNoNewTarget(tmp)
 		if !windowReady(t) {
-			c.callFrame(locals, cs.frameInX)
+			c.a.Lea(locals, regStack, c.snapshotDisp())
 		}
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
@@ -4698,7 +4676,11 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 func (c *compiler) callSetupGen(cs *amd64CallSetup) {
 	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
 	site := cs.site
-	c.callFrame(locals, cs.frameInX)
+	if cs.win {
+		c.a.Lea(locals, regStack, c.snapshotDisp())
+	} else {
+		c.callFrame(locals, cs.frameInX)
+	}
 	if cs.win && site.Forward {
 		// f.apply(x, arguments)'s (genWindowForward); a callee that
 		// keeps its arguments given the frame's, as a call compiled
@@ -9486,9 +9468,8 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving b
 	c.a.ShiftImm(amd64.Shl, scratchC, 3, true)
 	c.a.AddMem(scratchC, regCtx, abi.OffStackBase)
 	c.a.MovQToX(xScratch2, scratchC)
-	inC := true
 	for i, x := range goOperands(v, op) {
-		c.directOperand(v, x, true, windowGoDisp(i, method, vs), &inC)
+		c.directOperand(v, x, scratchC, windowGoDisp(i, method, vs))
 	}
 	// Past what the frame Go makes there raises the high water to: the
 	// callee's own, of fewer parameters than the call has arguments.
@@ -11790,23 +11771,9 @@ func (c *compiler) constructGuards(t *ssa.CallSite, guard guardTo) {
 	guard.jump(amd64.CondNE)
 }
 
-// directOperand writes call v's operand x (single 8-byte Value) where its
-// callee has it: at disp in the callee's frame, if local, and otherwise at
-// disp from the context. The frame's address is in scratchC where *inC says
-// so, and otherwise in xScratch2 (call's frameInX). It uses every scratch
-// register.
-func (c *compiler) directOperand(v, x *ssa.Value, local bool, disp int32, inC *bool) {
-	const base = scratchC
-	at := func() {
-		switch {
-		case !local:
-			c.a.MovRR(scratchC, regCtx)
-			*inC = false
-		case !*inC:
-			c.a.MovQFromX(scratchC, xScratch2)
-			*inC = true
-		}
-	}
+// directOperand writes an operand of call v to its callee's window or
+// frame, or to the context.
+func (c *compiler) directOperand(v, x *ssa.Value, base amd64.Reg, disp int32) {
 	var w amd64.Reg
 	if remat(x) && !c.held(x, v) {
 		c.materialize(x, scratchA)
@@ -11814,7 +11781,6 @@ func (c *compiler) directOperand(v, x *ssa.Value, local bool, disp int32, inC *b
 	} else {
 		w = c.gpr(x, scratchA)
 	}
-	at()
 	c.a.Store(base, disp, w)
 }
 
@@ -11844,32 +11810,25 @@ func (c *compiler) windowSetup(t *ssa.CallSite, locals, a, b amd64.Reg) {
 	}
 }
 
-// windowAccessor writes the window of register code's native call v of a
-// getter or a setter, site (ssa.CallSite's Accessor and Window), past the
-// VM's stack's top, its address in scratchC where *inC says so and in
-// xScratch2: the accessor's function in its register 0, where fn says the
-// callee reads it -- the site's, which the read's or the write's guards
-// found, or the accessor pair's (FromPair) -- the receiver in 1, a setter's value in 2, as a method call's
-// window has them. It uses every scratch register.
-func (c *compiler) windowAccessor(v *ssa.Value, site *ssa.CallSite, fn bool, inC *bool) {
+// windowAccessor writes a getter or setter's window at window from
+// regStack. Where fn says the callee reads it, register 0 gets the
+// function found by the guards or the accessor pair (FromPair).
+// Register 1 gets the receiver and a setter's register 2 its value.
+func (c *compiler) windowAccessor(v *ssa.Value, site *ssa.CallSite, fn bool, window int32) {
 	vs := int32(c.enc.ValueSize)
 	if fn {
-		if !*inC {
-			c.a.MovQFromX(scratchC, xScratch2)
-			*inC = true
-		}
 		if site.FromPair {
 			c.a.LoadU32(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
 			c.movImm(scratchB, c.enc.TagObject)
 			c.a.Op(amd64.Or, scratchA, scratchB, true)
-			c.a.Store(scratchC, 0, scratchA)
+			c.a.Store(regStack, window, scratchA)
 		} else {
-			c.storeImm(scratchC, 0, c.enc.TagObject|uint64(uint32(site.Callee)), scratchA)
+			c.storeImm(regStack, window, c.enc.TagObject|uint64(uint32(site.Callee)), scratchA)
 		}
 	}
-	c.directOperand(v, v.Args[0], true, vs, inC)
+	c.directOperand(v, v.Args[0], regStack, window+vs)
 	if site.Argc == 1 {
-		c.directOperand(v, v.Args[1], true, 2*vs, inC)
+		c.directOperand(v, v.Args[1], regStack, window+2*vs)
 	}
 }
 

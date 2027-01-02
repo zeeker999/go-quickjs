@@ -2470,10 +2470,6 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Load(a64A, a64Ctx, abi.OffRegion)
 		c.a.Cbz(a64A, it.l1, true)
 		if it.flags != 0 {
-			c.a.Load(a64C, a64Ctx, abi.OffStackTop)
-			c.a.Load(a64C, a64C, 0)
-			c.a.Load(a64A, a64Ctx, abi.OffStackBase)
-			c.a.AddLsl(a64C, a64A, a64C, c.valueShift())
 			if it.site == nil || it.site.ByCode != 0 {
 				c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
 			} else {
@@ -2481,7 +2477,7 @@ func (c *a64Compiler) runCold(i int) {
 			}
 			c.movImm(a64B, c.enc.TagObject)
 			c.a.Op(arm64.Orr, a64A, a64A, a64B, true)
-			c.a.Store(a64C, 0, a64A)
+			c.a.Store(a64Stack, c.snapshotDisp(), a64A)
 		}
 		c.frameOut()
 		c.a.Load(a64B, a64Ctx, abi.OffIn)
@@ -6278,9 +6274,9 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		direct = false
 	}
-	// As amd64's: such a call's room check leaves the VM's stack's top in
+	// As amd64's: a direct call's room check leaves the VM's stack's top in
 	// D, where nothing after it reads the callee.
-	keepTop := (direct || win && len(sites) == 1 && !gen && !site.Push && !site.Pop && !site.Alloc && !site.Receiver) && site.Parent == 0 && site.Pool == 0
+	keepTop := direct && site.Parent == 0 && site.Pool == 0
 	// As amd64's: a forwarding call's miss past its functions, or of a
 	// receiver Go coerces, Go's.
 	forwardGo := site.Forward && generic
@@ -6391,21 +6387,15 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			// writes where they are more than its registers, a constant,
 			// the room its code takes past the window left below the
 			// context's StackEnd. C keeps the callee, which a
-			// construction's checks read; the stack's top is kept in D.
+			// construction's checks read.
 			room := int64(max(t.LocalCount, 2+site.Argc))
 			if t.FrameArgs {
 				// As amd64's: the argument area's slots.
 				room += int64(windowArgc(t))
 			}
-			if keepTop {
-				c.a.Load(a64D, a64Ctx, abi.OffStackTop)
-				c.a.Load(a64D, a64D, 0)
-				c.a.AddImm(a64B, a64D, room, true)
-			} else {
-				c.a.Load(a64B, a64Ctx, abi.OffStackTop)
-				c.a.Load(a64B, a64B, 0)
-				c.a.AddImm(a64B, a64B, room, true)
-			}
+			c.a.Load(a64B, a64Ctx, abi.OffStackTop)
+			c.a.Load(a64B, a64B, 0)
+			c.a.AddImm(a64B, a64B, room, true)
 		} else if keepTop {
 			c.a.Load(a64D, a64Ctx, abi.OffStackTop)
 			c.a.Load(a64D, a64D, 0)
@@ -6542,40 +6532,30 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// in a stack trace, as the interpreter's does.
 	receiver := direct && site.Pool == 0 && !site.Super && !site.PlainThis && (site.ThisSlot >= 0 || site.Method && this < sp)
 	if win {
-		// As amd64's: the callee's window past the VM's stack's top, in D,
-		// which pointerWord does not use, given the call's operands
-		// straight from where the code has them -- the function in its
-		// register 0, a method call's receiver in 1, the arguments from 2
-		// -- and, in setup, what each callee's own window needs besides:
-		// made of the stack's top the room check left in D, if no record
-		// was written since (callRecords).
-		if !keepTop || recClobberedD {
-			c.a.Load(a64D, a64Ctx, abi.OffStackTop)
-			c.a.Load(a64D, a64D, 0)
-		}
-		c.a.Load(a64B, a64Ctx, abi.OffStackBase)
-		c.a.AddLsl(a64D, a64B, a64D, c.valueShift())
-		m := 0
+		// The callee's window starts at the running frame's end, the
+		// same distance from its operands whether Go or native code
+		// entered it. Address the slots directly from the caller.
+		window, m := c.snapshotDisp(), 0
 		switch {
 		case site.Forward:
 			// As amd64's: f, where a callee reads it, and its receiver; the
 			// arguments the frame's.
 			if callees == nil {
-				c.directOperand(v, v.Args[0], a64D, 0)
+				c.directOperand(v, v.Args[0], a64Stack, window)
 			}
-			c.directOperand(v, v.Args[forwardThis(site)], a64D, vs)
+			c.directOperand(v, v.Args[forwardThis(site)], a64Stack, window+vs)
 		case site.Via != 0:
 			// As amd64's: G its function, x its receiver.
-			c.directOperand(v, v.Args[0], a64D, 0)
-			c.directOperand(v, v.Args[2], a64D, vs)
+			c.directOperand(v, v.Args[0], a64Stack, window)
+			c.directOperand(v, v.Args[2], a64Stack, window+vs)
 			for i := range site.Argc - 1 {
-				c.directOperand(v, v.Args[3+i], a64D, int32(2+i)*vs)
+				c.directOperand(v, v.Args[3+i], a64Stack, window+int32(2+i)*vs)
 			}
 		case site.Super:
 			// As amd64's: the arguments, past the this slot; the function
 			// and the instance, in setup (windowSuper).
 			for i := range site.Argc {
-				c.directOperand(v, v.Args[1+i], a64D, int32(2+i)*vs)
+				c.directOperand(v, v.Args[1+i], a64Stack, window+int32(2+i)*vs)
 			}
 		case site.Accessor != ssa.AccessorNone:
 			// As amd64's (windowAccessor): a getter's or a setter's, the
@@ -6589,26 +6569,26 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 				} else {
 					c.movImm(a64A, c.enc.TagObject|uint64(uint32(site.Callee)))
 				}
-				c.a.Store(a64D, 0, a64A)
+				c.a.Store(a64Stack, window, a64A)
 			}
-			c.directOperand(v, v.Args[0], a64D, vs)
+			c.directOperand(v, v.Args[0], a64Stack, window+vs)
 			if site.Argc == 1 {
-				c.directOperand(v, v.Args[1], a64D, 2*vs)
+				c.directOperand(v, v.Args[1], a64Stack, window+2*vs)
 			}
 		default:
 			if site.Method {
 				m = 1
-				c.directOperand(v, v.Args[0], a64D, vs)
+				c.directOperand(v, v.Args[0], a64Stack, window+vs)
 			}
 			if callees == nil {
-				c.directOperand(v, v.Args[m], a64D, 0)
+				c.directOperand(v, v.Args[m], a64Stack, window)
 			}
 			for i := range site.Argc {
-				c.directOperand(v, v.Args[m+1+i], a64D, int32(2+i)*vs)
+				c.directOperand(v, v.Args[m+1+i], a64Stack, window+int32(2+i)*vs)
 			}
 		}
 		if n := windowSlots(site); windowPastCallee(sites, n) {
-			c.windowHighWater(n)
+			c.windowLeftRaise(int32(n))
 		}
 	}
 	if direct {
@@ -6845,7 +6825,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 	if cs.win {
 		c.verifyNoNewTarget(top)
 		if !windowReady(t) {
-			c.callFrame(locals, tmp)
+			c.a.AddImm(locals, a64Stack, int64(c.snapshotDisp()), true)
 		}
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
@@ -7053,7 +7033,11 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 func (c *a64Compiler) callSetupGen(cs *a64CallSetup) {
 	const calleeCtx, locals, tmp, top, high2 = arm64.Reg(3), arm64.Reg(5), arm64.Reg(6), arm64.Reg(7), arm64.Reg(8)
 	site := cs.site
-	c.callFrame(locals, tmp)
+	if cs.win {
+		c.a.AddImm(locals, a64Stack, int64(c.snapshotDisp()), true)
+	} else {
+		c.callFrame(locals, tmp)
+	}
 	if cs.win && site.Forward {
 		// As amd64's (genWindowForward), a callee that keeps its
 		// arguments given the frame's (frameArgsCopy).
