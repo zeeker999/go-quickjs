@@ -4497,14 +4497,18 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
 	if cs.win {
 		c.verifyNoNewTarget(tmp)
-		// Address the implicit receiver and missing arguments as the
-		// caller did the supplied ones. An argument area or a constructor
-		// still uses the window address below.
 		window, disp := locals, int32(0)
-		if cs.plain && !t.FrameArgs && t.Pool == 0 {
-			window, disp = regStack, c.snapshotDisp()
-		} else if cs.plain {
-			c.a.Lea(locals, regStack, c.snapshotDisp())
+		if cs.plain {
+			// Keep the short LEA in small frames. Folding it into
+			// the receiver store slowed both mutual recursion and
+			// Fibonacci. A long displacement can use the operands'
+			// base unless setup needs the window address again.
+			off := c.snapshotDisp()
+			if off > 127 && !t.FrameArgs && t.Pool == 0 {
+				window, disp = regStack, off
+			} else {
+				c.a.Lea(locals, regStack, off)
+			}
 		} else if !windowReady(t) {
 			c.callFrame(locals, cs.frameInX)
 		}
