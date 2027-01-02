@@ -416,3 +416,31 @@ func TestHeapRecycledInit(t *testing.T) {
 		})
 	}
 }
+
+// The first inline slot in each header follows its own object, including
+// the slow allocation between bursts and the first in the next block.
+func TestObjectBatchInlineSlots(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{NoStackScan: true, MinorTrigger: 32 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	refs := make([]uint32, 2049)
+	for _, capacity := range []uint8{1, 2, 7} {
+		var count uint64
+		if err := h.AllocObjectBatch(0, capacity, 0, refs, &count); err != nil {
+			t.Fatal(err)
+		}
+		if count != uint64(len(refs)) {
+			t.Fatalf("allocated %d objects, want %d", count, len(refs))
+		}
+		for i, r := range refs {
+			o := h.ObjectHeader(Ref(r))
+			want := h.cage.refOf(h.cage.addrOf(Ref(r)) + ObjectHdrSize)
+			if o.Vals != want || o.InlineCap != capacity || o.Valn != 0 {
+				t.Fatalf("object %d: slots %d, capacity %d, length %d, want %d, %d, 0", i, o.Vals, o.InlineCap, o.Valn, want, capacity)
+			}
+		}
+	}
+}

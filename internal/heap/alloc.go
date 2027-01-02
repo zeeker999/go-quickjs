@@ -1138,12 +1138,19 @@ func (h *Heap) AllocObjectBatch(shapeID uint32, inlineCap uint8, flags uint16, d
 				ref := Ref(off >> refShift)
 				sub := dst[i : i+burst]
 				if inlineCap > 0 {
+					// Within a burst the inline slots advance by the same
+					// stride as the object. Add it in the reference half
+					// of the word, leaving the capacity alone. Every
+					// address we store is still in this block.
+					vals := valsWord(ref+valsDelta, inlineCap)
+					delta := valsWord(refStep, 0)
 					for j := range sub {
 						*(*uint64)(p) = hdr0
-						*(*uint64)(unsafe.Add(p, 8)) = valsWord(ref+valsDelta, inlineCap)
+						*(*uint64)(unsafe.Add(p, 8)) = vals
 						sub[j] = uint32(ref)
 						p = unsafe.Add(p, sz)
 						ref += refStep
+						vals += delta
 					}
 				} else {
 					for j := range sub {
