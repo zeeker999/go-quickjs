@@ -525,6 +525,18 @@ func (h *Heap) AllocSize(ref Ref) uint64 {
 	}
 }
 
+// markBlockLines marks the lines of a small allocation at off in this block.
+// Most fit on one line. Mark it once, even for a span that crosses a
+// boundary, and start the loop at the next line.
+func (b *blockHeader) markBlockLines(off, size uintptr, mark byte) {
+	l, last := off>>LineShift, (off+size-1)>>LineShift
+	b.lineMarks[l] |= mark
+	for l < last {
+		l++
+		b.lineMarks[l] |= mark
+	}
+}
+
 // markLines marks the Immix block lines covered by a non-LOS object.
 // LOS objects (FlagLargeObj) have no block header and never touch line maps.
 func (h *Heap) markLines(ref Ref, hdr *Header, size uint64) {
@@ -701,15 +713,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			}
 			off := (uintptr(r) << refShift) & BlockMask
 			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
-			if (off&127)+uintptr(sz) <= 128 {
-				blkHdr.lineMarks[off>>7] |= lineMark
-			} else {
-				first := int(off >> 7)
-				last := int((off + uintptr(sz) - 1) >> 7)
-				for l := first; l <= last; l++ {
-					blkHdr.lineMarks[l] |= lineMark
-				}
-			}
+			blkHdr.markBlockLines(off, uintptr(sz), lineMark)
 			addLiveBytes += sz
 			addLiveCount++
 			h.worklist = append(h.worklist, r)
@@ -722,15 +726,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			}
 			off := (uintptr(r) << refShift) & BlockMask
 			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
-			if (off&127)+uintptr(sz) <= 128 {
-				blkHdr.lineMarks[off>>7] |= lineMark
-			} else {
-				first := int(off >> 7)
-				last := int((off + uintptr(sz) - 1) >> 7)
-				for l := first; l <= last; l++ {
-					blkHdr.lineMarks[l] |= lineMark
-				}
-			}
+			blkHdr.markBlockLines(off, uintptr(sz), lineMark)
 			addLiveBytes += sz
 			addLiveCount++
 			if ah.Flags&FlagHasExtern == 0 && ah.Vals == RefNull &&
@@ -753,15 +749,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			}
 			off := (uintptr(r) << refShift) & BlockMask
 			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
-			if (off&127)+uintptr(sz) <= 128 {
-				blkHdr.lineMarks[off>>7] |= lineMark
-			} else {
-				first := int(off >> 7)
-				last := int((off + uintptr(sz) - 1) >> 7)
-				for l := first; l <= last; l++ {
-					blkHdr.lineMarks[l] |= lineMark
-				}
-			}
+			blkHdr.markBlockLines(off, uintptr(sz), lineMark)
 			addLiveBytes += sz
 			addLiveCount++
 		default:
@@ -834,13 +822,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 													}
 													off := (uintptr(r) << refShift) & BlockMask
 													bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
-													if (off&127)+uintptr(sz) <= 128 {
-														bh.lineMarks[off>>7] |= lineMark
-													} else {
-														for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
-															bh.lineMarks[l] |= lineMark
-														}
-													}
+													bh.markBlockLines(off, uintptr(sz), lineMark)
 													addLiveBytes += sz
 													addLiveCount++
 													h.worklist = append(h.worklist, r)
@@ -855,13 +837,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 												}
 												off := (uintptr(r) << refShift) & BlockMask
 												bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
-												if (off&127)+uintptr(sz) <= 128 {
-													bh.lineMarks[off>>7] |= lineMark
-												} else {
-													for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
-														bh.lineMarks[l] |= lineMark
-													}
-												}
+												bh.markBlockLines(off, uintptr(sz), lineMark)
 												addLiveBytes += sz
 												addLiveCount++
 												if cah.Flags&FlagHasExtern == 0 && cah.Vals == RefNull &&
@@ -884,13 +860,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 												}
 												off := (uintptr(r) << refShift) & BlockMask
 												bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
-												if (off&127)+uintptr(sz) <= 128 {
-													bh.lineMarks[off>>7] |= lineMark
-												} else {
-													for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
-														bh.lineMarks[l] |= lineMark
-													}
-												}
+												bh.markBlockLines(off, uintptr(sz), lineMark)
 												addLiveBytes += sz
 												addLiveCount++
 												continue

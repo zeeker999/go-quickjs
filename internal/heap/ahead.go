@@ -214,12 +214,7 @@ func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 		{
 			off := (uintptr(r) << refShift) & BlockMask
 			blk := (*blockHeader)(unsafe.Add(ptr, -int(off)))
-			l, last := off>>LineShift, (off+sz-1)>>LineShift
-			blk.lineMarks[l] |= lineMark
-			for l < last {
-				l++
-				blk.lineMarks[l] |= lineMark
-			}
+			blk.markBlockLines(off, sz, lineMark)
 		}
 		bytes += uint64(sz)
 		count++
