@@ -7827,6 +7827,228 @@ flag in the JIT reports not seen within a build in the first
 two runs, occurred in six of ten base processes and eight of
 ten at the tip.
 
+**Recursive calls, pair construction and tracing.** Against
+`63e54470f`, through `8ad1d5e87`. In 25 EarleyBoyer runs,
+`one_way_unify1_nboyer` and `rewrite_nboyer` accounted for 86%
+of the emitted bytes weighted by block entries on arm64 and 87%
+on amd64. Calls accounted for 32.6% and 33.5% of the total.
+These counts include instructions skipped within a block.
+
+At a plain call with one target, where the caller writes the
+function into the window and keeps the stack top, it can
+address the window from its operand register. A recursive call
+reached 3,041,407 times went from 52 to 48 instructions on
+arm64 and 153 to 149 bytes on amd64. Doing this for methods and
+captured receivers too slowed Permute and `array_forEach_this`
+on Windows. Those calls keep their window address.
+
+An inlined constructor compares the tagged function once, keeps
+the pool address through the prototype check and takes the
+receiver's reference without checking its tag again. An empty
+pool still exits at the call. In `rewrite_nboyer` a pair
+construction reached 1,993,152 times went from 61 to 55
+instructions on arm64 and 250 to 226 bytes on amd64. The two
+changes brought calls to 31.0% and 32.7% of the weighted bytes.
+In eight pairs of arm64 processes with collection held, 30 runs
+per V8 row and one CPU, the median number of compiles held at
+48 for EarleyBoyer and 11 for Splay. Their median sizes fell
+from 407,896 to 402,880 bytes and 58,232 to 57,980 bytes.
+
+In Splay, `drainWorklistFast` itself took 15.8% of CPU samples
+on Darwin arm64 and 15.5% on Windows amd64. When tracing a
+small object, array or ASCII string the direct marker marks its
+first line and then any remaining lines. The batch marker
+already did so. It checks the length of the filled part of the
+array once before the loop, saving a test on every reference
+even for those already marked. Sharing the line loop with the
+direct marker added a NOP on arm64 and slowed the batch marker
+by 1.21% and 0.95% in two sets of 23 pairs. It keeps its own
+loop.
+
+On Linux amd64, the median instruction count fell 2.48% for
+EarleyBoyer and 0.01% for Splay in twelve alternating pairs of
+100 and 3,200 runs. EarleyBoyer executed fewer instructions in
+all twelve. Splay varied from −1.9% to +2.4%. With collection
+held the counts fell 2.61% and 0.61% in five pairs of 35 and
+300 runs, including compilation.
+
+To isolate marking, each process traced 192 depth-five trees
+with two fields per object and a ten-element array and ASCII
+string at each leaf. Each pass reset the colors to young and
+checked that all 30,528 allocations were visited. The timer
+covered the worklist drain alone, 400 passes after 30 warmups.
+In 31 arm64 pairs the median change per allocation was −0.60%
+for direct marking and −1.21% in batches. On amd64 in 23 pairs
+it was +0.85% and −1.90%. Only the last interval excluded zero
+(−3.53% to −0.37%).
+
+**Four placements.** Changes in elapsed time, lower is faster.
+Three rounds per placement and mode with fresh copies at the
+image base on Windows. Darwin has no layout lock or CPU pinning.
+
+| V8 v7 | arm64 sync | arm64 background | amd64 sync | amd64 background |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | −0.4% | −1.9% | +0.1% | −0.3% |
+| DeltaBlue | −0.3% | −0.1% | +0.2% | −0.1% |
+| Crypto | 0.0% | +0.1% | 0.0% | 0.0% |
+| RayTrace | −1.4% | −1.4% | −2.0% | −1.2% |
+| EarleyBoyer | −3.5% | −3.7% | −0.6% | −1.6% |
+| RegExp | +0.2% | −0.2% | −0.1% | +0.3% |
+| Splay | −0.5% | −1.6% | −0.4% | −0.5% |
+| NavierStokes | 0.0% | 0.0% | 0.0% | −0.1% |
+| Sum of times | −1.1% | −1.1% | −0.3% | −0.6% |
+
+In twelve fresh pairs with varied JIT addresses on arm64,
+EarleyBoyer took 3.95% less elapsed time and 3.71% less CPU
+time on four CPUs, 3.28% and 3.30% less on one. Splay took
+2.56% and 2.39% less on four and 2.26% and 2.20% less on one.
+Each process ran EarleyBoyer 135 times or Splay 2,400 times.
+
+On Windows, 32 fresh pairs per mode with varied JIT addresses
+gave −1.37% elapsed and −1.39% CPU for EarleyBoyer synchronously
+and −0.73% and −0.62% in background mode. Splay gave −0.60% and
+−0.64%, then −0.23% and −0.22%. Each process ran EarleyBoyer
+145 times or Splay 2,600 times. The 95% bootstrap intervals
+for paired elapsed times excluded zero for EarleyBoyer in
+both modes and included it for Splay.
+
+**Scores.** Medians of nine pairs of full V8 runs per mode
+on arm64, alternating the order with the same seed within each
+pair. Higher is faster.
+
+| V8 v7 | Sync before | Sync after | Background before | Background after |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | 57,673 | 57,655 | 57,708 | 57,705 |
+| DeltaBlue | 62,045 | 62,534 | 61,886 | 61,807 |
+| Crypto | 34,592 | 34,568 | 34,604 | 34,581 |
+| RayTrace | 104,708 | 106,040 | 105,152 | 106,188 |
+| EarleyBoyer | 53,907 | 55,599 | 53,994 | 55,662 |
+| RegExp | 27,393 | 27,238 | 27,421 | 27,393 |
+| Splay | 31,765 | 32,067 | 33,240 | 33,501 |
+| NavierStokes | 51,147 | 51,198 | 51,836 | 51,984 |
+| Score | 48,573 | 48,851 | 49,079 | 49,174 |
+
+EarleyBoyer improved in all nine pairs in both modes, Splay
+in seven and five. The median paired change in Splay score
+was +0.23% (−0.53% to +2.43%) synchronously and +0.71%
+(−1.48% to +3.56%) in background mode. The composite rose
+in nine and eight pairs.
+
+**Other suites.** Changes in total elapsed time with the JIT
+at four placements. The micro-benchmarks use the geometric mean
+of 618 ratios. Three rounds per placement on arm64. On Windows
+three for the micro-benchmarks and two for the other suites,
+then three more for Octane and Web Tooling. Web Tooling ran
+one build at a time.
+
+| Suite | arm64 | amd64 | amd64 repeat |
+| --- | ---: | ---: | ---: |
+| Octane | −0.2% | +0.6% | −1.0% |
+| Are We Fast Yet | −0.4% | −0.2% | |
+| SSR | −2.4% | 0.0% | |
+| Micro | 0.0% | 0.0% | |
+| Web Tooling | −0.2% | +1.0% | +0.3% |
+
+On arm64, eight serial rounds put Sieve at +0.5% after +4.3%.
+Six rounds of Gameboy and Box2D gave +0.1% and −0.4%, five of
+Babel Minify and Prepack −1.2% and +0.3%. Of the micro-benchmarks,
+only `string_switch_miss` was at least 3% slower at all four
+placements. It went from +5.6% to +0.1% in 17 serial rounds.
+
+Among the 55 micro-benchmarks repeated that way, `new_target_plain`
+took 9.2% longer and `ctor_fresh_captured` 2.4% longer. The
+former had the same emitted instructions apart from addresses,
+the latter 40 fewer bytes. With `jsMap.find` at matching offsets
+in eight placements, eleven rounds gave −3.8% and 0.0%. No test
+was 3% slower at every placement in either repeat. In another
+24 fresh pairs with varied JIT addresses in the default builds,
+the total time of 60 runs of `new_target_plain` changed by 0.00%
+(−0.62% to +0.16%), CPU by −0.28%. For 24 of `ctor_fresh_captured`
+and `ctor_fresh_class` together the changes were +0.25% (−0.86%
+to +0.74%) and +0.13%. With matched offsets those elapsed times
+changed by +0.31% and −0.22%.
+
+On amd64 none of the 618 tests was 3% slower at all four
+placements. In eleven serial rounds of 63 tests the geometric
+mean was 1.000. `ctor_fresh_derived` went from +13.2% to +0.2%,
+`map_from_entries` from +9.4% to +0.6%, `array_push_28k` from
++9.0% to −1.1% and `forward_call0` from +1.9% to +0.2%.
+`array_forEach_this` took 0.6% less time. Five rounds of List
+gave −0.3% after +2.6%.
+
+The two full Octane rounds on Windows put Typescript at +1.6%.
+Five serial rounds gave +0.4%, with one placement faster and
+three slower. CodeLoad went from +1.1% to −5.7%. Five serial
+rounds of the five Web Tooling tests up at least 2% in the full
+runs gave +0.2% together. Espree gave +0.2%, PostCSS +0.8%,
+Prepack +0.9%, Prettier −2.9% and TypeScript −0.1%.
+
+In the second full Windows comparison Octane took less time
+at every placement and Typescript improved 1.7%. Web Tooling
+took more time at two placements and less at two. Its TypeScript
+took 3.6% longer, ranging from 1,100 to 1,220 ms at the tip
+against 1,104 to 1,130 at the base. JSHint took 4.5% longer
+after +1.0% in the first comparison. In five rounds of just
+those two tools JSHint gave +0.8% and TypeScript +0.2%.
+The full suite totals leave a small slowdown on Windows
+unresolved.
+
+In the serial micro-benchmarks `weak_map_set` and
+`json_stringify_unicode` took 1.6% and 1.1% longer. In 32 fresh
+pairs per test, 28 runs with varied JIT addresses, their total
+elapsed times changed by −0.12% (−0.56% to +0.82%) and +0.03%
+(−0.57% to +0.36%). CPU times changed by −0.16% and −0.22%.
+
+**Total JIT time.** Each process ran all eight V8 rows 100 times,
+seed 1, four CPUs. Times in ms include the main thread, workers
+and baseline tier. Before and after are medians. The changes and
+95% bootstrap intervals use the paired ratios. Their median can
+differ from the ratio of the two medians.
+
+| Machine and mode | Pairs | Before | After | Change | Interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arm64 sync | 128 | 64.186 | 64.150 | −0.08% | −0.55% to +0.36% |
+| arm64 background | 128 | 98.672 | 98.217 | +0.13% | −0.63% to +0.78% |
+| amd64 sync | 128 | 131.656 | 131.857 | +0.03% | −0.59% to +0.59% |
+| amd64 background | 128 | 193.082 | 192.919 | −0.32% | −0.86% to +0.62% |
+
+The median count of optimizing compiles stayed at 232 on
+both machines in synchronous mode and at 249 and 247 in
+background mode on arm64 and amd64. Ten optimizing replays
+per process of Typescript, Mandreel, zlib, PdfJS and Gameboy
+on one CPU gave −0.58% in 24 pairs on arm64 (−0.91% to
++0.33%) and +0.23% in 12 on amd64 (−0.54% to +0.92%).
+The median sum of emission times went from 42.80 to 42.67 ms
+and from 124.72 to 125.08 ms.
+
+**First use.** The Darwin arm64 v8bench stayed at 58,602,146
+bytes. The Windows amd64 executable grew 2,048 bytes to
+63,452,160. Medians for the first EarleyBoyer run in 41 fresh
+pairs per mode on arm64, times in ms and peak RSS in MB.
+
+| Mode | Elapsed | CPU | Allocations | Allocated MB | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sync | 11.8 → 11.7 | 14.3 → 14.1 | 9,601 → 9,600 | 6.2 → 6.2 | 51.5 → 51.3 |
+| Background | 11.5 → 11.2 | 27.8 → 27.3 | 24,525 → 24,648 | 13.2 → 13.2 | 57.6 → 57.7 |
+| Sync, one CPU | 12.9 → 12.7 | 12.8 → 12.7 | 8,712 → 8,712 | 5.7 → 5.7 | 50.6 → 50.4 |
+| Background, one CPU | 35.8 → 36.5 | 35.8 → 36.5 | 23,897 → 23,893 | 14.3 → 14.3 | 58.4 → 58.2 |
+
+In the one-CPU background run the median paired change in
+elapsed time was −0.27% (−1.12% to +3.39%), despite the rise
+in the median time.
+
+**Correctness.** The plain, JIT and non-native Go suites
+passed. Plain, debugger, stressed JIT and stressed JIT with
+padded amd64 jumps each passed 100,277 test262 variants and
+skipped 42. Native code ran in 62,050 tests in each JIT run.
+All 18 Web Tooling results agreed with the interpreter in 20
+fresh processes per tier configuration and the 70-run checks.
+In ten reports per build the flagged outcomes occurred on both
+sides. Calls to Go for `iter_next` in `generator_busy` reached
+29,518 in both. Babel's host exits for `get_method_w` were 159
+or 356, Babylon's `decl` was invalid in six and seven runs and
+PostCSS's `save` slow in two and four.
+
 #### First runs
 
 - *The optimizing tier's compile speed.* Each compile is the cost of
