@@ -155,6 +155,12 @@ func (h *Heap) markFound() {
 	h.markBatch(&refs, n)
 }
 
+// sharedShapeReached reports whether an array shares its elements and
+// the mark has no work left to discover through its shape.
+func (h *Heap) sharedShapeReached(a *ArrayHeader) bool {
+	return a.Aux16&ObjFlagSharedElems != 0 && (a.Aux32 == 0 || h.isRecordReached(RecordShape, a.Aux32))
+}
+
 // markBatch marks the first n of refs, whichever are not marked, as visit does.
 func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 	v := h.aheadFor
@@ -184,11 +190,16 @@ func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 		case KindArray:
 			ah := (*ArrayHeader)(ptr)
 			sz = ArrayHdrSize + uintptr(ah.InlineCap)*ValueSize
-			// An array with no properties or payload has only its
-			// elements to trace in a minor collection. Shared elements
-			// often belong to an old block.
-			if !v.isMajor && flags&FlagHasExtern == 0 && ah.Vals == RefNull {
-				push = ah.Elems != RefNull && !(v.skipsOld && h.inOldBlock(ah.Elems-(ValueArrayHdrSize>>refShift)))
+			// With no properties or payload, a minor collection has
+			// only the elements to trace. A major mark may already
+			// have seen both shape and store on another array.
+			if flags&FlagHasExtern == 0 && ah.Vals == RefNull {
+				if !v.isMajor {
+					push = ah.Elems != RefNull && !(v.skipsOld && h.inOldBlock(ah.Elems-(ValueArrayHdrSize>>refShift)))
+				} else if h.sharedShapeReached(ah) {
+					store := ah.Elems - (ValueArrayHdrSize >> refShift)
+					push = ah.Elems != RefNull && marked&(1<<h.Header(store).Color()) == 0
+				}
 			}
 		case KindFlatASCIIString:
 			sz = uintptr(alignUp64(uint64(StringHdrSize)+uint64((*StringHeader)(ptr).ByteLen), 8))

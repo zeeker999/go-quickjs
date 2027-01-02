@@ -290,3 +290,46 @@ func TestAheadArrayWork(t *testing.T) {
 	}
 	h.aheadFor = nil
 }
+
+// Sharing alone cannot suppress the scan. The shape and backing store
+// must both have been reached, and named properties still need tracing.
+func TestAheadSharedArrayWork(t *testing.T) {
+	t.Parallel()
+	if is64Bit == 0 {
+		t.Skip("no marking ahead")
+	}
+	h, err := New(Config{Ahead: AheadAlways, NoStackScan: true, MinorTrigger: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	old := stepsArray(t, h, KindValueArray, 4)
+	h.PinValue(ObjectValue(old))
+	h.minorOnly()
+	h.nextRecordMark()
+	shape := h.RegisterRecord(RecordShape, &testShapeRecord{})
+	array := func(id uint32, cap uint8, store Ref) Ref {
+		r, err := h.AllocArrayWithFlags(id, cap, ObjFlagSharedElems)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.ObjSetElems(r, store)
+		return r
+	}
+	shared := array(0, 0, old)
+	unseen := array(shape, 0, old)
+	props := array(0, 1, old)
+	if _, err := h.ObjAppendProp(props, ObjectValue(shared)); err != nil {
+		t.Fatal(err)
+	}
+	fresh := array(0, 0, stepsArray(t, h, KindValueArray, 1))
+	v := &Visitor{h: h, isMajor: true}
+	h.aheadFor = v
+	h.markBatch(&[aheadBatch]Ref{shared, unseen, props, fresh}, 4)
+	h.aheadFor = nil
+	w := h.worklist
+	if v.liveCount != 4 || len(w) != 3 || w[0] != unseen || w[1] != props || w[2] != fresh {
+		t.Fatalf("marked %d, work %v, want four arrays and work [%d %d %d]", v.liveCount, w, unseen, props, fresh)
+	}
+}
