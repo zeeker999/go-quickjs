@@ -7504,10 +7504,13 @@ call of Go are on stacks of the JIT's state (`regNestLevels`,
 `regLazyLevels`), each call's past those of the calls under way below it.
 Both backends make such a call natively, the same way (`mir`'s `call`,
 `windowSetup`). At a native call the stack top is the end of the
-running frame. Both backends store the operands at fixed offsets
-from the caller's operand register (`snapshotDisp`). This holds even
-when the caller kept only its parameters or copied its arguments
-before that register. The room check still uses the VM's stack limit.
+running frame. For a plain call to one target that writes the
+function itself, both backends store the function and arguments at
+fixed offsets from the caller's operand register (`snapshotDisp`).
+This holds even when the caller kept only its parameters or copied
+its arguments before that register. Other calls keep the window
+address for setup or recovery. The room check still uses the VM's
+stack limit.
 A method whose operands fill the window needs no window address
 for setup (`windowReady`). On arm64 adjacent saves
 of general registers in reach of STP and LDP share an instruction, each
