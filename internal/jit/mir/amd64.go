@@ -4096,8 +4096,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	callees, described := c.windowCallees(site, sites, gen)
 	st.Callees, st.Which, st.Through = described, len(sites) > 1 || gen, throughCall(sites)
 	recClobberedC := c.callRecords(v, recs)
-	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
-	c.a.Store(regCtx, abi.OffCallState, scratchA)
+	// A window call's return address names its state, even on a
+	// lazy exit. Only an inlined caller needs the state in the
+	// context too, to show its frames before entering the callee.
+	if !win || c.callSkip != 0 {
+		c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
+		c.a.Store(regCtx, abi.OffCallState, scratchA)
+	}
 	if c.callSkip != 0 && (goColdUsed || c.checks()) {
 		// Its call of Go writes the state too (frameCallOut).
 		c.cs.frameCalls = append(c.cs.frameCalls, frameCall{v: v, st: st, recs: recs, late: !goColdUsed})

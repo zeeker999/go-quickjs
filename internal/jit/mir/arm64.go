@@ -6523,8 +6523,13 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	callees, described := c.windowCallees(site, sites, gen)
 	st.Callees, st.Which, st.Through = described, len(sites) > 1 || gen, throughCall(sites)
 	recClobberedD := c.callRecords(v, recs)
-	c.movImm(a64A, uint64(uintptr(unsafe.Pointer(st))))
-	c.a.Store(a64Ctx, abi.OffCallState, a64A)
+	// A window call's return address names its state, even on a
+	// lazy exit. Only an inlined caller needs the state in the
+	// context too, to show its frames before entering the callee.
+	if !win || c.callSkip != 0 {
+		c.movImm(a64A, uint64(uintptr(unsafe.Pointer(st))))
+		c.a.Store(a64Ctx, abi.OffCallState, a64A)
+	}
 	if c.callSkip != 0 && (goColdUsed || c.checks()) {
 		// As amd64's: its call of Go writes the state too.
 		c.cs.frameCalls = append(c.cs.frameCalls, frameCall{v: v, st: st, recs: recs, late: !goColdUsed})

@@ -6814,7 +6814,12 @@ as one whose callee turns out to have no call entry does on its way out
 (`windowLeft`).
 The call's state is a static description (`abi.CallState`),
 every register the window does not hold as it is, which Go expands only
-where it needs the caller's frame (`jit.ExpandCall`). Its
+where it needs the caller's frame (`jit.ExpandCall`). At a window call
+the return address identifies that description (`SSACode.CallAt`).
+A stack walk puts it in the caller's view. A lazy exit supplies the
+return site too. Only a call from inlined code also needs to write it
+into the shared context before the call, so the bridge can inspect the
+inlined frames before entering the callee. Its
 description names where each value's words are after the call, as V8's
 deoptimization data names a frame's slots by where the code keeps them: a
 spill slot or a save, a constant, the slot of the frame a value was
