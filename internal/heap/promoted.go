@@ -211,7 +211,15 @@ func (h *Heap) drainPromoted(v *Visitor) {
 					sz = uintptr(alignUp64(uint64(StringHdrSize)+uint64((*StringHeader)(ptr).ByteLen), 8))
 					push = false
 				case hdr.Kind == KindArray:
-					sz = ArrayHdrSize + uintptr((*ArrayHeader)(ptr).InlineCap)*ValueSize
+					ah := (*ArrayHeader)(ptr)
+					sz = ArrayHdrSize + uintptr(ah.InlineCap)*ValueSize
+					// The open mark may already have been told of the
+					// shared store. A collision or a young store still
+					// takes the ordinary scan.
+					if ah.Vals == RefNull && h.sharedShapeReached(ah) {
+						store := ah.Elems - (ValueArrayHdrSize >> refShift)
+						push = ah.Elems != RefNull && m.told[store%toldRefs] != store
+					}
 				default:
 					b.put(ref)
 					continue

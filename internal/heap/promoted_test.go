@@ -279,3 +279,60 @@ func TestPromotedNamesManyOld(t *testing.T) {
 		}
 	}
 }
+
+// A store already named to the open mark can be shared by many young
+// arrays. A new shape or a property on one of them is still an edge.
+func TestPromotedSharedArrays(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{NoStackScan: true, Steps: StepMode{On: true, Small: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	store := letGo(t, h, func() (Ref, error) {
+		return stepsArray(t, h, KindValueArray, 4), nil
+	})
+	h.markOpened()
+	shape := h.RegisterRecord(RecordShape, &testShapeRecord{})
+	child, err := h.AllocObject(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := stepsArray(t, h, KindValueArray, 35)
+	h.StoreElem(holder, 0, ObjectValue(store))
+	for i := uint32(1); i < 35; i++ {
+		var id uint32
+		var capacity uint8
+		if i == 33 {
+			id = shape
+		}
+		if i == 34 {
+			capacity = 1
+		}
+		a, err := h.AllocArrayWithFlags(id, capacity, ObjFlagSharedElems)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.ObjSetElems(a, store)
+		if capacity != 0 {
+			if _, err := h.ObjAppendProp(a, ObjectValue(child)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.StoreElem(holder, i, ObjectValue(a))
+	}
+	h.PinValue(ObjectValue(holder))
+	h.minorOnly()
+	for h.steps.marksLeft() {
+		h.step(stepLeast)
+	}
+	for _, ref := range []Ref{store, child} {
+		if h.Header(ref).Color() != h.alsoLive {
+			t.Fatalf("the mark missed %#x", ref)
+		}
+	}
+	if !h.isRecordReached(RecordShape, shape) {
+		t.Fatal("the mark missed the array shape")
+	}
+}
